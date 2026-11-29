@@ -42,7 +42,7 @@ const layouts: ReadonlyArray<readonly [string, readonly string[] | undefined]> =
 
 layer(NodeServices.layer)((it) => {
   it.effect(
-    "a directory is a VM only in Tart 2.41.1's two runnable layouts",
+    "a directory is a VM only in Tart 2.42.0's two runnable layouts",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;

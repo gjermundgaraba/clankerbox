@@ -31,10 +31,12 @@ operator's Tart, or commit unless asked.
   release also appears in README (install table, the `runtime.tart.binary` setting)
   and the tests (`apps/host/tests/platform/tart/tart.test.ts`, whose fake
   `tart` answers as the tested release; `config.test.ts`):
-  `git grep -n '2\.41'`.
+  `git grep -n '2\.42'`.
 - **Companions**, re-checked only when they change: Softnet 0.25.0 (README;
-  the latest `cirruslabs/softnet` release, read at
-  `~/.cache/checkouts/github.com/openai/softnet` as Tart's source is) and
+  `cirruslabs/softnet`'s releases, read at
+  `~/.cache/checkouts/github.com/openai/softnet` as Tart's source is; 0.26.0
+  adds per-VM WireGuard tunnels, set only over `--control-fd`, which Tart never
+  passes) and
   tart-guest-agent at least 0.15.0 (inside the image). A Softnet bump re-checks "Softnet and the network" below on a VM run with the target
   installed SUID root in a private directory put first on the check's `PATH`,
   which only the operator can do: `sudo install -o root -g wheel -m 4755
@@ -45,9 +47,10 @@ operator's Tart, or commit unless asked.
 
       ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9
 
-  Cirrus builds it on `macos-golden-gate-base` (`14f4fc32…`, 2026-10-31). The
-  claims about the base below were checked on this image, on a VM, at Tart
-  2.41.1 on a macOS 27.2 host.
+  Cirrus builds it on `macos-golden-gate-base` (`14f4fc32…`, 2026-10-31), whose
+  `latest` has since moved to `4859ea94…` (2026-11-07) with no Xcode build on
+  it. The claims about the base below were checked on this image, on a VM, at
+  Tart 2.41.1 on a macOS 27.2 host, and not yet at 2.42.0.
 - **Target:** the latest stable published `openai/tart` release (the repository
   moved from `cirruslabs/tart`, which redirects; its release
   metadata, such as `gh release view --repo openai/tart`), unless the user
@@ -78,14 +81,14 @@ operator's Tart, or commit unless asked.
   below that names the base on it; delete the VM after, and report the private
   home's size. Record old and new digests.
 - **Source:** a read-only cache at `~/.cache/checkouts/github.com/openai/tart`.
-  Fetch missing tags (no `v` prefix, such as `2.41.1`); read with
+  Fetch missing tags (no `v` prefix, such as `2.42.0`); read with
   `git show <tag>:Sources/tart/<path>`. Never edit, reset or switch it. Run
   tests on a private install of the target, never by upgrading the operator's.
 - **Notation:** a citation is a path under `Sources/tart/` at the tested
-  release, 2.41.1, and the identifier beside it (a type, function, case or
+  release, 2.42.0, and the identifier beside it (a type, function, case or
   message) finds the code: `git grep -n <identifier> <tag> --
   Sources/tart/<path>`. Code comments cite a permalink at the tested release,
-  as `// https://github.com/openai/tart/blob/2.41.1/Sources/tart/<path>#L<line>`:
+  as `// https://github.com/openai/tart/blob/2.42.0/Sources/tart/<path>#L<line>`:
   `git grep -n 'github.com/openai/tart/blob/'`.
 - Read the release notes and the full changed-file list, then each claim's file.
 
@@ -93,8 +96,15 @@ operator's Tart, or commit unless asked.
 
 Each: what Tart does, where, and what of ours depends on it.
 
-**Why the floor is 2.41.1** (`minimumVersion`)
+**Why the floor is 2.42.0** (`minimumVersion`)
 
+- The control socket passes each side's EOF on to the other from 2.42.0
+  (`proxy` and `pipe`, ControlSocket.swift; openai/tart#1411). Before it,
+  every `tart exec` left its vsock connection to the guest agent open, and with
+  it a file descriptor in `tart run` and in Virtualization.framework's VM
+  process, which crashes once it runs out of them. Ours: every probe, exec, end
+  script and relay connection is a `tart exec`, so a VM running long under an
+  older Tart would crash.
 - `tart exec` asks the guest agent for 64 KiB HTTP/2 windows from 2.41.1
   (`targetWindowSize`, GuestAgentChannel.swift; see "Exec" below). Ours: every
   exec and the relay's ssh run over it.
@@ -227,9 +237,10 @@ Each: what Tart does, where, and what of ours depends on it.
   standalone disk and a `tart clone` of it, read 1 to 630 times while each ran.
   A VM runs while any process holds its lock, or while its launchd job starts
   it, a moment before its `tart run` takes the lock. `tart push`, a stacked
-  export and `tart delete` take the lock on a stopped VM while they work
-  (Commands/Push.swift, VMDirectory+Archive.swift, VMDirectory.swift's
-  `delete`), so the host reads such a VM running for that time. Perl ships
+  export, `tart delete` and `tart rename`, which refuses a running VM, take
+  the lock on a stopped VM while they work (Commands/Push.swift,
+  VMDirectory+Archive.swift, VMDirectory.swift's `delete`, VMStorageLocal.swift's
+  `rename`), so the host reads such a VM running for that time. Perl ships
   with macOS 27.2, `/usr/bin/perl` 5.34, though Apple has said a later macOS
   will drop it: check it on a macOS upgrade, with the struct's layout. Each
   read costs the same however many VMs the home holds, inside the core's
@@ -282,7 +293,8 @@ Each: what Tart does, where, and what of ours depends on it.
   not run.
 - `tart stop` sends SIGINT to `tart run`, waits up to `--timeout` (default 30 s)
   for the lock to clear, then SIGKILLs it; a stopped VM exits 2 (`stopRunning`,
-  Commands/Stop.swift). Its return doesn't mean the VM is gone:
+  Commands/Stop.swift), and one whose `tart run` exits just before the SIGKILL
+  exits 0 (`ESRCH`), where an older Tart exited 1. Its return doesn't mean the VM is gone:
   `tart run` can still be exiting. Ours: stop is
   the guest's `shutdown -h now`, then `tart stop --timeout 0` after
   `shutdownWait`, and both wait until no process holds the VM's lock and its
@@ -315,8 +327,10 @@ Each: what Tart does, where, and what of ours depends on it.
   powering the VM off and possibly leaving a partial `state.vzvmsave`, and a VM
   run without `--suspendable` fails the same way (the SIGUSR1 handler in `run`,
   `validateSaveRestoreSupport`, Commands/Run.swift). `--suspendable` also
-  drops the VM's audio and entropy devices and its non-Mac input devices
-  (`suspendable`'s help, Commands/Run.swift). Ours: no job runs
+  disables or replaces the devices a save can't hold, audio, entropy and some
+  input devices (`suspendable`'s help, Commands/Run.swift). A Linux VM with a
+  machine identifier suspends too (`PlatformSuspendable`, Platform/Linux.swift);
+  the host makes macOS VMs only. Ours: no job runs
   `--suspendable` (`program`), so every mac VM boots with those devices, and
   the host never runs `tart suspend`.
 - `tart run` of a VM with a `state.vzvmsave` turns on `--suspendable` itself,
@@ -378,11 +392,17 @@ Each: what Tart does, where, and what of ours depends on it.
   Commands/Exec.swift), so a Tart home's path length doesn't matter.
 - `tart exec -i` reads stdin into an unbounded stream (`stdinStream`,
   Commands/Exec.swift): a raw 1 GiB upload peaked at 2+ GiB RSS in the
-  host's `tart`. A killed `tart exec` leaves the guest's command (and over the
-  relay its `nc` and `sshd-session`) until its session next writes (the
-  proxy in `executeThenClose`, ControlSocket.swift): measured on 2.41.1, a
-  silent command, one with a child and a writing loop's orphaned shell all
-  ran on 15 s after the client was killed by KILL, TERM or INT. Ours:
+  host's `tart`. A killed `tart exec` ends its stream in the guest: the
+  control socket passes the client's EOF on to the guest agent (`proxy`,
+  ControlSocket.swift), whose gRPC server then cancels the stream, and
+  tart-guest-agent 0.15.0 SIGKILLs the command's process group (`cmd.Cancel`
+  and `Setpgid` in internal/rpc/exec.go), which holds neither a descendant
+  that left the group nor, unmeasured, what `sudo -n` runs. That is read from
+  source and not yet measured. On 2.41.1, before it, a silent command, one
+  with a child and a writing loop's orphaned shell, over the relay its `nc`
+  and `sshd-session` too, all ran on 15 s after the client was killed by KILL,
+  TERM or INT, until the session next wrote, and AGENTS.md and the fake
+  runtime's `cut` keep that measurement until 2.42.0's is taken. Ours:
   `exec.ts` ends a cut command through a second `tart exec`, which root's
   `ps -axEww` serves, showing every user's environment and a newline as
   `\012`: measured, it ended a silent command, a writing loop, a child, a
@@ -400,7 +420,7 @@ Each: what Tart does, where, and what of ours depends on it.
   blocks of fast output from macOS 12–15 guests (openai/tart#1347). Tahoe
   guests didn't lose any, and Golden Gate guests are unmeasured. Ours: the
   pinned base is a Golden Gate guest; the relay's guest-to-host direction
-  (ssh downloads) runs under that window, and its throughput at 2.41.1 is
+  (ssh downloads) runs under that window, and its throughput at 2.42.0 is
   unmeasured.
 - An exec before the VM runs fails at once (exit 2); one sent while it boots
   blocks until the agent is up, or fails after about 30 s with

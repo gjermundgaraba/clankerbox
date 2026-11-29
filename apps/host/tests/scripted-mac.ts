@@ -16,7 +16,7 @@ import type { Settings } from "../src/platform/tart/tart.ts";
 import { scripted } from "./scripted.ts";
 import type { Call, Reply } from "./scripted.ts";
 
-export const binary = "/opt/tart/2.41.1/tart.app/Contents/MacOS/tart";
+export const binary = "/opt/tart/2.42.0/tart.app/Contents/MacOS/tart";
 
 export const launchctl = "/bin/launchctl";
 
@@ -213,7 +213,7 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
   /**
    * Each VM's ASIF disk in bytes, as diskutil reads them: past the GB `tart get` floors them to,
    * so a `--disk-size` of that GB is below them, which Tart refuses as a shrink.
-   * https://github.com/cirruslabs/tart/blob/2.41.1/Sources/tart/Commands/Get.swift#L36
+   * https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Get.swift#L36
    */
   const diskBytes = new Map<string, number>();
   const baseDiskBytes = 65e9 + 4096;
@@ -224,14 +224,14 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
 
     switch (command) {
       case "--version": {
-        return { stdout: "2.41.1\n" };
+        return { stdout: "2.42.0\n" };
       }
 
       case "list": {
         throw new Error("the Tart host runs no tart list");
       }
 
-      // https://github.com/openai/tart/blob/2.41.1/Sources/tart/Commands/Clone.swift#L165
+      // https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Clone.swift#L180
       case "clone": {
         const hooked = hooks.clone?.(vm, rest[1] ?? "");
 
@@ -272,7 +272,7 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
           };
         }
 
-        // https://github.com/cirruslabs/tart/blob/2.41.1/Sources/tart/VMDirectory.swift#L301-L320
+        // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L318-L335
         if (size * 1e9 < holds) {
           return {
             exitCode: 1,

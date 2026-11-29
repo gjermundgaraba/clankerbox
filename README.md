@@ -43,7 +43,7 @@ Each host needs its runtime, installed by the operator:
 | Runtime | Host | Prerequisite |
 | --- | --- | --- |
 | smolvm | Linux/amd64 with KVM | smolvm 1.37.7 or later, upstream, in a versioned prefix; runs as root |
-| tart | Apple Silicon, macOS 26 or later for the base's ASIF disk, checked on 27.2 | Tart 2.41.1 alone, the release a host was qualified on and starts under, as it reads Tart's own VM directories and processes: it refuses any other, a newer one until a clankerbox release qualifies it. Softnet 0.25.0 installed SUID root |
+| tart | Apple Silicon, macOS 26 or later for the base's ASIF disk, checked on 27.2 | Tart 2.42.0 alone, the release a host was qualified on and starts under, as it reads Tart's own VM directories and processes: it refuses any other, a newer one until a clankerbox release qualifies it. Softnet 0.25.0 installed SUID root |
 | smol-cloud | Any host that reaches `api.smolmachines.com` | A smol cloud account's API key, in a file only the host's user reads |
 | boat | Any host that reaches `boat.dev` and its sandboxes' SSH | A boat account's API key, in a file only the host's user reads, and OpenSSH's `ssh` and `ssh-keygen` |
 | agent-sandbox | Any host that reaches a Kubernetes API server, in its cluster or outside it | agent-sandbox v1.0 or later in the cluster, checked on the release and Kubernetes node `apps/host/tests/kind/cluster.sh` pins, and a namespace whose service account may get, list, create, patch and delete `sandboxes` and `persistentvolumeclaims`, get, list, create and delete `pods`, get and create `pods/exec` and `pods/portforward`, get, list, create and delete `volumesnapshots`, and list `resourcequotas`; a storage class whose CSI driver takes volume snapshots, with the snapshot controller and a default `VolumeSnapshotClass` for that driver; and a network policy that isolates its pods (see below), as `apps/host/tests/kind/cluster.sh` grants it |
@@ -217,6 +217,7 @@ The control plane exits 130 on SIGINT or SIGTERM and 1 when it fails. It stops a
 Upgrade the control plane, every host and every client together, as each refuses a peer of another `major.minor`. Nothing a 0.45 control plane or host stored changes: machines, checkpoints and template builds carry over as they are.
 
 - A smolvm host needs smolvm 1.37.7, where 0.45 took 1.34.0 or later: a 0.46 host refuses to start under an older smolvm. Move each smolvm host to 1.37.7 first, in a prefix of its own, as Upgrading smolvm says.
+- A Tart host takes Tart 2.42.0 alone and refuses 2.41.1 at startup: under 2.41.1 every `tart exec` leaves its connection to the guest open, holding a file descriptor in the VM's `tart run` and in Apple's VM process until that process runs out of them and the VM crashes ([openai/tart#1411](https://github.com/openai/tart/pull/1411)). Install Tart 2.42.0 in its own versioned path beside 2.41.1, set `runtime.tart.binary` to its `tart` as you upgrade the host, and restart it. A running VM keeps its 2.41.1 `tart run`, and that leak, until it stops: every `start` writes its VM's launchd job again under 2.42.0, so keep 2.41.1 installed until no running VM's job names it. Softnet stays at 0.25.0.
 
 ### Upgrading from 0.44
 

@@ -3,7 +3,7 @@ import { Result } from "effect";
 /** The program that reads the locks, macOS's own Perl, which can ask `fcntl` what Node can't. */
 export const reader = "/usr/bin/perl";
 
-// https://github.com/openai/tart/blob/2.41.1/Sources/tart/PIDLock.swift#L36
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/PIDLock.swift#L36
 // macOS's `struct flock` is `off_t l_start, l_len; pid_t l_pid; short l_type, l_whence` (sys/fcntl.h).
 const script = [
   "use strict;",

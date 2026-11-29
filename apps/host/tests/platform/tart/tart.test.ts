@@ -260,24 +260,24 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "Tart from 2.41.1 to the release last qualified, 2.41.1, is required, and any other is refused at startup",
+    "Tart from 2.42.0 to the release last qualified, 2.42.0, is required, and any other is refused at startup",
     () =>
       Effect.gen(function* () {
-        expect(["2.41.1"].map(supported)).toStrictEqual([true]);
+        expect(["2.42.0"].map(supported)).toStrictEqual([true]);
         expect(
-          ["2.41.2", "2.42.0", "2.100.0", "10.0.0"].map(supported)
+          ["2.42.1", "2.43.0", "2.100.0", "10.0.0"].map(supported)
         ).toStrictEqual([false, false, false, false]);
         expect(
-          ["2.41.0", "2.40.1", "2.39.9", "2.9.0", "1.99.0"].map(supported)
+          ["2.41.1", "2.41.0", "2.40.1", "2.9.0", "1.99.0"].map(supported)
         ).toStrictEqual([false, false, false, false, false]);
         expect(
-          ["2.41", "2.41.1-rc1", "v2.41.1", "dev", ""].map(supported)
+          ["2.42", "2.42.0-rc1", "v2.42.0", "dev", ""].map(supported)
         ).toStrictEqual([false, false, false, false, false]);
 
         const mac = scriptedMac(path.join(yield* scratch, "state"));
 
         const refusals = yield* Effect.forEach(
-          ["2.38.0", "2.42.0", "dev", "v2.41.1", "2.41.1-rc1"],
+          ["2.41.1", "2.42.1", "dev", "v2.42.0", "2.42.0-rc1"],
           (version) =>
             Effect.scoped(make(mac.settings)).pipe(
               Effect.flip,
@@ -296,22 +296,22 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         const runs =
-          "and this host runs Tart 2.41.1 alone, the release it was qualified on, as it reads Tart's own VM directories and processes: install Tart 2.41.1 and set runtime.tart.binary to its tart executable";
+          "and this host runs Tart 2.42.0 alone, the release it was qualified on, as it reads Tart's own VM directories and processes: install Tart 2.42.0 and set runtime.tart.binary to its tart executable";
 
         expect(refusals).toStrictEqual([
-          ["CannotStart", `${binary} reports version "2.38.0", ${runs}`],
-          ["CannotStart", `${binary} reports version "2.42.0", ${runs}`],
+          ["CannotStart", `${binary} reports version "2.41.1", ${runs}`],
+          ["CannotStart", `${binary} reports version "2.42.1", ${runs}`],
           [
             "CannotStart",
             `${binary} reports version "dev", which names no Tart release, ${runs}`,
           ],
           [
             "CannotStart",
-            `${binary} reports version "v2.41.1", which names no Tart release, ${runs}`,
+            `${binary} reports version "v2.42.0", which names no Tart release, ${runs}`,
           ],
           [
             "CannotStart",
-            `${binary} reports version "2.41.1-rc1", which names no Tart release, ${runs}`,
+            `${binary} reports version "2.42.0-rc1", which names no Tart release, ${runs}`,
           ],
         ]);
       })
@@ -345,7 +345,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { mac, runtime } = yield* runtimeOn();
 
-        expect(runtime.version).toBe("2.41.1");
+        expect(runtime.version).toBe("2.42.0");
         expect(runtime.pin).toBeUndefined();
 
         expect(mac.spawner.calls.map(({ file }) => file)).toStrictEqual([
@@ -1985,7 +1985,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         for (const executable of [
           "tart",
-          "/usr/local/bin/tart-2.41.1",
+          "/usr/local/bin/tart-2.42.0",
           "/opt/tart builds/tart",
         ]) {
           const { mac, runtime } = yield* runtimeOn();
@@ -2288,7 +2288,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { runtime } = yield* runtimeOn({
-          binary: "/opt/tart/2.41.1/bin/tart-2.41.1",
+          binary: "/opt/tart/2.42.0/bin/tart-2.42.0",
         });
 
         const [a, b, c] = [machineOn("a"), machineOn("b"), machineOn("c")];
