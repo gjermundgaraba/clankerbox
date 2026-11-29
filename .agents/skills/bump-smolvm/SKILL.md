@@ -113,11 +113,16 @@ as it is.
   only on macOS (scripts/build-dist.sh); `install.sh` measures a `.zst` by its
   frame header, needing no `zstd`. Ours: `templates` in `smolvm.ts`, whose
   startup refuses a prefix that holds a template in neither form; README's
-  install expands nothing. Concurrent first starts were measured only on
-  1.34.1, whose expansion went through one fixed `<dest>.partial`: six
-  destroyed both templates every time, and pre-expanding with
-  `zstd -d --sparse` was byte-identical and clean. 1.37.7's is read from
-  source; measure it, and pre-expand again if it fails.
+  install expands nothing. On 1.34.1, whose expansion went through one fixed
+  `<dest>.partial`, six concurrent first starts destroyed both templates every
+  time, and pre-expanding with `zstd -d --sparse` was byte-identical and
+  clean. On 1.37.7 they don't: CI's `smolvm` job runs
+  `.github/smolvm-concurrent-first-starts.sh`, three rounds of six machines
+  created from `ubuntu`, with neither plain template in the prefix, then
+  started `--branchable` at once, and fails unless every start and an exec in
+  each succeed, both templates match `zstd -d --sparse` of their `.zst`, and
+  no `.smolvm-template-*` file is left. If it fails at a bump, pre-expand at
+  install again.
 - Templates are looked up in registered roots (`TEMPLATE_ROOTS`, registered
   only by an embedder's `set_bundle`, src/embedded/bundle.rs), then
   `$SMOLVM_DATA_DIR/.smolvm`, silently (a bogus one booted with exit 0), then

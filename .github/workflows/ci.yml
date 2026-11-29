@@ -123,7 +123,7 @@ jobs:
         # files that carry an ACL.
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends acl
+          sudo apt-get install -y -qq --no-install-recommends acl zstd
           curl -fsSL "https://raw.githubusercontent.com/smol-machines/smolvm/v$SMOLVM_VERSION/scripts/install.sh" -o "$RUNNER_TEMP/install.sh"
           echo "a66eea8fb784e3bf6aae23c24c88f063af836947cdcb5400721ec0aa3abf994f  $RUNNER_TEMP/install.sh" | sha256sum -c -
           sudo mkdir -p "$SMOLVM_PREFIX"
@@ -136,6 +136,8 @@ jobs:
           fi
           printf '[Slice]\nMemoryMax=97%%\n' | sudo tee /etc/systemd/system/smolvm.slice >/dev/null
           sudo systemctl daemon-reload
+      - name: Start six machines at once from a prefix holding only the .zst templates, three rounds
+        run: bash .github/smolvm-concurrent-first-starts.sh "$SMOLVM_PREFIX"
       - run: vp run build
       - name: Run the smolvm runtime's live suite as root, as a smolvm host runs
         working-directory: apps/host
