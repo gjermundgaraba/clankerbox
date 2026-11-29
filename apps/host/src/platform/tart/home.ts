@@ -20,8 +20,8 @@ export interface Home {
   readonly countsAsVm: (vm: string) => Effect.Effect<boolean, Internal>;
 }
 
-// https://github.com/openai/tart/blob/2.41.1/Sources/tart/VMDirectory.swift#L93
-// https://github.com/openai/tart/blob/2.41.1/Sources/tart/VMDirectory.swift#L141
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L93
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L141
 const initialized = (entries: ReadonlySet<string>): boolean => {
   if (!entries.has("config.json") || !entries.has("nvram.bin")) {
     return false;
@@ -46,7 +46,7 @@ export const make = (
     vms,
     fetching: path.join(home, "cbx-fetching"),
     directory,
-    // https://github.com/openai/tart/blob/2.41.1/Sources/tart/VMDirectory.swift#L48
+    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L48
     config: (vm) => path.join(directory(vm), "config.json"),
     countsAsVm: (vm) =>
       files(
@@ -57,9 +57,6 @@ export const make = (
             Effect.succeed(new Set<string>())
           )
         )
-      ).pipe(
-        // https://github.com/openai/tart/blob/2.41.1/Sources/tart/VMDirectory.swift#L65
-        Effect.map(initialized)
-      ),
+      ).pipe(Effect.map(initialized)),
   };
 };

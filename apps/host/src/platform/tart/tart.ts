@@ -80,19 +80,17 @@ export interface Settings {
 
 const softnet = "--net-softnet-block=@host";
 
-// https://github.com/openai/tart/blob/2.41.1/Sources/tart/Commands/Run.swift#L638
-
-// https://github.com/openai/tart/blob/2.41.1/Sources/tart/VMStorageHelper.swift#L80
 const vmLimit = 2;
 
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMStorageHelper.swift#L147
 const limitRefusal = "The number of VMs exceeds the system limit";
 
-// https://github.com/openai/tart/blob/2.41.1/Sources/tart/VMDirectory.swift#L287
-// https://github.com/openai/tart/blob/2.41.1/Sources/tart/VMDirectory.swift#L303
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L302
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L318
 const shrinkRefusal = "should be larger than the current disk size";
 
-// https://github.com/openai/tart/blob/2.41.1/Sources/tart/VMConfig.swift#L164
-// https://github.com/openai/tart/blob/2.41.1/Sources/tart/VMConfig.swift#L178
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMConfig.swift#L167
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMConfig.swift#L181
 const minimumRefusal = "at minimum (requested";
 
 class Unreadable extends Schema.TaggedError<
@@ -138,8 +136,8 @@ export const settleScript = [
 
 const stopPause = Duration.millis(500);
 
-// https://github.com/openai/tart/blob/2.41.1/Sources/tart/Network/Softnet.swift#L86
-// https://github.com/openai/tart/blob/2.41.1/Sources/tart/Utils.swift#L30
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/Network/Softnet.swift#L86
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/Utils.swift#L30
 const searchPath = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 export const environment = (settings: Pick<Settings, "tartHome">) => ({
@@ -167,7 +165,7 @@ const program = (binary: string, vm: string): readonly string[] => [
   vm,
 ];
 
-// https://github.com/openai/tart/blob/2.41.1/Sources/tart/VMDirectory.swift#L287
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L302
 export const diskGb = (diskGib: number): number =>
   Math.ceil((diskGib * 1024 ** 3) / 1e9);
 
@@ -212,7 +210,7 @@ export const plist = (job: {
     ``,
   ].join("\n");
 
-// https://github.com/openai/tart/blob/2.41.1/Sources/tart/Commands/Get.swift#L4
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Get.swift#L4
 const decodeInfo = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -229,9 +227,9 @@ const sizeFlags = ({ cpu, ramMib, diskGib }: Sizing): readonly string[] => [
   ...(diskGib === undefined ? [] : ["--disk-size", String(diskGb(diskGib))]),
 ];
 
-export const minimumVersion = "2.41.1";
+export const minimumVersion = "2.42.0";
 
-export const testedVersion = "2.41.1";
+export const testedVersion = "2.42.0";
 
 const release = /^\d+\.\d+\.\d+$/u;
 
@@ -417,7 +415,7 @@ export const make = (
         ? Effect.map(jobRead(vm), (read) => read?._tag === "running")
         : Effect.succeed(true);
 
-    // https://github.com/openai/tart/blob/2.41.1/Sources/tart/VMDirectory.swift#L52
+    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L52
     const running = (vm: string) =>
       unreadFails(
         Effect.flatMap(lockFiles([vm]), (held) =>
@@ -425,7 +423,7 @@ export const make = (
         )
       );
 
-    // https://github.com/openai/tart/blob/2.41.1/Sources/tart/VMDirectory.swift#L65
+    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L65
     const stateWith = (
       vm: string,
       holder: number
@@ -606,7 +604,7 @@ export const make = (
       );
     };
 
-    // https://github.com/openai/tart/blob/2.41.1/Sources/tart/Commands/Run.swift#L589
+    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Run.swift#L618
     const launch = (machine: Target) =>
       Effect.gen(function* () {
         const vm = machine.handle;
@@ -708,7 +706,7 @@ export const make = (
     /**
      * The flags without `--disk-size` where the VM's disk already reads the GiB asked: the GB that
      * GiB rounds up to can land below the bytes an ASIF disk holds, which Tart refuses as a shrink.
-     * https://github.com/cirruslabs/tart/blob/2.41.1/Sources/tart/VMDirectory.swift#L301-L320
+     * https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L318-L335
      */
     const unchangedDisk = (
       vm: string,
@@ -790,8 +788,7 @@ export const make = (
           : Effect.void
       );
 
-    // tart clone copies a running source, reading its state only for its MAC address:
-    // https://github.com/openai/tart/blob/2.41.1/Sources/tart/Commands/Clone.swift#L108
+    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Clone.swift#L117
     const copied = (source: Target, into: string) =>
       Effect.gen(function* () {
         yield* copyable(source);

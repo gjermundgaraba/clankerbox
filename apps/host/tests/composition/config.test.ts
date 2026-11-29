@@ -98,7 +98,7 @@ layer(NodeServices.layer)((it) => {
     stateDir: "state",
     bases: { macos: macImage },
     runtime: {
-      tart: { binary: "/opt/tart/2.41.1/tart.app/Contents/MacOS/tart" },
+      tart: { binary: "/opt/tart/2.42.0/tart.app/Contents/MacOS/tart" },
     },
   };
 
@@ -114,7 +114,7 @@ layer(NodeServices.layer)((it) => {
         machinePorts: { first: 10_000, last: 19_999 },
         runtime: {
           name: "tart",
-          settings: { binary: "/opt/tart/2.41.1/tart.app/Contents/MacOS/tart" },
+          settings: { binary: "/opt/tart/2.42.0/tart.app/Contents/MacOS/tart" },
         },
       });
     })
@@ -147,7 +147,7 @@ layer(NodeServices.layer)((it) => {
       Effect.gen(function* () {
         for (const [kind, block] of [
           ["linux", { prefix: "/opt/smolvm" }],
-          ["mac", { binary: "/opt/tart/2.41.1/tart.app/Contents/MacOS/tart" }],
+          ["mac", { binary: "/opt/tart/2.42.0/tart.app/Contents/MacOS/tart" }],
         ] as const) {
           const { id, listen, stateDir, bases } = config;
 
