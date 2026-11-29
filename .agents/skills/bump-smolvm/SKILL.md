@@ -113,9 +113,11 @@ as it is.
   only on macOS (scripts/build-dist.sh); `install.sh` measures a `.zst` by its
   frame header, needing no `zstd`. Ours: `templates` in `smolvm.ts`, whose
   startup refuses a prefix that holds a template in neither form; README's
-  install expands nothing. Concurrent first starts were measured only before
-  the expansion was unshared, when they destroyed both templates every time;
-  this one is read from source.
+  install expands nothing. Concurrent first starts were measured only on
+  1.34.1, whose expansion went through one fixed `<dest>.partial`: six
+  destroyed both templates every time, and pre-expanding with
+  `zstd -d --sparse` was byte-identical and clean. 1.37.7's is read from
+  source; measure it, and pre-expand again if it fails.
 - Templates are looked up in registered roots (`TEMPLATE_ROOTS`, registered
   only by an embedder's `set_bundle`, src/embedded/bundle.rs), then
   `$SMOLVM_DATA_DIR/.smolvm`, silently (a bogus one booted with exit 0), then
@@ -184,8 +186,9 @@ as it is.
   build `image-seed-<16 hex of its key>-<pid>` (`builder_name`), and a SIGINT
   or SIGTERM to a CLI start during its seed build deletes the builder before
   the CLI exits (`interruptible`). Ours: `builderPrefixes`, which a make
-  refuses, and `seedBuilder` in `smolvm.ts`, whose removal of a build whose
-  call has ended may race smolvm's own, and logs it. A
+  refuses, and `seedBuilder` in `smolvm.ts`, which `heldMib` counts until
+  smolvm deletes it; a host removes none itself, as it ends its calls with
+  SIGTERM. A
   base's `base_` begins no machine's native name, as the `Name` rule allows no
   `_`.
 - A machine's sockets live under `<data root>/.cache/smolvm/vms/<16 hex>/`, so
@@ -349,7 +352,7 @@ as it is.
   `serve` or an embedder, never after a CLI start (src/vm_exit.rs;
   `register_vm_child`, src/process.rs).
   It reports a port count (`ports`), the booted agent rootfs's
-  `agent_rootfs_digest`, and `branchable` (and `forkable`) true while a VM
+  `agent_rootfs_digest`, and `branchable` true while a VM
   started `--branchable` runs (`branchable_now`). For a machine whose state resolves `running` and that
   publishes a port, it also runs `cat /proc/net/tcp /proc/net/tcp6` in the VM
   for `published_ports` (`status_vm_json`, src/cli/vm_common.rs;
@@ -499,7 +502,9 @@ as it is.
   machine exits 1, "is not running". Ours: a guest script ended that way is
   `ScriptFailed`, with smolvm's message in its last output.
 - A `machine exec` sent while `machine start` is still making the guest's
-  container waits for that start, through the fork-source lock (above). Ours: a guest command runs only in a
+  container waits for that start, through the fork-source lock (above), read
+  from source; on 1.34.1 it made the start fail ("smolvm-fork-ready: No such
+  file", "`/bin/bash` not found"), and 1.37.7 is unmeasured. Ours: a guest command runs only in a
   step holding the machine's lease, so never during a start the host runs.
 - smolvm's log lines, which errors carry, are coloured even into a pipe unless
   `NO_COLOR` is set (tracing-subscriber, `NO_COLOR` in `src/fmt/fmt_layer.rs`,
@@ -799,8 +804,8 @@ as it is.
   host start removes any `.fetching/` left; a delete prunes after removing the
   directory. A store whose objects are named or linked otherwise would make
   every fetch download all of it, or a prune drop what a fetch linked.
-- `machine branch --from B --name C` needs `B` started `--branchable`. Its
-  first `--freeze-source` pauses `B`'s VMM for good, holding its RAM, and keeps
+- `machine branch --from B --name C` needs `B` started `--branchable`, and the
+  host calls it nowhere. Its first branch asked to freeze the source pauses `B`'s VMM for good, holding its RAM, and keeps
   the RAM state each later branch reuses; `B` then reads `frozen`
   (`ForkSourcePolicy::Freeze`, `retained_fork_snapshot`, src/agent/fork.rs).
   No command freezes a source without a child, and a frozen source with no

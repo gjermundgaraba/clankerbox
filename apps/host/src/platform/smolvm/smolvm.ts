@@ -740,37 +740,10 @@ export const make = (
         )
     );
 
-    const removeSeedBuilds = (
-      vms: ReadonlyArray<{ readonly name: string }>,
-      left: (pid: number) => Effect.Effect<boolean>
-    ) =>
-      Effect.forEach(
-        vms,
-        ({ name }) =>
-          Effect.gen(function* () {
-            const pid = seedCaller(name);
-
-            if (pid !== undefined && (yield* left(pid))) {
-              yield* Effect.logWarning(
-                `removing ${name}, an image seed build that a smolvm call cut short left behind`
-              );
-              yield* leftBehind(`remove ${name}`, removeNative(name));
-            }
-          }),
-        { discard: true }
-      );
-
     const boot = (native: string) =>
       call(
         ["machine", "start", "--name", native, "--branchable"],
         `machine start ${native}`
-      ).pipe(
-        Effect.onError(() =>
-          leftBehind(
-            "remove the image seed builds smolvm left behind",
-            Effect.flatMap(listed, (vms) => removeSeedBuilds(vms, ended))
-          )
-        )
       );
 
     // A stopped machine is copied as a pack, which smolvm makes in a helper VM of its own that
@@ -1056,9 +1029,6 @@ export const make = (
         return yield* exec(binary, inGuest("root", argv), stdin, what);
       }
 
-      // smolvm's --user sets HOME alone of a login's environment, where sudo -H, as every other
-      // runtime enters a user, also sets USER, LOGNAME and a login's PATH:
-      // https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-agent/src/oci.rs#L250-L266
       const sudo = yield* run(
         binary,
         inGuest("root", ["/bin/sh", "-c", "command -v sudo"]),
@@ -1279,10 +1249,6 @@ export const make = (
           }
         }
 
-        yield* leftBehind(
-          "remove the image seed builds smolvm calls cut short left behind",
-          Effect.flatMap(listed, (vms) => removeSeedBuilds(vms, ended))
-        );
         yield* Effect.forkIn(settle, layerScope);
       }),
       find: Effect.fn("Smolvm.find")((machine) => {

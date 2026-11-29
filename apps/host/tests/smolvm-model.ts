@@ -220,33 +220,6 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     return held === undefined ? booted(vm) : inUse(held);
   };
 
-  const branch = (name: string, args: readonly string[]): Reply => {
-    const [from = ""] = valuesOf(args, "--from");
-    const source = vms.get(from);
-    const forwards = valuesOf(args, "-p");
-
-    if (source?.state !== "running" && source?.state !== "frozen") {
-      return {
-        exitCode: 1,
-        stderr: `Error: golden '${from}' is not running forkable\n`,
-      };
-    }
-
-    const held = taken(name, forwards);
-
-    if (held !== undefined) {
-      return inUse(held);
-    }
-
-    if (args.includes("--freeze-source")) {
-      source.state = "frozen";
-    }
-
-    vms.set(name, { state: "running", parent: from, forwards });
-
-    return {};
-  };
-
   const remove = (name: string): Reply => {
     const children = [...vms].flatMap(([child, vm]) =>
       vm.parent === name ? [child] : []
@@ -343,19 +316,16 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     }
 
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/db/launch_admission/creation.rs#L28-L30
-    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/agent/fork.rs#L3059-L3064
-    if ((command === "create" || command === "branch") && vms.has(name)) {
+    if (command === "create" && vms.has(name)) {
       return {
         exitCode: 1,
         stderr:
-          command === "create"
-            ? "Error: agent operation failed: admit VM startup: machine already exists or is being created\n"
-            : `Error: agent operation failed: fork: machine '${name}' already exists\n`,
+          "Error: agent operation failed: admit VM startup: machine already exists or is being created\n",
       };
     }
 
-    if (command === "create" || command === "branch") {
-      return command === "create" ? create(name, args) : branch(name, args);
+    if (command === "create") {
+      return create(name, args);
     }
 
     if (command === "checkpoint-prune") {

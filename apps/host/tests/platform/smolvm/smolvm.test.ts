@@ -1954,123 +1954,6 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a host that starts removes each image seed build whose smolvm call has ended, the VM its record lost included, and keeps one whose call still runs",
-    () =>
-      Effect.gen(function* () {
-        const model = smolvmModel();
-        const left = "image-seed-0123456789abcdef-4242";
-        const running = "image-seed-fedcba9876543210-4243";
-
-        model.running.add(4243);
-        model.orphanVmm(left);
-        model.orphanVmm(running);
-
-        const runtime = yield* runtimeOf(
-          yield* prepared(),
-          model.spawner,
-          model.box()
-        );
-
-        yield* runtime.startup;
-
-        expect([model.vms.has(left), model.vms.has(running)]).toStrictEqual([
-          false,
-          true,
-        ]);
-        expect(model.vmmsLeft()).toStrictEqual([running]);
-      })
-  );
-
-  it.effect(
-    "a host removes only the seed builds smolvm names, sixteen hex digits of its key and then its PID, and leaves a VM named otherwise whose PID has ended",
-    () =>
-      Effect.gen(function* () {
-        const model = smolvmModel();
-        const seed = "image-seed-0123456789abcdef-4242";
-
-        const others = [
-          "image-seed-made-by-hand-4242",
-          "image-seed-0123456789abcde-4242",
-          "image-seed-0123456789ABCDEF-4242",
-          "image-seed-0123456789abcdef0-4242",
-        ];
-
-        for (const vm of [seed, ...others]) {
-          model.vms.set(vm, { state: "running", forwards: [] });
-        }
-
-        const runtime = yield* runtimeOf(
-          yield* prepared(),
-          model.spawner,
-          model.box()
-        );
-
-        yield* runtime.startup;
-
-        expect(
-          [seed, ...others].filter((vm) => model.vms.has(vm))
-        ).toStrictEqual(others);
-      })
-  );
-
-  it.effect(
-    "a boot cut short or failed removes the seed build its smolvm call left, and keeps one whose call still runs",
-    () =>
-      Effect.gen(function* () {
-        for (const ends of ["cut", "failed"] as const) {
-          const model = smolvmModel();
-
-          const runtime = yield* runtimeOf(
-            yield* prepared(),
-            model.spawner,
-            model.box()
-          );
-
-          const left = "image-seed-0123456789abcdef-4242";
-          const running = "image-seed-fedcba9876543210-4243";
-
-          model.running.add(4243);
-
-          model.faults.reply = ({ args }) => {
-            if (args[1] !== "start") {
-              return undefined;
-            }
-
-            model.orphanVmm(left);
-            model.orphanVmm(running);
-
-            return ends === "cut"
-              ? { hangs: true }
-              : { exitCode: 1, stderr: "Error: image seed failed\n" };
-          };
-
-          const making = yield* Effect.forkChild(
-            Effect.exit(runtime.make(machine, { _tag: "image", image }, 10_022))
-          );
-
-          yield* waitFor(
-            Effect.sync(() =>
-              model.spawner.calls.some(({ args }) => args[1] === "start")
-            ),
-            Boolean
-          );
-
-          model.faults.reply = undefined;
-
-          yield* ends === "cut"
-            ? Fiber.interrupt(making)
-            : Effect.asVoid(Fiber.join(making));
-
-          expect([model.vms.has(left), model.vms.has(running)]).toStrictEqual([
-            false,
-            true,
-          ]);
-          expect(model.vmmsLeft()).toStrictEqual([running]);
-        }
-      })
-  );
-
-  it.effect(
     "a machine whose VM smolvm would take for a builder of its own and delete is refused, and nothing is made",
     () =>
       Effect.gen(function* () {
@@ -2106,62 +1989,6 @@ layer(NodeServices.layer)((it) => {
             )
           )
         ).toMatchObject({ _tag: "Success" });
-      })
-  );
-
-  it.effect(
-    "a machine named as a seed build begins, made before smolvm's names were refused, survives a host's start and another machine's failed boot, as does a VM named for a PID Linux never gives",
-    () =>
-      Effect.gen(function* () {
-        const model = smolvmModel();
-
-        const kept = sized({
-          ...machine,
-          name: "image-seed-x",
-          instance: "12345678abcdefabcdefabcdefabcdef",
-        });
-
-        const beyond = "image-seed-0123456789abcdef-4194304";
-
-        model.vms.set(kept.handle, { state: "running", forwards: [] });
-        model.vms.set(beyond, { state: "running", forwards: [] });
-
-        const runtime = yield* runtimeOf(yield* prepared(), model.spawner);
-
-        yield* runtime.startup;
-
-        model.faults.reply = ({ args }) =>
-          args[1] === "start"
-            ? { exitCode: 1, stderr: "Error: image seed failed\n" }
-            : undefined;
-
-        yield* Effect.exit(runtime.make(machine, fromImage, 10_022));
-
-        expect([
-          model.vms.get(kept.handle)?.state,
-          model.vms.get(beyond)?.state,
-        ]).toStrictEqual(["running", "running"]);
-      })
-  );
-
-  it.effect(
-    "a host's start that can't remove one seed build still removes the rest",
-    () =>
-      Effect.gen(function* () {
-        const model = smolvmModel();
-        const stuck = "image-seed-0123456789abcdef-4242";
-        const left = "image-seed-fedcba9876543210-4242";
-
-        model.orphanVmm(stuck);
-        model.orphanVmm(left);
-        model.faults.reply = ({ args }) =>
-          args[1] === "delete" && args.includes(stuck) ? locked : undefined;
-
-        const runtime = yield* runtimeOf(yield* prepared(), model.spawner);
-
-        yield* runtime.startup;
-
-        expect(model.vms.has(left)).toBe(false);
       })
   );
 
@@ -2502,17 +2329,13 @@ layer(NodeServices.layer)((it) => {
           );
 
           const steps = ["create", "start", "stop", "status", "update"];
-          const seedBuildsRead = failing === "start" ? ["ls"] : [];
 
           expect(error.message).toBe(
             `smolvm machine ${failing} copy-abcdefab exited 1: Error: database is locked`
           );
           expect(
             smolvmArgs(spawner.calls).map((args) => args[1])
-          ).toStrictEqual([
-            ...steps.slice(0, steps.indexOf(failing) + 1),
-            ...seedBuildsRead,
-          ]);
+          ).toStrictEqual(steps.slice(0, steps.indexOf(failing) + 1));
         }
       })
   );
@@ -2551,12 +2374,11 @@ layer(NodeServices.layer)((it) => {
             () =>
               spawner.calls.filter(({ args }) => args[1] === listing[1]).length
           ),
-          (lists) => lists === 2
+          (lists) => lists === 1
         );
         yield* runtime.make(copy, fromMachine(machine), copyPort);
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          listing,
           listing,
           ["machine", "status", "--name", "dev-01234567", "--json"],
           [
@@ -2777,11 +2599,11 @@ layer(NodeServices.layer)((it) => {
             () =>
               spawner.calls.filter(({ args }) => args[1] === listing[1]).length
           ),
-          (lists) => lists === 2
+          (lists) => lists === 1
         );
         yield* runtime.deleteCheckpoint(ramCheckpoint);
 
-        expect(smolvmArgs(spawner.calls)).toStrictEqual([listing, listing]);
+        expect(smolvmArgs(spawner.calls)).toStrictEqual([listing]);
       })
   );
 
@@ -2802,11 +2624,7 @@ layer(NodeServices.layer)((it) => {
           (calls) => calls.some((call) => call[1] === prune[1])
         );
 
-        expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          listing,
-          listing,
-          prune,
-        ]);
+        expect(smolvmArgs(spawner.calls)).toStrictEqual([listing, prune]);
       })
   );
 });
