@@ -328,9 +328,7 @@ Each: what Tart does, where, and what of ours depends on it.
   run without `--suspendable` fails the same way (the SIGUSR1 handler in `run`,
   `validateSaveRestoreSupport`, Commands/Run.swift). `--suspendable` also
   disables or replaces the devices a save can't hold, audio, entropy and some
-  input devices (`suspendable`'s help, Commands/Run.swift). A Linux VM with a
-  machine identifier suspends too (`PlatformSuspendable`, Platform/Linux.swift);
-  the host makes macOS VMs only. Ours: no job runs
+  input devices (`suspendable`'s help, Commands/Run.swift). Ours: no job runs
   `--suspendable` (`program`), so every mac VM boots with those devices, and
   the host never runs `tart suspend`.
 - `tart run` of a VM with a `state.vzvmsave` turns on `--suspendable` itself,

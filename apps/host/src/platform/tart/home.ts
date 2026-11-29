@@ -57,9 +57,6 @@ export const make = (
             Effect.succeed(new Set<string>())
           )
         )
-      ).pipe(
-        // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L65
-        Effect.map(initialized)
-      ),
+      ).pipe(Effect.map(initialized)),
   };
 };

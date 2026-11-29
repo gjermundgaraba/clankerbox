@@ -80,11 +80,9 @@ export interface Settings {
 
 const softnet = "--net-softnet-block=@host";
 
-// https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Run.swift#L667
-
-// https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMStorageHelper.swift#L80
 const vmLimit = 2;
 
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMStorageHelper.swift#L147
 const limitRefusal = "The number of VMs exceeds the system limit";
 
 // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L302
@@ -790,7 +788,6 @@ export const make = (
           : Effect.void
       );
 
-    // tart clone copies a running source, reading a macOS source's state only for its MAC address:
     // https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Clone.swift#L117
     const copied = (source: Target, into: string) =>
       Effect.gen(function* () {
