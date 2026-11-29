@@ -216,7 +216,7 @@ The control plane exits 130 on SIGINT or SIGTERM and 1 when it fails. It stops a
 
 Upgrade the control plane, every host and every client together, as each refuses a peer of another `major.minor`. Nothing a 0.45 control plane or host stored changes: machines, checkpoints and template builds carry over as they are.
 
-- A smolvm host refuses to start under a smolvm older than 1.37.7: move each smolvm host to 1.37.7 first, as Upgrading smolvm says, in its own prefix.
+- A smolvm host needs smolvm 1.37.7, where 0.45 took 1.34.0 or later: a 0.46 host refuses to start under an older smolvm. Move each smolvm host to 1.37.7 first, in a prefix of its own, as Upgrading smolvm says.
 
 ### Upgrading from 0.44
 
