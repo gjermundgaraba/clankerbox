@@ -123,7 +123,7 @@ export const fixed: RuntimeTraits = {
 
 export const presets = {
   smolvm: {
-    traits: smolvm("x64"),
+    traits: smolvm,
     guest: "debian",
     pin: "fake 1",
     prepares: "with-setup",
@@ -135,7 +135,7 @@ export const presets = {
   },
   copiesRunning: {
     traits: {
-      ...smolvm("x64"),
+      ...smolvm,
       runtime: RuntimeName.make("copies-running"),
       captureFrom: "running",
       whyRunning: "it copies only memory",

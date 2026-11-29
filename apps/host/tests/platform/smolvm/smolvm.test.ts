@@ -70,7 +70,7 @@ const image = "registry.example/ubuntu@sha256:00";
 
 const notFound = (native: string): Reply => ({
   exitCode: 1,
-  stderr: `Error: config operation failed: machine status: machine '${native}' not found\n`,
+  stderr: `Error: vm not found: ${native}\n`,
 });
 
 const scripted = (reply: (call: Call) => Reply | undefined) =>
@@ -202,8 +202,7 @@ const status = (state: string): Reply => ({
 
 const unknown: Reply = {
   exitCode: 1,
-  stderr:
-    "Error: config operation failed: machine status: machine 'dev-01234567' not found\n",
+  stderr: "Error: vm not found: dev-01234567\n",
 };
 
 const stillAlive: Reply = {
@@ -211,6 +210,24 @@ const stillAlive: Reply = {
   stderr:
     "Error: agent operation failed: stop agent: process 4242 still alive after stop attempts\n",
 };
+
+const heldBy = (pid: number): Reply => ({
+  stdout: JSON.stringify({
+    name: "dev-01234567",
+    state: "stopped",
+    pid,
+    cpus: 2,
+    ports: 1,
+  }),
+});
+
+const stillHeld: Reply = {
+  stderr:
+    "2026-11-29T16:05:48.510123Z  WARN machine 'dev-01234567' is stopped, but process 4242 is still present after SIGKILL: its thread 4243 (state D) is blocked inside the kernel and cannot be killed. The kernel is holding it; it goes away when that kernel call returns or when the host is rebooted\n",
+};
+
+const readStopped = (call: Call): Reply | undefined =>
+  call.args[1] === "status" ? status("stopped") : undefined;
 
 const inTurn =
   (...replies: Reply[]) =>
@@ -374,17 +391,34 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a smolvm host refuses a prefix whose disk templates weren't expanded at install",
+    "a smolvm host starts on a prefix whose disk templates are expanded, as on one that holds them compressed, as a release ships them",
     () =>
       Effect.gen(function* () {
-        const settings = yield* prepared(["storage-template.ext4"]);
+        const settings = yield* prepared([
+          "storage-template.ext4",
+          "overlay-template.ext4",
+        ]);
+
+        const runtime = yield* runtimeOf(
+          settings,
+          scripted(() => {})
+        );
+
+        expect(runtime.version).toBe(minimumVersion);
+      })
+  );
+
+  it.effect(
+    "a smolvm host refuses a prefix that holds a disk template in neither form",
+    () =>
+      Effect.gen(function* () {
+        const settings = yield* prepared(["storage-template.ext4.zst"]);
         const spawner = scripted(() => {});
         const error = yield* startupError(settings, spawner);
-        const overlay = path.join(settings.prefix, "overlay-template.ext4");
 
         expect(error._tag).toBe("CannotStart");
         expect(error.message).toBe(
-          `smolvm prefix ${settings.prefix} has no overlay-template.ext4: expand it at install with zstd -d --sparse ${overlay}.zst -o ${overlay}`
+          `smolvm prefix ${settings.prefix} has neither overlay-template.ext4 nor overlay-template.ext4.zst: install smolvm into it with install.sh`
         );
         expect(spawner.calls).toStrictEqual([]);
       })
@@ -428,7 +462,7 @@ layer(NodeServices.layer)((it) => {
       Effect.gen(function* () {
         const settings = yield* prepared();
 
-        for (const reported of ["smolvm 1.33.9", "smolvm dev", "1.34.0"]) {
+        for (const reported of ["smolvm 1.37.6", "smolvm dev", "1.37.7"]) {
           const error = yield* startupError(
             settings,
             scripted(() => ({ stdout: `${reported}\n` }))
@@ -480,8 +514,7 @@ layer(NodeServices.layer)((it) => {
           "gone-01234567",
           {
             exitCode: 1,
-            stderr:
-              "Error: config operation failed: machine status: machine 'gone-01234567' not found\n",
+            stderr: "Error: vm not found: gone-01234567\n",
           },
         ],
       ]);
@@ -874,6 +907,76 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
+    "a stop smolvm answers while the kernel still holds its VMM waits until that process has ended",
+    () =>
+      Effect.gen(function* () {
+        const statuses = inTurn(status("running"), heldBy(4242));
+        const checks: number[] = [];
+        const left = [false, false, true];
+
+        const spawner = scripted((call) => {
+          if (call.args[1] === "status") {
+            return statuses();
+          }
+
+          return call.args[1] === "stop" ? stillHeld : undefined;
+        });
+
+        const runtime = yield* runtimeOf(yield* prepared(), spawner, {
+          ...callsEnded,
+          ended: (pid) =>
+            Effect.sync(() => {
+              checks.push(pid);
+
+              return left.shift() ?? true;
+            }),
+        });
+
+        const { waited } = yield* timed(runtime.stop(machine));
+
+        expect(Duration.format(waited)).toBe("1s");
+        expect(checks).toStrictEqual([4242, 4242, 4242]);
+        expect(
+          smolvmArgs(spawner.calls).map((args) => args.slice(1, 4).join(" "))
+        ).toStrictEqual([
+          "status --name dev-01234567",
+          "stop --name dev-01234567",
+          "status --name dev-01234567",
+        ]);
+      })
+  );
+
+  it.effect(
+    "a stop smolvm answers while the kernel holds its VMM for 30 s fails with smolvm's warning",
+    () =>
+      Effect.gen(function* () {
+        const statuses = inTurn(status("running"), heldBy(4242));
+
+        const spawner = scripted((call) => {
+          if (call.args[1] === "status") {
+            return statuses();
+          }
+
+          return call.args[1] === "stop" ? stillHeld : undefined;
+        });
+
+        const runtime = yield* runtimeOf(yield* prepared(), spawner, {
+          ...callsEnded,
+          ended: () => Effect.succeed(false),
+        });
+
+        const { value: error, waited } = yield* timed(
+          Effect.flip(runtime.stop(machine))
+        );
+
+        expect(Duration.format(waited)).toBe("30s");
+        expect(error.message).toBe(
+          "smolvm stopped dev-01234567, but its process 4242 still ran 30s later: 2026-11-29T16:05:48.510123Z  WARN machine 'dev-01234567' is stopped, but process 4242 is still present after SIGKILL: its thread 4243 (state D) is blocked inside the kernel and cannot be killed. The kernel is holding it; it goes away when that kernel call returns or when the host is rebooted"
+        );
+      })
+  );
+
+  it.effect(
     "stop of a stopped machine, or one smolvm doesn't know, reads its status and stops nothing",
     () =>
       Effect.gen(function* () {
@@ -975,27 +1078,6 @@ layer(NodeServices.layer)((it) => {
           live("--mem", "2048"),
           live("--cpus", "2"),
           live("--storage", "40"),
-        ]);
-      })
-  );
-
-  it.effect(
-    "off x86_64 a live resize leaves out vCPUs it would keep, as smolvm refuses any live vCPU target there",
-    () =>
-      Effect.gen(function* () {
-        const spawner = scripted(() => {});
-
-        const arm = yield* runtimeOf(
-          { ...(yield* prepared()), arch: "arm64" },
-          spawner
-        );
-
-        const before = spawner.calls.length;
-
-        yield* arm.resize(machine, { cpu: 2, ramMib: 4096 }, true);
-
-        expect(smolvmArgs(spawner.calls.slice(before - 1))).toStrictEqual([
-          ["machine", "resize", "--name", "dev-01234567", "--mem", "4096"],
         ]);
       })
   );
@@ -1680,8 +1762,7 @@ layer(NodeServices.layer)((it) => {
 
   const unknownCopy: Reply = {
     exitCode: 1,
-    stderr:
-      "Error: config operation failed: machine status: machine 'copy-abcdefab' not found\n",
+    stderr: "Error: vm not found: copy-abcdefab\n",
   };
 
   const copy = sized({
@@ -1842,7 +1923,7 @@ layer(NodeServices.layer)((it) => {
         const settings = yield* prepared();
 
         yield* holdingSnap(settings);
-        const spawner = scripted(() => {});
+        const spawner = scripted(readStopped);
         const runtime = yield* runtimeOf(settings, spawner);
 
         yield* runtime.make(copy, fromCheckpoint(ramCheckpoint), copyPort);
@@ -1866,6 +1947,7 @@ layer(NodeServices.layer)((it) => {
           ],
           ["machine", "start", "--name", "copy-abcdefab", "--branchable"],
           ["machine", "stop", "--name", "copy-abcdefab"],
+          ["machine", "status", "--name", "copy-abcdefab", "--json"],
           ["machine", "start", "--name", "copy-abcdefab", "--branchable"],
         ]);
       })
@@ -2010,8 +2092,8 @@ layer(NodeServices.layer)((it) => {
           "Invalid",
         ]);
         expect(refused.map(({ message }) => message)).toStrictEqual([
-          "a smolvm host makes no machine named image-seed: smolvm takes a VM whose name begins image-seed- for the builder of its image seeds, and deletes it once it is 30 minutes old",
-          "a smolvm host makes no machine named image-seed-x: smolvm takes a VM whose name begins image-seed- for the builder of its image seeds, and deletes it once it is 30 minutes old",
+          "a smolvm host makes no machine named image-seed: smolvm takes a VM whose name begins image-seed- for the builder of its image seeds, and deletes it once it is 30 minutes old or the process its name ends with has gone",
+          "a smolvm host makes no machine named image-seed-x: smolvm takes a VM whose name begins image-seed- for the builder of its image seeds, and deletes it once it is 30 minutes old or the process its name ends with has gone",
           "a smolvm host makes no machine named init-bake-x: smolvm takes a VM whose name begins init-bake- for the builder of its init layers, and deletes it once it is 30 minutes old",
         ]);
         expect(model.spawner.calls.slice(before)).toStrictEqual([]);
@@ -2214,7 +2296,7 @@ layer(NodeServices.layer)((it) => {
 
   it.effect("a ram restore that got its source's old port keeps it", () =>
     Effect.gen(function* () {
-      const spawner = scripted(() => {});
+      const spawner = scripted(readStopped);
       const settings = yield* prepared();
       const runtime = yield* runtimeOf(settings, spawner);
 
@@ -2226,23 +2308,23 @@ layer(NodeServices.layer)((it) => {
         "create",
         "start",
         "stop",
+        "status",
         "start",
       ]);
     })
   );
 
   it.effect(
-    "smolvm's traits bound a machine at 64M of RAM at least, and at most at 16 vCPUs, the most its guest kernel boots, on every architecture, and the RAM its CLI parses, also for a running one, so a machine an older host gave more vCPUs is resized only to 16 or fewer and never copied; a live grow of RAM off its 128M steps or of vCPUs off x86_64 is Unsizable before anything native",
+    "smolvm's traits bound a machine at 64M of RAM at least, and at most at 16 vCPUs, the most its guest kernel boots, on every architecture, and the RAM its CLI parses, also for a running one, so a machine an older host gave more vCPUs is resized only to 16 or fewer and never copied; a live grow of vCPUs is sizable, and of RAM off its 128M steps Unsizable before anything native",
     () =>
       Effect.gen(function* () {
         const settings = yield* prepared();
         const spawner = scripted(() => {});
-        const runtime = yield* runtimeOf({ ...settings, arch: "x64" }, spawner);
-        const arm = yield* runtimeOf({ ...settings, arch: "arm64" }, spawner);
+        const runtime = yield* runtimeOf(settings, spawner);
         const before = spawner.calls.length;
 
-        const fits = (on: typeof runtime, sizes: Partial<typeof machine>) =>
-          fitted(on.traits, { ...machine, ...sizes });
+        const fits = (sizes: Partial<typeof machine>) =>
+          fitted(runtime.traits, { ...machine, ...sizes });
 
         const old = { ...machine, cpu: 32 };
 
@@ -2256,16 +2338,12 @@ layer(NodeServices.layer)((it) => {
           })?.message;
 
         expect({
-          ramMib: [
-            fits(runtime, { ramMib: 64 }),
-            fits(runtime, { ramMib: 63 }),
-          ],
+          ramMib: [fits({ ramMib: 64 }), fits({ ramMib: 63 })],
           mostRamMib: [
-            fits(runtime, { ramMib: 2 ** 32 - 1 }),
-            fits(runtime, { ramMib: 2 ** 32 }),
+            fits({ ramMib: 2 ** 32 - 1 }),
+            fits({ ramMib: 2 ** 32 }),
           ],
-          x64: [fits(runtime, { cpu: 16 }), fits(runtime, { cpu: 17 })],
-          arm64: [fits(arm, { cpu: 16 }), fits(arm, { cpu: 17 })],
+          cpu: [fits({ cpu: 16 }), fits({ cpu: 17 })],
           resized: [
             resized("running", 16),
             resized("running", 17),
@@ -2287,8 +2365,7 @@ layer(NodeServices.layer)((it) => {
         }).toStrictEqual({
           ramMib: [true, false],
           mostRamMib: [true, false],
-          x64: [true, false],
-          arm64: [true, false],
+          cpu: [true, false],
           resized: [
             undefined,
             "the smolvm runtime gives any sizes from 64M of RAM up to 16 vCPUs and 4294967295M of RAM, and dev was asked 17 vCPUs, 2G of RAM and 20G of disk",
@@ -2303,17 +2380,12 @@ layer(NodeServices.layer)((it) => {
             ...machine,
             ramMib: machine.ramMib + 65 * 1024,
           })?.message,
-          resizeRefusal(arm.traits, "dev", "running", machine, {
-            ...machine,
-            cpu: 4,
-          })?._tag,
-          resizeRefusal(arm.traits, "dev", "stopped", machine, {
+          resizeRefusal(runtime.traits, "dev", "running", machine, {
             ...machine,
             cpu: 4,
           })?._tag,
         ]).toStrictEqual([
           "the smolvm runtime grows a running machine's RAM at most 64G above the RAM it booted with, and dev's would grow by 65G: give dev more once it is stopped",
-          "Unsizable",
           undefined,
         ]);
 
@@ -2326,12 +2398,9 @@ layer(NodeServices.layer)((it) => {
               true
             )
           ),
-          yield* Effect.flip(
-            arm.sizable(machine, machine, { ...machine, cpu: 4 }, true)
-          ),
         ];
 
-        yield* arm.sizable(
+        yield* runtime.sizable(
           machine,
           machine,
           { ...machine, cpu: 4, ramMib: 2100 },
@@ -2348,10 +2417,6 @@ layer(NodeServices.layer)((it) => {
           [
             "Unsizable",
             "the smolvm runtime grows a running machine's RAM in 128M steps, and dev's would grow from 2G to 2100M",
-          ],
-          [
-            "Unsizable",
-            "the smolvm runtime grows no running machine's vCPUs on this host, and dev has 2 vCPUs: give dev more once it is stopped",
           ],
         ]);
         expect(spawner.calls).toHaveLength(before);
@@ -2401,9 +2466,16 @@ layer(NodeServices.layer)((it) => {
         ]);
         expect(
           smolvmArgs(spawner.calls)
-            .slice(0, 5)
+            .slice(0, 6)
             .map((args) => args[1])
-        ).toStrictEqual(["create", "start", "stop", "update", "start"]);
+        ).toStrictEqual([
+          "create",
+          "start",
+          "stop",
+          "status",
+          "update",
+          "start",
+        ]);
       })
   );
 
@@ -2417,7 +2489,7 @@ layer(NodeServices.layer)((it) => {
           const spawner = scripted((call) =>
             call.args[1] === failing
               ? { exitCode: 1, stderr: "Error: database is locked\n" }
-              : undefined
+              : readStopped(call)
           );
 
           const settings = yield* prepared();
@@ -2429,7 +2501,7 @@ layer(NodeServices.layer)((it) => {
             runtime.make(larger, fromCheckpoint(ramCheckpoint), copyPort)
           );
 
-          const steps = ["create", "start", "stop", "update"];
+          const steps = ["create", "start", "stop", "status", "update"];
           const seedBuildsRead = failing === "start" ? ["ls"] : [];
 
           expect(error.message).toBe(
@@ -2513,6 +2585,7 @@ layer(NodeServices.layer)((it) => {
           ],
           ["machine", "start", "--name", "copy-abcdefab", "--branchable"],
           ["machine", "stop", "--name", "copy-abcdefab"],
+          ["machine", "status", "--name", "copy-abcdefab", "--json"],
           ["machine", "start", "--name", "copy-abcdefab", "--branchable"],
         ]);
         expect(

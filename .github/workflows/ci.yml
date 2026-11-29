@@ -104,8 +104,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      SMOLVM_VERSION: 1.34.1
-      SMOLVM_PREFIX: /srv/smolvm/1.34.1
+      SMOLVM_VERSION: 1.37.7
+      SMOLVM_PREFIX: /srv/smolvm/1.37.7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,14 +123,11 @@ jobs:
         # files that carry an ACL.
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends zstd acl
+          sudo apt-get install -y -qq --no-install-recommends acl
           curl -fsSL "https://raw.githubusercontent.com/smol-machines/smolvm/v$SMOLVM_VERSION/scripts/install.sh" -o "$RUNNER_TEMP/install.sh"
-          echo "e68d588c9175e663d16e901ae1d896c93efcff88d2d810de143f05b15a846cc5  $RUNNER_TEMP/install.sh" | sha256sum -c -
+          echo "a66eea8fb784e3bf6aae23c24c88f063af836947cdcb5400721ec0aa3abf994f  $RUNNER_TEMP/install.sh" | sha256sum -c -
           sudo mkdir -p "$SMOLVM_PREFIX"
           sudo HOME="$SMOLVM_PREFIX" bash "$RUNNER_TEMP/install.sh" --version "$SMOLVM_VERSION" --prefix "$SMOLVM_PREFIX" --no-modify-path
-          for t in storage-template.ext4 overlay-template.ext4; do
-            sudo zstd -q -d --sparse "$SMOLVM_PREFIX/$t.zst" -o "$SMOLVM_PREFIX/$t"
-          done
           acls=$(sudo getfacl -Rsp "$SMOLVM_PREFIX" | grep '^# file:' || true)
           if [ -n "$acls" ]; then
             echo "::error::$SMOLVM_PREFIX carries POSIX ACLs, which break every smolvm fork and stopped capture; strip them with setfacl -bR:"
