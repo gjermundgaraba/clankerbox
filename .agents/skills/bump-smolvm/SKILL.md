@@ -116,14 +116,13 @@ as it is.
   install expands nothing. On 1.34.1, whose expansion went through one fixed
   `<dest>.partial`, six concurrent first starts destroyed both templates every
   time, and pre-expanding with `zstd -d --sparse` was byte-identical and
-  clean. On 1.37.7, measured on GitHub's ubuntu-24.04 runner under its nested
-  KVM, as root with the host's `environment`: three rounds of six machines
-  created from `ubuntu`, then started `--branchable` at once, with neither
-  plain template in the prefix after the creates. All 18 starts and an exec in
-  each succeeded, both templates came out byte-identical to a `zstd -d
-  --sparse` of their `.zst`, and no `.smolvm-template-*` file was left
-  ([run 46301223396](https://github.com/gjermundgaraba/clankerbox/actions/runs/46301223396)).
-  At a bump, measure it again so, and pre-expand at install if it fails.
+  clean. On 1.37.7 they don't: CI's `smolvm` job runs
+  `.github/smolvm-concurrent-first-starts.sh`, three rounds of six machines
+  created from `ubuntu`, with neither plain template in the prefix, then
+  started `--branchable` at once, and fails unless every start and an exec in
+  each succeed, both templates match `zstd -d --sparse` of their `.zst`, and
+  no `.smolvm-template-*` file is left. If it fails at a bump, pre-expand at
+  install again.
 - Templates are looked up in registered roots (`TEMPLATE_ROOTS`, registered
   only by an embedder's `set_bundle`, src/embedded/bundle.rs), then
   `$SMOLVM_DATA_DIR/.smolvm`, silently (a bogus one booted with exit 0), then

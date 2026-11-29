@@ -75,7 +75,8 @@ Tests pass their own.
   never runs in CI.
 - `tests/live/smolvm.test.ts` drives the real smolvm runtime, as root, with
   `CLANKERBOX_LIVE=1` and `SMOLVM_PREFIX` naming an install that carries no
-  POSIX ACL. CI's `smolvm` job runs it under the runner's nested KVM, then
+  POSIX ACL. CI's `smolvm` job runs it under the runner's nested KVM, after
+  `.github/smolvm-concurrent-first-starts.sh`, then
   `.github/smolvm-stop-capture.sh`, a `stop --capture` and its restore through
   the built host, control plane and CLI.
 - A fake of a provider is written from what we believe of it, so a test against
