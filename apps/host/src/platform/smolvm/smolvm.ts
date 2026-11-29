@@ -36,6 +36,7 @@ import {
   CannotStart,
   changes,
   Handle,
+  lastLines,
   missing,
   missingCheckpoint,
   Runtime,
@@ -70,7 +71,7 @@ import {
   searchPath,
 } from "../process.ts";
 import { aloneOnBox, boxLock } from "./one-per-box.ts";
-import { ramGrowthMib, traits as traitsOn } from "./traits.ts";
+import { ramGrowthMib, traits } from "./traits.ts";
 
 const Size = Schema.Int.check(Schema.isGreaterThan(0));
 
@@ -82,7 +83,7 @@ export const SmolvmSettings = Schema.Struct({
 
 const mib = 1024 * 1024;
 
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/systemd_scope.rs#L222
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/systemd_scope.rs#L229
 const reservedMib = (hostRamMib: number) =>
   Math.min(
     Math.max(Math.floor((hostRamMib * 6) / 100), 8192),
@@ -97,17 +98,16 @@ export interface Settings {
   readonly publishAddress: string;
   readonly ramBudgetMib: number;
   readonly stateDir: string;
-  readonly arch: string;
   readonly bucket?: Store | undefined;
 }
 
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/data/storage.rs#L14
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/data/storage.rs#L14
 const defaultStorageGib = 20;
 
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/db/resize.rs#L179
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/db/resize.rs#L179
 const unfinishedRefusal = "an unfinished resize belongs to a different target";
 
-// https://github.com/smol-machines/libkrun/blob/9df62257098acb5a3cd4f6807cf84f09e1b13323/src/vmm/src/memory_growth.rs#L28
+// https://github.com/smol-machines/libkrun/blob/7641156ec061e9ce330ec262998111b2c9284ff3/src/vmm/src/memory_growth.rs#L28
 const apertureRefusal = "within the platform aperture";
 
 export const pathsIn = (stateDir: string) => ({
@@ -116,14 +116,14 @@ export const pathsIn = (stateDir: string) => ({
   forks: path.join(stateDir, "forks"),
 });
 
-export const minimumVersion = "1.34.0";
+export const minimumVersion = "1.37.7";
 
 const supported = atLeast(minimumVersion);
 
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/crates/smolvm-checkpoint/src/store.rs#L28
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-checkpoint/src/store.rs#L28
 const captureOwner = ".capture-owner";
 
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/crates/smolvm-checkpoint/src/store.rs#L85
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-checkpoint/src/store.rs#L85
 const objectName = /^[0-9a-f]{64}$/u;
 
 const objectKeyPrefix = "smolvm/";
@@ -148,9 +148,9 @@ const forwarded = (port: number) => `${port}:22`;
 
 const observeConcurrency = 8;
 
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/agent/manager.rs#L127
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/process.rs#L3794
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/agent/state_probe.rs#L41
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/agent/manager.rs#L127
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/process.rs#L4104
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/agent/state_probe.rs#L44
 const exitWait = Duration.seconds(30);
 
 const exitPause = Duration.millis(500);
@@ -192,17 +192,24 @@ export const observeEach = (
     ).pipe(Effect.map((entries): Observed => new Map(entries)))
   );
 
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/systemd_scope.rs#L458
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/systemd_scope.rs#L469
 const scopeName = (native: string): string => `smolvm-vm-${native}.scope`;
 
+// A plain template, else its .zst, which smolvm expands beside it on first use, each machine into
+// a file of its own that it renames into place unless another got there first:
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-pack/src/assets.rs#L578-L609
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-pack/src/assets.rs#L669-L694
 export const templates = [
   "storage-template.ext4",
   "overlay-template.ext4",
 ] as const;
 
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/agent/manager.rs#L390
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/agent/fork.rs#L322
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/agent/launcher_dynamic.rs#L1284
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/agent/manager.rs#L392
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/agent/fork.rs#L367
+// Linux's limit, past which smolvm reaches a socket through a short alias under /tmp, but for the
+// readiness socket it binds as it is:
+// https://github.com/smol-machines/libkrun/blob/4d910e78891e657072abf9c5de7c7c9af2b63f08/src/socket/src/lib.rs#L35
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/agent/manager.rs#L1820-L1827
 const socketPathMax = 107;
 
 export const controlSocket = (dataDir: string): string =>
@@ -211,9 +218,9 @@ export const controlSocket = (dataDir: string): string =>
 const agentRootfs = (settings: Pick<Settings, "prefix">): string =>
   path.join(settings.prefix, ".local", "share", "smolvm", "agent-rootfs");
 
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/process.rs#L1510
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/process.rs#L480
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/usage.rs#L178
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/process.rs#L1567
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/process.rs#L513
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/usage.rs#L178
 // https://github.com/tokio-rs/tracing/blob/tracing-subscriber-0.3.23/tracing-subscriber/src/fmt/fmt_layer.rs#L743
 export const environment = (settings: Settings) => ({
   PATH: searchPath,
@@ -229,7 +236,7 @@ export const environment = (settings: Settings) => ({
   NO_COLOR: "1",
 });
 
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/config.rs#L39
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/config.rs#L42
 const RecordState = Schema.Literals([
   "created",
   "running",
@@ -243,15 +250,21 @@ const RecordState = Schema.Literals([
 
 type RecordState = typeof RecordState.Type;
 
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/cli/vm_common.rs#L3492
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/vm_common.rs#L3586
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/vm_common.rs#L3605
 const decodeStatus = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
       state: RecordState,
+      pid: Schema.optionalKey(Schema.NullOr(Schema.Int)),
       parent_machine: Schema.optionalKey(Schema.NullOr(Schema.String)),
     })
   )
 );
+
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/vm_common.rs#L3707
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/data/errors.rs#L74
+const unknownTo = (native: string): string => `Error: vm not found: ${native}`;
 
 const decodeList = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -259,13 +272,13 @@ const decodeList = Schema.decodeUnknownEffect(
   )
 );
 
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/cli/vm_common.rs#L2785
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/vm_common.rs#L2935
 const pinnedRefusal = "is the fork base for";
 
 const checkpointSuffix = ".checkpoint";
 
 // `pack create -o` names the executable stub, and the pack is beside it with this suffix:
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/cli/pack.rs#L683-L700
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/pack.rs#L702-L719
 const packStub = "machine";
 
 const packSuffix = ".smolmachine";
@@ -278,19 +291,30 @@ const baseOf = (name: string): string | undefined =>
   basePattern.exec(name)?.groups?.["base"];
 
 // 16 hex digits of the seed's key, then the calling smolvm's PID, which Linux keeps under 2^22:
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/image_seed.rs#L827
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/image_seed.rs#L1019
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L441-L443
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L1289
 // https://man7.org/linux/man-pages/man5/proc_sys_kernel.5.html
 const seedBuilder = /^image-seed-[0-9a-f]{16}-(?<pid>[1-9]\d{0,6})$/u;
 
 const pidLimit = 2 ** 22;
 
-// smolvm deletes a VM whose name begins so once it is 30 minutes old, at its next seed build or init bake:
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/image_seed.rs#L1263-L1277
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/cli/machine.rs#L1017-L1038
+// smolvm deletes a VM whose name begins so once it is 30 minutes old, at its next seed build or init
+// bake, and a seed builder also once the process its name ends with has gone:
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L1607-L1627
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L452-L458
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/machine.rs#L1143-L1164
 const builderPrefixes = [
-  { prefix: "image-seed-", builder: "the builder of its image seeds" },
-  { prefix: "init-bake-", builder: "the builder of its init layers" },
+  {
+    prefix: "image-seed-",
+    builder: "the builder of its image seeds",
+    deleted:
+      "once it is 30 minutes old or the process its name ends with has gone",
+  },
+  {
+    prefix: "init-bake-",
+    builder: "the builder of its init layers",
+    deleted: "once it is 30 minutes old",
+  },
 ] as const;
 
 const takenForBuilder = (machine: Identity): Invalid | undefined => {
@@ -300,7 +324,7 @@ const takenForBuilder = (machine: Identity): Invalid | undefined => {
   return taken === undefined
     ? undefined
     : new Invalid({
-        message: `a smolvm host makes no machine named ${machine.name}: smolvm takes a VM whose name begins ${taken.prefix} for ${taken.builder}, and deletes it once it is 30 minutes old`,
+        message: `a smolvm host makes no machine named ${machine.name}: smolvm takes a VM whose name begins ${taken.prefix} for ${taken.builder}, and deletes it ${taken.deleted}`,
       });
 };
 
@@ -310,7 +334,7 @@ const seedCaller = (name: string): number | undefined => {
   return pid < pidLimit ? pid : undefined;
 };
 
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/cli/vm_common.rs#L3449
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/vm_common.rs#L3562
 const decodeSizes = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -330,14 +354,14 @@ const alive: ReadonlySet<RecordState> = new Set([
 
 // smolvm pauses a machine only when asked to, or from its `serve` daemon's memory guard, and a host
 // does neither, so a machine reads `paused` or `pausing` only where something else paused it:
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/src/api/memory_pressure.rs#L268
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/api/memory_pressure.rs#L815
 export const stateOf = (state: RecordState): MachineState =>
   alive.has(state) ? "running" : "stopped";
 
 /**
  * A VM as `observe` tells it: one smolvm reads unreachable, its VM manager alive but its agent not
  * answering, is stopped, as nothing runs in it for its owner and its start boots it afresh:
- * https://github.com/smol-machines/smolvm/blob/v1.34.1/src/config.rs#L52-L60
+ * https://github.com/smol-machines/smolvm/blob/v1.37.7/src/config.rs#L55-L63
  */
 const sightingOf = (recorded: RecordState | "missing"): Sighting => {
   if (recorded === "missing") {
@@ -363,6 +387,19 @@ const leftBehind = (
 const given = (flag: string, size: number | undefined) =>
   size === undefined ? [] : [flag, String(size)];
 
+const sizable = (
+  machine: Pick<MachineRef, "name">,
+  from: Sizes,
+  to: Sizes,
+  live: boolean
+) => {
+  const refusal = live
+    ? liveGrowthRefusal(traits, machine.name, from, to)
+    : undefined;
+
+  return refusal === undefined ? Effect.void : Effect.fail(refusal);
+};
+
 export const make = (
   settings: Settings,
   { uid, ended, aclHolder }: Pick<Facts, "uid" | "ended" | "aclHolder">
@@ -379,7 +416,6 @@ export const make = (
     const fs = yield* FileSystem.FileSystem;
     const probe = yield* PortProbe;
     const layerScope = yield* Effect.scope;
-    const traits = traitsOn(settings.arch);
     const binary = path.join(settings.prefix, "smolvm");
     const paths = pathsIn(settings.stateDir);
     const { run, exec } = yield* cliIn(environment(settings));
@@ -420,11 +456,13 @@ export const make = (
     for (const template of templates) {
       const file = path.join(settings.prefix, template);
 
-      const present = yield* files(`couldn't check ${file}`, fs.exists(file));
+      const present = yield* Effect.forEach([file, `${file}.zst`], (form) =>
+        files(`couldn't check ${form}`, fs.exists(form))
+      );
 
-      if (!present) {
+      if (!present.includes(true)) {
         return yield* new CannotStart({
-          message: `smolvm prefix ${settings.prefix} has no ${template}: expand it at install with zstd -d --sparse ${file}.zst -o ${file}`,
+          message: `smolvm prefix ${settings.prefix} has neither ${template} nor ${template}.zst: install smolvm into it with install.sh`,
         });
       }
     }
@@ -458,14 +496,19 @@ export const make = (
         (
           ran
         ): Effect.Effect<
-          | { readonly state: RecordState; readonly parent: string | undefined }
+          | {
+              readonly state: RecordState;
+              readonly pid: number | undefined;
+              readonly parent: string | undefined;
+            }
           | "missing",
           Internal
         > => {
           if (ran.exitCode === 0) {
             return decodeStatus(ran.stdout).pipe(
-              Effect.map(({ state, parent_machine }) => ({
+              Effect.map(({ state, pid, parent_machine }) => ({
                 state,
+                pid: pid ?? undefined,
                 parent: parent_machine ?? undefined,
               })),
               Effect.mapError(
@@ -477,7 +520,9 @@ export const make = (
             );
           }
 
-          return ran.stderr.includes(`machine '${native}' not found`)
+          const unknown = unknownTo(native);
+
+          return ran.stderr.split("\n").some((line) => line.trim() === unknown)
             ? Effect.succeed("missing" as const)
             : Effect.fail(failure(`smolvm machine status ${native}`, ran));
         }
@@ -524,7 +569,7 @@ export const make = (
 
     // What admission counts: a VM smolvm reads unreachable `observe` tells stopped, as nothing runs
     // in it for its owner, but its VM manager still holds its RAM:
-    // https://github.com/smol-machines/smolvm/blob/v1.34.1/src/config.rs#L52-L60
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/config.rs#L55-L63
     const holdingRam = (machines: readonly Target[]) =>
       observeEach(machines, (machine) =>
         Effect.map(state(machine.handle), (seen): Sighting => ({ state: seen }))
@@ -580,12 +625,50 @@ export const make = (
       );
     };
 
+    // A stop whose VMM outlives its SIGKILL succeeds, saying so on stderr, and the
+    // stopped record keeps that PID until a start finds it gone:
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/config.rs#L1315-L1321
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/process.rs#L4124-L4138
+    const released = (native: string, warning: string) =>
+      Effect.gen(function* () {
+        const found = yield* recordOf(native);
+
+        if (
+          found === "missing" ||
+          found.state !== "stopped" ||
+          found.pid === undefined
+        ) {
+          return;
+        }
+
+        const { pid } = found;
+
+        yield* ended(pid).pipe(
+          Effect.repeat({
+            until: (gone) => gone,
+            schedule: Schedule.spaced(exitPause),
+          }),
+          timeoutFail(
+            exitWait,
+            () =>
+              new Internal({
+                message: `smolvm stopped ${native}, but its process ${pid} still ran ${Duration.format(exitWait)} later: ${lastLines(warning)}`,
+              })
+          )
+        );
+      });
+
     const halt = (native: string) =>
       Effect.uninterruptible(
         call(
           ["machine", "stop", "--name", native],
           `machine stop ${native}`
-        ).pipe(Effect.catch((error) => exited(native, error)))
+        ).pipe(
+          Effect.matchEffect({
+            onFailure: (error) => exited(native, error),
+            onSuccess: (ran) => released(native, ran.stderr),
+          })
+        )
       );
 
     const stopped = (native: string, recorded: RecordState | "missing") =>
@@ -657,50 +740,23 @@ export const make = (
         )
     );
 
-    const removeSeedBuilds = (
-      vms: ReadonlyArray<{ readonly name: string }>,
-      left: (pid: number) => Effect.Effect<boolean>
-    ) =>
-      Effect.forEach(
-        vms,
-        ({ name }) =>
-          Effect.gen(function* () {
-            const pid = seedCaller(name);
-
-            if (pid !== undefined && (yield* left(pid))) {
-              yield* Effect.logWarning(
-                `removing ${name}, an image seed build that a smolvm call cut short left behind`
-              );
-              yield* leftBehind(`remove ${name}`, removeNative(name));
-            }
-          }),
-        { discard: true }
-      );
-
     const boot = (native: string) =>
       call(
         ["machine", "start", "--name", native, "--branchable"],
         `machine start ${native}`
-      ).pipe(
-        Effect.onError(() =>
-          leftBehind(
-            "remove the image seed builds smolvm left behind",
-            Effect.flatMap(listed, (vms) => removeSeedBuilds(vms, ended))
-          )
-        )
       );
 
     // A stopped machine is copied as a pack, which smolvm makes in a helper VM of its own that
     // reads a copy-on-write view of the machine's storage disk, so the machine itself never boots
     // and smolvm never reads it running:
-    // https://github.com/smol-machines/smolvm/blob/v1.34.1/src/cli/pack.rs#L1075-L1094
-    // https://github.com/smol-machines/smolvm/blob/v1.34.1/src/pack_export.rs#L406-L445
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/pack.rs#L1099-L1118
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/pack_export.rs#L578-L619
     // The pack holds the container's root filesystem, the image's layers flattened under what the
     // guest wrote, and with --include-workspace its /workspace; the rest of the storage disk,
     // smolvm's layer cache and volumes, stays behind. It copies the whole disk rather than sharing
     // it, so a stopped machine's copy takes longer than a running one's.
     // The helper takes up to 4G of the host's RAM for the length of the pack:
-    // https://github.com/smol-machines/smolvm/blob/v1.34.1/src/pack_export.rs#L326-L355
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/pack_export.rs#L498-L527
     const packed = (machine: Target, directory: string) =>
       Effect.gen(function* () {
         const stub = path.join(directory, packStub);
@@ -728,7 +784,7 @@ export const make = (
 
     // A create from a pack takes the sizes, network and ports a create from an image does, the
     // pack's own sizes only its defaults:
-    // https://github.com/smol-machines/smolvm/blob/v1.34.1/src/machine_spec.rs#L960-L1038
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/machine_spec.rs#L1111-L1239
     const unpacked = (
       native: string,
       pack: string,
@@ -782,13 +838,7 @@ export const make = (
       const each: ReadonlyArray<readonly [string, number, number | undefined]> =
         [
           ["--mem", machine.ramMib, to.ramMib],
-          [
-            "--cpus",
-            machine.cpu,
-            to.cpu === machine.cpu && settings.arch !== "x64"
-              ? undefined
-              : to.cpu,
-          ],
+          ["--cpus", machine.cpu, to.cpu],
           ["--storage", machine.diskGib, to.diskGib],
         ];
 
@@ -827,20 +877,7 @@ export const make = (
       );
     };
 
-    const sizable = (
-      machine: Pick<MachineRef, "name">,
-      from: Sizes,
-      to: Sizes,
-      live: boolean
-    ) => {
-      const refusal = live
-        ? liveGrowthRefusal(traits, machine.name, from, to)
-        : undefined;
-
-      return refusal === undefined ? Effect.void : Effect.fail(refusal);
-    };
-
-    // https://github.com/smol-machines/smolvm/blob/v1.34.1/src/machine_spec.rs#L1181
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/machine_spec.rs#L1440
     const createdFrom = (
       native: string,
       from: string,
@@ -930,7 +967,7 @@ export const make = (
     const objects = path.join(paths.store, "objects");
 
     const prune = Effect.gen(function* () {
-      // https://github.com/smol-machines/smolvm/blob/v1.34.1/crates/smolvm-checkpoint/src/store.rs#L1666
+      // https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-checkpoint/src/store.rs#L1677
       if (yield* files(`couldn't check ${objects}`, fs.exists(objects))) {
         yield* call(
           ["machine", "checkpoint-prune", "--store", paths.store],
@@ -992,8 +1029,6 @@ export const make = (
         return yield* exec(binary, inGuest("root", argv), stdin, what);
       }
 
-      // smolvm's --user hands crun only uid:gid, so the user's supplementary groups are lost:
-      // https://github.com/smol-machines/smolvm/blob/v1.34.1/crates/smolvm-agent/src/oci.rs#L272
       const sudo = yield* run(
         binary,
         inGuest("root", ["/bin/sh", "-c", "command -v sudo"]),
@@ -1136,7 +1171,7 @@ export const make = (
           );
 
           // Prune removes every store object with one link:
-          // https://github.com/smol-machines/smolvm/blob/v1.34.1/crates/smolvm-checkpoint/src/store.rs#L3021
+          // https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-checkpoint/src/store.rs#L1701-L1702
           for (const file of yield* regularFiles(fs, staged)) {
             const object = storedObject(file);
 
@@ -1214,10 +1249,6 @@ export const make = (
           }
         }
 
-        yield* leftBehind(
-          "remove the image seed builds smolvm calls cut short left behind",
-          Effect.flatMap(listed, (vms) => removeSeedBuilds(vms, ended))
-        );
         yield* Effect.forkIn(settle, layerScope);
       }),
       find: Effect.fn("Smolvm.find")((machine) => {
@@ -1295,7 +1326,7 @@ export const make = (
             return yield* missing(traits.runtime, machine);
           }
 
-          // https://github.com/smol-machines/smolvm/blob/v1.34.1/src/cli/vm_common.rs#L1637
+          // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/vm_common.rs#L1777
           if (recorded === "frozen") {
             return yield* new WrongState({
               message: `smolvm reads machine ${machine.name} ${recorded}, and doesn't start it from there`,
@@ -1403,7 +1434,6 @@ export const layer = (
             Math.floor(totalmem() / mib)
           ),
           stateDir: config.stateDir,
-          arch: process.arch,
           bucket:
             settings.builds === undefined
               ? undefined

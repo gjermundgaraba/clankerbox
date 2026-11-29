@@ -151,7 +151,7 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     const [from] = valuesOf(args, "--from");
     const given = valuesOf(args, "-p");
 
-    // https://github.com/smol-machines/smolvm/blob/v1.34.1/src/machine_spec.rs#L960-L1038
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/machine_spec.rs#L1111-L1239
     if (from?.endsWith(".smolmachine") === true) {
       const { vm } = decodePack(readFileSync(from, "utf8"));
 
@@ -220,33 +220,6 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     return held === undefined ? booted(vm) : inUse(held);
   };
 
-  const branch = (name: string, args: readonly string[]): Reply => {
-    const [from = ""] = valuesOf(args, "--from");
-    const source = vms.get(from);
-    const forwards = valuesOf(args, "-p");
-
-    if (source?.state !== "running" && source?.state !== "frozen") {
-      return {
-        exitCode: 1,
-        stderr: `Error: golden '${from}' is not running forkable\n`,
-      };
-    }
-
-    const held = taken(name, forwards);
-
-    if (held !== undefined) {
-      return inUse(held);
-    }
-
-    if (args.includes("--freeze-source")) {
-      source.state = "frozen";
-    }
-
-    vms.set(name, { state: "running", parent: from, forwards });
-
-    return {};
-  };
-
   const remove = (name: string): Reply => {
     const children = [...vms].flatMap(([child, vm]) =>
       vm.parent === name ? [child] : []
@@ -292,7 +265,7 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     return {};
   };
 
-  // https://github.com/smol-machines/smolvm/blob/v1.34.1/src/cli/pack.rs#L1075-L1094
+  // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/pack.rs#L1099-L1118
   const pack = (args: readonly string[]): Reply => {
     const [from = ""] = valuesOf(args, "--from-vm");
     const [output = ""] = valuesOf(args, "-o");
@@ -301,7 +274,7 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     if (vm === undefined) {
       return {
         exitCode: 1,
-        stderr: `Error: agent operation failed: pack from VM: VM '${from}' not found\n`,
+        stderr: `Error: vm not found: ${from}\n`,
       };
     }
 
@@ -342,16 +315,17 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
       };
     }
 
-    // https://github.com/smol-machines/smolvm/blob/v1.34.1/src/cli/vm_common.rs
-    if ((command === "create" || command === "branch") && vms.has(name)) {
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/db/launch_admission/creation.rs#L28-L30
+    if (command === "create" && vms.has(name)) {
       return {
         exitCode: 1,
-        stderr: `Error: machine '${name}' already exists or is being created\n`,
+        stderr:
+          "Error: agent operation failed: admit VM startup: machine already exists or is being created\n",
       };
     }
 
-    if (command === "create" || command === "branch") {
-      return command === "create" ? create(name, args) : branch(name, args);
+    if (command === "create") {
+      return create(name, args);
     }
 
     if (command === "checkpoint-prune") {
@@ -361,7 +335,7 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     if (vm === undefined) {
       return {
         exitCode: 1,
-        stderr: `Error: config operation failed: machine ${command}: machine '${name}' not found\n`,
+        stderr: `Error: vm not found: ${name}\n`,
       };
     }
 
@@ -470,7 +444,9 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
   };
 };
 
-export const prepared = (expanded: readonly string[] = templates) =>
+export const prepared = (
+  installed: readonly string[] = templates.map((template) => `${template}.zst`)
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const dir = yield* scratch;
@@ -483,8 +459,8 @@ export const prepared = (expanded: readonly string[] = templates) =>
 
     yield* mkdir(prefix);
 
-    for (const template of expanded) {
-      yield* write(path.join(prefix, template), "");
+    for (const file of installed) {
+      yield* write(path.join(prefix, file), "");
     }
 
     const settings: Settings = {
@@ -492,7 +468,6 @@ export const prepared = (expanded: readonly string[] = templates) =>
       publishAddress: "100.64.0.10",
       ramBudgetMib: 4096,
       stateDir,
-      arch: "x64",
     };
 
     return settings;

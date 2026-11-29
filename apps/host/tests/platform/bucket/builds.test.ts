@@ -79,7 +79,6 @@ const smolvmIn = (stateDir: string, bucket: Store) => {
       publishAddress: "127.0.0.1",
       ramBudgetMib: 4096,
       stateDir,
-      arch: "x64",
       bucket,
     },
     {

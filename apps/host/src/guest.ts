@@ -269,7 +269,7 @@ const dropNode = [
 const resolver = `${stateDir}/resolv.conf`;
 
 // smolvm writes the guest's /etc/resolv.conf again at every exec:
-// https://github.com/smol-machines/smolvm/blob/v1.34.1/crates/smolvm-agent/src/storage.rs#L4546
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-agent/src/storage.rs#L4623
 // Tailscale puts its own back only while the overwrites differ and stay under 10 in 5 seconds:
 // https://github.com/tailscale/tailscale/blob/v1.104.6/net/dns/direct.go#L511
 // and writes in place a file it can't rename, as a bind mount is:

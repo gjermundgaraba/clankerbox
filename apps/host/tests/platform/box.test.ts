@@ -105,7 +105,7 @@ layer(NodeServices.layer)((it) => {
 
         expect(yield* (yield* make("linux")).aclHolder(dir)).toBeUndefined();
 
-        const rootfs = "/opt/smolvm/1.34.1/.local/share/smolvm/agent-rootfs";
+        const rootfs = "/opt/smolvm/1.37.7/.local/share/smolvm/agent-rootfs";
 
         const listing = [
           `${rootfs}:`,
