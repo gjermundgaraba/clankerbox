@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Over the smolvm install at $1, three rounds of six machines started at once from a prefix holding
-# only the `.zst` templates: every start and an exec in each must succeed, and both templates must
-# come out as `zstd -d --sparse` makes them, with no `.smolvm-template-*` file left.
 set -euo pipefail
 
 prefix=$1
