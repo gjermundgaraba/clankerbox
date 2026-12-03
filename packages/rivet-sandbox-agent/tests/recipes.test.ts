@@ -17,7 +17,7 @@ import { traits as boat } from "@gjermundgaraba/clankerbox-host/testing/boat";
 import { traits as smolCloud } from "@gjermundgaraba/clankerbox-host/testing/smol-cloud";
 import { mibPerGib } from "@gjermundgaraba/clankerbox-sdk";
 import type { Sizes } from "@gjermundgaraba/clankerbox-sdk";
-import { Schema } from "effect";
+import { Result, Schema } from "effect";
 import { Yaml } from "effect/encoding";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
@@ -197,8 +197,10 @@ const gib = (written: string) => Number(written.slice(0, -1));
 
 const sizesOf = async (file: string) => {
   const { cpu, ram, disk } = decodeTemplateFile(
-    Yaml.parse(
-      await readFile(new URL(`../recipes/${file}`, import.meta.url), "utf-8")
+    Result.getOrThrow(
+      Yaml.parse(
+        await readFile(new URL(`../recipes/${file}`, import.meta.url), "utf-8")
+      )
     )
   );
 

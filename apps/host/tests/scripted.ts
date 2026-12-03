@@ -56,15 +56,21 @@ export const scripted = (reply: (call: Call) => Reply | undefined) => {
       const stdout = answer.stdout ?? "";
       const stderr = answer.stderr ?? "";
 
+      const exitCode =
+        answer.hangs === true
+          ? Effect.never
+          : Effect.as(
+              Effect.andThen(answer.until ?? Effect.void, held("end")),
+              ChildProcessSpawner.ExitCode(answer.exitCode ?? 0)
+            );
+
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
-        exitCode:
-          answer.hangs === true
-            ? Effect.never
-            : Effect.as(
-                Effect.andThen(answer.until ?? Effect.void, held("end")),
-                ChildProcessSpawner.ExitCode(answer.exitCode ?? 0)
-              ),
+        exitCode,
+        exitStatus: Effect.map(exitCode, (code) => ({
+          _tag: "Exited" as const,
+          code,
+        })),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         stdin: Sink.drain,

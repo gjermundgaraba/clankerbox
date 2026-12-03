@@ -50,9 +50,9 @@
     "vitest": "catalog:"
   },
   "peerDependencies": {
-    "@effect/platform-node": "~4.1.7",
-    "@gjermundgaraba/effect-actions": ">=0.34.0 <0.40.0",
-    "effect": "~4.1.7",
+    "@effect/platform-node": "~4.2.0",
+    "@gjermundgaraba/effect-actions": ">=0.40.0 <0.41.0",
+    "effect": "~4.2.0",
     "sandbox-agent": "~0.5.7"
   }
 }
