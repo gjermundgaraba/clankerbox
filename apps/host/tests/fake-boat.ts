@@ -9,16 +9,7 @@ import { createServer as createTcpServer } from "node:net";
 import type { Server as TcpServer, Socket } from "node:net";
 import path from "node:path";
 
-import {
-  Duration,
-  Effect,
-  Layer,
-  Option,
-  Redacted,
-  Schema,
-  Sink,
-  Stream,
-} from "effect";
+import { Duration, Effect, Layer, Option, Redacted, Schema } from "effect";
 import type { Scope } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -33,6 +24,7 @@ import {
 import { guestGroups } from "./guest-groups.ts";
 import { lateLandings } from "./late-landing.ts";
 import type { Dropped, Faults } from "./runtime-contract.ts";
+import { handle } from "./scripted.ts";
 
 export interface FakeBoatOptions {
   readonly dir: string;
@@ -441,23 +433,7 @@ const client = [
 ].join("\n");
 
 const exited = (code: number) =>
-  ChildProcessSpawner.makeHandle({
-    pid: ChildProcessSpawner.ProcessId(1),
-    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(code)),
-    exitStatus: Effect.succeed({
-      _tag: "Exited",
-      code: ChildProcessSpawner.ExitCode(code),
-    }),
-    isRunning: Effect.succeed(false),
-    kill: () => Effect.void,
-    stdin: Sink.drain,
-    stdout: Stream.empty,
-    stderr: Stream.empty,
-    all: Stream.empty,
-    getInputFd: () => Sink.drain,
-    getOutputFd: () => Stream.empty,
-    unref: Effect.succeed(Effect.void),
-  });
+  handle(Effect.succeed(ChildProcessSpawner.ExitCode(code)));
 
 const changedKey = [
   "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@",

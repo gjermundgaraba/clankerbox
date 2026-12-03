@@ -21,6 +21,29 @@ export interface Reply {
 
 const encoder = new TextEncoder();
 
+export const handle = (
+  exitCode: Effect.Effect<ChildProcessSpawner.ExitCode>,
+  stdout = "",
+  stderr = ""
+) =>
+  ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(1),
+    exitCode,
+    exitStatus: Effect.map(exitCode, (code) => ({
+      _tag: "Exited" as const,
+      code,
+    })),
+    isRunning: Effect.succeed(false),
+    kill: () => Effect.void,
+    stdin: Sink.drain,
+    stdout: Stream.make(encoder.encode(stdout)),
+    stderr: Stream.make(encoder.encode(stderr)),
+    all: Stream.make(encoder.encode(stdout + stderr)),
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+    unref: Effect.succeed(Effect.void),
+  });
+
 export const scripted = (reply: (call: Call) => Reply | undefined) => {
   const calls: Call[] = [];
   const stalls = callStalls();
@@ -56,31 +79,16 @@ export const scripted = (reply: (call: Call) => Reply | undefined) => {
       const stdout = answer.stdout ?? "";
       const stderr = answer.stderr ?? "";
 
-      const exitCode =
+      return handle(
         answer.hangs === true
           ? Effect.never
           : Effect.as(
               Effect.andThen(answer.until ?? Effect.void, held("end")),
               ChildProcessSpawner.ExitCode(answer.exitCode ?? 0)
-            );
-
-      return ChildProcessSpawner.makeHandle({
-        pid: ChildProcessSpawner.ProcessId(1),
-        exitCode,
-        exitStatus: Effect.map(exitCode, (code) => ({
-          _tag: "Exited" as const,
-          code,
-        })),
-        isRunning: Effect.succeed(false),
-        kill: () => Effect.void,
-        stdin: Sink.drain,
-        stdout: Stream.make(encoder.encode(stdout)),
-        stderr: Stream.make(encoder.encode(stderr)),
-        all: Stream.make(encoder.encode(stdout + stderr)),
-        getInputFd: () => Sink.drain,
-        getOutputFd: () => Stream.empty,
-        unref: Effect.succeed(Effect.void),
-      });
+            ),
+        stdout,
+        stderr
+      );
     })
   );
 
