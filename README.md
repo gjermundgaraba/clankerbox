@@ -217,6 +217,7 @@ The control plane exits 130 on SIGINT or SIGTERM and 1 when it fails. It stops a
 Upgrade the control plane, every host and every client together, as each refuses a peer of another `major.minor`. Nothing a 0.46 control plane or host stored changes: machines, checkpoints and template builds carry over as they are.
 
 - A Tart host takes Tart 2.42.0 alone and refuses 2.41.1 at startup, where 0.46 took 2.41.1 alone: under 2.41.1 every `tart exec` leaves its connection to the guest open, holding a file descriptor in the VM's `tart run` and in Apple's VM process until that process runs out of them and the VM crashes ([openai/tart#1411](https://github.com/openai/tart/pull/1411)). Install Tart 2.42.0 in its own versioned path beside 2.41.1, set `runtime.tart.binary` to its `tart` as you upgrade the host, and restart it. A running VM keeps its 2.41.1 `tart run`, and that leak, until it stops: every `start` writes its VM's launchd job again under 2.42.0, so keep 2.41.1 installed until no running VM's job names it. Softnet stays at 0.25.0.
+- The SDK and the Sandbox Agent provider peer `effect` and `@effect/platform-node` at `~4.2.0`, where they peered `~4.1.7`, and `@gjermundgaraba/effect-actions` at `>=0.40.0 <0.41.0`, where they peered `>=0.34.0 <0.40.0`, so an app that installs either moves Effect to 4.2 and effect-actions to 0.40 together.
 
 ### Upgrading from 0.45
 
@@ -456,7 +457,7 @@ Clients never need a host's API port. The control plane and each host refuse any
 
 ## SDK
 
-`@gjermundgaraba/clankerbox-sdk` holds the API's schemas, errors and the client. `Client.make` and `./node`'s `layer` take `token`, a `Redacted`, sent as the bearer token of every call to a control plane whose config sets `tokens`; a refusal reads `Invalid`, saying why. SDK 1.2.3 talks to a control plane of release 1.2.x, which refuses other releases. It runs in Node, through `./node`, not in a browser page: the browser blocks its calls to another origin, as the control plane serves no CORS, and the control plane refuses the rest, which carry `Origin`. The SDK and the Sandbox Agent provider take Effect and `@effect/platform-node` `~4.1.7` and `@gjermundgaraba/effect-actions` `>=0.34.0 <0.40.0` as peer dependencies: upgrade them together.
+`@gjermundgaraba/clankerbox-sdk` holds the API's schemas, errors and the client. `Client.make` and `./node`'s `layer` take `token`, a `Redacted`, sent as the bearer token of every call to a control plane whose config sets `tokens`; a refusal reads `Invalid`, saying why. SDK 1.2.3 talks to a control plane of release 1.2.x, which refuses other releases. It runs in Node, through `./node`, not in a browser page: the browser blocks its calls to another origin, as the control plane serves no CORS, and the control plane refuses the rest, which carry `Origin`. The SDK and the Sandbox Agent provider take Effect and `@effect/platform-node` `~4.2.0` and `@gjermundgaraba/effect-actions` `>=0.40.0 <0.41.0` as peer dependencies: upgrade them together.
 
 ```ts
 import * as NodeServices from "@effect/platform-node/NodeServices";

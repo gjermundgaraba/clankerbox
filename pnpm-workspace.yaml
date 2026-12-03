@@ -6,13 +6,13 @@ packages:
 catalogMode: prefer
 saveExact: true
 catalog:
-  "@effect/platform-node": 4.1.7
+  "@effect/platform-node": 4.2.0
   "@clanker-stuff/oxlint-config": 0.6.1
-  "@effect/tsgo": 0.74.1
-  "@effect/vitest": 4.1.7
-  "@gjermundgaraba/effect-actions": 0.39.1
+  "@effect/tsgo": 0.74.4
+  "@effect/vitest": 4.2.0
+  "@gjermundgaraba/effect-actions": 0.40.0
   "@types/node": 26.6.11
-  effect: 4.1.7
+  effect: 4.2.0
   sandbox-agent: 0.5.7
   typescript: 7.0.2
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001

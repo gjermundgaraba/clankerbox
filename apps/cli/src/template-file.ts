@@ -8,7 +8,7 @@ import {
   RuntimeName,
   Size,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect, FileSystem, Path, Predicate, Schema } from "effect";
+import { Effect, FileSystem, Path, Schema } from "effect";
 import { Yaml } from "effect/encoding";
 
 import { parseGib, parseMib, parseSeconds } from "./units.ts";
@@ -61,11 +61,9 @@ export const readTemplateFile = (
       .readFileString(file)
       .pipe(Effect.mapError((error) => invalid(describeFileError(error))));
 
-    const parsed = yield* Effect.try({
-      try: () => Yaml.parse(text),
-      catch: (error) =>
-        invalid(Predicate.isError(error) ? error.message : String(error)),
-    });
+    const parsed = yield* Effect.fromResult(Yaml.parse(text)).pipe(
+      Effect.mapError(({ message }) => invalid(message))
+    );
 
     const fields = yield* decodeTemplateFile(parsed, {
       onExcessProperty: "error",
