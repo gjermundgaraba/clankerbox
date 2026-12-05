@@ -52,6 +52,8 @@ The owner's design preferences are in [`.agents/principles.md`](.agents/principl
 
 Run `vp run ready` before handing off changes. Check a change by hand with the `verify-clankerbox` skill. clankerbox has no deployed service of its own, as operators deploy the published programs, so it has no live-check skill. The `create-verification-skill` skill writes a verification skill when the project has none, and `maintain-verification-skill` keeps it true to the app.
 
+A PR's screenshots and recordings upload with the classic token in `$GH_ATTACH_TOKEN`, as `landing-a-change` says.
+
 ## Questions for the owner
 
 Adding, removing or changing what the product does for the people who use it, including its limits and safeguards, beyond what the requester asked for, is Gjermund's call, even when you have a clear recommendation, and whether the idea came from you, your spec or a review finding. Leave it out and ask. What a simpler design does in an unlikely corner case is not such a call (principle 3 in `.agents/principles.md`).
