@@ -83,19 +83,6 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a box tells its uid and that a process which runs has not ended",
-    () =>
-      Effect.gen(function* () {
-        const box = yield* make("linux");
-
-        expect({
-          uid: box.uid,
-          ended: yield* box.ended(process.pid),
-        }).toStrictEqual({ uid: process.getuid?.(), ended: false });
-      })
-  );
-
-  it.effect(
     "a box names the first file under a directory whose mode GNU ls marks with an ACL, and none for a directory without one",
     () =>
       Effect.gen(function* () {

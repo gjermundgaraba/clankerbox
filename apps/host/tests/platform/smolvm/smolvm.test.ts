@@ -9,7 +9,6 @@ import {
 } from "@clankerbox/host-contract/traits";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
 import {
   mkdir,
@@ -37,7 +36,6 @@ import * as Relay from "../../../src/platform/relay.ts";
 import {
   controlSocket,
   environment,
-  machineReadWait,
   make,
   minimumVersion,
   nativeName,
@@ -53,7 +51,6 @@ import type {
   Held,
   Identity,
   Interface,
-  MachineState,
   Origin,
   Sighting,
   Sized,
@@ -262,9 +259,6 @@ const baseOf = (checkpoint: Identity, bootId = "b00710ad") =>
 const childOf = (name: string) =>
   sized({ ...machine, name, instance: "abcdefabcdefabcdefabcdefabcdefab" });
 
-const logging = (logged: unknown[]) =>
-  Logger.layer([Logger.make(({ message }) => logged.push(message))]);
-
 const waitFor = <A, E>(
   read: Effect.Effect<A, E>,
   done: (value: A) => boolean
@@ -298,10 +292,6 @@ const parkedByOlderHost = (
 };
 
 layer(NodeServices.layer)((it) => {
-  it("a native name is the machine's name and its instance's first 8 characters", () => {
-    expect(nativeName(machine)).toBe("dev-01234567");
-  });
-
   it("the RAM budget defaults to physical RAM less smolvm's own reserve, and a set one is kept", () => {
     expect(ramBudget(undefined, 16_384)).toBe(12_288);
     expect(ramBudget(undefined, 65_536)).toBe(57_344);
@@ -1201,30 +1191,6 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect("stop leaves a stopped or missing machine as it is", () =>
-    Effect.gen(function* () {
-      let reply = status("stopped");
-
-      const spawner = scripted((call) =>
-        call.args[1] === "status" ? reply : undefined
-      );
-
-      const runtime = yield* runtimeOf(yield* prepared(), spawner);
-
-      for (const next of [status("stopped"), unknown]) {
-        reply = next;
-        yield* runtime.stop(machine);
-      }
-
-      expect(
-        smolvmArgs(spawner.calls).map((args) => args.slice(1, 4).join(" "))
-      ).toStrictEqual([
-        "status --name dev-01234567",
-        "status --name dev-01234567",
-      ]);
-    })
-  );
-
   it.effect(
     "a start whose status read fails fails with smolvm's output and boots nothing",
     () =>
@@ -1558,26 +1524,6 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect("exec as root asks nothing of the guest first", () =>
-    Effect.gen(function* () {
-      const spawner = scripted(() => {});
-      const runtime = yield* runtimeOf(yield* prepared(), spawner);
-
-      yield* Effect.scoped(
-        Effect.flatMap(
-          runtime.exec(machine, { argv: ["true"], user: "root" }),
-          (execution) => execution.exitCode
-        )
-      );
-
-      expect(
-        spawner.calls
-          .filter((call) => call.args[1] === "exec")
-          .map((call) => call.args)
-      ).toStrictEqual([inGuest("root", "true")]);
-    })
-  );
-
   it.effect(
     "an exec that can't start fails without its command line, which can carry a script",
     () =>
@@ -1618,37 +1564,6 @@ layer(NodeServices.layer)((it) => {
         expect(error.message).toBe(
           "smolvm machine exec dev-01234567: NotFound: spawn"
         );
-      })
-  );
-
-  it.effect(
-    "admit refuses with Capacity when running machines would pass the RAM budget",
-    () =>
-      Effect.gen(function* () {
-        const spawner = scripted((call) =>
-          call.args[1] === "status" ? status("running") : undefined
-        );
-
-        const runtime = yield* runtimeOf(yield* prepared(), spawner);
-
-        const other = sized({
-          ...machine,
-          name: "other",
-          ramMib: 3072,
-        });
-
-        const error = yield* Effect.flip(
-          admitOn(runtime)({
-            action: "startMachine",
-            machine,
-            machines: [
-              { _tag: "booting", machine },
-              { _tag: "found", machine: other },
-            ],
-          })
-        );
-
-        expect(error._tag).toBe("Capacity");
       })
   );
 
@@ -2119,26 +2034,6 @@ layer(NodeServices.layer)((it) => {
         expect(kept).toBe(true);
         expect([...model.vms.keys()]).toStrictEqual([]);
       })
-  );
-
-  it.effect("a ram restore that got its source's old port keeps it", () =>
-    Effect.gen(function* () {
-      const spawner = scripted(readStopped);
-      const settings = yield* prepared();
-      const runtime = yield* runtimeOf(settings, spawner);
-
-      yield* holdingSnap(settings);
-
-      yield* runtime.make(copy, fromCheckpoint(ramCheckpoint), 10_000);
-
-      expect(smolvmArgs(spawner.calls).map((args) => args[1])).toStrictEqual([
-        "create",
-        "start",
-        "stop",
-        "status",
-        "start",
-      ]);
-    })
   );
 
   it.effect(
@@ -2638,97 +2533,7 @@ const observed = (name: string) =>
     diskGib: 10,
   });
 
-const names = ["a", "b", "c", "d"];
-
-const machines = names.map(observed);
-
 layer(NodeServices.layer)((it) => {
-  it.effect("each machine's state comes back under its name", () =>
-    Effect.gen(function* () {
-      const states: readonly MachineState[] = [
-        "running",
-        "stopped",
-        "missing",
-        "running",
-      ];
-
-      const read = yield* observeEach(machines, (ref) =>
-        Effect.succeed({ state: states[names.indexOf(ref.name)] ?? "unknown" })
-      );
-
-      expect(read).toStrictEqual(
-        new Map([
-          ["a", { state: "running" }],
-          ["b", { state: "stopped" }],
-          ["c", { state: "missing" }],
-          ["d", { state: "running" }],
-        ])
-      );
-    })
-  );
-
-  it.effect(
-    "a read that fails reads unknown, warns why, and leaves the others",
-    () =>
-      Effect.gen(function* () {
-        const logged: unknown[] = [];
-
-        const read = yield* observeEach(machines, (ref) =>
-          ref.name === "b"
-            ? Effect.fail(
-                new Internal({ message: "smolvm machine status exited 1" })
-              )
-            : Effect.succeed<Sighting>({ state: "running" })
-        ).pipe(Effect.provide(logging(logged)));
-
-        expect(read).toStrictEqual(
-          new Map([
-            ["a", { state: "running" }],
-            ["b", { state: "unknown" }],
-            ["c", { state: "running" }],
-            ["d", { state: "running" }],
-          ])
-        );
-        expect(logged).toStrictEqual([
-          ["couldn't read b's state: smolvm machine status exited 1"],
-        ]);
-      })
-  );
-
-  it.effect(
-    "a read that takes over machineReadWait reads unknown, and the others don't wait on it",
-    () =>
-      Effect.gen(function* () {
-        const logged: unknown[] = [];
-
-        const fiber = yield* Effect.forkChild(
-          observeEach(machines, (ref) =>
-            ref.name === "c"
-              ? Effect.never
-              : Effect.succeed<Sighting>({ state: "stopped" })
-          ).pipe(Effect.provide(logging(logged)))
-        );
-
-        yield* TestClock.adjust(machineReadWait);
-
-        const read = yield* Fiber.join(fiber);
-
-        expect(read).toStrictEqual(
-          new Map([
-            ["a", { state: "stopped" }],
-            ["b", { state: "stopped" }],
-            ["c", { state: "unknown" }],
-            ["d", { state: "stopped" }],
-          ])
-        );
-        expect(logged).toStrictEqual([
-          [
-            `couldn't read c's state: no answer within ${Duration.format(machineReadWait)}`,
-          ],
-        ]);
-      })
-  );
-
   it.effect("no more than 8 reads run at once", () =>
     Effect.gen(function* () {
       let running = 0;

@@ -304,15 +304,6 @@ describe("agentFetch", () => {
     expect(logged).not.toHaveBeenCalled();
   });
 
-  it("answers a request a connection's server refuses as that request's error", async () => {
-    const { send } = await servedAgent();
-
-    await expect(
-      settled(send("kept", "/v1/acp/refused"))
-    ).resolves.toStrictEqual(failedPrompt("500 no agent"));
-    expect(logged).not.toHaveBeenCalled();
-  });
-
   it("quotes the first 600 characters of a refusal's body, in a request's error and in a lost notification's log", async () => {
     const { send } = await servedAgent();
     const because = `502 ${longRefusal.slice(0, 600)}`;

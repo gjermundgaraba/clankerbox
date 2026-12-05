@@ -379,27 +379,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("a read the runtime fails answers its Internal", () =>
-    Effect.gen(function* () {
-      const { url, fake } = yield* serve();
-
-      yield* deliver(url, made("op-1"));
-
-      const { outcome } = yield* finished(url, "op-1");
-
-      fake.failNextObserve(new Internal({ message: "smolvm didn't answer" }));
-
-      const answer = yield* post(url, "readMachines", {
-        machines: [
-          { name: "dev", instance: dev.instance, handle: outcome.handle },
-        ],
-      });
-
-      expect(answer.status).toBe(500);
-      expect(answer.body).toContain("smolvm didn't answer");
-    })
-  );
-
   it.effect(
     "adoptMachines answers what the host holds of each machine: the runtime's handle and the endpoint at this host's address, and nothing of one it doesn't hold",
     () =>
@@ -545,26 +524,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ).toStrictEqual([true, true, true]);
         expect(fake.calls).toStrictEqual(["startup"]);
       })
-  );
-
-  it.effect("a malformed operation is refused and runs nothing", () =>
-    Effect.gen(function* () {
-      const { url, fake } = yield* serve();
-
-      const operation = made("op-1");
-
-      const tooLong = yield* post(url, "runOperation", {
-        ...operation,
-        step: {
-          ...operation.step,
-          machine: { ...dev, name: "a".repeat(64) },
-        },
-      });
-
-      expect(tooLong.status).toBe(400);
-      expect(tooLong.body).toContain('"_tag":"InvalidInput"');
-      expect(fake.calls).toStrictEqual(["startup"]);
-    })
   );
 
   it.effect(

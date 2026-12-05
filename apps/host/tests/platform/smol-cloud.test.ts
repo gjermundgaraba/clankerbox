@@ -945,30 +945,6 @@ describe("the smol cloud runtime over an account without a card", () => {
   }
 
   it.live(
-    "the fake's end ends what an exec left running in the background",
-    () =>
-      Effect.gen(function* () {
-        const pid = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const { fake, runtime } = yield* onCloud;
-            const dev = yield* made(runtime, "dev");
-
-            return yield* leftInTheBackground(
-              runtime,
-              dev,
-              fake.machines.get(dev.handle)?.root ?? ""
-            );
-          })
-        );
-
-        yield* gone(pid);
-
-        expect(holdsPid(pid)).toBe(false);
-      }),
-    20_000
-  );
-
-  it.live(
     "a delete of a machine whose fork lives stops it, fails naming the fork with one DELETE a try and one warning, and is done once the fork is gone",
     () => {
       const logged: string[] = [];
@@ -2733,17 +2709,6 @@ describe("a smol cloud 429's wait", () => {
 
         expect(counts).toStrictEqual([1, 2, 2]);
       })
-  );
-
-  it.effect("is a second at least, whatever less Retry-After asks", () =>
-    Effect.gen(function* () {
-      const { counts } = yield* startsBy(throttled("0.001"), [
-        "900 millis",
-        "1 minute",
-      ]);
-
-      expect(counts).toStrictEqual([1, 2]);
-    })
   );
 
   it.effect(

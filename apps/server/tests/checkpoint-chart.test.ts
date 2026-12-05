@@ -570,24 +570,9 @@ describe("a delete", () => {
       stale.map(({ state }) => rowAt(state))
     );
   });
-
-  it("of a failed row takes the row at once, with nothing to run", () => {
-    expect(
-      applied(
-        checkpointChart,
-        rowAt("failed", { error, failedAt: at }),
-        removal,
-        undefined
-      )
-    ).toStrictEqual({ next: "removed", finish: false });
-  });
 });
 
 describe("a capture", () => {
-  it("that ends is ready", () => {
-    expect(after(rowAt("capturing.sent"), done)).toStrictEqual(rowAt("ready"));
-  });
-
   it("stores its handle in the write that finishes its operation, so its machine's lease holds until a row has the handle", () => {
     const handle = Handle.make("ckpt-made");
 

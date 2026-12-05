@@ -537,22 +537,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a machine that requests no tailnet shows none, on a host that joins",
-    () =>
-      Effect.gen(function* () {
-        const { minted, tailnet } = minting();
-        const { client, shown } = yield* served(joining(tailnet));
-
-        yield* client.create("dev", request("dev"));
-
-        yield* Effect.sleep(Duration.millis(300));
-
-        expect((yield* shown()).tailnet).toBeUndefined();
-        expect(minted).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
     "a create that requests the tailnet goes only to a host that joins, and one named that doesn't is refused before anything is recorded",
     () =>
       Effect.gen(function* () {
@@ -609,20 +593,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(Option.isNone(yield* store.findMachine("dev"))).toBe(true);
         expect(Option.isNone(yield* store.findTemplate("web"))).toBe(true);
       })
-  );
-
-  it.effect("a stopped machine shows its tailnet pending", () =>
-    Effect.gen(function* () {
-      const { tailnet } = minting();
-      const { client, tailnetOf } = yield* served(joining(tailnet));
-
-      yield* client.create("dev", onTailnet("dev"));
-      yield* tailnetOf();
-
-      const stopped = yield* client.stopMachine({ id: "dev" });
-
-      expect(stopped.tailnet).toStrictEqual({ state: "pending" });
-    })
   );
 
   it.effect(

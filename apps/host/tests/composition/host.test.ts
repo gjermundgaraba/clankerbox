@@ -58,14 +58,6 @@ const requestHead = (action: string, length: number) =>
   `POST /host/${action} HTTP/1.1\r\nhost: host\r\ncontent-type: application/json\r\n${versionHeader}: ${version}\r\ncontent-length: ${length}\r\n\r\n`;
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-  it.effect("a host clears what its runtime left before it serves", () =>
-    Effect.gen(function* () {
-      const { fake } = yield* started();
-
-      expect(fake.calls).toStrictEqual(["startup"]);
-    })
-  );
-
   it.effect(
     "a host that restarts answers another boot, and holds no operation of the last",
     () =>

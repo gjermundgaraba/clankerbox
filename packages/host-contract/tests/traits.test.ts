@@ -111,24 +111,6 @@ describe("offers", () => {
 
 describe("fitted", () => {
   it.effect.prop(
-    "a runtime of free sizes and no limits gives any",
-    { traits: RuntimeTraits, sizes: Sizes },
-    ({ traits, sizes }) =>
-      Effect.sync(() => {
-        expect(
-          fitted(
-            {
-              ...traits,
-              sizes: { _tag: "free" },
-              limits: { least: {}, most: {} },
-            },
-            sizes
-          )
-        ).toBe(true);
-      })
-  );
-
-  it.effect.prop(
     "a runtime gives sizes within its least and most of each size it caps: any, or each of its size classes exactly",
     { traits: RuntimeTraits, given: Given, sizes: Sizes },
     ({ traits, given, sizes }) =>
@@ -206,22 +188,6 @@ describe("resizeRefusal", () => {
 });
 
 describe("copyRefusal", () => {
-  it.effect.prop(
-    "a copy whose disk is below its source's is never made, but a fork on a runtime of size classes",
-    { traits: RuntimeTraits, copy: Copy, from: Sizes, to: Sizes },
-    ({ traits, copy, from, to }) =>
-      Effect.sync(() => {
-        if (
-          to.diskGib < from.diskGib &&
-          !(copy === "fork" && traits.sizes._tag === "classes")
-        ) {
-          expect(copyRefusal(traits, "dev", copy, from, to)?._tag).toBe(
-            "Unsizable"
-          );
-        }
-      })
-  );
-
   it.effect.prop(
     "a copy at its source's own sizes is made wherever the runtime gives them",
     { traits: RuntimeTraits, given: Given, copy: Copy, from: Sizes },

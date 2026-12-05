@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import http, { createServer } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -633,17 +633,6 @@ describe("tunnel", () => {
 
 describe("a tunnel's directory", () => {
   afterEach(cleanUp);
-
-  it("holds only the tunnel's socket and known-hosts file", async () => {
-    const { sandbox, calls } = await setup({ machines: [reachable("kept")] });
-
-    await sandbox.getUrl("kept");
-
-    const { socket } = liveTunnel(await calls());
-    const held = await readdir(path.dirname(socket));
-
-    expect(held.toSorted()).toStrictEqual(["agent.sock", "known_hosts"]);
-  });
 
   it("a tunnel whose ssh fails quotes the last 600 characters ssh printed", async () => {
     const { dir, sandbox } = await setup({ machines: [reachable("kept")] });

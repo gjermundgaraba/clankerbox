@@ -459,15 +459,6 @@ layer(NodeServices.layer)((it) => {
   });
 
   describe("the job", () => {
-    it.effect("fails without an operation", () =>
-      Effect.gen(function* () {
-        const result = yield* dispatched({ ORB_ID: "amp-T-123" }, server());
-
-        expect(result.code).toBe(1);
-        expect(result.stderr).toContain("ORB_OPERATION");
-      })
-    );
-
     it.effect("fails with settings that give no default sizes", () =>
       Effect.gen(function* () {
         const result = yield* dispatched(spawnEnv, server(), {

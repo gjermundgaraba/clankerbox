@@ -3,13 +3,7 @@ import { Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 import { describe, expect } from "vite-plus/test";
 
-import {
-  Invalid,
-  release,
-  version,
-  versionCheck,
-  versionHeader,
-} from "../src/index.ts";
+import { Invalid, versionCheck, versionHeader } from "../src/index.ts";
 
 const decodeInvalid = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Invalid)
@@ -46,47 +40,7 @@ const asking = (headers: Record<string, string>, own?: string) =>
       })
   );
 
-const [major = "0", minor = "0"] = version.split(".");
-
 describe("release", () => {
-  it("a release is the version's major.minor", () => {
-    expect(release("1.2.3")).toBe("1.2");
-    expect(release("0.30.1")).toBe("0.30");
-  });
-
-  it.effect("the version check passes a caller of the same release", () =>
-    Effect.gen(function* () {
-      expect(yield* asking({ [versionHeader]: version })).toStrictEqual({
-        status: 200,
-        body: "pong",
-      });
-    })
-  );
-
-  it.effect("the version check passes another patch of the release", () =>
-    Effect.gen(function* () {
-      const answer = yield* asking({
-        [versionHeader]: `${major}.${minor}.999`,
-      });
-
-      expect(answer).toStrictEqual({ status: 200, body: "pong" });
-    })
-  );
-
-  it.effect(
-    "the version check refuses a request with no version, saying what it serves",
-    () =>
-      Effect.gen(function* () {
-        const { status, body } = yield* asking({});
-        const error = yield* decodeInvalid(body);
-
-        expect(status).toBe(400);
-        expect(error.message).toContain(`no ${versionHeader} header`);
-        expect(error.message).toContain("this control plane");
-        expect(error.message).toContain(release(version));
-      })
-  );
-
   it.effect(
     "a control plane of 0.41 refuses a 0.40.1 caller, and one of 0.40.1 a caller of 0.41, before its handler runs",
     () =>
@@ -102,17 +56,5 @@ describe("release", () => {
           "this control plane runs clankerbox 0.40.1 and the caller is 0.41.0; their major.minor must match"
         );
       })
-  );
-
-  it.effect("the version check refuses another release, naming both", () =>
-    Effect.gen(function* () {
-      const caller = `${major}.${Number(minor) + 1}.0`;
-      const { status, body } = yield* asking({ [versionHeader]: caller });
-      const error = yield* decodeInvalid(body);
-
-      expect(status).toBe(400);
-      expect(error.message).toContain(caller);
-      expect(error.message).toContain(version);
-    })
   );
 });

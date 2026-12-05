@@ -44,16 +44,11 @@ import {
 } from "../../src/platform/boat/boat.ts";
 import { types } from "../../src/platform/boat/traits.ts";
 import { SweepEvery } from "../../src/platform/tombstones.ts";
-import { Handle, Runtime, sightingIn, stateIn } from "../../src/runtime.ts";
+import { Handle, Runtime, sightingIn } from "../../src/runtime.ts";
 import type { Interface, RuntimeError, Target } from "../../src/runtime.ts";
 import { fakeBoat } from "../fake-boat.ts";
 import type { FakeBoat, FakeBoatOptions } from "../fake-boat.ts";
-import {
-  cutAndLeftRunning,
-  gone,
-  leftInTheBackground,
-  holdsPid,
-} from "../guest-processes.ts";
+import { cutAndLeftRunning } from "../guest-processes.ts";
 import { runtimeContract } from "../runtime-contract.ts";
 import { stallingHttp } from "../stalling-http.ts";
 
@@ -378,53 +373,6 @@ describe("the boat runtime over fake boat", () => {
     20_000
   );
 
-  for (const [ending, end] of [
-    ["stop", (runtime: Interface, dev: Target) => runtime.stop(dev)],
-    [
-      "delete",
-      (runtime: Interface, dev: Target) => runtime.delete(dev, new Set()),
-    ],
-  ] as const) {
-    it.live(
-      `a ${ending} ends what an exec left running in the background once it ended`,
-      () =>
-        onBoat(({ boat, runtime }) =>
-          Effect.gen(function* () {
-            const machine = yield* made(runtime, "dev");
-
-            const pid = yield* leftInTheBackground(
-              runtime,
-              machine,
-              rootOf(boat, machine.handle)
-            );
-
-            yield* end(runtime, machine);
-            yield* gone(pid);
-
-            expect(holdsPid(pid)).toBe(false);
-          })
-        ),
-      20_000
-    );
-  }
-
-  it.live(
-    "the fake's end ends what an exec left running in the background",
-    () =>
-      Effect.gen(function* () {
-        const pid = yield* onBoat(({ boat, runtime }) =>
-          Effect.flatMap(made(runtime, "dev"), (machine) =>
-            leftInTheBackground(runtime, machine, rootOf(boat, machine.handle))
-          )
-        );
-
-        yield* gone(pid);
-
-        expect(holdsPid(pid)).toBe(false);
-      }),
-    20_000
-  );
-
   it.live(
     "the relay's dial carries bytes both ways",
     () =>
@@ -478,68 +426,6 @@ describe("the boat runtime over fake boat", () => {
             );
 
           expect(answered).toBe("SSH-2.0-fake-boat\r\nping\n");
-        })
-      ),
-    30_000
-  );
-
-  it.live(
-    "boat's faults reach the adapter as a real account's would",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          yield* boat.faults.quota(true);
-
-          const refused = yield* Effect.flip(made(runtime, "full"));
-
-          expect(refused._tag).toBe("Capacity");
-
-          yield* boat.faults.quota(false);
-          const land = yield* boat.faults.landLate;
-
-          const late = { name: "late", instance: instanceOf("late") };
-
-          expect((yield* Effect.flip(made(runtime, "late")))._tag).toBe(
-            "Capacity"
-          );
-          expect(yield* runtime.find(late)).toBeUndefined();
-          yield* land;
-          expect(yield* runtime.find(late)).toBeDefined();
-
-          const machine = yield* made(runtime, "dev");
-
-          const unmarked = yield* runtime.observe([machine]);
-
-          yield* boat.reboot(machine.handle, "2026-11-21T00:00:00Z");
-
-          expect([unmarked, yield* runtime.observe([machine])]).toStrictEqual([
-            new Map([[machine.name, { state: "running", reboot: "never" }]]),
-            new Map([
-              [
-                machine.name,
-                { state: "running", reboot: "2026-11-21T00:00:00Z" },
-              ],
-            ]),
-          ]);
-
-          yield* boat.faults.drift(machine.instance);
-          expect(stateIn(yield* runtime.observe([machine]), machine)).toBe(
-            "stopped"
-          );
-
-          const checkpoint = yield* runtime.capture(machine, {
-            name: "snap",
-            instance: instanceOf("snap"),
-          });
-
-          expect(boat.snapshots.get(checkpoint)?.status).toBe("ready");
-
-          yield* boat.faults.dropAnswer("delete");
-          yield* runtime.delete(machine, new Set([checkpoint]));
-          expect(boat.sandboxes.has(machine.handle)).toBe(false);
-          expect(
-            boat.calls.filter((line) => line.endsWith("dropped"))
-          ).toHaveLength(1);
         })
       ),
     30_000

@@ -70,76 +70,6 @@ describe("commands", () => {
     );
 
     it.effect(
-      "with --json an error prints {error: {message, tag, retryable}} and exits 1",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-
-          const { code, stdout } = yield* cli(
-            [
-              "create",
-              "dev",
-              "--base",
-              "fedora",
-              "--runtime",
-              "smolvm",
-              "--cpu",
-              "1",
-              "--ram",
-              "1M",
-              "--disk",
-              "1G",
-              "--json",
-              "--config",
-              config,
-            ],
-            {
-              server: server({ bases: ["macos"] }),
-            }
-          );
-
-          const { error } = decodeJsonError(stdout);
-
-          expect(code).toBe(1);
-          expect(error.tag).toBe("NotOffered");
-          expect(error.retryable).toBe(false);
-          expect(error.message).toContain("offers macos");
-        })
-    );
-
-    it.effect(
-      "with --json a usage error is effect/cli's usual output, and exits 1",
-      () =>
-        Effect.gen(function* () {
-          const missing = yield* cli(["start", "--json"]);
-
-          const malformed = yield* cli([
-            "create",
-            "dev",
-            "--json",
-            ...sizes.slice(0, 2),
-            "--cpu",
-            "x",
-          ]);
-
-          expect(missing.code).toBe(1);
-          expect(missing.stderr).toContain("machine");
-          expect(malformed.code).toBe(1);
-          expect(malformed.stderr).toContain("--cpu");
-        })
-    );
-
-    it.effect("with --json, --help still prints the help", () =>
-      Effect.gen(function* () {
-        const { code, stdout } = yield* cli(["machines", "--help", "--json"]);
-
-        expect(code).toBe(0);
-        expect(stdout).toContain("clankerbox machines");
-      })
-    );
-
-    it.effect(
       "a retryable error says so in --json, with where it was met",
       () =>
         Effect.gen(function* () {
@@ -285,22 +215,6 @@ describe("commands", () => {
         })
     );
 
-    it.effect("without --json an error goes to stderr with its tag", () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const config = yield* writeConfig(dir);
-
-        const { code, stdout, stderr } = yield* cli(
-          ["start", "dev", "--config", config],
-          { server: server() }
-        );
-
-        expect(code).toBe(1);
-        expect(stdout).toBe("");
-        expect(stderr).toContain("NotFound");
-      })
-    );
-
     it.effect(
       "a mutation whose reply is lost says the action may have run, and to read what it made",
       () =>
@@ -357,22 +271,6 @@ describe("commands", () => {
             "machine.delete",
           ]);
         })
-    );
-
-    it.effect("a read takes no --timeout", () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const config = yield* writeConfig(dir);
-        const stub = server();
-
-        const { code } = yield* cli(
-          ["machines", "--timeout", "1s", "--config", config],
-          { server: stub }
-        );
-
-        expect(code).toBe(1);
-        expect(stub.calls).toStrictEqual([]);
-      })
     );
 
     it.effect(

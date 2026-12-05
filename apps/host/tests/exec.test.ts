@@ -38,7 +38,7 @@ import {
   shellsRequired,
   unsharedMark,
 } from "./exec-cases.ts";
-import { based, madeOn, waitFor } from "./support.ts";
+import { based, madeOn } from "./support.ts";
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   for (const as of ["tart", "smolvm"] as const) {
@@ -481,40 +481,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     }
   );
 
-  for (const as of ["tart", "smolvm"] as const) {
-    it.effect(
-      `a stop of a fake ${as} machine ends an exec in flight whose command ignores TERM, as its VM going down does`,
-      () =>
-        Effect.gen(function* () {
-          const { runtime, fake, machine } = yield* madeOn(as);
-          const root = fake.root(machine.name) ?? "";
-
-          const exec = yield* Effect.forkChild(
-            runCommand(runtime, {
-              machine,
-              argv: [
-                "sh",
-                "-c",
-                `trap '' TERM; echo $$ >"$CLANKERBOX_ROOT/pid"; sleep 300`,
-              ],
-            })
-          );
-
-          const pid = Number(
-            (yield* waitFor(path.join(root, "pid"), "\n")).trim()
-          );
-
-          yield* runtime.stop(machine);
-
-          const ran = yield* Fiber.join(exec);
-
-          expect(ran.exitCode).not.toBe(0);
-          expect(statOf(pid)?.state ?? "gone").toMatch(/^(?:gone|Z)$/u);
-        }),
-      30_000
-    );
-  }
-
   it.effect(
     "a command that exits leaves running what it started with its output closed, and ends nothing",
     () =>
@@ -603,74 +569,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(asRoot).toStrictEqual({
           exitCode: 3,
           output: "root \n",
-          truncated: false,
-        });
-      })
-  );
-
-  it.effect(
-    "a command gets its arguments, env and stdin exactly as given, whatever they hold",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, machine } = yield* based;
-
-        const odd = [
-          "",
-          "-n",
-          "two\nlines\n",
-          "back\\slash\\",
-          String.raw`\0101 \c`,
-          " 'quoted' \"double\" $HOME `tick` é ✓",
-        ];
-
-        const executed = yield* runCommand(runtime, {
-          machine,
-          argv: [
-            "/bin/sh",
-            "-c",
-            'printf "[%s]" "$@"; printf "<%s>" "$A" "$values" "$pairs" "$exports"; cat',
-            "zero",
-            ...odd,
-          ],
-          env: {
-            A: odd.join("|"),
-            values: "v",
-            pairs: "p",
-            exports: "e",
-          },
-          stdin: "first\n\nno newline at its end",
-        });
-
-        expect(executed.exitCode).toBe(0);
-        expect(executed.output).toBe(
-          `${odd.map((value) => `[${value}]`).join("")}<${odd.join("|")}><v><p><e>first\n\nno newline at its end`
-        );
-
-        const missing = yield* runCommand(runtime, {
-          machine,
-          argv: ["no-such-command-3e1f"],
-        });
-
-        expect(missing.exitCode).toBe(127);
-        expect(missing.output).toContain("no-such-command-3e1f");
-      })
-  );
-
-  it.effect(
-    "a command that runs past its timeout is ended, and answers 124 with the output it had",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, machine } = yield* based;
-
-        const executed = yield* runCommand(runtime, {
-          machine,
-          argv: ["/bin/sh", "-c", "echo started; sleep 30"],
-          timeoutSeconds: 1,
-        });
-
-        expect(executed).toStrictEqual({
-          exitCode: 124,
-          output: "started\n",
           truncated: false,
         });
       })

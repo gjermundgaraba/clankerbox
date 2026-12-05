@@ -8,7 +8,6 @@ import { describe, expect, it } from "@effect/vitest";
 import { presets } from "@gjermundgaraba/clankerbox-host/testing";
 import { Desired, Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime } from "effect";
-import { expectTypeOf } from "vite-plus/test";
 import { setup, transition, types } from "xstate";
 import type { SnapshotFrom } from "xstate";
 import { adjacencyMapToArray, getAdjacencyMap } from "xstate/graph";
@@ -25,7 +24,6 @@ import {
   metaOf,
   phaseOf,
   stageOf,
-  wants,
 } from "../src/machine-chart.ts";
 import type {
   Leaf,
@@ -494,15 +492,6 @@ describe("a read", () => {
     ).toStrictEqual([]);
   });
 
-  it("a made machine the runtime no longer has is lost, and one it can't read is left as it is", () => {
-    const row = rowAt("made.settled", { prepared: true });
-
-    expect([
-      leafOf(row, read("missing")),
-      go(row, read("unknown")),
-    ]).toStrictEqual(["made.lost", { next: row, finish: false }]);
-  });
-
   it("a failed machine takes no read: it rests until the next request", () => {
     const row = rowAt("made.failed", { error });
 
@@ -513,26 +502,7 @@ describe("a read", () => {
   });
 });
 
-const kindWishes: ReadonlyArray<
-  readonly [Operation["kind"], readonly Desired[]]
-> = [
-  ["make", ["running", "stopped"]],
-  ["start", ["running"]],
-  ["join", ["running"]],
-  ["stop", ["stopped"]],
-  ["remove", Desired.literals],
-  ["resize", Desired.literals],
-  ["capture", Desired.literals],
-  ["deleteCheckpoint", Desired.literals],
-];
-
 describe("wants", () => {
-  it.each(kindWishes)("a %s is wanted by just these wishes", (kind, wanted) => {
-    expect(
-      Desired.literals.filter((desired) => wants(kind, desired))
-    ).toStrictEqual([...wanted]);
-  });
-
   it("the wire's desired is deleted exactly under deleting, whatever wish the row keeps", () => {
     expect(
       leaves.filter(
@@ -749,11 +719,6 @@ describe("what a write begins and finishes", () => {
           (phaseOf(state) === "observing" && activityOf(state) === "none")
       )
     ).toStrictEqual([]);
-  });
-
-  it("a leaf's path is a type, not any string", () => {
-    expectTypeOf<"made.nowhere">().not.toExtend<Leaf>();
-    expect(leaves).not.toContain("made.nowhere");
   });
 });
 

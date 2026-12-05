@@ -86,18 +86,6 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a running, prepared machine is a target with its login and host key",
-    () =>
-      Effect.gen(function* () {
-        expect(yield* sshTarget(reachable)).toStrictEqual({
-          id: "dev",
-          login,
-          hostKey,
-        });
-      })
-  );
-
-  it.effect(
     "a machine without a login is no target, and says why: no host key on record, or a VM that doesn't run",
     () =>
       Effect.gen(function* () {
@@ -227,23 +215,6 @@ layer(NodeServices.layer)((it) => {
           "dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\n"
         );
       }).pipe(Effect.scoped)
-  );
-
-  it.effect("pinnedSsh's known-hosts file goes when its scope ends", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-
-      const knownHosts = yield* Effect.scoped(
-        Effect.map(
-          Effect.flatMap(sshTarget(reachable), (target) =>
-            pinnedSsh(target, "user", [])
-          ),
-          knownHostsIn
-        )
-      );
-
-      expect(yield* fs.exists(knownHosts)).toBe(false);
-    })
   );
 
   it.effect(

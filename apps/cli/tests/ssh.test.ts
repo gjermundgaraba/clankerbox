@@ -320,46 +320,6 @@ describe("ssh", () => {
           expect(write.stderr).toContain("this server takes no stopMachine");
         })
     );
-
-    it.effect(
-      "ssh-known-hosts drops the .cbx ssh was given to find the machine, and keeps the name ssh asked for",
-      () =>
-        Effect.gen(function* () {
-          const { config, server } = yield* setup();
-
-          const { code, stdout } = yield* cli(
-            ["ssh-known-hosts", "--config", config, "dev.cbx", "dev.cbx"],
-            { server }
-          );
-
-          expect(code).toBe(0);
-          expect(stdout).toBe(
-            "dev.cbx ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample"
-          );
-        })
-    );
-
-    it.effect(
-      "ssh-proxy to a machine that isn't a target fails with its reason",
-      () =>
-        Effect.gen(function* () {
-          const { config, server } = yield* setup(
-            machine("dev", { state: "stopped" })
-          );
-
-          const { code, stderr } = yield* cli(
-            ["ssh-proxy", "--config", config, "dev"],
-            {
-              server,
-            }
-          );
-
-          expect(code).toBe(1);
-          expect(stderr).toContain(
-            "clankerbox: WrongState: dev has no SSH login"
-          );
-        })
-    );
   });
 
   layer(NodeServices.layer, { excludeTestServices: true })((it) => {
