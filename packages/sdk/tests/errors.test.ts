@@ -4,6 +4,7 @@ import { describe, expect } from "vite-plus/test";
 
 import {
   Capacity,
+  Conflict,
   HostError,
   Internal,
   Invalid,
@@ -11,6 +12,7 @@ import {
   NotFound,
   NotOffered,
   retryable,
+  Superseded,
   Unavailable,
 } from "../src/index.ts";
 
@@ -67,6 +69,13 @@ describe("errors", () => {
     expect(retryable(new NotOffered({ message, base: "fedora" }))).toBe(false);
     expect(retryable(new Capacity({ message }))).toBe(true);
     expect(retryable(new Internal({ message }))).toBe(false);
+  });
+
+  it("a taken name and a superseded request are not retryable", () => {
+    expect(retryable(new Conflict({ message: "m" }))).toBe(false);
+    expect(retryable(new Superseded({ message: "m", by: "stopped" }))).toBe(
+      false
+    );
   });
 
   it("Unavailable is retryable for a read and not for a mutation", () => {

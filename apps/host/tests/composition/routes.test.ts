@@ -526,6 +526,26 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
+  it.effect("a malformed operation is refused and runs nothing", () =>
+    Effect.gen(function* () {
+      const { url, fake } = yield* serve();
+
+      const operation = made("op-1");
+
+      const tooLong = yield* post(url, "runOperation", {
+        ...operation,
+        step: {
+          ...operation.step,
+          machine: { ...dev, name: "a".repeat(64) },
+        },
+      });
+
+      expect(tooLong.status).toBe(400);
+      expect(tooLong.body).toContain('"_tag":"InvalidInput"');
+      expect(fake.calls).toStrictEqual(["startup"]);
+    })
+  );
+
   it.effect(
     "every action refuses a request with no version, another release's, or one that carries Origin, as a browser's does, and runs nothing",
     () =>

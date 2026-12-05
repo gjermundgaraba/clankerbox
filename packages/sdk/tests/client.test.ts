@@ -2241,6 +2241,20 @@ describe("client", () => {
       })
     );
 
+    it.effect("a failure of a fork names what it makes", () =>
+      Effect.gen(function* () {
+        const error = yield* withClient(failing(), (client) =>
+          Effect.flip(client.forkMachine({ machine: "src", name: "new" }))
+        );
+
+        expect(error).toMatchObject({
+          _tag: "Capacity",
+          action: "forkMachine",
+          made: "new",
+        });
+      })
+    );
+
     it.effect("a failure of a restore names what it makes", () =>
       Effect.gen(function* () {
         const error = yield* withClient(failing(), (client) =>
