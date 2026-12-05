@@ -32,7 +32,52 @@ release. Add a tool name to select part of the graph. For example, run
 
 # clankerbox: boundaries and house style
 
-You are the owner and long-term maintainer of this codebase, and its design is up to you.
+You maintain this repository for the long term, and its design is up to you. Where these files say "the owner", they mean Gjermund Garaba, the person whose calls "Questions for the owner" lists.
+
+In docs, skills, this file and issue text, write only what the code can't show, such as a decision, a constraint or its reason: a copy drifts from the code and the next agent trusts the copy.
+
+Code carries as few comments as possible. A reason goes into a name, a type, a test or a lint rule first. A comment stays only for what none of those can hold: a quirk of a dependency, platform or protocol we can't change, a formatter ignore, a doc comment on the API a published package offers other projects, never on an `export` that only this repository's own code imports, a license header, the version tag after a pinned commit SHA, or a link to the issue or RFC behind a constraint. The `no-comments` skill applies this rule.
+
+Tests are as few as possible too. A test stays only when it is the one check that fails on a regression a caller or user would notice and that types, lint rules and the other tests miss. Test each behavior once, through the most outward interface that still shows what broke. Write no test for an unlikely corner case that breaches no hard boundary (see the `architecture` skill), for what a type, a schema or a dependency already guarantees, or for call order, mock interactions or incidental wording. The `deslop` skill applies this rule to tests.
+
+The owner's design preferences are in [`.agents/principles.md`](.agents/principles.md). Write every change to them and the `architecture` skill from the first line, with no slop and no comment the comment rule above doesn't keep: the reviews that follow check the change, they don't clean it up. What passes between agents is in [`.agents/handoff.md`](.agents/handoff.md).
+
+## Verification
+
+`vp install` installs the toolchain and dependencies.
+
+- `vp check` runs formatting, lint and type checks.
+- `vp run test` runs every package's tests.
+- `vp run ready` runs both and builds every package.
+
+Run `vp run ready` before handing off changes. Check a change by hand with the `verify-clankerbox` skill. clankerbox has no deployed service of its own, as operators deploy the published programs, so it has no live-check skill. The `create-verification-skill` skill writes a verification skill when the project has none, and `maintain-verification-skill` keeps it true to the app.
+
+## Questions for the owner
+
+Adding, removing or changing what the product does for the people who use it, including its limits and safeguards, beyond what the requester asked for, is Gjermund's call, even when you have a clear recommendation, and whether the idea came from you, your spec or a review finding. Leave it out and ask. What a simpler design does in an unlikely corner case is not such a call (principle 3 in `.agents/principles.md`).
+
+Ask Gjermund as the `asking-the-owner` skill says.
+
+## Reviewers
+
+An agent started to review a spec or a change follows [`.agents/reviewers.md`](.agents/reviewers.md).
+
+## Rules the design relies on
+
+These are the project's own hard boundaries: reasons to keep handling for a corner case, and the critical parts where a change adds no complexity. Each rule says what it protects and why, in a sentence or two, and goes when it no longer holds.
+
+- **The auth guards refuse every known weakening.** A control plane or host that lets an unauthenticated caller through hands it every machine, so each weakening in `packages/sdk/tests/weakenings.ts` stays refused.
+- **A machine request's answer is true under any interleaving.** A crash, restart, partition or late delivery must never make the control plane report a machine state it doesn't have, so the charts, the store's write and the operations stay as `verify-machine-answers` checks them.
+- **A delete answers for its instance for good.** A deleted instance that comes back keeps billing and holds a user's data, so it is deleted again and never made again.
+- **Nothing ambiguous is run twice.** A make or step whose answer was lost may have run, so it is found by ID, never sent as new, and a create moves to the next host only on an answer that says it didn't run.
+- **Setup scripts are never stored or logged.** They may carry secrets.
+
+## Enforced rules
+
+Each rule below came from review findings that repeated across PRs. Add a row when a correction repeats, following the `correct` skill, enforce it with a type, a lint rule or a test where one can, and drop the row once the mistake can't happen. This repository takes no inline lint exceptions (see Lint and format), so a rule a line can't meet changes the rule instead.
+
+| Rule | Enforced by |
+| --- | --- |
 
 ## Boundaries
 

@@ -92,7 +92,7 @@ const clientFiles = (run: string, url: string) =>
       yield* write(path.join(run, "recipes", name, "setup.sh"), recipe);
       yield* write(
         path.join(run, "recipes", `${name}.yaml`),
-        `${template}setup: ${name}\n`
+        `${template}runtime: ${runtime}\nsetup: ${name}\n`
       );
     }
 

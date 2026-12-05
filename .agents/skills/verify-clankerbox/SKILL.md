@@ -25,7 +25,7 @@ Linux or macOS, with `vp install` done.
 ```sh
 S=.agents/skills/verify-clankerbox/scripts
 RUN=$($S/launch.sh)                  # or: $S/launch.sh tart, $S/launch.sh smolvm 2048 2, $S/launch.sh fixed:1,smolvm:1
-$S/cb.sh "$RUN" create dev --base ubuntu --cpu 1 --ram 1G --disk 10G
+$S/cb.sh "$RUN" create dev --base ubuntu --runtime smolvm --cpu 1 --ram 1G --disk 10G
 $S/cb.sh "$RUN" get dev --json
 $S/cleanup.sh "$RUN"
 ```
@@ -131,7 +131,7 @@ runtime. A create on a fixed or boat host takes one class's sizes, and the
 recipes' template files name `small`'s on boat. The recheck
 runs every 2 seconds. The optional budget is the RAM, in MiB, that a host refuses
 to pass. The run has two recipes, each a directory with a `setup.sh`, and
-beside each a template file naming it with the runtime's base and 1 vCPU, 1G of
+beside each a template file naming it with the run's first runtime, its base and 1 vCPU, 1G of
 RAM and a 10G disk, or on boat 2 vCPUs, 4G and 80G: `$S/cb.sh "$RUN" template build "$RUN/recipes/web.yaml"`
 builds the template `web`, and a copy beside it under another name builds
 another. A create runs no setup. `$RUN/recipes/web` writes `$RUN/recipe-ran`.
