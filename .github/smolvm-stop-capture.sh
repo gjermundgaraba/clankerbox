@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Through the built host, control plane and CLI over the smolvm install at $1: `stop --capture` of a
-# running machine, then a restore of what it captured, which must hold the source's /root and
-# /workspace. The host only ever sees a stop and a capture; the control plane orders them, so this
-# is the run that proves the action as a client asks it.
 set -euo pipefail
 
 prefix=$1
@@ -29,12 +25,14 @@ trap 'echo "--- host log"; tail -60 "$dir/host.log"; echo "--- server log"; tail
 
 cb() { HOME="$dir/home" XDG_CONFIG_HOME="$dir/home/.config" CLANKERBOX_SSH_CONFIG=false "$node" apps/cli/dist/clankerbox.mjs "$@"; }
 
-# The control plane reads a host unreachable until its next recheck, so wait for the runtime itself.
-for _ in $(seq 60); do
-  if cb hosts 2>/dev/null | grep -qE '^smolvm-1 +up +smolvm '; then break; fi
-  sleep 2
-done
-cb hosts | grep -qE '^smolvm-1 +up +smolvm '
+wait_until_host_listed_up() {
+  for _ in $(seq 60); do
+    if cb hosts 2>/dev/null | grep -qE '^smolvm-1 +up +smolvm '; then return; fi
+    sleep 2
+  done
+  cb hosts | grep -qE '^smolvm-1 +up +smolvm '
+}
+wait_until_host_listed_up
 
 cb create dev --base ubuntu --runtime smolvm --cpu 2 --ram 2G --disk 10G
 cb exec dev -- sh -c 'echo root-marker > /root/marker && mkdir -p /workspace && echo workspace-marker > /workspace/marker && sync'

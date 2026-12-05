@@ -2,7 +2,6 @@ name: npm
 on:
   push:
     tags: ["v*"]
-  # A manual run builds and packs every package without publishing, to try a change to this job before a tag.
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,7 +26,8 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then test "$versions" = "${GITHUB_REF_NAME#v}"; fi
       - run: vp run build
       # --force packs each package even when npm already has its version, which a plain -r skips.
-      - if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+      - name: Pack every package without publishing (manual run)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: vp pm publish -r --dry-run --force --no-git-checks
       - if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         run: vp pm publish -r --no-git-checks

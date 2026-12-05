@@ -62,7 +62,7 @@ answers from the row's phase and neither fault is in the row yet: an answer that
 the machine runs, to a request made before its VM drifted stopped, given before
 a read that saw the drift was decided; and an answer that the machine is gone,
 given while a VM that landed late awaits the sweep. Once the sweep deletes that
-VM, `late` is `swept` and excuses nothing more.
+VM, `late` is `LateSwept` and excuses nothing more.
 
 ## Run it
 
@@ -94,8 +94,9 @@ else means the model or the tools are broken.
 `tlc.out` lists the counterexample as numbered states. Each state's header
 names the action that led to it, such as `<Collect line ...>`, followed by
 every variable's value. `trace.json` holds the same states as data. Read it
-state by state: the action, then what changed, mostly `row`, `vm`, `runs` and
-`net`. Map each action to its code with the coverage table.
+state by state: the action, then what changed, mostly `row`, `vm`,
+`hostOperation` and `deliveries`. Map each action to its code with the coverage
+table.
 
 ## Bounds and assumptions
 
@@ -144,17 +145,17 @@ A pass covers this scope, and only it:
   a lost delivery are out: with them too, it passed 6.8 million distinct states
   in 10 minutes with its queue still growing, and was stopped.
 - **The sweep is the runtime's own.** A remove's step that ends done leaves
-  `tomb`, the host's tombstone of the instance, set for good, whatever its
-  search found, and a host restart keeps it, as it lies on disk. `Sweep`
-  deletes the VM at any moment while `tomb` is set, with or without the control
+  `hostKeepsTombstone` set for good, whatever its search found, and a host
+  restart keeps it, as it lies on disk. `AdapterTombstoneSweep` deletes the VM
+  at any moment while `hostKeepsTombstone` is set, with or without the control
   plane, and a make of a tombstoned instance fails with nothing made. A
   tombstone's day, its file and a restored control plane's make of it again
   rest on `apps/host/tests/platform/tombstones.test.ts` and the runtime
   contract's late-landing case; a wiped or second store, which keeps no
   tombstone, on `apps/server/tests/fleet.test.ts`.
 - **The sequence fence is global.** The model's operation ID is its sequence,
-  and the host's `high` stands for the scope's sequence, which is one scope
-  here. A fence per scope is the same for one machine.
+  and the host's `highestSeqThisBoot` stands for the scope's sequence, which is
+  one scope here. A fence per scope is the same for one machine.
 - **An unscripted make is out.** The model's make always has a script, so
   `CanSend` covers only one the process still holds. The code also sends again a
   make with no script.
@@ -209,7 +210,7 @@ Each model part stands for this code:
 | `Crash`, `Revive`                | a new process: the store stays, `creates` goes; `machines.ts` start-up     |
 | `Drift`                          | a provider stopping a machine unasked; the fake runtime's `drift` hook     |
 | `LandLate`                       | a provider making a machine whose answer was lost; the fake's `landLate` hook |
-| `tomb`, `Sweep`                  | a rented runtime's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/tombstones.ts` `bury`, `refuse` and its sweep |
+| `hostKeepsTombstone`, `AdapterTombstoneSweep` | a rented runtime's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/tombstones.ts` `bury`, `refuse` and its sweep |
 | `Shown`                          | `machine-view.ts` `phaseShown`, in `Machines.get` and `list`               |
 | `Answer`                         | `packages/sdk/src/client.ts` `machineRest`, `machineGone`, `answerOf`      |
 
