@@ -107,11 +107,11 @@ export interface CliOptions {
   readonly stdio?: Layer.Layer<Stdio.Stdio>;
 }
 
-export const testAnswersWithin = Duration.seconds(1);
+export const testFirstBytesWithin = Duration.seconds(1);
 
 const dial = Layer.succeed(Dial, {
   open: (host, port) => NodeSocket.makeNet({ host, port }),
-  answersWithin: testAnswersWithin,
+  firstBytesWithin: testFirstBytesWithin,
 });
 
 export const cli = (

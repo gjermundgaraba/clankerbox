@@ -17,19 +17,13 @@ export const defaultSnapshotExpiry = Duration.days(14);
 
 const imageReferenceRuntimes = ["smolvm", "smol-cloud", "agent-sandbox"];
 
-/**
- * The dispatch program's settings file. `runtime` is the one every orb's machine is created on,
- * such as `smolvm`, of those that take an image reference. `snapshotExpiry` is a duration such as
- * `"14 days"`. `token` is a file holding the token the control plane takes from it, when its config
- * names callers, a path relative to the settings file.
- */
 export const Settings = Schema.Struct({
   server: Schema.String,
   runtime: RuntimeName,
   sizes: Schema.Record(Schema.String, Sizes),
   user: Schema.optionalKey(Schema.NonEmptyString),
   snapshotExpiry: Schema.optionalKey(Schema.DurationFromString),
-  token: Schema.optionalKey(Schema.String),
+  tokenFile: Schema.optionalKey(Schema.String),
 });
 
 export interface Loaded {
@@ -87,13 +81,13 @@ export const loadSettings = Effect.fn("loadSettings")(function* (
     fallback,
     user: settings.user ?? defaultUser,
     snapshotExpiry: settings.snapshotExpiry ?? defaultSnapshotExpiry,
-    ...(settings.token === undefined
+    ...(settings.tokenFile === undefined
       ? {}
       : {
           token: yield* readToken(
             (yield* Path.Path).resolve(
               (yield* Path.Path).dirname(file),
-              settings.token
+              settings.tokenFile
             ),
             "caller"
           ),

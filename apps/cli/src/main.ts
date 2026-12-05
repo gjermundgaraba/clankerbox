@@ -20,7 +20,7 @@ NodeRuntime.runMain(
         Layer.succeed(Dial, {
           open: (host, port) =>
             NodeSocket.makeNet({ host, port, openTimeout: sshAnswersWithin }),
-          answersWithin: sshAnswersWithin,
+          firstBytesWithin: sshAnswersWithin,
         })
       )
     )

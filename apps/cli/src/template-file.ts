@@ -30,11 +30,6 @@ const decodeName = Schema.decodeUnknownEffect(Name);
 
 const extensions = new Set([".yaml", ".yml"]);
 
-/**
- * The build a template file asks for, from `base` on `runtime`: the template is the file's stem,
- * and `setup` is read from its path against the file's directory. With `tailnet: true`, its setup
- * runs on the control plane's tailnet and each clone of the build joins it.
- */
 export const readTemplateFile = (
   file: string
 ): Effect.Effect<BuildRequest, Invalid, FileSystem.FileSystem | Path.Path> =>
