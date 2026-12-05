@@ -1236,10 +1236,10 @@ export const make = (
     const runtime: Found = {
       traits,
       guest: "debian",
-      kernel: "shared",
+      kernel: "sharedWithNode",
       version: "agents.x-k8s.io/v1beta1",
       pin: undefined,
-      prepares: "always",
+      baseImages: "lackLoginUser",
       admission: undefined,
       builds: unshared(traits.runtime),
       reach: {
@@ -1269,7 +1269,7 @@ export const make = (
         }).pipe(
           Effect.mapError(internal(`couldn't search for ${machine.name}`))
         ),
-      checkpointHandle: (checkpoint) =>
+      derivedCheckpointHandle: (checkpoint) =>
         Handle.make(checkpointName(checkpoint.instance)),
       observe: (machines) => {
         const [only] = machines;

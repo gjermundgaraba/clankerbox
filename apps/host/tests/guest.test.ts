@@ -73,7 +73,7 @@ const prepare = (
         "prepare",
         instance,
         "dev",
-        "own",
+        "ownPerMachine",
       ],
       {
         env: { CLANKERBOX_ROOT: where.root, PATH: "/nowhere" },
@@ -775,7 +775,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const identity = yield* outputOf(
           "/bin/sh",
-          ["-c", identityScript, "identity", "aaaa1111", "dev", "own"],
+          [
+            "-c",
+            identityScript,
+            "identity",
+            "aaaa1111",
+            "dev",
+            "ownPerMachine",
+          ],
           {
             env: { CLANKERBOX_ROOT: where.root },
             extendEnv: true,

@@ -1204,7 +1204,7 @@ export const make = (
     return {
       version,
       pin,
-      prepares: "with-setup",
+      baseImages: "haveLoginUser",
       reach: { _tag: "published", address: settings.publishAddress },
       admission: {
         admit: Effect.fn("Smolvm.admit")((activation) =>
@@ -1227,7 +1227,7 @@ export const make = (
           : yield* throughBucket(settings.bucket, local),
       traits,
       guest: "debian",
-      kernel: "own",
+      kernel: "ownPerMachine",
       startup: Effect.gen(function* () {
         yield* removeAll(paths.forks);
 
@@ -1256,7 +1256,7 @@ export const make = (
           recorded === "missing" ? undefined : handle
         );
       }),
-      checkpointHandle: nativeName,
+      derivedCheckpointHandle: nativeName,
       observe: Effect.fn("Smolvm.observe")(observe),
       capacity: Effect.fn("Smolvm.capacity")((machines) =>
         Effect.map(inUse(machines, holdingRam), ({ running, unread }) =>

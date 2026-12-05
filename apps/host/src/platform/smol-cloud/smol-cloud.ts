@@ -908,10 +908,10 @@ export const make = (
     const runtime: Found = {
       traits,
       guest: "debian",
-      kernel: "own",
+      kernel: "ownPerMachine",
       version: "v1",
       pin: undefined,
-      prepares: "always",
+      baseImages: "lackLoginUser",
       reach: {
         _tag: "relayed",
         address: publishAddress(host),
@@ -929,7 +929,7 @@ export const make = (
             internal(`the search for machine ${machine.name}`)
           )
         ),
-      checkpointHandle: () => undefined,
+      derivedCheckpointHandle: () => undefined,
       observe: (machines) =>
         Effect.andThen(
           told(machines),

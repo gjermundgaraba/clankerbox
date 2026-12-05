@@ -894,7 +894,7 @@ export const make = (
           unjoinedCopy(info, from, `machine ${id}`) ??
           uncopiable(from, seen, info.traits, "fork") ??
           (seen === "running"
-            ? pinRefusal({ copy: id }, from.pin, info.pin)
+            ? pinRefusal({ copyOfRunning: id }, from.pin, info.pin)
             : undefined);
 
         if (refusal !== undefined) {
@@ -922,7 +922,11 @@ export const make = (
 
         const refusal =
           unjoinedCopy(info, record, `checkpoint ${checkpoint}`) ??
-          pinRefusal({ restore: checkpoint }, record.pin, info.pin);
+          pinRefusal(
+            { restoreOfAnyCheckpoint: checkpoint },
+            record.pin,
+            info.pin
+          );
 
         if (refusal !== undefined) {
           return yield* refusal;

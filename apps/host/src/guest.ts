@@ -472,7 +472,7 @@ export const identityScript = [
   `state=${stateDir}`,
   `if [ "$(cat "$state/instance" 2>/dev/null || true)" != "$instance" ]; then`,
   `  cat >"$root/dev/random"`,
-  `  if [ "$kernel" = own ] && [ "$(uname -s)" = Linux ]; then`,
+  `  if [ "$kernel" = ownPerMachine ] && [ "$(uname -s)" = Linux ]; then`,
   "    if ! command -v perl >/dev/null 2>&1; then",
   `      echo "preparation needs perl, for RNDRESEEDCRNG" >&2`,
   "      exit 1",

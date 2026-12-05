@@ -1145,7 +1145,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a live RAM grow past what smolvm's VMM reserved above the boot RAM fails Unsizable, saying so",
+    "a live RAM grow past what smolvm's VMM reserved above the boot RAM, which the up-front check misses after earlier grows, fails Unsizable in the runtime, saying so",
     () =>
       Effect.gen(function* () {
         const spawner = scripted((call) =>

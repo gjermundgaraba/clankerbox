@@ -919,10 +919,10 @@ export const make = (
     const runtime: Found = {
       traits,
       guest: "debian",
-      kernel: "own",
+      kernel: "ownPerMachine",
       version: "api v1",
       pin: undefined,
-      prepares: "always",
+      baseImages: "lackLoginUser",
       admission: undefined,
       builds: unshared(traits.runtime),
       reach: {
@@ -940,7 +940,8 @@ export const make = (
           ),
           Effect.mapError(internal(`couldn't search for ${machine.name}`))
         ),
-      checkpointHandle: (checkpoint) => Handle.make(snapshotName(checkpoint)),
+      derivedCheckpointHandle: (checkpoint) =>
+        Handle.make(snapshotName(checkpoint)),
       observe: (machines) => {
         const [only] = machines;
 

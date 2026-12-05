@@ -430,7 +430,7 @@ export const runtimeContract = (subject: Subject): void => {
             const unheld = { name: "other", instance: third };
 
             const handle = yield* runtime.capture(machine, snap);
-            const absent = runtime.checkpointHandle(unheld);
+            const absent = runtime.derivedCheckpointHandle(unheld);
 
             if (absent !== undefined) {
               yield* runtime.deleteCheckpoint({ ...unheld, handle: absent });
@@ -438,7 +438,9 @@ export const runtimeContract = (subject: Subject): void => {
 
             yield* runtime.deleteCheckpoint({ ...snap, handle });
 
-            expect(runtime.checkpointHandle(snap) ?? handle).toBe(handle);
+            expect(runtime.derivedCheckpointHandle(snap) ?? handle).toBe(
+              handle
+            );
           })
         )
     );

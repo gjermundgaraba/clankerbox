@@ -328,7 +328,7 @@ export const make = (
         : Effect.succeed(machine.handle);
 
     const checkpointHandle = (checkpoint: Ref) =>
-      checkpoint.handle ?? runtime.checkpointHandle(checkpoint);
+      checkpoint.handle ?? runtime.derivedCheckpointHandle(checkpoint);
 
     const machineTarget = (machine: MachineRef) =>
       Effect.flatMap(found(machine), (handle) =>
@@ -448,7 +448,9 @@ export const make = (
 
     const copiedPinned = (machine: Target, pin: string | undefined) =>
       Effect.flatMap(stateNow(machine, "copied"), (seen) =>
-        seen === "running" ? pinned({ copy: machine.name }, pin) : Effect.void
+        seen === "running"
+          ? pinned({ copyOfRunning: machine.name }, pin)
+          : Effect.void
       );
 
     const originOf = (source: Source): Effect.Effect<Origin, HostError> =>
@@ -463,7 +465,7 @@ export const make = (
         if (source._tag === "checkpoint") {
           const { checkpoint, pin } = source;
 
-          yield* pinned({ restore: checkpoint.name }, pin);
+          yield* pinned({ restoreOfAnyCheckpoint: checkpoint.name }, pin);
 
           const { handle } = yield* checkpointTarget(checkpoint);
 
@@ -769,7 +771,7 @@ export const make = (
         if (
           source._tag === "base" &&
           (source.setup !== undefined ||
-            runtime.prepares === "always" ||
+            runtime.baseImages === "lackLoginUser" ||
             step.tailnet === true)
         ) {
           yield* prepareBase(runtime, ref, step.tailnet === true);

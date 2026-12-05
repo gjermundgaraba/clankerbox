@@ -856,7 +856,7 @@ export const make = (
     return {
       version: reported,
       pin: undefined,
-      prepares: "with-setup",
+      baseImages: "haveLoginUser",
       reach: {
         _tag: "relayed",
         address: settings.publishAddress,
@@ -889,7 +889,7 @@ export const make = (
           : yield* throughBucket(settings.bucket, local),
       traits,
       guest: "macos",
-      kernel: "own",
+      kernel: "ownPerMachine",
       startup: Effect.andThen(
         files(
           `couldn't create ${jobs}`,
@@ -917,7 +917,7 @@ export const make = (
 
         return undefined;
       }),
-      checkpointHandle: checkpointVm,
+      derivedCheckpointHandle: checkpointVm,
       observe: Effect.fn("Tart.observe")(states),
       capacity: Effect.fn("Tart.capacity")((machines) =>
         Effect.gen(function* () {
