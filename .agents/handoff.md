@@ -27,9 +27,9 @@ A ticket's report starts with a link to its session where the host gives one, ha
 - **Where:** the merge commit on main.
 - **Next:** what a person must do, and rebase notes for neighbours.
 
-Name each choice the agent made by itself plainly: the coordinator lists them in its merge post for a person to veto.
+Name each choice the agent made by itself plainly, including a person's review it skipped: the coordinator lists them in its merge post for a person to veto.
 
-A spec report holds the spec's link, the decisions the spec made, each in one line, and whose yes it waits for, if anyone's.
+A spec report holds the spec's link, the decisions the spec made, each in one line, and whose yes it waits for, or why it skipped a person's review.
 
 ## Who merges
 
