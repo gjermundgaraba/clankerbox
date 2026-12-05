@@ -114,7 +114,7 @@ const passedOver = ["dev", "proc", "sys", "run", "tmp", "boot"];
 
 const diskMount = "/clankerbox-disk";
 
-// A fill pod's copy is I/O bound; its limits give a namespace's compute quota what to count, which
+// A fill pod's limits give a namespace's compute quota what to count, which
 // it requires of every pod: https://kubernetes.io/docs/concepts/policy/resource-quotas/#compute-resource-quota
 const fillResources = {
   requests: { cpu: "100m", memory: "128Mi" },
@@ -123,8 +123,6 @@ const fillResources = {
 
 const refusedBase = 3;
 
-// The layout a usr-merged base has, whose /bin, /sbin and /lib directories link into /usr:
-// https://wiki.debian.org/UsrMerge
 const seedScript = [
   "set -eu",
   `to=${diskMount}`,
@@ -226,6 +224,9 @@ const neverStarts = new Set([
 
 const overQuota = (message: string | undefined) =>
   (message ?? "").includes("exceeded quota");
+
+const admissionRefused = (message: string) =>
+  message.includes(" is forbidden: ");
 
 const failure =
   (what: string) =>
@@ -657,9 +658,7 @@ export const make = (
             )
       );
 
-    // A disk holds the binaries of the architecture it was seeded on, so every pod that fills or
-    // boots one runs there: https://kubernetes.io/docs/reference/labels-annotations-taints/#kubernetes-io-arch
-    const placed = {
+    const onDiskArch = {
       nodeSelector: { "kubernetes.io/arch": settings.arch ?? "amd64" },
       ...(settings.runtimeClassName === undefined
         ? {}
@@ -681,7 +680,7 @@ export const make = (
           terminationGracePeriodSeconds: graceSeconds,
           enableServiceLinks: false,
           automountServiceAccountToken: false,
-          ...placed,
+          ...onDiskArch,
           containers: [
             {
               name: guestContainer,
@@ -736,7 +735,7 @@ export const make = (
         automountServiceAccountToken: false,
         enableServiceLinks: false,
         terminationGracePeriodSeconds: 5,
-        ...placed,
+        ...onDiskArch,
         containers: [
           {
             name: "fill",
@@ -881,10 +880,6 @@ export const make = (
           .pipe(Effect.mapError(internal(what)));
       });
 
-    // A snapshot of a claim in use is the CSI driver's to take, and a restore of one is a new
-    // claim whose `dataSource` names it:
-    // https://kubernetes.io/docs/concepts/storage/volume-snapshots/#volume-snapshot-contents
-    // https://kubernetes.io/docs/concepts/storage/persistent-volumes/#volume-snapshot-and-restore-volume-from-snapshot-support
     const snapshotted = (
       name: string,
       instance: string,
@@ -982,9 +977,7 @@ export const make = (
                 return yield* new Capacity({ message: `${what}: ${refused}` });
               }
 
-              // The controller's create of the pod met admission's 403, as Pod Security's:
-              // https://kubernetes.io/docs/concepts/security/pod-security-admission/
-              if (refused.includes(" is forbidden: ")) {
+              if (admissionRefused(refused)) {
                 return yield* new Internal({
                   message: `${what}: the cluster refused its pod: ${refused}`,
                 });

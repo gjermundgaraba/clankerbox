@@ -842,10 +842,6 @@ describe.runIf(live)("boat, against the real account", () => {
     { timeout: 30 * 60 * 1000 }
   );
 
-  // boat's list answers `lastReboot` null where its sandbox's own record holds it, so a read of
-  // two machines or more reads each mark only as the host reads that record, a behaviour no doc
-  // states.
-  // https://docs.boat.dev/openapi/boat-v1.yaml (`Sandbox.lastReboot`)
   it.live(
     "reads of three machines give a reboot in place of one, and only that one, a new mark: a fresh machine's first and second, and one rebooted before the host first read it",
     () =>

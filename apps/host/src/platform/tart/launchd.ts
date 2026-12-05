@@ -1,11 +1,5 @@
 import { Result } from "effect";
 
-/**
- * A launchd job as `launchctl print` shows it: `running` while launchd runs the job's program or
- * starts it, which its print gives a pid, and `exited` while no process of it runs, with the last
- * exit code launchd recorded, if any. A job launchd has scheduled to spawn runs no process yet, and
- * if launchd does spawn it, the VM's lock says it runs.
- */
 export type Job =
   | { readonly _tag: "running"; readonly program: readonly string[] }
   | {
@@ -16,11 +10,11 @@ export type Job =
 
 export const capturedOn = "27.2";
 
-const states = new Map<string, Job["_tag"]>([
-  ["not running", "exited"],
-  ["spawn scheduled", "exited"],
-  ["xpcproxy", "running"],
-  ["running", "running"],
+const runsAProcess = new Map<string, boolean>([
+  ["not running", false],
+  ["spawn scheduled", false],
+  ["xpcproxy", true],
+  ["running", true],
 ]);
 
 const line = (output: string, key: string): string | undefined =>
@@ -41,13 +35,13 @@ export const parse = (output: string): Result.Result<Job, string> => {
     return Result.fail("no state or arguments this host reads");
   }
 
-  const read = states.get(state);
+  const running = runsAProcess.get(state);
 
-  if (read === undefined) {
+  if (running === undefined) {
     return Result.fail(`the state "${state}", which this host doesn't know`);
   }
 
-  if (read === "running") {
+  if (running) {
     return Result.succeed({ _tag: "running", program });
   }
 

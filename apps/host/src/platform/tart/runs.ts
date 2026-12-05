@@ -3,9 +3,9 @@ export interface TartRun {
   readonly arguments: readonly string[];
 }
 
-const processLine = /^\s*(?<pid>\d+) (?<name>.{16}) (?<args>.*)$/u;
+const processLine = /^\s*(?<pid>\d+) (?<paddedName>.{16}) (?<args>.*)$/u;
 
-const tartPath = /(?:^|\/)tart(?= )/u;
+const pathEndingInTart = /(?:^|\/)tart(?= )/u;
 
 const afterRun = (args: string, name: string, binary: string) => {
   if (args.startsWith(`${binary} run `)) {
@@ -16,7 +16,7 @@ const afterRun = (args: string, name: string, binary: string) => {
     return "";
   }
 
-  const executable = tartPath.exec(args);
+  const executable = pathEndingInTart.exec(args);
 
   const rest = executable?.input.slice(
     executable.index + executable[0].length + " ".length
@@ -26,18 +26,11 @@ const afterRun = (args: string, name: string, binary: string) => {
     return rest.slice("run ".length);
   }
 
-  const [first = "", second] = args.split(" ");
+  const [linkToTart = "", second] = args.split(" ");
 
-  return second === "run" ? args.slice(`${first} run `.length) : "";
+  return second === "run" ? args.slice(`${linkToTart} run `.length) : "";
 };
 
-/**
- * The `tart run` processes in `ps -axo pid=,ucomm=,args=`: those of `binary`, the host's own Tart,
- * whatever its file is named, and those of any executable named `tart`, which a link of another
- * name to it is too. `ps` pads a process's name, which may hold spaces, to the 16 characters macOS
- * keeps of it, and joins its arguments with spaces, so an executable's path ends at the first
- * `tart` that ends a segment, or, through a link, at the first space.
- */
 export const tartRuns = (
   processes: string,
   binary: string
@@ -45,11 +38,11 @@ export const tartRuns = (
   processes.split("\n").flatMap((text) => {
     const {
       pid = "",
-      name = "",
+      paddedName = "",
       args = "",
     } = processLine.exec(text)?.groups ?? {};
 
-    const rest = afterRun(args, name.trimEnd(), binary)
+    const rest = afterRun(args, paddedName.trimEnd(), binary)
       .split(" ")
       .filter((argument) => argument !== "");
 

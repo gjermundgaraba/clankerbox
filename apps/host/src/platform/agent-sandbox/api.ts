@@ -73,10 +73,6 @@ export const Claim = Schema.Struct({
 
 export type Claim = typeof Claim.Type;
 
-/**
- * A snapshot of a claim's volume, which its CSI driver takes and a claim's `dataSource` restores:
- * https://kubernetes.io/docs/concepts/storage/volume-snapshots/
- */
 export const Snapshot = Schema.Struct({
   metadata: Meta,
   status: Schema.optionalKey(
@@ -233,12 +229,6 @@ export const isReplaced = (error: ApiError): boolean =>
 
 type Selector = Readonly<Record<string, string>>;
 
-/**
- * The Kubernetes API at `url`, its requests carrying `token`, read afresh as the service account's
- * file rotates. Every call it makes does no more sent twice: a create sent again answers
- * `AlreadyExists`, which its caller reads, and a delete sent again 404, which is done. So each is
- * sent again after a lost answer, and the API server's `Timeout` is one.
- */
 export const make = (
   url: string,
   token: Effect.Effect<Redacted.Redacted, Unanswered>

@@ -411,10 +411,10 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
 
   const box = (
     uid: number | undefined = 0
-  ): Pick<Facts, "uid" | "ended" | "aclHolder"> => ({
+  ): Pick<Facts, "uid" | "ended" | "firstAclHolder"> => ({
     uid,
     ended: (pid) => Effect.sync(() => !running.has(pid)),
-    aclHolder: () => Effect.undefined,
+    firstAclHolder: () => Effect.undefined,
   });
 
   const probe: Probe = {

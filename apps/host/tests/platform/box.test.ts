@@ -6,7 +6,7 @@ import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Effect, Logger } from "effect";
 import { expect } from "vite-plus/test";
 
-import { aclHolderIn, make } from "../../src/platform/box.ts";
+import { firstAclHolderIn, make } from "../../src/platform/box.ts";
 
 const warned = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
@@ -103,7 +103,9 @@ layer(NodeServices.layer)((it) => {
 
         yield* write(path.join(dir, "a file"), "");
 
-        expect(yield* (yield* make("linux")).aclHolder(dir)).toBeUndefined();
+        expect(
+          yield* (yield* make("linux")).firstAclHolder(dir)
+        ).toBeUndefined();
 
         const rootfs = "/opt/smolvm/1.37.7/.local/share/smolvm/agent-rootfs";
 
@@ -121,7 +123,7 @@ layer(NodeServices.layer)((it) => {
           "drwxr-xr-x+ 2 root root 4096 Nov 10 15:59 later",
         ].join("\n");
 
-        expect(aclHolderIn(rootfs, listing)).toBe(`${rootfs}/etc/also:`);
+        expect(firstAclHolderIn(rootfs, listing)).toBe(`${rootfs}/etc/also:`);
       })
   );
 });

@@ -136,7 +136,7 @@ export const hosted = Effect.gen(function* () {
   const faults: Partial<Faults> = {
     stall: http.stall,
     dropAnswer: http.dropAnswer,
-    landLate: http.landLate,
+    landLate: http.claimCreatesHeld,
     quota: (on) =>
       (on
         ? Effect.andThen(

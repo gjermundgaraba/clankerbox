@@ -95,11 +95,6 @@ export interface Preset {
   readonly admits: boolean;
   readonly owned: boolean;
   readonly relayed: boolean;
-  /**
-   * What the runtime does to a guest command when its exec is cut short: smolvm's agent ends it with
-   * what it started, measured with 1.34.1, and a Tart guest, boat's ssh and smol cloud leave it
-   * running, measured on each.
-   */
   readonly cut: "ends" | "leaves";
   readonly stopsOnItsOwn: boolean;
 }

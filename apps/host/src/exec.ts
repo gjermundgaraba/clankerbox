@@ -71,14 +71,15 @@ const endedRecords = "${CLANKERBOX_ROOT-}/var/run/clankerbox-ended";
 // command they wait for ends by a signal, but for INT and PIPE:
 // https://git.savannah.gnu.org/cgit/bash.git/tree/builtins/evalstring.c?h=bash-5.2#n130
 // https://git.kernel.org/pub/scm/utils/dash/dash.git/tree/src/jobs.c?h=v0.5.12#n427
-// A shell copies a string whole at each append and `"$@"` whole at each `set`, and bash 3.2 slows
-// with each variable it holds, so values wait in at most 1000 variables, named in strings of 100,
-// and a value's lines are joined 1000 at a time by `"$*"`, then its pieces at once.
 // bash 3.2, macOS's sh, keeps a copy above fd 10 of a descriptor of 3 or more that a command's
 // redirection moves or closes, and leaves it open across exec, so a command run as
 // `exec env -- "$@" 3>&-` holds fd 3 there, and a daemon it starts holds the exec's output open;
 // a bare `exec`'s redirections keep nothing to undo:
 // https://github.com/apple-oss-distributions/bash/blob/bash-144/bash-3.2/redir.c#L1006-L1015
+const valuesPerSet = 1000;
+const linesPerJoin = 1000;
+const everyHundredthName = "*00";
+
 const launcher = [
   "set -e",
   `[ ! -e "${endedRecords}/\${1#${markName}=}" ] || exit 143`,
@@ -91,7 +92,7 @@ const launcher = [
   "    c=$((c + 1))",
   `    IFS= read -r "l$c"`,
   `    p="$p \\"\\$l$c\\""`,
-  "    case $c in *00) h=$h$p p= ;; esac",
+  `    case $c in ${everyHundredthName}) h=$h$p p= ;; esac`,
   "  done",
   `  eval "join_lines $h$p"`,
   "}",
@@ -109,16 +110,16 @@ const launcher = [
   "  left=$((lines - 1)) k=0 pieces='\"$value\"'",
   `  while [ "$left" -gt 0 ]; do`,
   "    k=$((k + 1))",
-  "    piece $((left > 1000 ? 1000 : left))",
+  `    piece $((left > ${linesPerJoin} ? ${linesPerJoin} : left))`,
   `    eval "q$k=\\$joined"`,
   `    pieces="$pieces \\"\\$q$k\\""`,
-  "    left=$((left - 1000))",
+  `    left=$((left - ${linesPerJoin}))`,
   "  done",
   `  [ "$k" -eq 0 ] || { eval "join_lines $pieces"; value=$joined; }`,
   `  eval "v$j=\\$value"`,
   `  part="$part \\"\\$v$j\\""`,
-  "  case $j in *00) held=$held$part part= ;; esac",
-  `  if [ "$j" -eq 1000 ] || [ "$i" -eq "$values" ]; then`,
+  `  case $j in ${everyHundredthName}) held=$held$part part= ;; esac`,
+  `  if [ "$j" -eq ${valuesPerSet} ] || [ "$i" -eq "$values" ]; then`,
   `    eval "set -- \\"\\$@\\"$held$part"`,
   "    j=0 held= part=",
   "  fi",
@@ -170,9 +171,8 @@ const recordMinutes = 60;
 // and `grep -s` passes over; `grep -H` starts each line it prints with its file's name.
 // macOS's `ps -E` prints a process's environment after its arguments, also another user's to root,
 // a newline in either as `\012`, so each process on a line of its own, and `lstart` as five words.
-// A stopped process forks nothing and keeps its children's parent, so what the end stops before it
-// kills can't add a process it doesn't list. sudo, on a pty, stops its parent's process group once
-// it sees its command stop, which holds smolvm's agent and the end on a restored machine:
+// sudo, on a pty, stops its parent's process group once it sees its command stop, which holds
+// smolvm's agent and the end on a restored machine:
 // https://github.com/sudo-project/sudo/blob/v1.9.17p2/src/exec_pty.c#L276-L287
 // A process of one thread, as sudo is, acts on a pending STOP at its next return from the kernel,
 // so one sent STOP before its child sees no system call of its own return, and with it nothing of
@@ -230,6 +230,19 @@ END {
   for (q = 1; q <= o; q++) print R[q]
 }
 `;
+
+const freezeSoNoneForksThenKill = [
+  "while :; do",
+  "  round S",
+  `  [ "$count" -gt 0 ] || ended`,
+  `  if [ -n "$fresh" ]; then`,
+  "    kill -s STOP $fresh 2>/dev/null",
+  "  else",
+  "    kill -s KILL $found 2>/dev/null",
+  `    sleep "$tick"`,
+  "  fi",
+  "done",
+];
 
 export const endScript = [
   "IFS=' ' read -r mark seconds || mark=",
@@ -310,16 +323,7 @@ export const endScript = [
   "  fi",
   `  sleep "$tick"`,
   "done",
-  "while :; do",
-  "  round S",
-  `  [ "$count" -gt 0 ] || ended`,
-  `  if [ -n "$fresh" ]; then`,
-  "    kill -s STOP $fresh 2>/dev/null",
-  "  else",
-  "    kill -s KILL $found 2>/dev/null",
-  `    sleep "$tick"`,
-  "  fi",
-  "done",
+  ...freezeSoNoneForksThenKill,
 ].join("\n");
 
 const attached = (

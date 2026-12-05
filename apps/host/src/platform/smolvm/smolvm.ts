@@ -358,17 +358,15 @@ const alive: ReadonlySet<RecordState> = new Set([
 export const stateOf = (state: RecordState): MachineState =>
   alive.has(state) ? "running" : "stopped";
 
-/**
- * A VM as `observe` tells it: one smolvm reads unreachable, its VM manager alive but its agent not
- * answering, is stopped, as nothing runs in it for its owner and its start boots it afresh:
- * https://github.com/smol-machines/smolvm/blob/v1.37.7/src/config.rs#L55-L63
- */
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/config.rs#L55-L63
+const startsAfresh: RecordState = "unreachable";
+
 const sightingOf = (recorded: RecordState | "missing"): Sighting => {
   if (recorded === "missing") {
     return { state: "missing" };
   }
 
-  return recorded === "unreachable"
+  return recorded === startsAfresh
     ? {
         state: "stopped",
         why: "smolvm reads its VM unreachable: its VM manager runs, but the agent in it doesn't answer",
@@ -402,7 +400,11 @@ const sizable = (
 
 export const make = (
   settings: Settings,
-  { uid, ended, aclHolder }: Pick<Facts, "uid" | "ended" | "aclHolder">
+  {
+    uid,
+    ended,
+    firstAclHolder,
+  }: Pick<Facts, "uid" | "ended" | "firstAclHolder">
 ): Effect.Effect<
   Interface,
   HostError | CannotStart,
@@ -467,7 +469,7 @@ export const make = (
       }
     }
 
-    const withAcl = yield* aclHolder(agentRootfs(settings));
+    const withAcl = yield* firstAclHolder(agentRootfs(settings));
 
     if (withAcl !== undefined) {
       return yield* new CannotStart({
@@ -567,9 +569,6 @@ export const make = (
         Effect.map(status(machine.handle), sightingOf)
       );
 
-    // What admission counts: a VM smolvm reads unreachable `observe` tells stopped, as nothing runs
-    // in it for its owner, but its VM manager still holds its RAM:
-    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/config.rs#L55-L63
     const holdingRam = (machines: readonly Target[]) =>
       observeEach(machines, (machine) =>
         Effect.map(state(machine.handle), (seen): Sighting => ({ state: seen }))
@@ -753,8 +752,7 @@ export const make = (
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/pack_export.rs#L578-L619
     // The pack holds the container's root filesystem, the image's layers flattened under what the
     // guest wrote, and with --include-workspace its /workspace; the rest of the storage disk,
-    // smolvm's layer cache and volumes, stays behind. It copies the whole disk rather than sharing
-    // it, so a stopped machine's copy takes longer than a running one's.
+    // smolvm's layer cache and volumes, stays behind.
     // The helper takes up to 4G of the host's RAM for the length of the pack:
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/pack_export.rs#L498-L527
     const packed = (machine: Target, directory: string) =>

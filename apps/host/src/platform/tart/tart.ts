@@ -248,8 +248,7 @@ const refusal = (binary: string, reported: string): string =>
 
 const twoDigits = (value: number) => String(value).padStart(2, "0");
 
-/** The UTC time `now` as macOS's `date -u` takes it to set the clock: `mmddHHMMyyyy.SS`. */
-export const dateStamp = (now: DateTime.Utc): string => {
+export const macosDateArgument = (now: DateTime.Utc): string => {
   const { year, month, day, hour, minute, second } = DateTime.toPartsUtc(now);
 
   return `${[month, day, hour, minute].map(twoDigits).join("")}${year}.${twoDigits(second)}`;
@@ -378,7 +377,7 @@ export const make = (
 
     const lockFiles = (vms: readonly string[]) =>
       Effect.gen(function* () {
-        const paths = vms.map((vm) => home.config(vm));
+        const paths = vms.map((vm) => home.runLock(vm));
         const what = `${Locks.reader} reading the VMs' locks`;
 
         const ran = yield* expect(
@@ -533,7 +532,7 @@ export const make = (
     const settled = (machine: Target) =>
       Effect.gen(function* () {
         const vm = machine.handle;
-        const stamp = dateStamp(yield* DateTime.now);
+        const stamp = macosDateArgument(yield* DateTime.now);
 
         yield* expect(
           yield* tartExec(vm, [
@@ -788,7 +787,6 @@ export const make = (
           : Effect.void
       );
 
-    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Clone.swift#L117
     const copied = (source: Target, into: string) =>
       Effect.gen(function* () {
         yield* copyable(source);

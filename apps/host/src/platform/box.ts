@@ -12,11 +12,7 @@ import { cliIn, processEnded, searchPath } from "./process.ts";
 // https://docs.kernel.org/networking/ip-sysctl.html#ip-variables
 const portRangeFile = "/proc/sys/net/ipv4/ip_local_port_range";
 
-/**
- * The ports an OS hands its own outgoing connections where its box tells no other, by Node's
- * `process.platform`: Linux's default `ip_local_port_range`, and elsewhere IANA's dynamic ports,
- * which macOS takes (https://www.rfc-editor.org/rfc/rfc6335.html#section-6).
- */
+// https://www.rfc-editor.org/rfc/rfc6335.html#section-6
 export const defaultEphemeralPorts = (platform: string): ReservedPorts =>
   platform === "linux"
     ? { first: 32_768, last: 60_999, owner: "Linux's default ephemeral ports" }
@@ -71,7 +67,7 @@ const linuxEphemeral = (
  * file with a POSIX ACL:
  * https://www.gnu.org/software/coreutils/manual/html_node/What-information-is-listed.html
  */
-export const aclHolderIn = (
+export const firstAclHolderIn = (
   directory: string,
   listing: string
 ): string | undefined => {
@@ -111,7 +107,7 @@ export const make = (
       { detached: false }
     );
 
-    const aclHolder = (directory: string) =>
+    const firstAclHolder = (directory: string) =>
       Effect.flatMap(
         run(
           "ls",
@@ -120,7 +116,7 @@ export const make = (
         ),
         ({ exitCode, stdout, stderr }) =>
           exitCode === 0
-            ? Effect.succeed(aclHolderIn(directory, stdout))
+            ? Effect.succeed(firstAclHolderIn(directory, stdout))
             : Effect.fail(
                 new Internal({
                   message: `couldn't list ${directory} for POSIX ACLs: ls exited ${exitCode}: ${stderr.trim()}`,
@@ -132,7 +128,7 @@ export const make = (
       uid: process.getuid?.(),
       ended: processEnded,
       ephemeralPorts,
-      aclHolder,
+      firstAclHolder,
     };
   });
 

@@ -32,7 +32,6 @@ export interface FakeMachine {
   readonly restoredFrom: string | undefined;
   readonly branchedFrom: string | undefined;
   readonly rootBranch: string;
-  /** The `error` smol cloud answers with a machine it holds in `error`, such as one whose node it lost. */
   failedWith?: string | undefined;
 }
 

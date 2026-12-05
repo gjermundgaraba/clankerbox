@@ -8,15 +8,14 @@ import type { FileSystem } from "effect";
 import { files } from "../process.ts";
 
 /**
- * A Tart home, read as Tart lays it out. Reading a VM's directory costs the same however many VMs
- * the home holds, where `tart list` and `tart get` open each VM's disk through `diskutil`.
+ * Reading a VM's directory costs the same however many VMs the home holds, where `tart list` and
+ * `tart get` open each VM's disk through `diskutil`.
  */
 export interface Home {
   readonly vms: string;
   readonly fetching: string;
   readonly directory: (vm: string) => string;
-  /** The file whose lock `tart run` holds while the VM runs. */
-  readonly config: (vm: string) => string;
+  readonly runLock: (vm: string) => string;
   readonly countsAsVm: (vm: string) => Effect.Effect<boolean, Internal>;
 }
 
@@ -47,7 +46,7 @@ export const make = (
     fetching: path.join(home, "cbx-fetching"),
     directory,
     // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L48
-    config: (vm) => path.join(directory(vm), "config.json"),
+    runLock: (vm) => path.join(directory(vm), "config.json"),
     countsAsVm: (vm) =>
       files(
         `couldn't read ${directory(vm)}`,

@@ -109,10 +109,10 @@ const inGuest = (as: string, ...argv: readonly string[]) => [
 
 const listing = ["machine", "ls", "--json"];
 
-const callsEnded: Pick<Facts, "uid" | "ended" | "aclHolder"> = {
+const callsEnded: Pick<Facts, "uid" | "ended" | "firstAclHolder"> = {
   uid: 0,
   ended: () => Effect.succeed(true),
-  aclHolder: () => Effect.undefined,
+  firstAclHolder: () => Effect.undefined,
 };
 
 const everyPortFree: Probe = { free: () => Effect.succeed(true) };
@@ -439,7 +439,7 @@ layer(NodeServices.layer)((it) => {
         const spawner = scripted(() => {});
 
         const error = yield* startupError(settings, spawner, {
-          aclHolder: (directory) =>
+          firstAclHolder: (directory) =>
             Effect.sync(() => {
               asked.push(directory);
 

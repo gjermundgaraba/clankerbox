@@ -38,7 +38,7 @@ import { defaultEphemeralPorts } from "../../../src/platform/box.ts";
 import * as Relay from "../../../src/platform/relay.ts";
 import {
   checkpointName,
-  dateStamp,
+  macosDateArgument,
   diskGb,
   environment,
   jobsDir,
@@ -246,7 +246,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
                 uid: undefined,
                 ended: () => Effect.succeed(true),
                 ephemeralPorts: defaultEphemeralPorts("darwin"),
-                aclHolder: () => Effect.undefined,
+                firstAclHolder: () => Effect.undefined,
               })
             )
           )
@@ -1637,7 +1637,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it("a guest's clock is set in the form macOS's date -u takes, mmddHHMMyyyy.SS, in UTC", () => {
     expect(
       [Date.UTC(2026, 0, 2, 3, 4, 5), Date.UTC(2026, 11, 31, 23, 59, 59)].map(
-        (at) => dateStamp(DateTime.makeUnsafe(at))
+        (at) => macosDateArgument(DateTime.makeUnsafe(at))
       )
     ).toStrictEqual(["010203042026.05", "123123592026.59"]);
   });
@@ -1663,7 +1663,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const now = DateTime.toEpochMillis(yield* DateTime.now);
 
         const lately = [0, 1, 2, 3, 4].map((ago) =>
-          dateStamp(DateTime.makeUnsafe(now - ago * 1000))
+          macosDateArgument(DateTime.makeUnsafe(now - ago * 1000))
         );
 
         expect({ made, started, resumed }).toStrictEqual({

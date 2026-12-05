@@ -4,8 +4,20 @@ import { names, tartRuns } from "../../../src/platform/tart/runs.ts";
 
 const binary = "/opt/tart/2.41.1/bin/tart-2.41.1";
 
-const line = (pid: number, name: string, args: string) =>
-  `${String(pid).padStart(5)} ${name.padEnd(16)} ${args}`;
+const line = (pid: number, ucomm: string, args: string) =>
+  `${String(pid).padStart(5)} ${ucomm.padEnd(16)} ${args}`;
+
+const paddedNameHoldingSpaces = line(
+  109,
+  "Code Helper (Re",
+  "/Applications/Code.app/Contents/Frameworks/Code Helper (Renderer).app/Contents/MacOS/Code Helper (Renderer) --type=renderer"
+);
+
+const linkOfAnotherNameToTart = line(
+  111,
+  "tart",
+  "/Users/operator/rcv-f5b/bin/tart-2.41.1 run --no-graphics --net-softnet-block=@host rcv-f5b-vm"
+);
 
 describe("the tart run processes ps shows", () => {
   it("are the host's binary's whatever its name, and any executable named tart's, each with the arguments after run", () => {
@@ -36,17 +48,9 @@ describe("the tart run processes ps shows", () => {
       line(106, "tart", "/opt/tart/tart.app/Contents/MacOS/tart run"),
       line(107, "bash", "bash -c tart run x"),
       line(108, "sh", `sh -c ${binary} run --no-graphics y`),
-      line(
-        109,
-        "Code Helper (Re",
-        "/Applications/Code.app/Contents/Frameworks/Code Helper (Renderer).app/Contents/MacOS/Code Helper (Renderer) --type=renderer"
-      ),
+      paddedNameHoldingSpaces,
       line(110, "tart241", "/opt/tart/tart241 run --no-graphics vm-c"),
-      line(
-        111,
-        "tart",
-        "/Users/operator/rcv-f5b/bin/tart-2.41.1 run --no-graphics --net-softnet-block=@host rcv-f5b-vm"
-      ),
+      linkOfAnotherNameToTart,
       line(112, "tart", "/opt/tart builds/tart-2 run vm-e"),
       "",
     ].join("\n");
