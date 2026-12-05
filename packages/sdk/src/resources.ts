@@ -17,7 +17,7 @@ import {
   Name,
   RuntimeName,
 } from "./ids.ts";
-import { isIPAddress } from "./reach.ts";
+import { isBareIPAddress } from "./reach.ts";
 import { Size, Sizes } from "./sizes.ts";
 
 /**
@@ -126,7 +126,9 @@ export const Port = Schema.Int.check(
 
 export const SshEndpoint = Schema.Struct({
   host: Schema.String.check(
-    Schema.makeFilter((host: string) => isIPAddress(host) || "an IP address")
+    Schema.makeFilter(
+      (host: string) => isBareIPAddress(host) || "an IP address"
+    )
   ),
   port: Port,
 });
@@ -463,7 +465,6 @@ export const secretKind = (text: string): TokenKind | "hash" | undefined => {
   return /^[0-9a-f]{64}$/u.test(text) ? "hash" : undefined;
 };
 
-/** Why `name` can't name a caller, or `undefined` when it can. */
 export const callerNameRefusal = (name: string): string | undefined => {
   const held = secretKind(name);
 

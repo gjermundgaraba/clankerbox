@@ -43,11 +43,6 @@ const refusal = (
 
 const encodeInvalid = Schema.encodeSync(Invalid);
 
-/**
- * Refuses a caller of another release than `own`, this package's by default, for a server of either
- * contract, before it reads anything, so a mutation it sends is never run under a contract it
- * doesn't share.
- */
 export const versionCheck = (server: string, own: string = version) =>
   HttpRouter.middleware((handle) =>
     Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>

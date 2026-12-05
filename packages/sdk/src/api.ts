@@ -58,10 +58,6 @@ export const replyTimeout = Duration.seconds(15);
  */
 export const endTimeout = Duration.seconds(15);
 
-/**
- * How long the control plane waits on a host for an exec bounded by `timeoutSeconds`: the timeout,
- * `endTimeout` and `readTimeout`, which a client waits past by `replyTimeout`. Unbounded without one.
- */
 export const execWait = (
   timeoutSeconds: number | undefined
 ): Duration.Duration =>
@@ -317,10 +313,6 @@ export const Http = ActionHttp.make(
 
 export const actionsByName = Action.byName(Http.actions);
 
-/**
- * What the control plane may fail `N` with: the errors `N` declares, and the built-in
- * `Action.Unavailable`.
- */
 export type Answered<N extends keyof typeof actionsByName> =
   | (typeof actionsByName)[N]["error"][number]["Type"]
   | Action.Unavailable;

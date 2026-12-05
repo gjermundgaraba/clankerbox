@@ -2,7 +2,7 @@ import { Duration, Effect, FileSystem, Path } from "effect";
 import type { PlatformError, Scope } from "effect";
 
 import { WrongState } from "./errors.ts";
-import { isIPAddress } from "./reach.ts";
+import { isBareIPAddress } from "./reach.ts";
 import { isResting, stateLabel } from "./resources.ts";
 import type { Machine, SshLogin } from "./resources.ts";
 
@@ -61,7 +61,7 @@ export const sshTarget = (
   const { id, ssh: login, hostKey } = machine;
   const state = stateLabel(machine);
 
-  if (login !== undefined && !isIPAddress(login.host)) {
+  if (login !== undefined && !isBareIPAddress(login.host)) {
     return Effect.fail(
       new WrongState({
         message: `${id}'s SSH login names ${JSON.stringify(login.host)}, which is not an IP address`,

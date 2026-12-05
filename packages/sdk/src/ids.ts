@@ -45,7 +45,6 @@ const buildCopyPattern = new RegExp(
   "u"
 );
 
-/** A new name for a template build's copy, made on the build's host or fetched to another. */
 export const buildCopyName = (kind: keyof typeof copyPrefixes): string =>
   `${copyPrefixes[kind]}${Hex.encode(
     globalThis.crypto.getRandomValues(new Uint8Array(copyDigits / 2))
@@ -54,9 +53,7 @@ export const buildCopyName = (kind: keyof typeof copyPrefixes): string =>
 export const isBuildCopy = (name: string): boolean =>
   buildCopyPattern.test(name);
 
-// smolvm takes a VM whose name begins so for a builder of its own, and a smolvm host names a
-// machine's VM `<name>-<instance>`, so the bare word is taken too. Every runtime refuses them, so
-// such a name is refused before its row is recorded and a name means the same on every host:
+// smolvm takes a VM whose name begins so for a builder of its own:
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L1607-L1627
 const builderWords = ["image-seed", "init-bake"];
 
