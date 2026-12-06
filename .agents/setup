@@ -36,7 +36,39 @@ install_vp() {
   fi
 }
 
+kind_url=$(grep -om1 'https://github.com/kubernetes-sigs/kind/releases/download/[^"]*' .github/workflows/ci.yml)
+kind_sha256=$(sed -n 's/^ *echo "\([0-9a-f]\{64\}\)  $RUNNER_TEMP\/kind".*/\1/p' .github/workflows/ci.yml)
+kubectl_version=v1.37.3
+kubectl_sha256=9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+
+install_binary() {
+  local url=$2 sha256=$3 target="$HOME/.local/bin/$1" download
+  if [[ -x "$target" ]] && echo "$sha256  $target" | sha256sum -c --status -; then
+    return
+  fi
+  download=$(mktemp)
+  curl -fsSL --compressed -o "$download" "$url"
+  echo "$sha256  $download" | sha256sum -c --quiet -
+  install -D "$download" "$target"
+  rm -f "$download"
+}
+
+# The orb ships Docker with its units disabled. One user owns the orb,
+# and the processes Amp starts don't carry the docker group, so the socket is open to all.
+docker_socket() {
+  local dropin=/etc/systemd/system/docker.socket.d/orb.conf
+  if [[ ! -f "$dropin" ]]; then
+    sudo mkdir -p "$(dirname "$dropin")"
+    printf '[Socket]\nSocketMode=0666\n' | sudo tee "$dropin" >/dev/null
+    sudo systemctl daemon-reload
+  fi
+}
+
 step "apt packages" apt_packages
+step "kind from ci.yml" install_binary kind "$kind_url" "$kind_sha256"
+step "kubectl $kubectl_version" install_binary kubectl \
+  "https://dl.k8s.io/release/$kubectl_version/bin/linux/amd64/kubectl" "$kubectl_sha256"
+step "Docker socket" docker_socket
 step "Vite+ $vp_version or newer" install_vp
 # The installer adds this to the login profiles, which this running script never reads.
 . "$HOME/.config/vite-plus/env"
