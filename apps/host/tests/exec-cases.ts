@@ -33,6 +33,8 @@ export const guestShells = [
       .status === 0,
 }));
 
+export const procfs = existsSync("/proc/self/stat");
+
 export const unsharedMark = () => randomBytes(16).toString("hex");
 
 const treeTimeout = Duration.seconds(5);
@@ -548,185 +550,6 @@ export const shellCases = (shell: readonly string[]) => {
     );
 
     it.effect(
-      "an end ends by TERM what holds its mark, in its environment or arguments, and what descends from it, also a child that took its own group or cleared its environment, and keeps no record of a mark it has ended",
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
-
-          const tree = yield* marked(
-            root,
-            "sleep 300 & setsid sleep 300 & env -i sh -c 'sleep 300 & wait' & wait",
-            5,
-            mark
-          );
-
-          const other = yield* marked(
-            root,
-            "sleep 300 & wait",
-            2,
-            unsharedMark()
-          );
-
-          const ended = yield* endUnder(shell, root, mark);
-
-          expect(ended.code, ended.stderr).toBe(0);
-          expect(yield* runningOf(tree)).toStrictEqual([]);
-          expect(yield* runningOf(other)).toStrictEqual(other);
-          expect(
-            yield* readDirectory(
-              path.join(root, "var", "run", "clankerbox-ended")
-            )
-          ).toStrictEqual([]);
-        }),
-      endsTimeout(2, 1)
-    );
-
-    it.effect(
-      "an end KILLs what still runs 5 s after its TERM, and ends at once where nothing holds its mark",
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
-
-          const tree = yield* marked(
-            root,
-            "trap '' TERM; sleep 300 & wait",
-            2,
-            mark
-          );
-
-          const [took, ended] = yield* Effect.timed(
-            endUnder(shell, root, mark)
-          );
-
-          const unseen = unsharedMark();
-
-          const [tookNone, none] = yield* Effect.timed(
-            endUnder(shell, root, unseen)
-          );
-
-          expect([ended.code, none.code]).toStrictEqual([0, 0]);
-          expect(yield* runningOf(tree)).toStrictEqual([]);
-          expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(5);
-          expect(Duration.toSeconds(took)).toBeLessThan(endSeconds);
-          expect(Duration.toSeconds(tookNone)).toBeLessThan(2);
-          expect(
-            yield* readDirectory(
-              path.join(root, "var", "run", "clankerbox-ended")
-            )
-          ).toStrictEqual([unseen]);
-        }),
-      endsTimeout(1, 2)
-    );
-
-    it.effect(
-      "an end leaves nothing of a command that ignores TERM and keeps forking, neither the children that keep its mark nor those that cleared their environment",
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
-          const lasts = `30.${randomBytes(3).readUIntBE(0, 3)}`;
-          const needles = [`${markName}=${mark}`, `sleep\0${lasts}\0`];
-
-          yield* reaped(root, needles);
-          yield* marked(
-            root,
-            `trap '' TERM; while [ ! -e "$CLANKERBOX_ROOT/enough" ]; do sleep ${lasts} & env -i sleep ${lasts} & sleep 0.02; done`,
-            3,
-            mark
-          );
-
-          const ended = yield* endUnder(shell, root, mark);
-
-          expect(ended.code, ended.stderr).toBe(0);
-          expect(holdingAny(needles)).toStrictEqual([]);
-        }),
-      endsTimeout(1, 1)
-    );
-
-    it.effect(
-      `an end stops a command that grows by more than ${graceGrowth} processes after its TERM within a second of it, as it isn't winding down, not at its grace's end`,
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
-          const lasts = `30.${randomBytes(3).readUIntBE(0, 3)}`;
-          const needles = [`${markName}=${mark}`, `sleep\0${lasts}\0`];
-
-          yield* reaped(root, needles);
-          yield* marked(
-            root,
-            `trap '' TERM; while [ ! -e "$CLANKERBOX_ROOT/enough" ]; do sleep ${lasts} & sleep 0.01; done`,
-            3,
-            mark
-          );
-
-          const [took, ended] = yield* Effect.timed(
-            endUnder(shell, root, mark)
-          );
-
-          expect(ended.code, ended.stderr).toBe(0);
-          expect(holdingAny(needles)).toStrictEqual([]);
-          expect(Duration.toSeconds(took)).toBeLessThan(3);
-        }),
-      endsTimeout(1, 1)
-    );
-
-    it.effect(
-      `an end gives its whole grace to a command whose TERM handler runs ${graceGrowth / 2} children at once, then a few more, before it exits`,
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
-
-          const children = Array.from(
-            { length: graceGrowth / 2 },
-            () => "sleep 1.5 &"
-          ).join(" ");
-
-          const tree = yield* marked(
-            root,
-            `trap '${children} wait; for i in 1 2 3; do sleep 0.5; done; : >"$CLANKERBOX_ROOT/cleaned"; exit 0' TERM; while :; do sleep 0.1; done`,
-            2,
-            mark
-          );
-
-          const [took, ended] = yield* Effect.timed(
-            endUnder(shell, root, mark)
-          );
-
-          expect(ended.code, ended.stderr).toBe(0);
-          expect(existsSync(path.join(root, "cleaned"))).toBe(true);
-          expect(yield* runningOf(tree)).toStrictEqual([]);
-          expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(3);
-        }),
-      endsTimeout(1, 1)
-    );
-
-    it.effect(
-      "an end KILLs what it found by descent once, also after the marked process it descends from has ended and orphaned it",
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
-
-          const tree = yield* marked(
-            root,
-            `trap 'exit 0' TERM; env -i sh -c 'trap "" TERM; sleep 300 & wait' & wait`,
-            3,
-            mark
-          );
-
-          const ended = yield* endUnder(shell, root, mark);
-
-          expect(ended.code, ended.stderr).toBe(0);
-          expect(yield* runningOf(tree)).toStrictEqual([]);
-        }),
-      endsTimeout(1, 1)
-    );
-
-    it.effect(
       "the launcher exits as its command does, 0, 1, 126 and 127, and with 128 and the signal's number, saying nothing of its own, for one a signal ended",
       () =>
         Effect.gen(function* () {
@@ -799,310 +622,508 @@ export const shellCases = (shell: readonly string[]) => {
           );
         })
     );
+  });
 
-    it.effect(
-      "an end ends a command that clears its environment, also one that execs into it, with nothing above the launcher to carry the mark",
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
+  describe.runIf(procfs)(
+    "where /proc lists the processes an end watches",
+    () => {
+      layer(NodeServices.layer, { excludeTestServices: true })((it) => {
+        it.effect(
+          "an end ends by TERM what holds its mark, in its environment or arguments, and what descends from it, also a child that took its own group or cleared its environment, and keeps no record of a mark it has ended",
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
 
-          const results = yield* Effect.forEach(
-            [
-              (lasts: string) => ["env", "-i", "sleep", lasts] as const,
-              (lasts: string) =>
-                ["sh", "-c", `echo begun; exec env -i sleep ${lasts}`] as const,
-            ],
-            (argvOf) =>
-              Effect.gen(function* () {
-                const mark = unsharedMark();
-                const lasts = `30.${randomBytes(3).readUIntBE(0, 3)}`;
-                const needle = `sleep\0${lasts}\0`;
-                const argv = argvOf(lasts);
+              const tree = yield* marked(
+                root,
+                "sleep 300 & setsid sleep 300 & env -i sh -c 'sleep 300 & wait' & wait",
+                5,
+                mark
+              );
 
-                yield* launchedApart(shell, root, { argv }, mark, needle);
+              const other = yield* marked(
+                root,
+                "sleep 300 & wait",
+                2,
+                unsharedMark()
+              );
 
-                const ended = yield* endUnder(shell, root, mark);
+              const ended = yield* endUnder(shell, root, mark);
 
-                return { code: ended.code, left: holdingAny([needle]).length };
-              })
-          );
+              expect(ended.code, ended.stderr).toBe(0);
+              expect(yield* runningOf(tree)).toStrictEqual([]);
+              expect(yield* runningOf(other)).toStrictEqual(other);
+              expect(
+                yield* readDirectory(
+                  path.join(root, "var", "run", "clankerbox-ended")
+                )
+              ).toStrictEqual([]);
+            }),
+          endsTimeout(2, 1)
+        );
 
-          expect(results).toStrictEqual([
-            { code: 0, left: 0 },
-            { code: 0, left: 0 },
-          ]);
-        }),
-      endsTimeout(2, 2)
-    );
+        it.effect(
+          "an end KILLs what still runs 5 s after its TERM, and ends at once where nothing holds its mark",
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
 
-    it.effect(
-      "an end ends a process whose name holds a newline, and what it started",
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
+              const tree = yield* marked(
+                root,
+                "trap '' TERM; sleep 300 & wait",
+                2,
+                mark
+              );
 
-          const tree = yield* marked(
-            root,
-            "printf 'x\\n/proc/1/st' >/proc/$$/comm; trap '' TERM; while :; do sleep 300; done",
-            2,
-            mark
-          );
+              const [took, ended] = yield* Effect.timed(
+                endUnder(shell, root, mark)
+              );
 
-          const ended = yield* endUnder(shell, root, mark);
+              const unseen = unsharedMark();
 
-          expect(ended.code, ended.stderr).toBe(0);
-          expect(yield* runningOf(tree)).toStrictEqual([]);
-        }),
-      endsTimeout(1, 1)
-    );
+              const [tookNone, none] = yield* Effect.timed(
+                endUnder(shell, root, unseen)
+              );
 
-    it.effect(
-      "an end whose deadline passes lists no more, sends what it last listed KILL and CONT, and exits 1 saying how many it held",
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
+              expect([ended.code, none.code]).toStrictEqual([0, 0]);
+              expect(yield* runningOf(tree)).toStrictEqual([]);
+              expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(5);
+              expect(Duration.toSeconds(took)).toBeLessThan(endSeconds);
+              expect(Duration.toSeconds(tookNone)).toBeLessThan(2);
+              expect(
+                yield* readDirectory(
+                  path.join(root, "var", "run", "clankerbox-ended")
+                )
+              ).toStrictEqual([unseen]);
+            }),
+          endsTimeout(1, 2)
+        );
 
-          const tree = yield* marked(
-            root,
-            "trap '' TERM; sleep 300 & wait",
-            2,
-            mark
-          );
+        it.effect(
+          "an end leaves nothing of a command that ignores TERM and keeps forking, neither the children that keep its mark nor those that cleared their environment",
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
+              const lasts = `30.${randomBytes(3).readUIntBE(0, 3)}`;
+              const needles = [`${markName}=${mark}`, `sleep\0${lasts}\0`];
 
-          const [took, ended] = yield* Effect.timed(
-            endUnder(shell, root, mark, 2)
-          );
+              yield* reaped(root, needles);
+              yield* marked(
+                root,
+                `trap '' TERM; while [ ! -e "$CLANKERBOX_ROOT/enough" ]; do sleep ${lasts} & env -i sleep ${lasts} & sleep 0.02; done`,
+                3,
+                mark
+              );
 
-          expect(ended.code).toBe(1);
-          expect(ended.stderr).toContain(
-            "clankerbox: 2 processes of the command still ran at its last listing when its end's 2s ran out"
-          );
-          expect(yield* goneWithin(tree, Duration.seconds(1))).toStrictEqual(
-            []
-          );
-          expect(Duration.toSeconds(took)).toBeLessThan(4);
-        }),
-      endsTimeout(1, 1)
-    );
+              const ended = yield* endUnder(shell, root, mark);
 
-    it.effect(
-      "an end cut short by TERM sends what it last listed KILL and CONT, so none is left running or stopped, and exits 1",
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
-          const termed = path.join(root, "termed");
+              expect(ended.code, ended.stderr).toBe(0);
+              expect(holdingAny(needles)).toStrictEqual([]);
+            }),
+          endsTimeout(1, 1)
+        );
 
-          const tree = yield* marked(
-            root,
-            `trap 'echo termed >"$CLANKERBOX_ROOT/termed"' TERM; sleep 300 & while :; do sleep 0.1; done`,
-            3,
-            mark
-          );
+        it.effect(
+          `an end stops a command that grows by more than ${graceGrowth} processes after its TERM within a second of it, as it isn't winding down, not at its grace's end`,
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
+              const lasts = `30.${randomBytes(3).readUIntBE(0, 3)}`;
+              const needles = [`${markName}=${mark}`, `sleep\0${lasts}\0`];
 
-          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+              yield* reaped(root, needles);
+              yield* marked(
+                root,
+                `trap '' TERM; while [ ! -e "$CLANKERBOX_ROOT/enough" ]; do sleep ${lasts} & sleep 0.01; done`,
+                3,
+                mark
+              );
 
-          const end = yield* spawner.spawn(
-            ChildProcess.make(
-              shell[0] ?? "",
-              [...shell.slice(1), "-c", endScript, "clankerbox-end"],
-              {
-                env: { CLANKERBOX_ROOT: root },
-                extendEnv: true,
-                stdin: Stream.make(
-                  new TextEncoder().encode(`${mark} ${endSeconds}\n`)
-                ),
-                killSignal: "SIGKILL",
-              }
-            )
-          );
+              const [took, ended] = yield* Effect.timed(
+                endUnder(shell, root, mark)
+              );
 
-          const said = yield* Effect.forkChild(
-            Stream.mkString(Stream.decodeText(end.all))
-          );
+              expect(ended.code, ended.stderr).toBe(0);
+              expect(holdingAny(needles)).toStrictEqual([]);
+              expect(Duration.toSeconds(took)).toBeLessThan(3);
+            }),
+          endsTimeout(1, 1)
+        );
 
-          yield* waitFor(termed, "termed");
+        it.effect(
+          `an end gives its whole grace to a command whose TERM handler runs ${graceGrowth / 2} children at once, then a few more, before it exits`,
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
 
-          const [shellOf] = tree;
+              const children = Array.from(
+                { length: graceGrowth / 2 },
+                () => "sleep 1.5 &"
+              ).join(" ");
 
-          yield* Effect.sync(() => {
-            process.kill(shellOf?.pid ?? 0, "SIGSTOP");
-            process.kill(Number(end.pid), "SIGTERM");
-          });
+              const tree = yield* marked(
+                root,
+                `trap '${children} wait; for i in 1 2 3; do sleep 0.5; done; : >"$CLANKERBOX_ROOT/cleaned"; exit 0' TERM; while :; do sleep 0.1; done`,
+                2,
+                mark
+              );
 
-          const code = yield* end.exitCode;
+              const [took, ended] = yield* Effect.timed(
+                endUnder(shell, root, mark)
+              );
 
-          expect(Number(code)).toBe(1);
-          expect(yield* Fiber.join(said)).toMatch(
-            /clankerbox: its end was cut short, with \d+ processes of the command running at its last listing/u
-          );
-          expect(yield* goneWithin(tree, Duration.seconds(1))).toStrictEqual(
-            []
-          );
-        }),
-      endsTimeout(1, 1)
-    );
+              expect(ended.code, ended.stderr).toBe(0);
+              expect(existsSync(path.join(root, "cleaned"))).toBe(true);
+              expect(yield* runningOf(tree)).toStrictEqual([]);
+              expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(3);
+            }),
+          endsTimeout(1, 1)
+        );
 
-    it.effect(
-      "an end refuses a stdin that holds no mark, or no deadline, and signals nothing",
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
+        it.effect(
+          "an end KILLs what it found by descent once, also after the marked process it descends from has ended and orphaned it",
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
 
-          const tree = yield* marked(root, "sleep 300 & wait", 2, mark);
+              const tree = yield* marked(
+                root,
+                `trap 'exit 0' TERM; env -i sh -c 'trap "" TERM; sleep 300 & wait' & wait`,
+                3,
+                mark
+              );
 
-          const refused = yield* Effect.forEach(
-            ["", "not-a-mark", "*", mark, `${mark} soon`],
-            (stdin) =>
-              Effect.map(
-                outputOf(
+              const ended = yield* endUnder(shell, root, mark);
+
+              expect(ended.code, ended.stderr).toBe(0);
+              expect(yield* runningOf(tree)).toStrictEqual([]);
+            }),
+          endsTimeout(1, 1)
+        );
+
+        it.effect(
+          "an end ends a command that clears its environment, also one that execs into it, with nothing above the launcher to carry the mark",
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+
+              const results = yield* Effect.forEach(
+                [
+                  (lasts: string) => ["env", "-i", "sleep", lasts] as const,
+                  (lasts: string) =>
+                    [
+                      "sh",
+                      "-c",
+                      `echo begun; exec env -i sleep ${lasts}`,
+                    ] as const,
+                ],
+                (argvOf) =>
+                  Effect.gen(function* () {
+                    const mark = unsharedMark();
+                    const lasts = `30.${randomBytes(3).readUIntBE(0, 3)}`;
+                    const needle = `sleep\0${lasts}\0`;
+                    const argv = argvOf(lasts);
+
+                    yield* launchedApart(shell, root, { argv }, mark, needle);
+
+                    const ended = yield* endUnder(shell, root, mark);
+
+                    return {
+                      code: ended.code,
+                      left: holdingAny([needle]).length,
+                    };
+                  })
+              );
+
+              expect(results).toStrictEqual([
+                { code: 0, left: 0 },
+                { code: 0, left: 0 },
+              ]);
+            }),
+          endsTimeout(2, 2)
+        );
+
+        it.effect(
+          "an end ends a process whose name holds a newline, and what it started",
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
+
+              const tree = yield* marked(
+                root,
+                "printf 'x\\n/proc/1/st' >/proc/$$/comm; trap '' TERM; while :; do sleep 300; done",
+                2,
+                mark
+              );
+
+              const ended = yield* endUnder(shell, root, mark);
+
+              expect(ended.code, ended.stderr).toBe(0);
+              expect(yield* runningOf(tree)).toStrictEqual([]);
+            }),
+          endsTimeout(1, 1)
+        );
+
+        it.effect(
+          "an end whose deadline passes lists no more, sends what it last listed KILL and CONT, and exits 1 saying how many it held",
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
+
+              const tree = yield* marked(
+                root,
+                "trap '' TERM; sleep 300 & wait",
+                2,
+                mark
+              );
+
+              const [took, ended] = yield* Effect.timed(
+                endUnder(shell, root, mark, 2)
+              );
+
+              expect(ended.code).toBe(1);
+              expect(ended.stderr).toContain(
+                "clankerbox: 2 processes of the command still ran at its last listing when its end's 2s ran out"
+              );
+              expect(
+                yield* goneWithin(tree, Duration.seconds(1))
+              ).toStrictEqual([]);
+              expect(Duration.toSeconds(took)).toBeLessThan(4);
+            }),
+          endsTimeout(1, 1)
+        );
+
+        it.effect(
+          "an end cut short by TERM sends what it last listed KILL and CONT, so none is left running or stopped, and exits 1",
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
+              const termed = path.join(root, "termed");
+
+              const tree = yield* marked(
+                root,
+                `trap 'echo termed >"$CLANKERBOX_ROOT/termed"' TERM; sleep 300 & while :; do sleep 0.1; done`,
+                3,
+                mark
+              );
+
+              const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+              const end = yield* spawner.spawn(
+                ChildProcess.make(
                   shell[0] ?? "",
                   [...shell.slice(1), "-c", endScript, "clankerbox-end"],
                   {
                     env: { CLANKERBOX_ROOT: root },
                     extendEnv: true,
-                    input: new TextEncoder().encode(`${stdin}\n`),
+                    stdin: Stream.make(
+                      new TextEncoder().encode(`${mark} ${endSeconds}\n`)
+                    ),
+                    killSignal: "SIGKILL",
                   }
-                ),
-                ({ code }) => code
-              )
-          );
+                )
+              );
 
-          expect(refused).toStrictEqual([2, 2, 2, 2, 2]);
-          expect(yield* runningOf(tree)).toStrictEqual(tree);
-        }),
-      endsTimeout(1, 5)
-    );
-  });
+              const said = yield* Effect.forkChild(
+                Stream.mkString(Stream.decodeText(end.all))
+              );
+
+              yield* waitFor(termed, "termed");
+
+              const [shellOf] = tree;
+
+              yield* Effect.sync(() => {
+                process.kill(shellOf?.pid ?? 0, "SIGSTOP");
+                process.kill(Number(end.pid), "SIGTERM");
+              });
+
+              const code = yield* end.exitCode;
+
+              expect(Number(code)).toBe(1);
+              expect(yield* Fiber.join(said)).toMatch(
+                /clankerbox: its end was cut short, with \d+ processes of the command running at its last listing/u
+              );
+              expect(
+                yield* goneWithin(tree, Duration.seconds(1))
+              ).toStrictEqual([]);
+            }),
+          endsTimeout(1, 1)
+        );
+
+        it.effect(
+          "an end refuses a stdin that holds no mark, or no deadline, and signals nothing",
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
+
+              const tree = yield* marked(root, "sleep 300 & wait", 2, mark);
+
+              const refused = yield* Effect.forEach(
+                ["", "not-a-mark", "*", mark, `${mark} soon`],
+                (stdin) =>
+                  Effect.map(
+                    outputOf(
+                      shell[0] ?? "",
+                      [...shell.slice(1), "-c", endScript, "clankerbox-end"],
+                      {
+                        env: { CLANKERBOX_ROOT: root },
+                        extendEnv: true,
+                        input: new TextEncoder().encode(`${stdin}\n`),
+                      }
+                    ),
+                    ({ code }) => code
+                  )
+              );
+
+              expect(refused).toStrictEqual([2, 2, 2, 2, 2]);
+              expect(yield* runningOf(tree)).toStrictEqual(tree);
+            }),
+          endsTimeout(1, 5)
+        );
+      });
+    }
+  );
 };
 
 export const serialStormCases = (shell: readonly string[]) => {
-  layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-    it.effect(
-      "an end confirms the end of a command on a guest where no temporary file can be written, as when a full disk cut it",
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
-          const unwritable = path.join(root, "no-temporary-files");
+  describe.runIf(procfs)(
+    "where /proc lists the processes an end watches",
+    () => {
+      layer(NodeServices.layer, { excludeTestServices: true })((it) => {
+        it.effect(
+          "an end confirms the end of a command on a guest where no temporary file can be written, as when a full disk cut it",
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
+              const unwritable = path.join(root, "no-temporary-files");
 
-          writeFileSync(unwritable, "");
+              writeFileSync(unwritable, "");
 
-          const tree = yield* marked(
-            root,
-            "trap '' TERM; sleep 300 & wait",
-            2,
-            mark
-          );
+              const tree = yield* marked(
+                root,
+                "trap '' TERM; sleep 300 & wait",
+                2,
+                mark
+              );
 
-          const ended = yield* endUnder(shell, root, mark, endSeconds, {
-            TMPDIR: unwritable,
-          });
+              const ended = yield* endUnder(shell, root, mark, endSeconds, {
+                TMPDIR: unwritable,
+              });
 
-          expect(ended.code, ended.stderr).toBe(0);
-          expect(yield* runningOf(tree)).toStrictEqual([]);
-        }),
-      endsTimeout(1, 1)
-    );
+              expect(ended.code, ended.stderr).toBe(0);
+              expect(yield* runningOf(tree)).toStrictEqual([]);
+            }),
+          endsTimeout(1, 1)
+        );
 
-    it.effect(
-      `an end confirms, by a listing it begins within its ${endSeconds} s deadline, the end of a command of ${confirmedUpTo} processes that ignore TERM, half of them with a cleared environment, within the ${Duration.toSeconds(answeredWithin)} s its host waits`,
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
-          const lasts = `30.${randomBytes(3).readUIntBE(0, 3)}`;
-          const needles = [`${markName}=${mark}`, `sleep\0${lasts}\0`];
+        it.effect(
+          `an end confirms, by a listing it begins within its ${endSeconds} s deadline, the end of a command of ${confirmedUpTo} processes that ignore TERM, half of them with a cleared environment, within the ${Duration.toSeconds(answeredWithin)} s its host waits`,
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
+              const lasts = `30.${randomBytes(3).readUIntBE(0, 3)}`;
+              const needles = [`${markName}=${mark}`, `sleep\0${lasts}\0`];
 
-          yield* reaped(root, needles);
-          yield* marked(
-            root,
-            `trap '' TERM; i=0; while [ "$i" -lt ${confirmedUpTo / 2} ]; do sleep ${lasts} & env -i sleep ${lasts} & i=$((i + 1)); done; wait`,
-            confirmedUpTo + 1,
-            mark,
-            Duration.seconds(60)
-          );
+              yield* reaped(root, needles);
+              yield* marked(
+                root,
+                `trap '' TERM; i=0; while [ "$i" -lt ${confirmedUpTo / 2} ]; do sleep ${lasts} & env -i sleep ${lasts} & i=$((i + 1)); done; wait`,
+                confirmedUpTo + 1,
+                mark,
+                Duration.seconds(60)
+              );
 
-          const [took, ended] = yield* Effect.timed(
-            endUnder(shell, root, mark)
-          );
+              const [took, ended] = yield* Effect.timed(
+                endUnder(shell, root, mark)
+              );
 
-          expect(ended.code, ended.stderr).toBe(0);
-          expect(holdingAny(needles)).toStrictEqual([]);
-          expect(Duration.toSeconds(took)).toBeLessThan(
-            Duration.toSeconds(answeredWithin)
-          );
-        }),
-      120_000
-    );
+              expect(ended.code, ended.stderr).toBe(0);
+              expect(holdingAny(needles)).toStrictEqual([]);
+              expect(Duration.toSeconds(took)).toBeLessThan(
+                Duration.toSeconds(answeredWithin)
+              );
+            }),
+          120_000
+        );
 
-    it.effect(
-      "an end stops no process before the parent that watches it, as sudo does, so no parent that still runs sees its child stop",
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
-          const watchers = 12;
+        it.effect(
+          "an end stops no process before the parent that watches it, as sudo does, so no parent that still runs sees its child stop",
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
+              const watchers = 12;
 
-          const cpu = oneCpu();
+              const cpu = oneCpu();
 
-          const tree = yield* marked(
-            root,
-            `taskset -cp ${cpu} $$ >/dev/null; for i in ${Array.from({ length: watchers }, (_, i) => i).join(" ")}; do perl -e '${sudoLikeWatcher}' & done; wait`,
-            1 + watchers * 3,
-            mark
-          );
+              const tree = yield* marked(
+                root,
+                `taskset -cp ${cpu} $$ >/dev/null; for i in ${Array.from({ length: watchers }, (_, i) => i).join(" ")}; do perl -e '${sudoLikeWatcher}' & done; wait`,
+                1 + watchers * 3,
+                mark
+              );
 
-          const ended = yield* endUnder(
-            ["taskset", "-c", cpu, ...shell],
-            root,
-            mark
-          );
+              const ended = yield* endUnder(
+                ["taskset", "-c", cpu, ...shell],
+                root,
+                mark
+              );
 
-          expect(ended.code, ended.stderr).toBe(0);
-          expect(yield* runningOf(tree)).toStrictEqual([]);
-          expect(existsSync(path.join(root, "saw-a-stop"))).toBe(false);
-        }),
-      endsTimeout(1, 1)
-    );
+              expect(ended.code, ended.stderr).toBe(0);
+              expect(yield* runningOf(tree)).toStrictEqual([]);
+              expect(existsSync(path.join(root, "saw-a-stop"))).toBe(false);
+            }),
+          endsTimeout(1, 1)
+        );
 
-    it.effect(
-      `an end confirms within its ${endSeconds} s deadline the end of a chain of ${chainDepth} processes that ignore TERM, each the parent of the next, on one CPU`,
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
-          const cpu = oneCpu();
-          const chain = path.join(root, "chain");
+        it.effect(
+          `an end confirms within its ${endSeconds} s deadline the end of a chain of ${chainDepth} processes that ignore TERM, each the parent of the next, on one CPU`,
+          () =>
+            Effect.gen(function* () {
+              const root = yield* scratch;
+              const mark = unsharedMark();
+              const cpu = oneCpu();
+              const chain = path.join(root, "chain");
 
-          yield* write(
-            chain,
-            `trap '' TERM; if [ "$1" -gt 0 ]; then sh "$0" $(($1 - 1)); exit; fi; sleep 300`
-          );
+              yield* write(
+                chain,
+                `trap '' TERM; if [ "$1" -gt 0 ]; then sh "$0" $(($1 - 1)); exit; fi; sleep 300`
+              );
 
-          const tree = yield* marked(
-            root,
-            `taskset -cp ${cpu} $$ >/dev/null; sh ${chain} ${chainDepth}`,
-            chainDepth + 2,
-            mark,
-            Duration.seconds(60)
-          );
+              const tree = yield* marked(
+                root,
+                `taskset -cp ${cpu} $$ >/dev/null; sh ${chain} ${chainDepth}`,
+                chainDepth + 2,
+                mark,
+                Duration.seconds(60)
+              );
 
-          const ended = yield* endUnder(
-            ["taskset", "-c", cpu, ...shell],
-            root,
-            mark
-          );
+              const ended = yield* endUnder(
+                ["taskset", "-c", cpu, ...shell],
+                root,
+                mark
+              );
 
-          expect(ended.code, ended.stderr).toBe(0);
-          expect(yield* runningOf(tree)).toStrictEqual([]);
-        }),
-      120_000
-    );
-  });
+              expect(ended.code, ended.stderr).toBe(0);
+              expect(yield* runningOf(tree)).toStrictEqual([]);
+            }),
+          120_000
+        );
+      });
+    }
+  );
 };
 
 export const shellsRequired = process.env["CI"] !== undefined;
