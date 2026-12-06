@@ -5,9 +5,9 @@ import type { Duration } from "effect";
 
 import * as Boat from "../src/platform/boat/boat.ts";
 import * as SmolCloud from "../src/platform/smol-cloud/smol-cloud.ts";
-import { fakeBoat, fakeBoatSsh, traits as boatTraits } from "./fake-boat.ts";
+import { fakeBoat, fakeBoatSsh } from "./fake-boat.ts";
 import type { FakeBoat } from "./fake-boat.ts";
-import { fakeSmolCloud, traits as smolCloudTraits } from "./fake-smol-cloud.ts";
+import { fakeSmolCloud } from "./fake-smol-cloud.ts";
 import type { FakeSmolCloud } from "./fake-smol-cloud.ts";
 import { fakeTailnet, tailscaleRefuses } from "./serving.ts";
 import type { Provider } from "./serving.ts";
@@ -15,17 +15,15 @@ import { image, writeTailscaleStubs } from "./support.ts";
 
 const smolCloudKey = "fake-smol-cloud-key";
 
-export const smolCloud = (guestPath?: string): Provider<FakeSmolCloud> => ({
+export const smolCloud = (): Provider<FakeSmolCloud> => ({
   name: "smol-cloud",
   image,
-  traits: smolCloudTraits,
   fake: (dir, record) =>
     Effect.map(
       fakeSmolCloud({
         dir,
         key: smolCloudKey,
         onCall: record?.call,
-        guestPath,
       }),
       (fake) => {
         if (fakeTailnet) {
@@ -55,7 +53,6 @@ export const boat = (
 ): Provider<FakeBoat> => ({
   name: "boat",
   image: Boat.image,
-  traits: boatTraits,
   fake: (dir, record) =>
     Effect.map(
       fakeBoat({

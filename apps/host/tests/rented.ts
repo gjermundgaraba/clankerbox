@@ -1,95 +1,32 @@
-import { createServer } from "node:net";
-import type { Server } from "node:net";
 import path from "node:path";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
-import { Effect, Exit, FileSystem, Scope } from "effect";
+import { Effect, FileSystem } from "effect";
 
-import type { PortRange } from "../src/settings.ts";
-import { rentedRange, suitePorts } from "./port-slot.ts";
+import { suitePorts } from "./port-slot.ts";
 import { smolCloud } from "./providers.ts";
-import type { Provider } from "./serving.ts";
 import { startHostOver } from "./support.ts";
 
-const guarded = (port: number): Effect.Effect<Server | undefined> =>
-  Effect.callback((resume) => {
-    const server = createServer();
-
-    server.once("error", () => {
-      resume(Effect.undefined);
-    });
-    server.listen({ port, host: "127.0.0.1", exclusive: true }, () => {
-      server.unref();
-      resume(Effect.succeed(server));
-    });
-  });
-
-const machinePorts: Effect.Effect<PortRange, never, Scope.Scope> = Effect.gen(
-  function* () {
-    const { rented } = suitePorts;
-
-    for (
-      let guard = rented.first;
-      guard + rentedRange - 1 <= rented.last;
-      guard += rentedRange
-    ) {
-      const held = yield* Effect.acquireRelease(guarded(guard), (server) =>
-        Effect.sync(() => server?.close())
-      );
-
-      if (held !== undefined) {
-        return { first: guard + 1, last: guard + rentedRange - 1 };
-      }
-    }
-
-    return yield* Effect.die(
-      new Error(
-        `every block of rented machine ports in ${rented.first}-${rented.last} is held by another host of this run`
-      )
-    );
-  }
-);
-
-const startOn = <F>(provider: Provider<F>, dir: string, id: string) =>
+export const startRentedHost = (dir: string, id: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const scope = yield* Scope.make();
-
-    yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
-
-    const ports = yield* Scope.provide(machinePorts, scope);
-
-    const api = yield* Scope.provide(
-      provider.fake(path.join(dir, "api"), undefined),
-      scope
-    );
-
+    const provider = smolCloud();
+    const api = yield* provider.fake(path.join(dir, "api"), undefined);
     const keyFile = path.join(dir, "key");
 
     yield* fs.writeFileString(keyFile, `${api.key}\n`, { mode: 0o600 });
 
-    const host = yield* Scope.provide(
-      startHostOver(
-        dir,
-        (settings) =>
-          provider.layer({ url: api.url, key: api.key, keyFile }, settings),
-        {
-          id,
-          ports,
-          bases: new Map([["ubuntu", provider.image]]),
-          http: NodeHttpClient.layerNodeHttp,
-        }
-      ),
-      scope
+    const host = yield* startHostOver(
+      dir,
+      (settings) =>
+        provider.layer({ url: api.url, key: api.key, keyFile }, settings),
+      {
+        id,
+        ports: suitePorts.rented,
+        bases: new Map([["ubuntu", provider.image]]),
+        http: NodeHttpClient.layerNodeHttp,
+      }
     );
 
-    return {
-      id: host.id,
-      url: host.url,
-      fake: api.fake,
-      dispose: Scope.close(scope, Exit.void),
-    };
+    return { url: host.url, fake: api.fake };
   });
-
-export const startRentedHost = (dir: string, id: string) =>
-  startOn(smolCloud(), dir, id);

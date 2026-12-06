@@ -21,8 +21,6 @@ export const claimOffset = slotSize - 1;
 
 export const planeRange = 20;
 
-export const rentedRange = 11;
-
 const slotFirst = () => {
   const first = Number(process.env[testPortsVariable]);
 
@@ -79,7 +77,7 @@ export const suitePorts = {
     return inSlot(100, 4 * planeRange);
   },
   get rented() {
-    return inSlot(180, 4 * rentedRange);
+    return inSlot(180);
   },
 } as const satisfies Readonly<Record<string, PortRange>>;
 
