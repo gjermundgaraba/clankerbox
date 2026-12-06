@@ -25,7 +25,7 @@ import * as Client from "./client.ts";
 import { describeFileError } from "./describe.ts";
 import { Invalid } from "./errors.ts";
 import {
-  isIPAddress,
+  isBareIPAddress,
   isTailnetOrLoopback,
   tailnetOrLoopbackRule,
 } from "./reach.ts";
@@ -42,20 +42,12 @@ export const layer = (
 ): Layer.Layer<Client.Client, Invalid> =>
   Client.layer(url, options).pipe(Layer.provide(NodeHttpClient.layerNodeHttp));
 
-/** Any IP address, which a config then holds to `listenRefusal`. */
 export const AnyAddress = Schema.String.check(
   Schema.makeFilter(
-    (address: string) => isIPAddress(address) || "an IP address"
+    (address: string) => isBareIPAddress(address) || "an IP address"
   )
 );
 
-/**
- * Why a server may not listen on `address`, or `undefined` when it may. A tailnet or loopback
- * address is always allowed; any other only when the server authenticates its callers and serves
- * TLS, as nothing else then stops whoever reaches it, and its token would cross the network in
- * the clear. A config refuses to start on the reason, so a public address without both is never
- * served.
- */
 export const listenRefusal = (
   field: string,
   address: string,
@@ -74,7 +66,6 @@ export const listenRefusal = (
     : `${field} ${address} is not ${tailnetOrLoopbackRule}, so it needs ${lacking.join(" and ")} set too: without them anyone who reaches it can act on every machine, and tokens would cross the network in the clear`;
 };
 
-/** A server's TLS: its certificate chain and key, as PEM. */
 export interface Tls {
   readonly cert: string;
   readonly key: string;
@@ -85,7 +76,6 @@ export const TlsFiles = Schema.Struct({
   key: Schema.NonEmptyString,
 });
 
-/** Reads a config's `tls` files, each path resolved by `resolve`. */
 export const readTls = (
   files: typeof TlsFiles.Type,
   resolve: (path: string) => string
@@ -143,12 +133,6 @@ class ClosingHttps extends HttpsServer {
   }
 }
 
-/**
- * The Node server a control plane or host listens on, over TLS when given `tls`, which closes
- * every connection it still holds as it closes: Node's own close closes the idle ones and waits
- * on the rest, on one whose request never completes for good. An https.Server is typed apart
- * from an http.Server, but serves `request` as one does, which is all NodeHttpServer uses of it.
- */
 export const closingServer = (tls: Tls | undefined): HttpServer =>
   tls === undefined
     ? new ClosingHttp()
@@ -157,7 +141,6 @@ export const closingServer = (tls: Tls | undefined): HttpServer =>
         key: tls.key,
       });
 
-/** A caller a server takes, by the name its token file gives it, and its token's SHA-256. */
 export interface Caller {
   readonly name: string;
   readonly hash: Uint8Array;
@@ -168,10 +151,6 @@ const sha256Hex = /^[0-9a-f]{64}$/u;
 export const hashToken = (token: string): Uint8Array =>
   createHash("sha256").update(token, "utf8").digest();
 
-/**
- * A new token for `kind`'s hop, its prefix then 32 random bytes as hex, its SHA-256, and the line
- * a callers file takes for it under `name`.
- */
 export const mintToken = (kind: TokenKind, name: string) => {
   const token = `${tokenPrefix[kind]}${randomBytes(32).toString("hex")}`;
   const hash = hashToken(token);
@@ -183,11 +162,6 @@ export const mintToken = (kind: TokenKind, name: string) => {
   };
 };
 
-/**
- * Parses the text of a callers file at `path`: a line `<name> <sha256 of the token, hex>` per
- * caller, blank lines and `#` comments skipped. A name twice, a hash twice, or any other line is
- * `Invalid`, naming the line, so a typo is refused at start rather than met as a refused caller.
- */
 export const parseCallers = (
   path: string,
   text: string
@@ -251,7 +225,6 @@ export const parseCallers = (
     return callers;
   });
 
-/** Reads and parses a callers file, refusing one that names no caller, which would refuse everyone. */
 export const readCallers = (
   path: string
 ): Effect.Effect<readonly Caller[], Invalid, FileSystem.FileSystem> =>
@@ -280,10 +253,6 @@ export const readCallers = (
     return callers;
   });
 
-/**
- * The caller whose token this is, or none, found by comparing the token's SHA-256 with every
- * caller's through `timingSafeEqual`, so the time taken is the same whichever byte or caller differs.
- */
 export const callerInConstantTime = (
   callers: readonly Caller[],
   token: string
@@ -302,13 +271,11 @@ export const callerInConstantTime = (
 
 const bearer = /^Bearer[ \t]+(?<token>\S+)[ \t]*$/iu;
 
-/** The token of a request's `Authorization: Bearer` header, or none. */
 export const bearerToken = (headers: Headers.Headers): Option.Option<string> =>
   Option.flatMap(Headers.get(headers, "authorization"), (value) =>
     Option.fromNullishOr(bearer.exec(value)?.groups?.["token"])
   );
 
-/** The caller `requireToken` found a request's token to be; none where it takes every caller. */
 export const CurrentCaller = Context.Reference<Caller | undefined>(
   "@gjermundgaraba/clankerbox-sdk/node/CurrentCaller",
   { defaultValue: () => undefined }
@@ -324,13 +291,6 @@ const refused = (message: string) =>
     )
   );
 
-/**
- * Refuses, for a server of either contract, a request whose `Authorization: Bearer` token is no
- * caller's, before it reads anything, as effect-actions' `Unauthenticated` at 401, and runs the
- * rest as `CurrentCaller`. It reads `callers` for each request, so a caller taken away is refused
- * from the next one. Given none it passes every request, as a server whose config names no callers
- * takes every caller, the tailnet or loopback its listen address is limited to being its only gate.
- */
 export const requireToken = (
   server: string,
   callers: Effect.Effect<readonly Caller[]> | undefined

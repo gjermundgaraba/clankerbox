@@ -29,16 +29,11 @@ import {
 } from "./command.ts";
 import { machineDomain, sshKeepalive } from "./ssh-config.ts";
 
-/**
- * How the CLI reaches a machine's SSH endpoint: `open` connects, and the endpoint must send its first
- * bytes, as sshd speaks first, within `answersWithin`, since a relay whose host doesn't answer may
- * take the connection and send nothing.
- */
 export class Dial extends Context.Service<
   Dial,
   {
     readonly open: (host: string, port: number) => Effect.Effect<Socket.Socket>;
-    readonly answersWithin: Duration.Duration;
+    readonly firstBytesWithin: Duration.Duration;
   }
 >()("@gjermundgaraba/clankerbox/Dial") {}
 
@@ -134,7 +129,7 @@ export const ssh = Command.make(
 
 const bridge = (
   socket: Socket.Socket,
-  answersWithin: Duration.Duration,
+  firstBytesWithin: Duration.Duration,
   silent: () => Unavailable
 ) =>
   Effect.gen(function* () {
@@ -158,7 +153,7 @@ const bridge = (
 
     const heard = Deferred.await(answered).pipe(
       Effect.timeoutOrElse({
-        duration: answersWithin,
+        duration: firstBytesWithin,
         orElse: () => Effect.fail(silent()),
       }),
       Effect.andThen(Effect.never)
@@ -184,12 +179,12 @@ export const sshProxy = Command.make(
 
         const silent = () =>
           new Unavailable({
-            message: `the SSH endpoint of ${target.id} at ${host}:${port} sent nothing within ${Duration.format(dial.answersWithin)}: its host may not be answering; see clankerbox get ${target.id}`,
+            message: `the SSH endpoint of ${target.id} at ${host}:${port} sent nothing within ${Duration.format(dial.firstBytesWithin)}: its host may not be answering; see clankerbox get ${target.id}`,
             readOnly: true,
             id: target.id,
           });
 
-        yield* bridge(socket, dial.answersWithin, silent).pipe(
+        yield* bridge(socket, dial.firstBytesWithin, silent).pipe(
           Effect.mapError((error) =>
             error instanceof Unavailable
               ? error

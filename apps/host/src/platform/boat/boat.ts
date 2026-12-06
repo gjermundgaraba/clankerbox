@@ -179,12 +179,6 @@ const whyOf = (held: Held, error: string | undefined): string | undefined => {
     : error;
 };
 
-/**
- * A sandbox as `observe` reads it, with `why` boat's `error`, which
- * https://docs.boat.dev/openapi/boat-v1.yaml's `Sandbox.error` gives for a sandbox stopped, failed
- * or cancelled, or its dropped data. It gives no reboot mark: only a sandbox's own record holds
- * one, as `rebootIn` reads it.
- */
 const sightingOf = (sandbox: Sandbox | undefined): Sighting => {
   const held = heldOf(sandbox);
   const why = whyOf(held, sandbox?.error ?? undefined);
@@ -197,19 +191,6 @@ const sightingOf = (sandbox: Sandbox | undefined): Sighting => {
 
 const neverRebooted = "never";
 
-/**
- * The reboot mark of a sandbox's own record, `GET /sandboxes/{id}`: when its kernel last restarted
- * on its machine, as https://docs.boat.dev/openapi/boat-v1.yaml's `Sandbox.lastReboot` gives it, and
- * `never` where boat answers `lastReboot: null`, a sandbox that never rebooted in place. That is a
- * mark like any other, so its first reboot differs from it and counts a boot, where no mark would
- * only have become the baseline its next reboot is counted from: a live account on 2026-11-21 lost
- * each sandbox's first reboot so. No mark at all stays what a host gives where it has no own record
- * to read: from a list, whose `lastReboot` is always null, or from an own read that failed, was
- * throttled, cut short or not due. The control plane keeps the mark it last read through those.
- * Were a list's null read as `never`, each list read after a reboot would change the mark back,
- * and the control plane would count a reboot at each read that then found the real one again; so
- * a list decodes to `Sandbox`, which holds no `lastReboot`, and this takes only an `OwnSandbox`.
- */
 const rebootIn = (own: OwnSandbox): string =>
   own.lastReboot?.at ?? neverRebooted;
 
@@ -279,13 +260,10 @@ const listedWithin = Duration.seconds(5);
  * The bound on boat's save of a sandbox, a fork's or a capture's, which is longer than a step's
  * 10 minutes: boat's fresh save of a running sandbox runs minutes, and varies by more than three
  * times on the same data. Measured live on 2026-11-21, a large sandbox holding 90 GiB of random data
- * saved in 694 s, 906 s and 2807 s, and 100 GiB of sparse file in 177 s and 332 s. Two hours stands
- * well clear of the slowest; the wait is reads, which hold up no other request, so a longer bound
- * costs only how late a save that never ends is reported.
+ * saved in 694 s, 906 s and 2807 s, and 100 GiB of sparse file in 177 s and 332 s.
  * It is a total cap, not a stall bound, because nothing boat shows moves while a save runs: the
  * saved snapshot reads `saving` throughout, and the sandbox's `updatedAt` and
- * `lastSnapshotAttemptAt` stand still, both seen live through a 15-minute save. A save cut by it
- * leaves its snapshot, which the source's next start or delete deletes.
+ * `lastSnapshotAttemptAt` stand still, both seen live through a 15-minute save.
  * https://docs.boat.dev/openapi/boat-v1.yaml (`SavedSnapshot.status`, `Sandbox.lastSnapshotAttemptAt`)
  */
 const savingWithin = Duration.hours(2);
@@ -333,10 +311,6 @@ const createdFrom = (origin: Exclude<Origin, { _tag: "machine" }>) => {
 
 const bracketed = /^\[(?<host>[^\]]+)\]$/u;
 
-/**
- * boat's `/sshkey` names where the guest's sshd answers as `sshEndpoint`, `host:port` or
- * `[v6]:port`, or else only as `machineIp`, on port 22.
- */
 export const endpointOf = (
   answer: SshKey
 ): { readonly host: string; readonly port: number } | undefined => {
@@ -665,72 +639,55 @@ export const make = (
       );
 
     /**
-     * The reboot marks of the sandboxes a list read finds running, from their own records, read
-     * only where boat may have set one since. boat's list answers `lastReboot: null` where
-     * `GET /sandboxes/{id}` holds one, though https://docs.boat.dev/openapi/boat-v1.yaml types both
-     * as `Sandbox`, as a live account showed three times on 2026-11-21; so a host never reads the
-     * mark from the list, until a live run shows boat fills it there.
-     *
-     * It rests on `updatedAt`, which the list does fill: a sandbox's own record is read the first
-     * time a list finds it running, and again only once its `updatedAt` in the list differs from the
-     * one the list gave at its last own read. It is the list's `updatedAt` the host keeps, as the
-     * record's can trail the list's by about a second. On that account on 2026-11-21, a running
-     * sandbox's `updatedAt` held still through 5 idle minutes, its minutely snapshots and an exec
-     * included, and moved 10 to 25 s after each of five `systemctl reboot`s, a stop, and twice on a
-     * resume. In none of the five did the list's `updatedAt` move before the record held the new
-     * `lastReboot`, read about every 1.2 s; boat documents neither. Should boat stop moving
-     * `updatedAt` on a reboot, a host of two or more boat machines misses each reboot in place;
-     * should it move it more often, the host only reads more.
-     *
-     * Should boat ever move `updatedAt` before it sets `lastReboot`, by less than those reads could
-     * see, a read the move made would find no new mark, and the reboot would land later with no
-     * move left to read it by. So a read made because `updatedAt` moved that finds the mark it last
-     * saw owes one more read of that record at the next check, about 30 s later, before the sandbox
-     * goes back to the list alone. That costs one read per move, which a stop, a resume or a reboot
-     * makes, and catches a reboot boat records within a check of moving `updatedAt`; one it records
-     * later than that is still missed.
-     *
-     * A list that finds a sandbox not running, or lacks it, forgets it, so its next run is read
-     * afresh, as the control plane takes a new reboot mark after each start that boots a machine,
-     * and a host that makes and deletes many machines keeps none of the deleted. A read that
-     * fails, that boat throttles with a 429, or that `rebootReadBudget` cuts short, inside the 9 s
-     * a host's read is bounded to, records nothing, so the next list reads it again: the observe
-     * answers the list's state meanwhile, the control plane keeps the mark it last read, and the
-     * reboot counts a check later. Steady, that is the list alone; a host's first read after it
-     * starts reads every running sandbox once, about 300 within the budget, and the rest at the
-     * checks after.
+     * Measured live on 2026-11-21, and documented by boat nowhere: a running sandbox's `updatedAt`
+     * in the list held still through 5 idle minutes, its minutely snapshots and an exec, and moved
+     * 10 to 25 s after each of five `systemctl reboot`s, a stop and a resume. The record's
+     * `updatedAt` can trail the list's by about a second, and in none of the five did the list's
+     * move before the record held the new `lastReboot`, read about every 1.2 s.
+     * https://docs.boat.dev/openapi/boat-v1.yaml (`Sandbox.updatedAt`, `Sandbox.lastReboot`)
      */
-    const ownRead = new Map<
+    const lastOwnRead = new Map<
       string,
       {
         readonly updatedAt: string | undefined;
         readonly reboot: string | undefined;
-        readonly owed: boolean;
+        readonly rereadOwed: boolean;
       }
     >();
 
-    const remember = (
+    const rememberOwnRead = (
       sandbox: OwnSandbox | undefined,
       handle: string,
       updatedAt: string | undefined
     ) => {
       if (sandbox === undefined || heldOf(sandbox) !== "running") {
-        ownRead.delete(handle);
+        lastOwnRead.delete(handle);
 
         return;
       }
 
-      const last = ownRead.get(handle);
+      const last = lastOwnRead.get(handle);
       const reboot = rebootIn(sandbox);
 
-      ownRead.set(handle, {
+      lastOwnRead.set(handle, {
         updatedAt,
         reboot,
-        owed:
+        rereadOwed:
           last !== undefined &&
           last.updatedAt !== updatedAt &&
           last.reboot === reboot,
       });
+    };
+
+    const ownReadDue = (sandbox: Sandbox) => {
+      const last = lastOwnRead.get(sandbox.id);
+
+      return (
+        heldOf(sandbox) === "running" &&
+        (last === undefined ||
+          last.rereadOwed ||
+          last.updatedAt !== (sandbox.updatedAt ?? undefined))
+      );
     };
 
     const rebootsOf = (
@@ -746,25 +703,14 @@ export const make = (
           )
         );
 
-        for (const handle of ownRead.keys()) {
+        for (const handle of lastOwnRead.keys()) {
           if (!runningNow.has(handle)) {
-            ownRead.delete(handle);
+            lastOwnRead.delete(handle);
           }
         }
 
-        const due = inList.filter((sandbox) => {
-          const last = ownRead.get(sandbox.id);
-
-          return (
-            heldOf(sandbox) === "running" &&
-            (last === undefined ||
-              last.owed ||
-              last.updatedAt !== (sandbox.updatedAt ?? undefined))
-          );
-        });
-
         yield* Effect.forEach(
-          due,
+          inList.filter(ownReadDue),
           ({ id, updatedAt }) =>
             api.sandbox(id).pipe(
               Effect.tap((own) =>
@@ -773,7 +719,7 @@ export const make = (
                     found.set(id, rebootIn(own));
                   }
 
-                  remember(own, id, updatedAt ?? undefined);
+                  rememberOwnRead(own, id, updatedAt ?? undefined);
                 })
               ),
               Effect.catch((error) =>
@@ -807,11 +753,6 @@ export const make = (
       });
     }).pipe(Effect.mapError(internal("couldn't list what this host marked")));
 
-    /**
-     * Unsaves each snapshot of `machine` that `keep` doesn't name, and answers those boat still
-     * saves, which it refuses to delete until they are saved: seen live on 2026-11-21 as
-     * `snapshot_not_ready`, https://docs.boat.dev/openapi/boat-v1.yaml (`SavedSnapshot.status`).
-     */
     const prune = (machine: Target, keep: ReadonlySet<Handle>) =>
       Effect.gen(function* () {
         const saved = yield* snapshots.pipe(
@@ -986,10 +927,10 @@ export const make = (
     const runtime: Found = {
       traits,
       guest: "debian",
-      kernel: "own",
+      kernel: "ownPerMachine",
       version: "api v1",
       pin: undefined,
-      prepares: "always",
+      baseImages: "lackLoginUser",
       admission: undefined,
       builds: unshared(traits.runtime),
       reach: {
@@ -1007,14 +948,19 @@ export const make = (
           ),
           Effect.mapError(internal(`couldn't search for ${machine.name}`))
         ),
-      checkpointHandle: (checkpoint) => Handle.make(snapshotName(checkpoint)),
+      derivedCheckpointHandle: (checkpoint) =>
+        Handle.make(snapshotName(checkpoint)),
       observe: (machines) => {
         const [only] = machines;
 
         if (machines.length === 1 && only !== undefined) {
           return api.sandbox(only.handle).pipe(
             Effect.map((sandbox): Observed => {
-              remember(sandbox, only.handle, sandbox?.updatedAt ?? undefined);
+              rememberOwnRead(
+                sandbox,
+                only.handle,
+                sandbox?.updatedAt ?? undefined
+              );
 
               return new Map([[only.name, ownSightingOf(sandbox)]]);
             }),

@@ -33,11 +33,6 @@ export type ServerLayer = Layer.Layer<
   HttpServerError.ServeError
 >;
 
-/**
- * Without the preemptive shutdown, the stop takes the routes off, cuts the requests they run, waits
- * for each to answer 503, and only then closes the server. A connection still open then is owed
- * nothing, so the server, `closingServer`, closes every one.
- */
 export const controlPlaneServer = ({
   listen,
   tls,

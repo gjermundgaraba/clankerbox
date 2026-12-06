@@ -17,12 +17,6 @@ export const defaultSnapshotExpiry = Duration.days(14);
 
 const imageReferenceRuntimes = ["smolvm", "smol-cloud", "agent-sandbox"];
 
-/**
- * The dispatch program's settings file. `runtime` is the one every orb's machine is created on,
- * such as `smolvm`, of those that take an image reference. `snapshotExpiry` is a duration such as
- * `"14 days"`. `token` is a file holding the token the control plane takes from it, when its config
- * names callers, a path relative to the settings file.
- */
 export const Settings = Schema.Struct({
   server: Schema.String,
   runtime: RuntimeName,

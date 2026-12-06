@@ -153,12 +153,6 @@ const flagRefusals = new Map([
   ["V", "prints ssh's version and exits before it connects"],
 ]);
 
-/**
- * Why `extra` can't go to a tunnel's ssh, if it can't: ssh takes a short flag wherever it stands,
- * so the flags that would change the session or who holds the forward, or keep ssh from
- * connecting, are refused, and so is a word that isn't an option, which ssh would run as the
- * command.
- */
 export const refusal = (extra: readonly string[]): string | undefined => {
   for (let at = 0; at < extra.length; at += 1) {
     const arg = extra[at] ?? "";

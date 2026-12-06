@@ -84,7 +84,7 @@ const smolvmIn = (stateDir: string, bucket: Store) => {
     {
       uid: 0,
       ended: () => Effect.succeed(true),
-      aclHolder: () => Effect.undefined,
+      firstAclHolder: () => Effect.undefined,
     }
   ).pipe(
     Effect.provide(

@@ -34,7 +34,7 @@ import {
   cli,
   decodeJsonError,
   fakeSpawner,
-  testAnswersWithin,
+  testFirstBytesWithin,
   writeConfig,
 } from "./support.ts";
 
@@ -409,7 +409,7 @@ describe("ssh", () => {
             /Unavailable: the SSH endpoint of dev at 127\.0\.0\.1:\d+ sent nothing within 1s: its host may not be answering; see clankerbox get dev/u
           );
           expect(Duration.toMillis(took)).toBeLessThan(
-            Duration.toMillis(testAnswersWithin) + 3000
+            Duration.toMillis(testFirstBytesWithin) + 3000
           );
         }),
       10_000

@@ -338,7 +338,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "cancel turns the report cancelled only once the step has ended",
+    "cancel turns the report cancelled only once the step has ended, so its lease holds until the VM is where the step took it",
     () =>
       Effect.gen(function* () {
         const host = yield* runner({ as: "copiesRunning" });

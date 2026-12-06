@@ -188,15 +188,15 @@ const breaks: readonly Break[] = [
     file: answers,
     edits: [
       [
-        `       /\\ IF m.boot = boot /\\ m.id > high
-          THEN /\\ high' = m.id`,
+        `       /\\ IF m.boot = hostBoot /\\ m.id > highestSeqThisBoot
+          THEN /\\ highestSeqThisBoot' = m.id`,
         `       /\\ IF TRUE
-          THEN /\\ high' = m.id`,
+          THEN /\\ highestSeqThisBoot' = m.id`,
       ],
       [
-        `       /\\ m.boot = boot /\\ m.id > high
-       /\\ high' = m.id`,
-        `       /\\ high' = m.id`,
+        `       /\\ m.boot = hostBoot /\\ m.id > highestSeqThisBoot
+       /\\ highestSeqThisBoot' = m.id`,
+        `       /\\ highestSeqThisBoot' = m.id`,
       ],
     ],
     violated: "OnceOnly",
@@ -209,8 +209,8 @@ const breaks: readonly Break[] = [
       [
         `     ELSE /\\ row.op.id = 0 \\/ Shown = "waiting"
           /\\ Shown \\in Resting \\cup {"waiting"}
-          /\\ IF cl[k].d = "deleted"`,
-        `     ELSE /\\ IF cl[k].d = "deleted"`,
+          /\\ IF requests[k].d = "deleted"`,
+        `     ELSE /\\ IF requests[k].d = "deleted"`,
       ],
     ],
     violated: "AnswerTrue",
@@ -222,7 +222,7 @@ const breaks: readonly Break[] = [
     edits: [
       [
         `THEN Finish(k, "superseded", row.desired)`,
-        `THEN Finish(k, "superseded", cl[k].d)`,
+        `THEN Finish(k, "superseded", requests[k].d)`,
       ],
     ],
     violated: "SupersededHonest",
@@ -234,9 +234,9 @@ const breaks: readonly Break[] = [
     edits: [
       [
         `        \\/ /\\ ~held
-           /\\ boot # row.op.boot`,
+           /\\ hostBoot # row.op.boot`,
         `        \\/ /\\ ~held /\\ row.op.kind # "make"
-           /\\ boot # row.op.boot`,
+           /\\ hostBoot # row.op.boot`,
       ],
     ],
     violated: "deadlock",
@@ -247,8 +247,8 @@ const breaks: readonly Break[] = [
     file: answers,
     edits: [
       [
-        `/\\ boot # row.op.boot \\/ (id > high /\\ ~CanSend(row))`,
-        `/\\ id > high /\\ ~CanSend(row)`,
+        `/\\ hostBoot # row.op.boot \\/ (id > highestSeqThisBoot /\\ ~CanSend(row))`,
+        `/\\ id > highestSeqThisBoot /\\ ~CanSend(row)`,
       ],
     ],
     violated: "AllAnswered",
@@ -259,10 +259,10 @@ const breaks: readonly Break[] = [
     file: answers,
     edits: [
       [
-        `Sweep ==
-  /\\ tomb`,
-        `Sweep ==
-  /\\ FALSE /\\ tomb`,
+        `AdapterTombstoneSweep ==
+  /\\ hostKeepsTombstone`,
+        `AdapterTombstoneSweep ==
+  /\\ FALSE /\\ hostKeepsTombstone`,
       ],
     ],
     violated: "EventuallyNoOrphan",
@@ -273,9 +273,9 @@ const breaks: readonly Break[] = [
     file: answers,
     edits: [
       [
-        `Sweep ==
-  /\\ tomb /\\ vm # "missing"`,
-        `Sweep ==
+        `AdapterTombstoneSweep ==
+  /\\ hostKeepsTombstone /\\ vm # "missing"`,
+        `AdapterTombstoneSweep ==
   /\\ vm # "missing"`,
       ],
     ],
@@ -287,8 +287,8 @@ const breaks: readonly Break[] = [
     file: answers,
     edits: [
       [
-        `/\\ tomb' = (tomb \\/ runs.kind = "remove")`,
-        `/\\ tomb' = (tomb \\/ (runs.kind = "remove" /\\ vm # "missing"))`,
+        `/\\ hostKeepsTombstone' = (hostKeepsTombstone \\/ hostOperation.kind = "remove")`,
+        `/\\ hostKeepsTombstone' = (hostKeepsTombstone \\/ (hostOperation.kind = "remove" /\\ vm # "missing"))`,
       ],
     ],
     violated: "Tombstoned",
@@ -299,17 +299,19 @@ const breaks: readonly Break[] = [
     file: answers,
     edits: [
       [
-        `  /\\ high' = 0
-  /\\ runs' = NoRun`,
-        `  /\\ high' = 0
-  /\\ runs' = NoRun
-  /\\ tomb' = FALSE`,
+        `  /\\ highestSeqThisBoot' = 0
+  /\\ hostOperation' = NoRun`,
+        `  /\\ highestSeqThisBoot' = 0
+  /\\ hostOperation' = NoRun
+  /\\ hostKeepsTombstone' = FALSE`,
       ],
       [
-        `  /\\ UNCHANGED <<row, up, script, read, known, linked, vm, net, cut, applied,
-                 tomb, cl, nextOp>>`,
-        `  /\\ UNCHANGED <<row, up, script, read, known, linked, vm, net, cut, applied,
-                 cl, nextOp>>`,
+        `                 hostReachable, vm, deliveries, cancelsInFlight, vmChangesPerOp,
+                 hostKeepsTombstone, requests, nextOp>>
+  /\\ UNCHANGED <<faults, crashes, partitions, drops, drift>>`,
+        `                 hostReachable, vm, deliveries, cancelsInFlight, vmChangesPerOp,
+                 requests, nextOp>>
+  /\\ UNCHANGED <<faults, crashes, partitions, drops, drift>>`,
       ],
     ],
     violated: "Tombstoned",
@@ -320,8 +322,8 @@ const breaks: readonly Break[] = [
     file: answers,
     edits: [
       [
-        `/\\ \\E v \\in (IF linked THEN {vm} ELSE {"unknown"})`,
-        `/\\ \\E v \\in (IF linked
+        `/\\ \\E v \\in (IF hostReachable THEN {vm} ELSE {"unknown"})`,
+        `/\\ \\E v \\in (IF hostReachable
                THEN {IF Phase(row) = "settled" THEN row.desired ELSE vm}
                ELSE {"unknown"})`,
       ],

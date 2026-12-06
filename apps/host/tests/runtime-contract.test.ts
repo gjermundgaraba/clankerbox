@@ -45,7 +45,7 @@ const tartAdapter = Effect.gen(function* () {
 const facetsOf = (runtime: Interface) => ({
   traits: runtime.traits,
   guest: runtime.guest,
-  prepares: runtime.prepares,
+  baseImages: runtime.baseImages,
   pinned: runtime.pin !== undefined,
   reach: runtime.reach._tag,
   admits: runtime.admission !== undefined,
@@ -54,7 +54,7 @@ const facetsOf = (runtime: Interface) => ({
 const presetFacets = (preset: Preset) => ({
   traits: preset.traits,
   guest: preset.guest,
-  prepares: preset.prepares,
+  baseImages: preset.baseImages,
   pinned: preset.pin !== undefined,
   reach: preset.relayed ? "relayed" : "published",
   admits: preset.admits,

@@ -65,10 +65,8 @@ export interface FakeSandbox {
   failed: boolean;
   cancelled: boolean;
   stoppedAt: number | undefined;
-  /** When its kernel last restarted on its machine, which boat answers as `lastReboot`. */
   rebootedAt: string | undefined;
-  /** An `updatedAt` boat answers apart from a reboot, which then leaves it where it is. */
-  touchedAt?: string | undefined;
+  updatedAtApartFromReboot?: string | undefined;
   relay: Relay;
 }
 
@@ -78,7 +76,6 @@ export interface FakeSnapshot {
   readonly createdAt: string;
   readonly type: Offered;
   readonly root: string;
-  /** The id of the snapshot behind the name, and the GB of data it restores. */
   readonly snapshotId: string;
   readonly dataGb: number;
   status: "saving" | "ready";
@@ -583,7 +580,10 @@ export const fakeBoat = (
       type: sandbox.type,
       labels: sandbox.labels,
       createdAt: sandbox.createdAt,
-      updatedAt: sandbox.touchedAt ?? sandbox.rebootedAt ?? sandbox.createdAt,
+      updatedAt:
+        sandbox.updatedAtApartFromReboot ??
+        sandbox.rebootedAt ??
+        sandbox.createdAt,
       dataExpiredAt: sandbox.dataExpired ? sandbox.createdAt : null,
       hydrated: sandbox.hydratingFor === 0,
       error: sandbox.failed ? "fake boat failed its sandbox" : null,
@@ -1690,7 +1690,7 @@ export const fakeBoat = (
           const sandbox = sandboxes.get(id);
 
           if (sandbox !== undefined) {
-            sandbox.touchedAt = at;
+            sandbox.updatedAtApartFromReboot = at;
           }
         }),
       throttleReads: (on: boolean) =>
@@ -1773,7 +1773,6 @@ export interface FakeBoat {
   readonly fail: (id: string) => Effect.Effect<void>;
   readonly throttleReads: (on: boolean) => Effect.Effect<void>;
   readonly touch: (id: string, at: string) => Effect.Effect<void>;
-  /** Restarts a running sandbox's kernel in place, answered in `lastReboot` by its ID and as null in its list, as the real one does. */
   readonly reboot: (id: string, at: string) => Effect.Effect<void>;
   readonly archiveSlowly: (id: string, reads: number) => Effect.Effect<void>;
   readonly expire: (id: string) => Effect.Effect<void>;

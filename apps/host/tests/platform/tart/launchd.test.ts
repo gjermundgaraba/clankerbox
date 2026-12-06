@@ -18,7 +18,7 @@ const program = [
 ];
 
 describe("launchctl print, as macOS 27.2 prints a job through its life", () => {
-  it("reads a VM's job running and starting, exited, refused, never run, and a job launchd waits to respawn as exited", () => {
+  it("reads a job as running only while a process of it runs or starts: a VM's job running and starting, and exited, refused, never run, and a job launchd waits to respawn as exited", () => {
     expect([
       parse(printed("running")),
       parse(printed("starting")),

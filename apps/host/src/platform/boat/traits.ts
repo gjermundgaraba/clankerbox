@@ -21,13 +21,6 @@ export const types: Readonly<Record<BoatType, Sizes>> = {
   xlarge: { cpu: 16, ramMib: 32 * gib, diskGib: 251 },
 };
 
-/**
- * The most of the user's own files each type holds, boat's "Disk" column, in bytes: 51, 51, 111
- * and 251 GB. boat refuses `type_too_small` against these on a resume and a `/fork`, but not on a
- * create from a saved snapshot, which a fork of a running sandbox goes through: measured live on
- * 2026-11-21, a large sandbox holding 90 GiB saved and created as a small came up holding all 90.
- * https://docs.boat.dev/machines
- */
 export const filesBytes: Readonly<Record<BoatType, number>> = {
   small: 51e9,
   default: 51e9,

@@ -164,9 +164,6 @@ const stateOf = (record: MachineRecord | undefined): MachineState => {
       return "running";
     }
 
-    // smol cloud pauses a machine only when asked, and a host never asks: a start or stop of one
-    // something else paused is stuck, saying so:
-    // https://smolmachines.com/docs/cloud/api-reference#machines
     case "stopped":
     case "created":
     case "error":
@@ -180,11 +177,6 @@ const stateOf = (record: MachineRecord | undefined): MachineState => {
   }
 };
 
-/**
- * A machine as `observe` tells it, with the reason smol cloud gives for one in its `error` state,
- * its latest control-plane error, as https://smolmachines.com/openapi.json's `MachineInfo.error`
- * defines it.
- */
 const sightingOf = (record: MachineRecord | undefined): Sighting =>
   record?.state === "error"
     ? {
@@ -916,10 +908,10 @@ export const make = (
     const runtime: Found = {
       traits,
       guest: "debian",
-      kernel: "own",
+      kernel: "ownPerMachine",
       version: "v1",
       pin: undefined,
-      prepares: "always",
+      baseImages: "lackLoginUser",
       reach: {
         _tag: "relayed",
         address: publishAddress(host),
@@ -937,7 +929,7 @@ export const make = (
             internal(`the search for machine ${machine.name}`)
           )
         ),
-      checkpointHandle: () => undefined,
+      derivedCheckpointHandle: () => undefined,
       observe: (machines) =>
         Effect.andThen(
           told(machines),

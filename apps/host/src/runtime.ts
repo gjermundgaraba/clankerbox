@@ -3,6 +3,7 @@ import type {
   MachineRef,
   MachineState,
   Ref,
+  Sighting,
 } from "@clankerbox/host-contract";
 import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import { Internal, Missing, readTimeout } from "@gjermundgaraba/clankerbox-sdk";
@@ -21,7 +22,11 @@ import type { Scope, Stream } from "effect";
 
 export { Handle } from "@clankerbox/host-contract";
 
-export type { MachineRef, MachineState } from "@clankerbox/host-contract";
+export type {
+  MachineRef,
+  MachineState,
+  Sighting,
+} from "@clankerbox/host-contract";
 
 export class CannotStart extends Schema.TaggedError<
   CannotStart,
@@ -41,18 +46,6 @@ export type RuntimeError = Internal;
 export type RoomError = RuntimeError | Capacity;
 
 export type StateError = Missing | WrongState;
-
-/**
- * What a runtime reads of a machine beyond its state, where it tells it: `reboot`, a mark that
- * changes each time the machine boots again in place while it runs, and may also change when a
- * start boots it, as `readMachines` states, and `why`, the cause in the provider's words of a
- * machine stopped or missing.
- */
-export interface Sighting {
-  readonly state: MachineState;
-  readonly reboot?: string | undefined;
-  readonly why?: string | undefined;
-}
 
 export type Observed = ReadonlyMap<string, Sighting>;
 
@@ -151,11 +144,6 @@ export interface Activation {
   readonly machines: readonly Held[];
 }
 
-/**
- * Pass the launcher's arguments and stdin through unchanged. The command's own arguments and
- * environment are carried in stdin so they do not appear in the host process arguments.
- * With no `user`, run the command as the guest's root.
- */
 export interface Command {
   readonly argv: readonly string[];
   readonly user?: string | undefined;
@@ -227,24 +215,14 @@ export const unshared = (runtime: RuntimeName): Builds => ({
     ),
 });
 
-/**
- * Each adapter keeps two rules. A provider call that can't be cut short runs masked and is polled
- * to its end, so a step cut short ends only once its call has. An answer that leaves the outcome
- * unknown, such as a dropped connection, never ends a step: the adapter reads the resource by its
- * instance before it answers. `prepares` is `always` where the runtime's images lack the login
- * user, so every machine made from a base is prepared, and `with-setup` where only a machine with
- * a setup is. `kernel` is `own` where each machine boots its own kernel and a new identity must
- * reseed a copied random generator, and `shared` where containers share their node's kernel and
- * cannot reseed it.
- */
 export interface Interface {
   readonly traits: RuntimeTraits;
   readonly guest: "debian" | "macos";
-  readonly kernel: "own" | "shared";
+  readonly kernel: "ownPerMachine" | "sharedWithNode";
   readonly version: string;
   readonly pin: string | undefined;
   readonly reach: Reach;
-  readonly prepares: "with-setup" | "always";
+  readonly baseImages: "haveLoginUser" | "lackLoginUser";
   readonly admission: Admission | undefined;
   readonly builds: Builds;
   readonly sizable: (
@@ -257,45 +235,26 @@ export interface Interface {
   readonly find: (
     machine: Identity
   ) => Effect.Effect<Handle | undefined, RuntimeError>;
-  /**
-   * Derives the same handle that capture and install return, from the checkpoint identity and
-   * host ID alone, without a search. A step uses this if its row has no handle. Returns undefined
-   * if the provider mints the handle, in which case the row records it.
-   */
-  readonly checkpointHandle: (checkpoint: Identity) => Handle | undefined;
+  readonly derivedCheckpointHandle: (
+    checkpoint: Identity
+  ) => Handle | undefined;
   readonly observe: (
     machines: readonly Target[]
   ) => Effect.Effect<Observed, RuntimeError>;
   readonly capacity: (
     machines: readonly Held[]
   ) => Effect.Effect<readonly Reading[], RuntimeError>;
-  /**
-   * Makes a machine from an image or copy. A published runtime forwards `hostSshPort` to guest
-   * port 22; a relayed one leaves it to the relay. `requestsTailnet` lets the runtime enable guest
-   * support such as a TUN device. Refuse an invalid VM name with `Invalid`, and a checkpoint
-   * the runtime no longer holds with `Missing` naming the checkpoint, without making anything.
-   */
   readonly make: (
     machine: Identity & Sizes,
     origin: Origin,
     hostSshPort: number,
     requestsTailnet?: boolean
   ) => Effect.Effect<Made, RoomError | StateError | Unsizable | Invalid>;
-  /**
-   * Starts a stopped machine. A runtime that holds checkpoints through its machine deletes, once
-   * the machine runs, each of them whose handle `keepCheckpoints` lacks.
-   */
   readonly start: (
     machine: Target,
     keepCheckpoints: ReadonlySet<Handle>
   ) => Effect.Effect<void, RoomError | StateError>;
   readonly stop: (machine: Target) => Effect.Effect<void, RuntimeError>;
-  /**
-   * Deletes this instance and its checkpoints outside `keepCheckpoints`. Remove calls this even
-   * if find returned no handle. Once delete answers, anything that later appears for the same
-   * instance must also be deleted. The control plane will not make that instance again; adapters
-   * whose provider can complete a make after its answer was lost must handle late arrivals.
-   */
   readonly delete: (
     machine: Identity & { readonly handle: Handle | undefined },
     keepCheckpoints: ReadonlySet<Handle>
@@ -310,14 +269,9 @@ export interface Interface {
     running: boolean
   ) => Effect.Effect<void, RuntimeError | Unsizable>;
   readonly sizes: (machine: Target) => Effect.Effect<Sizing, RuntimeError>;
-  /** Fails `Conflict` where the provider keeps the checkpoint while something depends on it. */
   readonly deleteCheckpoint: (
     checkpoint: Target
   ) => Effect.Effect<void, RuntimeError | Conflict>;
-  /**
-   * Closing the scope ends what the exec holds on the host. The guest process may outlive it,
-   * depending on the runtime; `exec.ts` ends a cut command in the guest through another exec.
-   */
   readonly exec: (
     machine: Target,
     command: Command

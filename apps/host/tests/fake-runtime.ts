@@ -91,15 +91,10 @@ export interface Preset {
   readonly traits: RuntimeTraits;
   readonly guest: Interface["guest"];
   readonly pin: string | undefined;
-  readonly prepares: Interface["prepares"];
+  readonly baseImages: Interface["baseImages"];
   readonly admits: boolean;
   readonly owned: boolean;
   readonly relayed: boolean;
-  /**
-   * What the runtime does to a guest command when its exec is cut short: smolvm's agent ends it with
-   * what it started, measured with 1.34.1, and a Tart guest, boat's ssh and smol cloud leave it
-   * running, measured on each.
-   */
   readonly cut: "ends" | "leaves";
   readonly stopsOnItsOwn: boolean;
 }
@@ -126,7 +121,7 @@ export const presets = {
     traits: smolvm,
     guest: "debian",
     pin: "fake 1",
-    prepares: "with-setup",
+    baseImages: "haveLoginUser",
     admits: true,
     owned: false,
     relayed: false,
@@ -143,7 +138,7 @@ export const presets = {
     },
     guest: "debian",
     pin: "fake 1",
-    prepares: "with-setup",
+    baseImages: "haveLoginUser",
     admits: true,
     owned: false,
     relayed: false,
@@ -154,7 +149,7 @@ export const presets = {
     traits: tart,
     guest: "macos",
     pin: undefined,
-    prepares: "with-setup",
+    baseImages: "haveLoginUser",
     admits: true,
     owned: false,
     relayed: true,
@@ -165,7 +160,7 @@ export const presets = {
     traits: fixed,
     guest: "debian",
     pin: undefined,
-    prepares: "always",
+    baseImages: "lackLoginUser",
     admits: false,
     owned: true,
     relayed: false,
@@ -682,7 +677,7 @@ export const fakeRuntime = (options: FakeOptions) => {
       .find((held) => held.name === ref.name && held.instance === ref.instance)
       ?.handle;
 
-  const checkpointHandle = (checkpoint: Identity): Handle | undefined =>
+  const derivedCheckpointHandle = (checkpoint: Identity): Handle | undefined =>
     owned
       ? undefined
       : Handle.make(
@@ -717,7 +712,7 @@ export const fakeRuntime = (options: FakeOptions) => {
     checkpoint: Identity,
     of: Handle | undefined
   ): Handle => {
-    const handle = checkpointHandle(checkpoint) ?? minted("ckpt");
+    const handle = derivedCheckpointHandle(checkpoint) ?? minted("ckpt");
 
     checkpoints.set(handle, {
       name: checkpoint.name,
@@ -1020,7 +1015,7 @@ export const fakeRuntime = (options: FakeOptions) => {
         get pin() {
           return pin;
         },
-        prepares: preset.prepares,
+        baseImages: preset.baseImages,
         reach: relayed
           ? {
               _tag: "relayed",
@@ -1063,7 +1058,7 @@ export const fakeRuntime = (options: FakeOptions) => {
             : yield* throughBucket(options.builds, files),
         traits,
         guest: preset.guest,
-        kernel: "own",
+        kernel: "ownPerMachine",
         sizable: (machine, from, to, live) => {
           sized.push([machine.name, sizesOf(from), sizesOf(to), live]);
 
@@ -1084,7 +1079,7 @@ export const fakeRuntime = (options: FakeOptions) => {
               ? Effect.succeed(kept(machine))
               : Effect.fail(failure);
           }),
-        checkpointHandle,
+        derivedCheckpointHandle,
         observe,
         capacity,
         make: (machine, origin) => {

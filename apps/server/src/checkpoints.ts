@@ -358,7 +358,7 @@ export const make = (settings: {
             onSome: ({ traits, pin }) =>
               uncopiable(found, seen, traits, "capture") ??
               (seen === "running"
-                ? pinRefusal({ copy: found.name }, found.pin, pin)
+                ? pinRefusal({ copyOfRunning: found.name }, found.pin, pin)
                 : undefined),
           });
 
@@ -412,7 +412,7 @@ export const make = (settings: {
           });
         }
 
-        const unpinned = pinRefusal({ copy: id }, found.pin, pin);
+        const unpinned = pinRefusal({ copyOfRunning: id }, found.pin, pin);
 
         if (unpinned !== undefined) {
           return yield* unpinned;

@@ -1,3 +1,5 @@
+import type { Server } from "node:http";
+
 import { stoppingStatus } from "@clankerbox/host-contract";
 import { journal } from "@clankerbox/host-contract/journal";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -34,17 +36,23 @@ export type ServerLayer = Layer.Layer<
   HttpServerError.ServeError
 >;
 
-/**
- * Without the preemptive shutdown, the stop takes the routes off, cuts the requests they run, waits
- * for each to answer 503, and only then closes the server. A connection still open then is owed
- * nothing, so the server, `closingServer`, closes every one.
- *
- * The routes go on after the server listens and come off when the stop begins, so a request that
- * finds no more request listeners than the server had when it began listening, ours and any the
- * library keeps for itself, is one no route will take. It answers 503 with Connection: close, so a
- * kept-alive client opens a fresh connection for its next request rather than meet the final close
- * mid-request, where a mutation would read as maybe run, not as sent to a stopping host.
- */
+const refuseUnrouted = (server: Server) => {
+  let listenersBeforeRoutes = Infinity;
+
+  server.once("listening", () => {
+    listenersBeforeRoutes = server.listenerCount("request");
+  });
+
+  server.on("request", (_request, response) => {
+    const routesTakenOff =
+      server.listenerCount("request") <= listenersBeforeRoutes;
+
+    if (routesTakenOff) {
+      response.writeHead(stoppingStatus, { connection: "close" }).end();
+    }
+  });
+};
+
 export const hostServer = ({
   listen,
   tls,
@@ -52,19 +60,7 @@ export const hostServer = ({
   NodeHttpServer.layer(
     () => {
       const server = closingServer(tls);
-      let unroutedListeners = Infinity;
-
-      server.once("listening", () => {
-        unroutedListeners = server.listenerCount("request");
-      });
-
-      server.on("request", (_request, response) => {
-        const unrouted = server.listenerCount("request") <= unroutedListeners;
-
-        if (unrouted) {
-          response.writeHead(stoppingStatus, { connection: "close" }).end();
-        }
-      });
+      refuseUnrouted(server);
 
       return server;
     },

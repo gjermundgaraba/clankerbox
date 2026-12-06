@@ -157,9 +157,8 @@ export const internal =
     new Internal({ message: `${what}: ${error.message}` });
 
 /**
- * Runs `argv` in container `container` of `pod` through `pods/exec`, with `input` on its stdin,
- * which is then closed. Closing the scope closes the socket, which leaves the command running in
- * the container, as `guest.ts` expects of an exec cut short.
+ * Closing the scope closes the socket, which leaves the command running in the container, as
+ * `guest.ts` expects of an exec cut short.
  */
 export const exec = (
   endpoint: Endpoint,

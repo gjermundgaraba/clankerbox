@@ -27,34 +27,6 @@ const Live = Schema.Struct({
   cpu: Schema.Boolean,
 });
 
-/**
- * What every machine of a runtime does where runtimes differ, declared once in the runtime's own
- * folder on its host, and read from the host as it answers. A client sees only a runtime's name;
- * the control plane and its hosts, of one release, decide by the rest.
- *
- * - `images`: `named` creates only from the host's named bases; `references` also from an image
- *   reference.
- * - `captureFrom`: the state a machine is captured or forked in, `either` running or stopped, or
- *   `running` alone; one in any other state fails the capture or the fork. Every copy is of the
- *   disk, booted fresh, and a template build stops its builder before its copy but where it is
- *   `running`.
- * - `whyRunning`: where `captureFrom` is `running`, why the runtime copies no stopped machine,
- *   which a refusal of one gives, so the caller learns more than the state it should be in.
- * - `copies`: a fork's or restore's vCPUs and RAM against its source's: `grow`, the source's or
- *   larger; `any`; or `same`, the source's sizes alone, its disk's included.
- * - `resize`: what a running and what a stopped machine take of a resize of vCPUs and RAM: `grow`,
- *   only larger ones; `any`; or `none`, which refuses a machine in that state. A runtime that grows
- *   a running machine, live, declares in `live` what that grow takes: its RAM only in steps of
- *   `ramStepMib` from the RAM it booted with, at most `ramGrowthMib` above that RAM, and its vCPUs
- *   only where `cpu`. The up-front check is not complete: it refuses a grow past `ramGrowthMib`
- *   in one resize only, measured from the machine's RAM before that resize. Several smaller grows
- *   that together pass `ramGrowthMib` above the RAM it booted with, which only the runtime holds,
- *   and a host whose guests address less memory, are refused by the runtime inside the step.
- * - `sizes`: `free`, any sizes, or `classes`, named sizes a machine's vCPUs, RAM and disk must
- *   together equal one of.
- * - `limits`: what the runtime gives a machine of each size it caps: at `least` and at `most` that,
- *   at its create, its copy's make and its resize, also where a running machine grows to it.
- */
 export const RuntimeTraits = Schema.Struct({
   runtime: RuntimeName,
   images: Schema.Literals(["named", "references"]),
@@ -311,32 +283,27 @@ export const stopsBeforeCapture = (traits: RuntimeTraits): boolean =>
 export const fetchable = (from: RuntimeName, to: RuntimeTraits): boolean =>
   from === to.runtime;
 
-/**
- * Why a host running runtime pin `runs` refuses what was made under `under`. A running machine's
- * copy and a checkpoint's restore go through the VM's saved state, so they need the pin it was
- * saved under; a stopped machine's copy is of its disk alone and asks none. A restore is asked
- * however the checkpoint was captured, as its row doesn't record whether its source ran, so a
- * smolvm checkpoint of a stopped machine is refused too.
- */
 export const pinRefusal = (
-  of: { readonly copy: string } | { readonly restore: string },
-  under: string | undefined,
-  runs: string | undefined
+  of:
+    | { readonly copyOfRunning: string }
+    | { readonly restoreOfAnyCheckpoint: string },
+  savedStatePin: string | undefined,
+  hostPin: string | undefined
 ): PinMismatch | undefined => {
-  if (under === runs) {
+  if (savedStatePin === hostPin) {
     return undefined;
   }
 
-  const host = runs ?? "no pin";
+  const host = hostPin ?? "no pin";
 
-  if ("copy" in of) {
+  if ("copyOfRunning" in of) {
     return new PinMismatch({
-      message: `machine ${of.copy}'s VM booted under ${under ?? "an older host"}, and this host runs ${host}, so a copy of it running would restore its saved state under the wrong one: stop it, then copy it stopped, or start it again first`,
+      message: `machine ${of.copyOfRunning}'s VM booted under ${savedStatePin ?? "an older host"}, and this host runs ${host}, so a copy of it running would restore its saved state under the wrong one: stop it, then copy it stopped, or start it again first`,
     });
   }
 
   return new PinMismatch({
-    message: `checkpoint ${of.restore} holds RAM state saved under ${under ?? "no pin"}, and this host runs ${host}; it restores only under the same one`,
+    message: `checkpoint ${of.restoreOfAnyCheckpoint} holds RAM state saved under ${savedStatePin ?? "no pin"}, and this host runs ${host}; it restores only under the same one`,
   });
 };
 

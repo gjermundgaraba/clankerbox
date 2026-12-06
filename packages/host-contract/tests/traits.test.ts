@@ -277,8 +277,8 @@ describe("pinRefusal", () => {
   );
 
   const Of = Schema.Union([
-    Schema.Struct({ copy: Schema.Literal("dev") }),
-    Schema.Struct({ restore: Schema.Literal("dev") }),
+    Schema.Struct({ copyOfRunning: Schema.Literal("dev") }),
+    Schema.Struct({ restoreOfAnyCheckpoint: Schema.Literal("dev") }),
   ]);
 
   it.effect.prop(
