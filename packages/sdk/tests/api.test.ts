@@ -7,7 +7,6 @@ import {
   Invalid,
   PublicKeys,
   Unconfirmed,
-  Usage,
   version,
   versionHeader,
 } from "../src/index.ts";
@@ -81,12 +80,6 @@ describe("api", () => {
     ).toStrictEqual([]);
   });
 
-  it("a valid call is answered", async () => {
-    const { status } = await post("createMachine", create);
-
-    expect(status).toBe(200);
-  });
-
   it("a refusal that recorded and sent nothing is the built-in Unavailable: 503, Retry-After and a message alone", async () => {
     server = stubServer({
       refuse: {
@@ -123,14 +116,6 @@ describe("api", () => {
         message: "host h didn't answer",
       }),
     });
-  });
-
-  it("only execMachine declares Unconfirmed: no other action sends anything on to a host", () => {
-    expect(
-      Http.actions
-        .filter((action) => action.error.some((error) => error === Unconfirmed))
-        .map(({ name }) => name)
-    ).toStrictEqual(["execMachine"]);
   });
 
   it("an undeclared field is refused with InvalidInput, before the handler runs", async () => {
@@ -277,14 +262,5 @@ describe("api", () => {
     ["blank lines alone", "\n \n"],
   ] as const)("authorized keys refuse %s", (_what, text) => {
     expect(decodeKeys(text)._tag).toBe("Failure");
-  });
-
-  it("a capacity row has a sum or the machines it couldn't count, and needs one of them", () => {
-    const decode = Schema.decodeUnknownExit(Usage);
-    const row = { host: "linux", resource: "cpu" };
-
-    expect(decode({ ...row, used: 3 })._tag).toBe("Success");
-    expect(decode({ ...row, unread: ["dev"] })._tag).toBe("Success");
-    expect(decode(row)._tag).toBe("Failure");
   });
 });

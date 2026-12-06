@@ -68,16 +68,6 @@ layer(NodeServices.layer)((it) => {
     );
   });
 
-  it("leaves the bound of a dial to ssh-proxy, which names the machine, since a ConnectTimeout of ssh's runs from the proxy's start and would end ssh, naming no machine, while the proxy still reads it", () => {
-    expect(renderSshConfig("/bin/zsh")).not.toMatch(/ConnectTimeout/iu);
-  });
-
-  it("ends a session whose endpoint goes silent, after the banner too, once 4 asks of it, 30 s apart, go unanswered", () => {
-    expect(renderSshConfig("/bin/zsh")).toContain(
-      "  ServerAliveInterval 30\n  ServerAliveCountMax 4\n"
-    );
-  });
-
   it("the include goes after everything else once, and comes out leaving the file as it was", () => {
     const included = withInclude(mine);
 

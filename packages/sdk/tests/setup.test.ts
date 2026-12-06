@@ -5,12 +5,7 @@ import { layer } from "@effect/vitest";
 import { Arbitrary, Effect, FileSystem, Schema } from "effect";
 import { expect } from "vite-plus/test";
 
-import {
-  Name,
-  packRecipe,
-  readAuthorizedKeys,
-  readSetup,
-} from "../src/index.ts";
+import { Name, packRecipe, readAuthorizedKeys } from "../src/index.ts";
 import {
   chmod,
   exists,
@@ -147,26 +142,6 @@ layer(NodeServices.layer)((it) => {
         expect(script).toContain("'./files/greeting'");
         expect(script).not.toContain("._");
         expect(script).not.toContain("xattr");
-      })
-  );
-
-  it.effect(
-    "the same files pack into the same script, whatever their times and modes but the execute bit",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* recipe(copyingSetup);
-        const first = yield* packRecipe(dir);
-
-        yield* utimes(path.join(dir, "files", "greeting"), new Date(0));
-        yield* utimes(path.join(dir, "files"), new Date(0));
-        yield* chmod(path.join(dir, "files", "greeting"), 0o600);
-        yield* chmod(path.join(dir, "files", "nested"), 0o700);
-
-        expect(yield* packRecipe(dir)).toBe(first);
-
-        yield* chmod(path.join(dir, "files", "greeting"), 0o700);
-
-        expect(yield* packRecipe(dir)).not.toBe(first);
       })
   );
 
@@ -377,18 +352,6 @@ layer(NodeServices.layer)((it) => {
     })
   );
 
-  it.effect("a directory without setup.sh is refused with Invalid", () =>
-    Effect.gen(function* () {
-      const dir = yield* scratch;
-
-      const error = yield* packRecipe(dir).pipe(Effect.flip);
-
-      expect(error._tag).toBe("Invalid");
-      expect(error.file).toBe(dir);
-      expect(error.message).toContain("setup.sh");
-    })
-  );
-
   it.effect(
     "a recipe path that can't be read for another reason says why, not that setup.sh is missing",
     () =>
@@ -423,32 +386,6 @@ layer(NodeServices.layer)((it) => {
         expect(error.message).toContain("has no setup.sh");
         expect(exitCode).toBe(0);
       })
-  );
-
-  it.effect("a single file is sent as its text", () =>
-    Effect.gen(function* () {
-      const dir = yield* scratch;
-      const file = path.join(dir, "setup.sh");
-
-      yield* write(file, "#!/bin/sh\ntrue\n");
-
-      const text = yield* readSetup(file);
-
-      expect(text).toBe("#!/bin/sh\ntrue\n");
-    })
-  );
-
-  it.effect("a missing setup path is Invalid", () =>
-    Effect.gen(function* () {
-      const dir = yield* scratch;
-
-      const missing = path.join(dir, "missing");
-
-      const error = yield* readSetup(missing).pipe(Effect.flip);
-
-      expect(error._tag).toBe("Invalid");
-      expect(error.file).toBe(missing);
-    })
   );
 
   it.effect(

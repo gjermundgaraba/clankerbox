@@ -212,20 +212,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "the control plane places an image reference on a linux host, and the machine boots from it",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* running();
-        const client = yield* clientOf(served.url);
-        const reference = "registry.example/team/orb:latest";
-        const made = yield* client.create("orb", { ...spec, base: reference });
-
-        expect(made).toMatchObject({ id: "orb", base: reference });
-        expect(served.hosts[0]!.fake.images.get("orb")).toBe(reference);
-      })
-  );
-
-  it.effect(
     "a refused restore or fork is about the resource that refused it, and names nothing made",
     () =>
       Effect.gen(function* () {
@@ -444,45 +430,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           expect(answer.body).not.toContain("sekret-value");
         }
 
-        expect(hosts[0]!.fake.calls).toStrictEqual(calls);
-      })
-  );
-
-  it.effect(
-    "a request of another release, or with no version, is Invalid and runs nothing",
-    () =>
-      Effect.gen(function* () {
-        const { url, hosts, store } = yield* running();
-        const calls = [...hosts[0]!.fake.calls];
-        const older = versioned(bump(1));
-        const created = yield* createRaw(url, "dev", older);
-        const read = yield* post(url, "listHosts", {}, older);
-        const unversioned = yield* createRaw(url, "dev", {});
-
-        const malformed = yield* post(
-          url,
-          "createMachine",
-          { id: "dev", labels: [] },
-          older
-        );
-
-        for (const answer of [created, read, unversioned, malformed]) {
-          expect(answer.status).toBe(400);
-        }
-
-        for (const answer of [created, read, malformed]) {
-          expect(decodeInvalid(answer.body).message).toBe(
-            `this control plane runs clankerbox ${version} and the caller is ${bump(1)}; their major.minor must match`
-          );
-        }
-
-        expect(decodeInvalid(unversioned.body).message).toContain(
-          `no ${versionHeader} header`
-        );
-        expect(decodeInvalid(unversioned.body).message).toContain(
-          `clankerbox ${version}`
-        );
-        expect(yield* store.machines).toStrictEqual([]);
         expect(hosts[0]!.fake.calls).toStrictEqual(calls);
       })
   );

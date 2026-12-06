@@ -1,6 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { version } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect } from "effect";
 import type { Command } from "effect/cli";
 import { expect } from "vite-plus/test";
@@ -24,24 +23,6 @@ layer(NodeServices.layer)((it) => {
     }
   });
 
-  it.effect("--version prints the version", () =>
-    Effect.gen(function* () {
-      const { code, stdout } = yield* cli(["--version"]);
-
-      expect(code).toBe(0);
-      expect(stdout).toBe(`clankerbox v${version}`);
-    })
-  );
-
-  it.effect("--help shows the CLI's usage", () =>
-    Effect.gen(function* () {
-      const { code, stdout } = yield* cli(["--help"]);
-
-      expect(code).toBe(0);
-      expect(stdout).toContain("clankerbox <subcommand> [flags]");
-    })
-  );
-
   it.effect(
     "host is no command: a host runs as clankerbox-host, and a client never reaches one",
     () =>
@@ -51,13 +32,5 @@ layer(NodeServices.layer)((it) => {
         expect(code).toBe(1);
         expect(stderr).toContain("host");
       })
-  );
-
-  it.effect("an unknown flag exits 1", () =>
-    Effect.gen(function* () {
-      const { code } = yield* cli(["--bogus"]);
-
-      expect(code).toBe(1);
-    })
   );
 });

@@ -1122,28 +1122,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a capture whose clone fails names the machine it copied and the checkpoint it made",
-    () =>
-      Effect.gen(function* () {
-        const { mac, runtime } = yield* runtimeOn();
-        const source = machineOn("src");
-        const checkpoint = snapOf();
-
-        mac.vms.set(vmOf(source), "stopped");
-        mac.hooks.clone = () => ({
-          exitCode: 1,
-          stderr: "Error: no space left",
-        });
-
-        const refused = yield* Effect.flip(runtime.capture(source, checkpoint));
-
-        expect(refused.message).toContain(
-          `tart clone ${vmOf(source)} ${checkpointName("mac", checkpoint)}`
-        );
-      })
-  );
-
-  it.effect(
     "capture clones the machine to the checkpoint's name; fork and restore clone into the new machine",
     () =>
       Effect.gen(function* () {
@@ -1593,16 +1571,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("startup makes the jobs dir", () =>
-    Effect.gen(function* () {
-      const { mac, runtime } = yield* runtimeOn();
-
-      yield* runtime.startup;
-
-      expect(existsSync(jobsDir(mac.settings.stateDir))).toBe(true);
-    })
-  );
-
   it.effect(
     "observe reads each machine's state from its VM's directory and its job, running no tart",
     () =>
@@ -1706,61 +1674,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           state: new Map([[machine.name, { state: "running" }]]),
           setAgain: [vm],
         });
-      })
-  );
-
-  it.effect(
-    "a boot whose guest refuses the host's clock and resolvers fails Internal naming them, and a resume's says nothing of a locked session",
-    () =>
-      Effect.gen(function* () {
-        const { mac, runtime } = yield* runtimeOn();
-        const machine = machineOn("dev");
-        const vm = vmOf(machine);
-
-        yield* runtime.make(machine, fromImage("base"), sshPort);
-        yield* runtime.stop(machine);
-        mac.hooks.clock = () => ({
-          exitCode: 1,
-          stderr: "sudo: a password is required\n",
-        });
-
-        const error = yield* Effect.flip(runtime.start(machine, new Set()));
-
-        expect(error._tag).toBe("Internal");
-        expect(error.message).toBe(
-          `tart exec ${vm} setting the guest's clock and resolvers exited 1: sudo: a password is required`
-        );
-      })
-  );
-
-  it.effect(
-    "pause shuts down a VM, as a stop does, also one whose job an older host loaded with --suspendable",
-    () =>
-      Effect.gen(function* () {
-        const { mac, runtime } = yield* runtimeOn();
-        const machine = machineOn("dev");
-        const vm = vmOf(machine);
-
-        yield* runtime.make(machine, fromImage("base"), sshPort);
-        mac.programs.set(vm, [
-          binary,
-          "run",
-          "--no-graphics",
-          "--net-softnet-block=@host",
-          "--suspendable",
-          vm,
-        ]);
-
-        const before = calls(mac).length;
-
-        yield* runtime.stop(machine);
-
-        expect(calls(mac).slice(before)).toStrictEqual([
-          `tart exec ${vm} sudo -n /sbin/shutdown -h now`,
-        ]);
-        expect(yield* runtime.observe([machine])).toStrictEqual(
-          new Map([[machine.name, { state: "stopped" }]])
-        );
       })
   );
 

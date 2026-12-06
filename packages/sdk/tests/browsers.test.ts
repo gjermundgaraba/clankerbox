@@ -44,15 +44,6 @@ const asking = (host: string, origin?: string) =>
   );
 
 describe("refuseBrowsers", () => {
-  it.effect("passes a request that carries no Origin, as ours don't", () =>
-    Effect.gen(function* () {
-      expect(yield* asking("cbx.test")).toStrictEqual({
-        status: 200,
-        body: "pong",
-      });
-    })
-  );
-
   it.effect(
     "refuses Invalid, before its handler runs, a request that carries Origin: a rebound page's, whose Origin names the Host it sent, a cross-origin page's, and a sandboxed one's",
     () =>

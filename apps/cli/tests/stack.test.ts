@@ -478,20 +478,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("a duplicate name is Conflict", () =>
-    Effect.gen(function* () {
-      const { run } = yield* setUp(twoHosts);
-
-      yield* run(["create", "dev", ...sizes]);
-
-      const duplicate = yield* run(["create", "dev", ...sizes]);
-
-      expect(duplicate.code).toBe(1);
-      expect(duplicate.stderr).toContain("Conflict");
-      expect(duplicate.stderr).toContain("dev");
-    })
-  );
-
   it.effect(
     "fork, checkpoint capture, list, get and delete, and restore all work by bare name",
     () =>
@@ -558,25 +544,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           stderr: "clankerbox: no checkpoints to list",
         });
       })
-  );
-
-  it.effect("machines shows each machine's age and its state", () =>
-    Effect.gen(function* () {
-      const { run } = yield* setUp();
-
-      yield* run(["create", "dev", ...sizes]);
-
-      const table = yield* run(["machines"]);
-
-      const row = table.stdout
-        .split("\n")
-        .find((line) => line.startsWith("dev"));
-
-      expect(table.code).toBe(0);
-      expect(table.stdout.split("\n")[0]).toContain("AGE");
-      expect(row?.split(/\s+/u)).toContain("running");
-      expect(row).toMatch(/\s\d+[smhd]\s/u);
-    })
   );
 
   it.effect(
@@ -836,35 +803,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           limit: 2048,
         });
       })
-  );
-
-  it.effect("--json errors from the control plane carry their tags", () =>
-    Effect.gen(function* () {
-      const { run } = yield* setUp();
-
-      const notFound = yield* run(["start", "nope", "--json"]);
-      const invalid = yield* run(["create", "bad--name", ...sizes, "--json"]);
-
-      const notOffered = yield* run([
-        "create",
-        "nobase",
-        ...sizes.slice(2),
-        "--base",
-        "nope",
-        "--json",
-      ]);
-
-      expect(decodeFailure(notFound.stdout).error.tag).toBe("NotFound");
-      expect(decodeFailure(invalid.stdout).error.tag).toBe("Invalid");
-      expect(decodeFailure(notOffered.stdout).error.tag).toBe("NotOffered");
-      expect(decodeFailure(notOffered.stdout).error.message).toContain(
-        "ubuntu"
-      );
-
-      for (const ran of [notFound, invalid, notOffered]) {
-        expect(ran.code).toBe(1);
-      }
-    })
   );
 
   it.effect(

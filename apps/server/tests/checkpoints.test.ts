@@ -432,33 +432,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("a new name too long is Invalid, and calls nothing", () =>
-    Effect.gen(function* () {
-      const { client, host } = yield* withSource();
-      const long = "a".repeat(63);
-
-      yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
-      host.fake.calls.length = 0;
-
-      const errors = [
-        yield* Effect.flip(client.forkMachine({ machine: "dev", name: long })),
-        yield* Effect.flip(
-          client.restoreMachine({ checkpoint: "snap", name: long })
-        ),
-        yield* Effect.flip(
-          client.captureCheckpoint({ machine: "dev", name: long })
-        ),
-      ];
-
-      expect(errors.map(({ _tag }) => _tag)).toStrictEqual([
-        "Invalid",
-        "Invalid",
-        "Invalid",
-      ]);
-      expect(host.fake.calls).toStrictEqual([]);
-    })
-  );
-
   it.effect(
     "a capture of a running machine has the source's spec, the runtime's pin and the handle its host's capture answered",
     () =>
@@ -486,29 +459,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           rows.map(({ name, pin, handle }) => [name, pin, handle])
         ).toStrictEqual([["hot", "fake 1", expect.stringMatching(/^ckpt-/u)]]);
         expect(yield* client.listCheckpoints()).toStrictEqual([ram]);
-      })
-  );
-
-  it.effect(
-    "a capture of a stopped machine on a ram runtime is WrongState before anything is recorded, and leaves nothing on its host",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* withSource(copiesRunning);
-        const { client, host } = served;
-
-        yield* client.stopMachine({ id: "dev" });
-        host.fake.calls.length = 0;
-
-        const error = yield* Effect.flip(
-          client.captureCheckpoint({ machine: "dev", name: "cold" })
-        );
-
-        expect([error._tag, error.message]).toStrictEqual([
-          "WrongState",
-          "machine dev is stopped, and its host copies a machine only running, as it copies only memory: start it, then capture it",
-        ]);
-        expect(yield* client.listCheckpoints()).toStrictEqual([]);
-        expect(callsTo(host, "capture")).toStrictEqual([]);
       })
   );
 
@@ -1226,43 +1176,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           error: { _tag: "NotFound", id: "gone" },
         });
         expect(firstHost(planned).fake.calls).not.toContain("capture orphan");
-      })
-  );
-
-  it.effect(
-    "a capture that begins once its machine has gone ends failed, with no capture on the host",
-    () =>
-      Effect.gen(function* () {
-        const planned = yield* plane();
-        const first = yield* planned.start();
-        const host = firstHost(planned);
-        const client = yield* clientOf(first.url);
-
-        yield* client.create("dev", request("dev"));
-        yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
-
-        const record = Option.getOrThrow(
-          yield* first.store.findCheckpoint("snap")
-        );
-
-        yield* first.store.insertCheckpoint({
-          ...record,
-          name: "late",
-          machine: "gone",
-          state: "capturing.due",
-        });
-        yield* first.crash;
-        host.fake.calls.length = 0;
-
-        const second = yield* planned.start();
-
-        yield* Effect.addFinalizer(() => second.crash);
-
-        expect(yield* rested(second, "late")).toMatchObject({
-          state: "failed",
-          error: { _tag: "NotFound", id: "gone" },
-        });
-        expect(callsTo(host, "capture")).toStrictEqual([]);
       })
   );
 

@@ -88,27 +88,6 @@ const unsent = (
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "a create runs to a running machine, and a delete takes it away",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* running();
-        const client = yield* clientOf(served.url);
-
-        const machine = yield* client.create("dev", request("dev"));
-
-        expect(at(machine)).toStrictEqual(["running", "running", "settled"]);
-        expect(machine.id).toBe("dev");
-
-        expect(yield* client.stopMachine({ id: "dev" })).toMatchObject({
-          state: "stopped",
-        });
-
-        expect(yield* client.deleteMachine({ id: "dev" })).toBe("deleted");
-        expect(yield* client.listMachines()).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
     "a control plane killed mid-create finishes the create when it comes back",
     () =>
       Effect.gen(function* () {

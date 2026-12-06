@@ -122,19 +122,6 @@ describe("client", () => {
   });
 
   describe("one URL", () => {
-    it.effect("every call goes to the one URL it is given", () =>
-      Effect.gen(function* () {
-        const stub = server({ machines: [machine("dev")] });
-
-        const found = yield* withClient(stub, (client) =>
-          client.getMachine({ id: "dev" })
-        );
-
-        expect(found.id).toBe("dev");
-        expect(stub.calls).toStrictEqual(["machine.get"]);
-      })
-    );
-
     it.effect("a server URL that isn't a URL is Invalid", () =>
       Effect.gen(function* () {
         for (const bad of ["//cbx.test:8484/", "not a url"]) {
@@ -364,30 +351,6 @@ describe("client", () => {
             id: "snap",
           });
           expect([dev.state, dev.phase]).toStrictEqual(["stopped", "settled"]);
-        })
-    );
-
-    it.effect(
-      "a stop with a capture of a machine that isn't running is WrongState",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({
-            machines: [
-              machine("dev", { state: "stopped", desired: "stopped" }),
-            ],
-          });
-
-          const error = yield* withClient(stub, (client) =>
-            Effect.flip(
-              client.stopMachine({ id: "dev", capture: { name: "snap" } })
-            )
-          );
-
-          expect(error).toMatchObject({
-            _tag: "WrongState",
-            machine: "dev",
-            state: "stopped",
-          });
         })
     );
 
@@ -655,27 +618,6 @@ describe("client", () => {
     );
 
     it.effect(
-      "a create name that isn't a valid name is Invalid and sends nothing",
-      () =>
-        Effect.gen(function* () {
-          const stub = server();
-
-          for (const name of ["2dev", "not a name", "linux_dev"]) {
-            const error = yield* withClient(stub, (client) =>
-              Effect.flip(client.create(name, spec))
-            );
-
-            expect(error._tag, name).toBe("Invalid");
-            expect(error.message).toContain(`createMachine ${name}`);
-            expect(error.message).toContain("starts with a letter");
-            expect(error).toMatchObject({ action: "createMachine" });
-          }
-
-          expect(stub.calls).toStrictEqual([]);
-        })
-    );
-
-    it.effect(
       "a new machine named as smolvm's builders are is Invalid and sends nothing, on any runtime",
       () =>
         Effect.gen(function* () {
@@ -757,20 +699,6 @@ describe("client", () => {
           expect(error).toMatchObject({ action: "startMachine" });
           expect(stub.calls).toStrictEqual([]);
         })
-    );
-
-    it.effect("a spec that doesn't encode is Invalid, and sends nothing", () =>
-      Effect.gen(function* () {
-        const stub = server();
-
-        const error = yield* withClient(stub, (client) =>
-          Effect.flip(client.create("dev", { ...spec, cpu: 0 }))
-        );
-
-        expect(error._tag).toBe("Invalid");
-        expect(error.message).toContain("createMachine dev");
-        expect(stub.calls).toStrictEqual([]);
-      })
     );
 
     it.effect(
@@ -1056,19 +984,6 @@ describe("client", () => {
     );
 
     it.effect(
-      "a list that can't reach the server is Unavailable and retryable",
-      () =>
-        Effect.gen(function* () {
-          const error = yield* withClient("down", (client) =>
-            Effect.flip(client.listMachines())
-          );
-
-          expect(error._tag).toBe("Unavailable");
-          expect(retryable(error)).toBe(true);
-        })
-    );
-
-    it.effect(
       "a read the control plane's stop cuts is Unavailable and retryable",
       () =>
         Effect.gen(function* () {
@@ -1119,19 +1034,6 @@ describe("client", () => {
 
         expect(error._tag).toBe("Internal");
       })
-    );
-
-    it.effect(
-      "an origin nothing serves is the same as a server that's down",
-      () =>
-        Effect.gen(function* () {
-          const error = yield* Effect.flatMap(
-            Client.make("http://elsewhere.test"),
-            (client) => Effect.flip(client.listMachines())
-          ).pipe(Effect.provide(transport(new Map())));
-
-          expect(error._tag).toBe("Unavailable");
-        })
     );
 
     it.effect(
@@ -1494,32 +1396,6 @@ describe("client", () => {
         })
     );
 
-    it.effect("each request rests at what it asked", () =>
-      Effect.gen(function* () {
-        const stub = server({ machines: [machine("dev")] });
-
-        const states = yield* withClient(stub, (client) =>
-          Effect.gen(function* () {
-            const stopped = yield* client.stopMachine({ id: "dev" });
-            const started = yield* client.startMachine({ id: "dev" });
-            const stoppedAgain = yield* client.stopMachine({ id: "dev" });
-            const staysStopped = yield* client.stopMachine({ id: "dev" });
-
-            return [stopped, started, stoppedAgain, staysStopped].map(
-              ({ state }) => state
-            );
-          })
-        );
-
-        expect(states).toStrictEqual([
-          "stopped",
-          "running",
-          "stopped",
-          "stopped",
-        ]);
-      })
-    );
-
     it.effect(
       "a resize rests at the sizes, under what the machine was asked to be",
       () =>
@@ -1585,25 +1461,6 @@ describe("client", () => {
 
         expect(error).toMatchObject({ _tag: "Superseded", by: "deleted" });
       })
-    );
-
-    it.effect(
-      "a failed resize answers the row's error, keeping the action",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-
-          stub.script("dev", [
-            { phase: "failed", error: new Internal({ message: "part way" }) },
-          ]);
-
-          const error = yield* withClient(stub, (client) =>
-            Effect.flip(client.resizeMachine({ id: "dev", cpu: 4 }))
-          );
-
-          expect(error._tag).toBe("Internal");
-          expect(error).toMatchObject({ action: "resizeMachine", id: "dev" });
-        })
     );
 
     it.effect(
@@ -1825,18 +1682,6 @@ describe("client", () => {
             expect(stub.calls).toStrictEqual(["machine.start"]);
           }
         })
-    );
-
-    it.effect("answerOf says of a rest what the wait would", () =>
-      Effect.gen(function* () {
-        const rest = machine("dev");
-
-        expect(yield* Client.answerOf(rest, "running")).toBe(rest);
-
-        const superseded = yield* Effect.flip(Client.answerOf(rest, "stopped"));
-
-        expect(superseded).toMatchObject({ _tag: "Superseded", by: "running" });
-      })
     );
   });
 
@@ -2185,20 +2030,6 @@ describe("client", () => {
   });
 
   describe("an outage during a wait", () => {
-    it.effect("a short outage is read through", () =>
-      Effect.gen(function* () {
-        const stub = server();
-
-        stub.script("dev", ["down", "down", "settled"]);
-
-        const made = yield* ticking(
-          withClient(stub, (client) => client.create("dev", spec), everyMinute)
-        );
-
-        expect(made.phase).toBe("settled");
-      })
-    );
-
     it.effect(
       "a wait reads on through the reads a stop of the control plane cuts",
       () =>

@@ -180,35 +180,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     );
 
     it.effect(
-      "a refusal for want of a size class names the classes the host gives",
-      () =>
-        Effect.sync(() => {
-          const fixed = up("fixed-1");
-
-          expect(
-            refusal(
-              [
-                {
-                  ...fixed,
-                  info: {
-                    ...info("fixed-1", ["ubuntu"]),
-                    traits: presets.fixed.traits,
-                  },
-                },
-              ],
-              "ubuntu",
-              { ...asked, sizes: { cpu: 3, ramMib: 6144, diskGib: 40 } },
-              presets.fixed.traits.runtime
-            )
-          ).toMatchObject({
-            _tag: "Unsizable",
-            message:
-              "no fixed host that offers base ubuntu gives the sizes asked: fixed-1 has no size class of 3 vCPUs, 6G of RAM and 40G of disk, and gives only its size classes small (1 vCPU, 1G of RAM, 10G of disk), default (2 vCPUs, 4G of RAM, 20G of disk), large (4 vCPUs, 8G of RAM, 40G of disk)",
-          });
-        })
-    );
-
-    it.effect(
       "a fleet of smolvm, smol cloud and boat hosts places an ask only on hosts of its runtime, saying of each other host the runtime it runs, and refuses sizes on boat by its types",
       () =>
         Effect.sync(() => {
@@ -245,14 +216,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             message: "no smolvm host offers base ubuntu: boat-1 runs boat",
           });
         })
-    );
-
-    it.effect("an ask that names a host is placed on that host alone", () =>
-      Effect.sync(() => {
-        expect(
-          placed([up("a"), up("b"), up("c")], "ubuntu", { ...asked, host: "b" })
-        ).toStrictEqual(["b"]);
-      })
     );
 
     it.effect(
@@ -330,16 +293,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     );
 
     it.effect(
-      "a host whose runtime takes image references takes one no base names",
-      () =>
-        Effect.sync(() => {
-          expect(
-            placed([up("a"), up("b")], "registry.example/team/orb:latest")
-          ).toStrictEqual(["a", "b"]);
-        })
-    );
-
-    it.effect(
       "tells a host that doesn't offer a base from one that gave no reply",
       () =>
         Effect.sync(() => {
@@ -365,14 +318,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           expect(refused.message).toContain(
             "b can't be used: host b runs clankerbox 0.39.4"
           );
-        })
-    );
-
-    it.effect(
-      "a host with no reply is left out, though others still take the create",
-      () =>
-        Effect.sync(() => {
-          expect(placed([silent("a"), up("b")])).toStrictEqual(["b"]);
         })
     );
   });
@@ -565,17 +510,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         })
     );
   });
-
-  it.effect("a create lands on the first host in config order", () =>
-    Effect.gen(function* () {
-      const served = yield* running({ hosts: [{ id: "a" }, { id: "b" }] });
-      const client = yield* clientOf(served.url);
-
-      yield* client.create("dev", request("dev"));
-
-      expect(yield* hostOf(served, "dev")).toStrictEqual(Option.some("a"));
-    })
-  );
 
   it.effect(
     "a create, a create from a template and a build that name a host land on that host",

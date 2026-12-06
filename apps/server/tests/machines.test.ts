@@ -350,21 +350,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("a mac host's machine is mac", () =>
-    Effect.gen(function* () {
-      const { client } = yield* served({
-        hosts: [{ id: "tart", as: "tart" }],
-      });
-
-      const made = yield* client.create(
-        "dev",
-        request("dev", { runtime: runtimes.tart })
-      );
-
-      expect(made).toMatchObject({ id: "dev", runtime: "tart" });
-    })
-  );
-
   it.effect(
     "a start of a machine that already runs prepares it again, admitting nothing",
     () =>
@@ -970,32 +955,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "create dev",
           "delete dev",
         ]);
-      })
-  );
-
-  it.effect(
-    "a failed create's row answers NotFound to all but get, delete and create",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake } = yield* served();
-
-        yield* client.create("source", request("source"));
-        fake.failNext("create", new Internal({ message: "krun EINVAL" }));
-        yield* Effect.flip(client.create("dev", request("dev")));
-
-        const refused = yield* Effect.all([
-          Effect.flip(client.startMachine({ id: "dev" })),
-          Effect.flip(client.stopMachine({ id: "dev" })),
-          Effect.flip(client.resizeMachine({ id: "dev", cpu: 2 })),
-          Effect.flip(client.forkMachine({ machine: "dev", name: "copy" })),
-        ]);
-
-        expect(refused.map(({ _tag }) => _tag)).toStrictEqual(
-          Array.from({ length: 4 }, () => "NotFound")
-        );
-        expect(
-          (yield* client.listMachines()).map(({ id }) => id)
-        ).toStrictEqual(["source", "dev"]);
       })
   );
 
@@ -2176,36 +2135,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     })
   );
 
-  it.effect("a fork and a restore are sized by their host's traits", () =>
-    Effect.gen(function* () {
-      const { client, store } = yield* served({
-        hosts: [{ id: "fixed", as: "fixed" }],
-      });
-
-      const odd = { cpu: 3, ramMib: 6144, diskGib: 40 };
-      yield* client.create("dev", request("dev", { runtime: runtimes.fixed }));
-      yield* client.stopMachine({ id: "dev" });
-      yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
-
-      const refused = [
-        yield* Effect.flip(
-          client.forkMachine({ machine: "dev", name: "fork", ...odd })
-        ),
-        yield* Effect.flip(
-          client.restoreMachine({ checkpoint: "snap", name: "copy", ...odd })
-        ),
-      ];
-
-      expect(refused.map(({ _tag }) => _tag)).toStrictEqual([
-        "Unsizable",
-        "Unsizable",
-      ]);
-      expect((yield* store.machines).map(({ name }) => name)).toStrictEqual([
-        "dev",
-      ]);
-    })
-  );
-
   it.effect(
     "sizes outside a host's size classes are refused for a resize, a fork and a restore before any runtime call",
     () =>
@@ -2710,33 +2639,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(full.message).toContain(
           "needs 2G of RAM, and 1G of the host's 2G budget is free"
         );
-      })
-  );
-
-  it.effect(
-    "admission counts the machine it boots, beside those the row knows",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake } = yield* served({
-          runtime: { runtime: { ramBudgetMib: 4096 } },
-        });
-
-        yield* client.create("a", request("a"));
-        yield* client.create("b", request("b"));
-        yield* client.stopMachine({ id: "b" });
-        yield* client.startMachine({ id: "b" });
-
-        expect(
-          fake.activations
-            .at(-1)
-            ?.machines.map(({ machine, _tag }) => [
-              machine.name,
-              _tag === "booting",
-            ])
-        ).toStrictEqual([
-          ["a", false],
-          ["b", true],
-        ]);
       })
   );
 

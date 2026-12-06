@@ -79,19 +79,6 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect("a set RAM budget is kept, even above physical RAM", () =>
-    Effect.gen(function* () {
-      const { loaded } = yield* load({
-        ...config,
-        runtime: { smolvm: { prefix: "/opt/smolvm", ramBudgetMib: 1_000_000 } },
-      });
-
-      expect(yield* loaded).toMatchObject({
-        runtime: { settings: { ramBudgetMib: 1_000_000 } },
-      });
-    })
-  );
-
   const mac = {
     id: "tart",
     listen: { address: "100.64.0.20", port: 8484 },

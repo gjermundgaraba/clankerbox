@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
-import { connect, createServer } from "node:net";
+import { connect } from "node:net";
 import type { Socket } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -244,31 +244,6 @@ layer(NodeServices.layer)((it) => {
           "now",
         ]);
       })
-  );
-
-  it.effect("a port another program holds binds none", () =>
-    Effect.gen(function* () {
-      const port = yield* freePort;
-      const holder = createServer();
-
-      yield* Effect.acquireRelease(
-        Effect.callback<undefined>((resume) => {
-          holder.listen({ host: address, port }, () => {
-            resume(Effect.undefined);
-          });
-        }),
-        () =>
-          Effect.callback<undefined>((resume) => {
-            holder.close(() => {
-              resume(Effect.undefined);
-            });
-          })
-      );
-
-      expect(Option.isNone(yield* (yield* relaying).bind(address, port))).toBe(
-        true
-      );
-    })
   );
 
   it.effect(

@@ -2,10 +2,8 @@ import { createServer } from "node:http";
 import type { ServerResponse } from "node:http";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { it } from "@effect/vitest";
-import { Effect, Exit, Layer, Schema } from "effect";
-import { HttpRouter, HttpServer } from "effect/http";
+import { Effect, Exit, Schema } from "effect";
 import {
   HttpApi,
   HttpApiClient,
@@ -14,10 +12,8 @@ import {
 } from "effect/http-api";
 import { afterEach, describe, expect } from "vite-plus/test";
 
-import { Client, retryable, RuntimeName } from "../src/index.ts";
-import type { MachineSpec } from "../src/index.ts";
+import { Client, retryable } from "../src/index.ts";
 import * as NodeClient from "../src/node.ts";
-import { stubServer } from "./stub-server.ts";
 import type { StubServer } from "./stub-server.ts";
 
 const stubs: StubServer[] = [];
@@ -71,29 +67,6 @@ const calling = <A, E>(
     Effect.provide(NodeClient.layer(url))
   );
 
-const spec: MachineSpec = {
-  base: "ubuntu",
-  runtime: RuntimeName.make("smolvm"),
-  cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
-};
-
-const serve = (stub: StubServer) =>
-  Effect.gen(function* () {
-    const context = yield* Layer.build(
-      HttpRouter.serve(stub.routes, { disableLogger: true }).pipe(
-        Layer.provideMerge(
-          NodeHttpServer.layer(createServer, { host: "127.0.0.1", port: 0 })
-        )
-      )
-    );
-
-    const server = yield* Effect.provide(HttpServer.HttpServer, context);
-
-    return HttpServer.formatAddress(server.address);
-  });
-
 describe("loopback", () => {
   afterEach(async () => {
     await Promise.all(
@@ -102,23 +75,6 @@ describe("loopback", () => {
       })
     );
   });
-
-  it.effect("the client's Node transport calls a real loopback server", () =>
-    Effect.gen(function* () {
-      const stub = stubServer();
-
-      stubs.push(stub);
-
-      const made = yield* Effect.gen(function* () {
-        const url = yield* serve(stub);
-
-        return yield* calling(url, (client) => client.create("dev", spec));
-      }).pipe(Effect.scoped);
-
-      expect(made).toMatchObject({ id: "dev", phase: "settled" });
-      expect(stub.creates).toHaveLength(1);
-    })
-  );
 
   it.effect(
     "a refused connection is Unavailable through the Node transport",

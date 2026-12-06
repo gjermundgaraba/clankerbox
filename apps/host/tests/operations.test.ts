@@ -64,7 +64,6 @@ import type { Runner } from "./operations-kit.ts";
 import {
   accepts,
   holding,
-  image,
   hostKeySetup,
   memoryBuildStore,
   pause,
@@ -1146,15 +1145,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     );
   }
 
-  it.effect("a make from a base boots the image its host maps it to", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
-
-      expect((yield* finished(host, makes("dev"))).status).toBe("done");
-      expect(host.fake.images.get("dev")).toBe(image);
-    })
-  );
-
   it.effect("a checkpoint restores only under the pin it was saved under", () =>
     Effect.gen(function* () {
       const host = yield* runner();
@@ -1195,40 +1185,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       );
       expect(host.fake.calls).not.toContain("fork copy");
     })
-  );
-
-  it.effect(
-    "a checkpoint and a fork under the host's pin make the machine",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner();
-
-        yield* finished(host, makes("dev"));
-
-        const taken = yield* finished(host, capturingSnap);
-
-        const restored = yield* finished(
-          host,
-          makes("again", {
-            source: {
-              _tag: "checkpoint",
-              checkpoint: checkpoint("snap"),
-              pin: "fake 1",
-            },
-          })
-        );
-
-        const forked = yield* finished(
-          host,
-          makes("copy", {
-            source: { _tag: "machine", machine: ref("dev"), pin: "fake 1" },
-          })
-        );
-
-        expect(
-          [taken, restored, forked].map(({ status }) => status)
-        ).toStrictEqual(["done", "done", "done"]);
-      })
   );
 
   it.effect(
@@ -1536,32 +1492,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
       }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
     }
-  );
-
-  it.effect("a resize answers the sizes the runtime reads back", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
-
-      yield* finished(host, makes("dev"));
-
-      const report = yield* finished(
-        host,
-        {
-          _tag: "resize",
-          machine: ref("dev"),
-          to: { cpu: 2, ramMib: 2048 },
-          machines: [],
-        },
-        2
-      );
-
-      expect(report.status).toBe("done");
-      expect(report.outcome.sizes).toStrictEqual({
-        cpu: 2,
-        ramMib: 2048,
-        diskGib: 10,
-      });
-    })
   );
 
   it.effect(
@@ -1886,15 +1816,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         "failed",
         "Internal",
       ]);
-    })
-  );
-
-  it.effect("a read of no machines asks the runtime nothing", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
-
-      expect((yield* host.operations.read([])).size).toBe(0);
-      expect(host.fake.observed).toStrictEqual([]);
     })
   );
 

@@ -40,6 +40,8 @@ Code carries as few comments as possible. A reason goes into a name, a type, a t
 
 Tests are as few as possible too. A test stays only when it is the one check that fails on a regression a caller or user would notice and that types, lint rules and the other tests miss. Test each behavior once, through the most outward interface that still shows what broke. Write no test for an unlikely corner case that breaches no hard boundary (see the `architecture` skill), for what a type, a schema or a dependency already guarantees, or for call order, mock interactions or incidental wording. The `deslop` skill applies this rule to tests.
 
+What earns a test: the rules below that the design relies on, deletes and other destructive steps, recovery after a crash or restart, what we parse of a provider's or a user's format, and anything an attacker could reach. Before adding a case, extend the one that already drives that behaviour; a new case that repeats another's setup for one more assertion is a twin. Test at one layer: a behaviour shown through the served stack needs no copy of itself in a unit test, and the reverse. A bug fix comes with the one test that fails without the fix. Wait on the test clock, not on real time, unless the behaviour is a real process's or socket's timing.
+
 The owner's design preferences are in [`.agents/principles.md`](.agents/principles.md). Write every change to them and the `architecture` skill from the first line, with no slop and no comment the comment rule above doesn't keep: the reviews that follow check the change, they don't clean it up. What passes between agents is in [`.agents/handoff.md`](.agents/handoff.md).
 
 ## Verification

@@ -155,10 +155,7 @@ const exitWait = Duration.seconds(30);
 
 const exitPause = Duration.millis(500);
 
-export const machineReadWait = Duration.subtract(
-  stateReadWait,
-  Duration.seconds(1)
-);
+const machineReadWait = Duration.subtract(stateReadWait, Duration.seconds(1));
 
 export const observeEach = (
   machines: readonly Target[],

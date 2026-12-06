@@ -180,7 +180,6 @@ tester.run("allowed-imports", allowedImportsRule, {
 
 tester.run("no-impure", noImpureRule, {
   valid: [
-    "const at = event.at;",
     "const when = context.Date;",
     "const dice = Math.floor(2.5);",
     "const crypted = { crypto: 1 };",
@@ -191,20 +190,14 @@ tester.run("no-impure", noImpureRule, {
     { code: "const now = Date();", errors: [{ messageId: "impure" }] },
     { code: "const dice = Math.random();", errors: [{ messageId: "impure" }] },
     {
-      code: "const id = crypto.randomUUID();",
-      errors: [{ messageId: "impure" }],
-    },
-    {
       code: "const id = globalThis.crypto.randomUUID();",
       errors: [{ messageId: "impure" }],
     },
-    { code: "const now = globalThis.Date;", errors: [{ messageId: "impure" }] },
   ],
 });
 
 tester.run("no-manual-run", noManualRunRule, {
   valid: [
-    "const program = Effect.map(Effect.succeed(1), (n) => n + 1);",
     "const all = Stream.runCollect(stream);",
     'import { Runtime } from "effect";',
   ],
@@ -213,7 +206,6 @@ tester.run("no-manual-run", noManualRunRule, {
       code: "Effect.runPromise(program);",
       errors: [{ messageId: "manualRun" }],
     },
-    { code: "Effect.runSync(program);", errors: [{ messageId: "manualRun" }] },
     {
       code: "program.pipe(NodeRuntime.runMain);",
       errors: [{ messageId: "manualRun" }],

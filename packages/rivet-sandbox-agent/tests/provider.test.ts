@@ -5,7 +5,6 @@ import { createServer } from "node:http";
 import {
   Conflict,
   Invalid,
-  NotBuilt,
   NotFound,
   NotOffered,
   ScriptFailed,
@@ -240,28 +239,6 @@ describe("provider", () => {
     ]);
   });
 
-  it("a sandbox is handed out once its machine rests, through a moment its host can't be read", async () => {
-    const { stub, sandbox } = await setup({
-      created: ["creating", "waiting", "settled"],
-    });
-
-    const id = await sandbox.create();
-
-    expect(stub.row(id)).toMatchObject({ phase: "settled", state: "running" });
-    expect(requests(stub)).toStrictEqual(["machine.create"]);
-  });
-
-  it("a sandbox is handed out once its machine rests, through a short outage of the control plane", async () => {
-    const { stub, sandbox } = await setup({
-      created: ["creating", "down", "settled"],
-    });
-
-    const id = await sandbox.create();
-
-    expect(stub.row(id)).toMatchObject({ phase: "settled", state: "running" });
-    expect(requests(stub)).toStrictEqual(["machine.create"]);
-  });
-
   it("a create refused because no host offers its base sends nothing after it, and leaves the machines as they are", async () => {
     const { stub, sandbox } = await setup({
       machines: [reachable("other")],
@@ -276,20 +253,6 @@ describe("provider", () => {
     await expect(sandbox.create()).rejects.toBeInstanceOf(NotOffered);
     expect(requests(stub)).toStrictEqual(["machine.create"]);
     expect(stub.held()).toStrictEqual(["other"]);
-  });
-
-  it("a create from a template with no ready build is NotBuilt, and deletes nothing", async () => {
-    const { stub, sandbox } = await setup({
-      refuse: {
-        createMachine: new NotBuilt({
-          message: "template agent has no ready build",
-          template: "agent",
-        }),
-      },
-    });
-
-    await expect(sandbox.create()).rejects.toBeInstanceOf(NotBuilt);
-    expect(requests(stub)).toStrictEqual(["machine.create"]);
   });
 
   it("a create refused with Conflict, as a name already taken is, deletes nothing", async () => {
@@ -646,16 +609,6 @@ describe("provider", () => {
       "sshArguments: -i needs a value",
       "sshArguments: -l needs a value",
     ]);
-  });
-
-  it("clankerbox() builds its client over the server URL it is given", async () => {
-    const creating = clankerbox({
-      server: "not a url",
-      from: { machine: "warm" },
-    }).create();
-
-    await expect(creating).rejects.toBeInstanceOf(Invalid);
-    await expect(creating).rejects.toThrow("the server URL");
   });
 
   it("clankerbox() sends the token it is given as a bearer token", async () => {

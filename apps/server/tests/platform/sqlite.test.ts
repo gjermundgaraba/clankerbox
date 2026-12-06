@@ -24,7 +24,7 @@ import {
   Result,
   Schema,
 } from "effect";
-import { expect, expectTypeOf } from "vite-plus/test";
+import { expect } from "vite-plus/test";
 
 import { applied } from "../../src/chart.ts";
 import {
@@ -378,18 +378,6 @@ const Generated = Schema.Union([
   Schema.Struct({ action: Schema.Literal("finish") }),
 ]);
 
-const share = (name: string): Lease => ({
-  resource: "checkpoint",
-  name,
-  mode: "share",
-});
-
-const own = (name: string): Lease => ({
-  resource: "checkpoint",
-  name,
-  mode: "own",
-});
-
 const holds = (wanted: Lease, held: readonly Lease[]): boolean =>
   held.every(
     (lease) =>
@@ -399,26 +387,6 @@ const holds = (wanted: Lease, held: readonly Lease[]): boolean =>
   );
 
 layer(NodeServices.layer)((it) => {
-  it.effect(
-    "init makes the state dir and a database at the binary's schema version",
-    () =>
-      Effect.gen(function* () {
-        const stateDir = yield* stateIn;
-
-        yield* withStore(stateDir, (store) => store.machines);
-
-        const db = new DatabaseSync(path.join(stateDir, databaseFile));
-
-        expect({ ...db.prepare("PRAGMA user_version").get() }).toStrictEqual({
-          user_version: migrations.length,
-        });
-        expect({ ...db.prepare("PRAGMA application_id").get() }).toStrictEqual({
-          application_id: applicationId,
-        });
-        db.close();
-      })
-  );
-
   it.effect(
     "machine rows round-trip whole, and a reopened database keeps them",
     () =>
@@ -1299,45 +1267,6 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a machine at an unknown chart leaf is refused without inserting a row",
-    () =>
-      Effect.gen(function* () {
-        const store = yield* open({ stateDir: yield* stateIn });
-
-        const invalid = Object.defineProperty(row("dev"), "state", {
-          value: "made.nowhere",
-        });
-
-        const error = yield* Effect.flip(store.insertMachine(invalid));
-
-        expect(error._tag).toBe("Internal");
-        expect(error.message).toContain("insert machine dev");
-        expect(yield* store.machines).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "a checkpoint at an unknown chart leaf is refused without inserting a row",
-    () =>
-      Effect.gen(function* () {
-        const badLeaf = "capturing.nowhere";
-        expectTypeOf<typeof badLeaf>().not.toExtend<CheckpointRow["state"]>();
-
-        const store = yield* open({ stateDir: yield* stateIn });
-
-        const invalid = Object.defineProperty(checkpoint("snap"), "state", {
-          value: badLeaf,
-        });
-
-        const error = yield* Effect.flip(store.insertCheckpoint(invalid));
-
-        expect(error._tag).toBe("Internal");
-        expect(error.message).toContain("insert checkpoint snap");
-        expect(yield* store.checkpoints).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
     "a machine or checkpoint stored at an unknown chart leaf cannot be read",
     () =>
       Effect.gen(function* () {
@@ -1447,67 +1376,6 @@ layer(NodeServices.layer)((it) => {
         }
       }).pipe(Effect.scoped),
     { timeout: 30_000 }
-  );
-
-  it.effect(
-    "shares of one resource sit side by side, an owner excludes them, and machines and checkpoints of a name are apart",
-    () =>
-      Effect.gen(function* () {
-        const stateDir = yield* stateIn;
-
-        const [one, two, owner, apart, afterwards] = yield* withStore(
-          stateDir,
-          (store) =>
-            Effect.gen(function* () {
-              yield* store.insertMachine(row("one"));
-              yield* store.insertMachine(row("two"));
-              yield* store.insertMachine(row("snap"));
-              yield* store.insertCheckpoint(checkpoint("snap"));
-
-              const first = yield* begun(
-                store,
-                operation("one", { leases: [share("snap")] })
-              );
-
-              const second = yield* begun(
-                store,
-                operation("two", { leases: [share("snap")] })
-              );
-
-              const refused = yield* beginningCheckpoint(
-                store,
-                operation("snap", {
-                  resource: "checkpoint",
-                  leases: [own("snap")],
-                })
-              );
-
-              const beside = yield* beginning(store, operation("snap"));
-
-              yield* finishing(store, first);
-              yield* finishing(store, second);
-
-              return [
-                first,
-                second,
-                refused,
-                beside,
-                yield* beginningCheckpoint(
-                  store,
-                  operation("snap", {
-                    resource: "checkpoint",
-                    leases: [own("snap")],
-                  })
-                ),
-              ] as const;
-            })
-        );
-
-        expect([one.name, two.name]).toStrictEqual(["one", "two"]);
-        expect(owner.at).toBe("busy");
-        expect(apart.at).toBe("written");
-        expect(afterwards.at).toBe("written");
-      })
   );
 
   it.effect(

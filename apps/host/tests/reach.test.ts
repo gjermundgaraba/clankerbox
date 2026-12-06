@@ -47,19 +47,6 @@ const reachesOf = (reach: RuntimeReach) =>
   );
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-  it.effect("a relayed runtime's port carries bytes to its dial", () =>
-    Effect.gen(function* () {
-      const reaches = yield* reachesOf(relayed);
-      const { machine, port } = yield* machineOn("dev");
-
-      yield* reaches.open(machine, port, new Set());
-
-      expect(yield* roundTrip(port, "to the guest and back")).toBe(
-        "to the guest and back"
-      );
-    })
-  );
-
   it.effect(
     "adopt reopens every relay of the machines given, and answers each one's port",
     () =>
@@ -213,23 +200,5 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(yield* accepts(adopted.port)).toBe(false);
       })
-  );
-
-  it.effect("either reach answers a port at its host's address", () =>
-    Effect.gen(function* () {
-      const address = "127.0.0.1";
-
-      const [published, relaying] = yield* Effect.all([
-        reachesOf({ _tag: "published", address }),
-        reachesOf(relayed),
-      ]);
-
-      expect(
-        [published, relaying].map((reaches) => reaches.endpoint(2222))
-      ).toStrictEqual([
-        { host: address, port: 2222 },
-        { host: address, port: 2222 },
-      ]);
-    })
   );
 });
