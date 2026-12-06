@@ -34,6 +34,7 @@ import {
   runningOf,
   statOf,
   guestShells,
+  procfs,
   serialStormCases,
   shellsRequired,
   unsharedMark,
@@ -66,178 +67,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   }
 
   it.effect(
-    "an exec its caller cuts short on a runtime that leaves its command ends in the guest the command and what it started, and not another exec's command",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, fake, machine } = yield* madeOn("tart");
-        const root = fake.root(machine.name) ?? "";
-
-        const started = (name: string, script: string, count: number) =>
-          Effect.gen(function* () {
-            const file = path.join(root, name);
-
-            const fiber = yield* Effect.forkChild(
-              runCommand(runtime, { machine, argv: ["sh", "-c", script] })
-            );
-
-            const pids = yield* Effect.orElseSucceed(
-              readFile(file),
-              () => ""
-            ).pipe(
-              Effect.map((text) =>
-                text
-                  .split("\n")
-                  .filter((line) => line !== "")
-                  .map(Number)
-              ),
-              Effect.repeat({
-                until: (found) => found.length >= count,
-                schedule: Schedule.spaced(Duration.millis(20)),
-              })
-            );
-
-            return {
-              fiber,
-              tree: pids.map((pid) => ({ pid, start: statOf(pid)?.start })),
-            };
-          });
-
-        const cut = yield* started(
-          "cut",
-          `echo $$ >>"$CLANKERBOX_ROOT/cut"; sleep 300 & echo $! >>"$CLANKERBOX_ROOT/cut"; setsid sleep 300 & echo $! >>"$CLANKERBOX_ROOT/cut"; wait`,
-          3
-        );
-
-        const beside = yield* started(
-          "beside",
-          `echo $$ >>"$CLANKERBOX_ROOT/beside"; sleep 300`,
-          1
-        );
-
-        yield* Fiber.interrupt(cut.fiber);
-
-        expect(yield* runningOf(cut.tree)).toStrictEqual([]);
-        expect(yield* runningOf(beside.tree)).toStrictEqual(beside.tree);
-
-        yield* Fiber.interrupt(beside.fiber);
-
-        expect(yield* runningOf(beside.tree)).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "an exec cut before its runtime has answered with its execution ends the command its guest began, with what it started",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, fake, machine } = yield* madeOn("tart");
-        const root = fake.root(machine.name) ?? "";
-        const file = path.join(root, "pids");
-
-        const answeringLate = Runtime.of({
-          ...runtime,
-          exec: (target, command) =>
-            (command.stdin ?? "").includes("clankerbox-end")
-              ? runtime.exec(target, command)
-              : Effect.andThen(runtime.exec(target, command), Effect.never),
-        });
-
-        const fiber = yield* Effect.forkChild(
-          runCommand(answeringLate, {
-            machine,
-            argv: [
-              "sh",
-              "-c",
-              `echo $$ >>"$CLANKERBOX_ROOT/pids"; sleep 300 & echo $! >>"$CLANKERBOX_ROOT/pids"; wait`,
-            ],
-          })
-        );
-
-        const pids = yield* Effect.orElseSucceed(readFile(file), () => "").pipe(
-          Effect.map((text) =>
-            text
-              .split("\n")
-              .filter((line) => line !== "")
-              .map(Number)
-          ),
-          Effect.repeat({
-            until: (found) => found.length >= 2,
-            schedule: Schedule.spaced(Duration.millis(20)),
-          })
-        );
-
-        const tree = pids.map((pid) => ({ pid, start: statOf(pid)?.start }));
-
-        yield* Fiber.interrupt(fiber);
-
-        expect(yield* runningOf(tree)).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "an exec whose runtime fails before the command's exit code ends the command its guest began, with what it started, and fails with the runtime's error",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, fake, machine } = yield* madeOn("tart");
-        const root = fake.root(machine.name) ?? "";
-        const file = path.join(root, "pids");
-        let tree: readonly Marked[] = [];
-
-        const begun = Effect.sync(() =>
-          existsSync(file) ? readFileSync(file, "utf-8") : ""
-        ).pipe(
-          Effect.map((text) =>
-            text
-              .split("\n")
-              .filter((line) => line !== "")
-              .map(Number)
-          ),
-          Effect.repeat({
-            until: (found) => found.length >= 2,
-            schedule: Schedule.spaced(Duration.millis(20)),
-          })
-        );
-
-        const dropping = Runtime.of({
-          ...runtime,
-          exec: (target, command) =>
-            (command.stdin ?? "").includes("clankerbox-end")
-              ? runtime.exec(target, command)
-              : Effect.map(runtime.exec(target, command), (execution) => ({
-                  ...execution,
-                  exitCode: Effect.flatMap(begun, (pids) => {
-                    tree = pids.map((pid) => ({
-                      pid,
-                      start: statOf(pid)?.start,
-                    }));
-
-                    return Effect.fail(
-                      new Internal({ message: "the guest's agent went away" })
-                    );
-                  }),
-                })),
-        });
-
-        const failed = yield* Effect.flip(
-          runCommand(dropping, {
-            machine,
-            argv: [
-              "sh",
-              "-c",
-              `echo $$ >>"$CLANKERBOX_ROOT/pids"; sleep 300 & echo $! >>"$CLANKERBOX_ROOT/pids"; wait`,
-            ],
-          })
-        );
-
-        expect([failed._tag, failed.message]).toStrictEqual([
-          "Internal",
-          "the guest's agent went away",
-        ]);
-        expect(tree).toHaveLength(2);
-        expect(yield* runningOf(tree)).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
     "a timed command whose runtime never answers with its execution answers 124 at its limit, ending what the guest may have begun",
     () =>
       Effect.gen(function* () {
@@ -268,36 +97,262 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     30_000
   );
 
-  it.effect(
-    "a timed command that ignores TERM is KILLed 5 s after it, and its 124 answers within the end's bound",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, fake, machine } = yield* madeOn("tart");
-        const root = fake.root(machine.name) ?? "";
+  describe.runIf(procfs)(
+    "where /proc lists the processes an end watches",
+    () => {
+      it.effect(
+        "an exec its caller cuts short on a runtime that leaves its command ends in the guest the command and what it started, and not another exec's command",
+        () =>
+          Effect.gen(function* () {
+            const { runtime, fake, machine } = yield* madeOn("tart");
+            const root = fake.root(machine.name) ?? "";
 
-        const [took, ran] = yield* Effect.timed(
-          runCommand(runtime, {
-            machine,
-            argv: [
-              "sh",
-              "-c",
-              `trap '' TERM; echo $$ >"$CLANKERBOX_ROOT/pid"; sleep 300 & wait`,
-            ],
-            timeoutSeconds: 1,
+            const started = (name: string, script: string, count: number) =>
+              Effect.gen(function* () {
+                const file = path.join(root, name);
+
+                const fiber = yield* Effect.forkChild(
+                  runCommand(runtime, { machine, argv: ["sh", "-c", script] })
+                );
+
+                const pids = yield* Effect.orElseSucceed(
+                  readFile(file),
+                  () => ""
+                ).pipe(
+                  Effect.map((text) =>
+                    text
+                      .split("\n")
+                      .filter((line) => line !== "")
+                      .map(Number)
+                  ),
+                  Effect.repeat({
+                    until: (found) => found.length >= count,
+                    schedule: Schedule.spaced(Duration.millis(20)),
+                  })
+                );
+
+                return {
+                  fiber,
+                  tree: pids.map((pid) => ({ pid, start: statOf(pid)?.start })),
+                };
+              });
+
+            const cut = yield* started(
+              "cut",
+              `echo $$ >>"$CLANKERBOX_ROOT/cut"; sleep 300 & echo $! >>"$CLANKERBOX_ROOT/cut"; setsid sleep 300 & echo $! >>"$CLANKERBOX_ROOT/cut"; wait`,
+              3
+            );
+
+            const beside = yield* started(
+              "beside",
+              `echo $$ >>"$CLANKERBOX_ROOT/beside"; sleep 300`,
+              1
+            );
+
+            yield* Fiber.interrupt(cut.fiber);
+
+            expect(yield* runningOf(cut.tree)).toStrictEqual([]);
+            expect(yield* runningOf(beside.tree)).toStrictEqual(beside.tree);
+
+            yield* Fiber.interrupt(beside.fiber);
+
+            expect(yield* runningOf(beside.tree)).toStrictEqual([]);
           })
-        );
+      );
 
-        const pid = Number((yield* readFile(path.join(root, "pid"))).trim());
+      it.effect(
+        "an exec cut before its runtime has answered with its execution ends the command its guest began, with what it started",
+        () =>
+          Effect.gen(function* () {
+            const { runtime, fake, machine } = yield* madeOn("tart");
+            const root = fake.root(machine.name) ?? "";
+            const file = path.join(root, "pids");
 
-        expect(ran.exitCode).toBe(124);
-        expect(ran.mayStillRun).toBeUndefined();
-        expect(statOf(pid)?.state ?? "gone").toMatch(/^(?:gone|Z)$/u);
-        expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(6);
-        expect(Duration.toSeconds(took)).toBeLessThan(
-          1 + Duration.toSeconds(answeredWithin)
-        );
-      }),
-    30_000
+            const answeringLate = Runtime.of({
+              ...runtime,
+              exec: (target, command) =>
+                (command.stdin ?? "").includes("clankerbox-end")
+                  ? runtime.exec(target, command)
+                  : Effect.andThen(runtime.exec(target, command), Effect.never),
+            });
+
+            const fiber = yield* Effect.forkChild(
+              runCommand(answeringLate, {
+                machine,
+                argv: [
+                  "sh",
+                  "-c",
+                  `echo $$ >>"$CLANKERBOX_ROOT/pids"; sleep 300 & echo $! >>"$CLANKERBOX_ROOT/pids"; wait`,
+                ],
+              })
+            );
+
+            const pids = yield* Effect.orElseSucceed(
+              readFile(file),
+              () => ""
+            ).pipe(
+              Effect.map((text) =>
+                text
+                  .split("\n")
+                  .filter((line) => line !== "")
+                  .map(Number)
+              ),
+              Effect.repeat({
+                until: (found) => found.length >= 2,
+                schedule: Schedule.spaced(Duration.millis(20)),
+              })
+            );
+
+            const tree = pids.map((pid) => ({
+              pid,
+              start: statOf(pid)?.start,
+            }));
+
+            yield* Fiber.interrupt(fiber);
+
+            expect(yield* runningOf(tree)).toStrictEqual([]);
+          })
+      );
+
+      it.effect(
+        "an exec whose runtime fails before the command's exit code ends the command its guest began, with what it started, and fails with the runtime's error",
+        () =>
+          Effect.gen(function* () {
+            const { runtime, fake, machine } = yield* madeOn("tart");
+            const root = fake.root(machine.name) ?? "";
+            const file = path.join(root, "pids");
+            let tree: readonly Marked[] = [];
+
+            const begun = Effect.sync(() =>
+              existsSync(file) ? readFileSync(file, "utf-8") : ""
+            ).pipe(
+              Effect.map((text) =>
+                text
+                  .split("\n")
+                  .filter((line) => line !== "")
+                  .map(Number)
+              ),
+              Effect.repeat({
+                until: (found) => found.length >= 2,
+                schedule: Schedule.spaced(Duration.millis(20)),
+              })
+            );
+
+            const dropping = Runtime.of({
+              ...runtime,
+              exec: (target, command) =>
+                (command.stdin ?? "").includes("clankerbox-end")
+                  ? runtime.exec(target, command)
+                  : Effect.map(runtime.exec(target, command), (execution) => ({
+                      ...execution,
+                      exitCode: Effect.flatMap(begun, (pids) => {
+                        tree = pids.map((pid) => ({
+                          pid,
+                          start: statOf(pid)?.start,
+                        }));
+
+                        return Effect.fail(
+                          new Internal({
+                            message: "the guest's agent went away",
+                          })
+                        );
+                      }),
+                    })),
+            });
+
+            const failed = yield* Effect.flip(
+              runCommand(dropping, {
+                machine,
+                argv: [
+                  "sh",
+                  "-c",
+                  `echo $$ >>"$CLANKERBOX_ROOT/pids"; sleep 300 & echo $! >>"$CLANKERBOX_ROOT/pids"; wait`,
+                ],
+              })
+            );
+
+            expect([failed._tag, failed.message]).toStrictEqual([
+              "Internal",
+              "the guest's agent went away",
+            ]);
+            expect(tree).toHaveLength(2);
+            expect(yield* runningOf(tree)).toStrictEqual([]);
+          })
+      );
+
+      it.effect(
+        "a timed command that ignores TERM is KILLed 5 s after it, and its 124 answers within the end's bound",
+        () =>
+          Effect.gen(function* () {
+            const { runtime, fake, machine } = yield* madeOn("tart");
+            const root = fake.root(machine.name) ?? "";
+
+            const [took, ran] = yield* Effect.timed(
+              runCommand(runtime, {
+                machine,
+                argv: [
+                  "sh",
+                  "-c",
+                  `trap '' TERM; echo $$ >"$CLANKERBOX_ROOT/pid"; sleep 300 & wait`,
+                ],
+                timeoutSeconds: 1,
+              })
+            );
+
+            const pid = Number(
+              (yield* readFile(path.join(root, "pid"))).trim()
+            );
+
+            expect(ran.exitCode).toBe(124);
+            expect(ran.mayStillRun).toBeUndefined();
+            expect(statOf(pid)?.state ?? "gone").toMatch(/^(?:gone|Z)$/u);
+            expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(6);
+            expect(Duration.toSeconds(took)).toBeLessThan(
+              1 + Duration.toSeconds(answeredWithin)
+            );
+          }),
+        30_000
+      );
+
+      it.effect(
+        "a command that exits leaves running what it started with its output closed, and ends nothing",
+        () =>
+          Effect.gen(function* () {
+            const { runtime, fake, machine } = yield* madeOn("tart");
+            const root = fake.root(machine.name) ?? "";
+
+            const ran = yield* runCommand(runtime, {
+              machine,
+              argv: [
+                "sh",
+                "-c",
+                `sleep 300 >/dev/null 2>&1 & echo $! >"$CLANKERBOX_ROOT/background"`,
+              ],
+            });
+
+            const pid = Number(
+              (yield* readFile(path.join(root, "background"))).trim()
+            );
+
+            const tree = [{ pid, start: statOf(pid)?.start }];
+
+            expect(ran.exitCode).toBe(0);
+            expect(yield* runningOf(tree)).toStrictEqual(tree);
+            expect(
+              yield* Effect.orElseSucceed(
+                readDirectory(
+                  path.join(root, "var", "run", "clankerbox-ended")
+                ),
+                () => []
+              )
+            ).toStrictEqual([]);
+
+            yield* Effect.sync(() => {
+              process.kill(pid, "SIGKILL");
+            });
+          })
+      );
+    }
   );
 
   it.effect(
@@ -479,43 +534,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         )
       );
     }
-  );
-
-  it.effect(
-    "a command that exits leaves running what it started with its output closed, and ends nothing",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, fake, machine } = yield* madeOn("tart");
-        const root = fake.root(machine.name) ?? "";
-
-        const ran = yield* runCommand(runtime, {
-          machine,
-          argv: [
-            "sh",
-            "-c",
-            `sleep 300 >/dev/null 2>&1 & echo $! >"$CLANKERBOX_ROOT/background"`,
-          ],
-        });
-
-        const pid = Number(
-          (yield* readFile(path.join(root, "background"))).trim()
-        );
-
-        const tree = [{ pid, start: statOf(pid)?.start }];
-
-        expect(ran.exitCode).toBe(0);
-        expect(yield* runningOf(tree)).toStrictEqual(tree);
-        expect(
-          yield* Effect.orElseSucceed(
-            readDirectory(path.join(root, "var", "run", "clankerbox-ended")),
-            () => []
-          )
-        ).toStrictEqual([]);
-
-        yield* Effect.sync(() => {
-          process.kill(pid, "SIGKILL");
-        });
-      })
   );
 
   it.effect(
