@@ -128,12 +128,11 @@ describe("fitted", () => {
   );
 });
 
-const shrinks = (from: Sized, to: Sized) =>
-  to.cpu < from.cpu || to.ramMib < from.ramMib;
+const ramShrinks = (from: Sized, to: Sized) => to.ramMib < from.ramMib;
 
 describe("resizeRefusal", () => {
   it.effect.prop(
-    "a resize is refused Unsizable where its disk shrinks on a runtime of free sizes, WrongState in a known state its runtime takes none in, and Unsizable where its runtime doesn't give its sizes, takes only growth there and it shrinks, or grows a running machine live and the grow is off its RAM steps, past its RAM growth or of vCPUs it grows none of",
+    "a resize is refused Unsizable where its disk shrinks on a runtime of free sizes, WrongState in a known state its runtime takes none in, and Unsizable where its runtime doesn't give its sizes, takes only growth there and its RAM shrinks, or grows a running machine live and the grow is off its RAM steps, past its RAM growth or of vCPUs it grows none of",
     {
       traits: RuntimeTraits,
       given: Given,
@@ -154,7 +153,7 @@ describe("resizeRefusal", () => {
         const takes = state === undefined ? "none" : traits.resize[state];
 
         const unfitted =
-          !gives(given, to) || (takes === "grow" && shrinks(from, to));
+          !gives(given, to) || (takes === "grow" && ramShrinks(from, to));
 
         const diskShrinks =
           to.diskGib < from.diskGib && given.sizes._tag === "free";
@@ -201,7 +200,7 @@ describe("copyRefusal", () => {
   );
 
   it.effect.prop(
-    "copies that grow take no lower vCPUs or RAM, copies of any sizes take any vCPUs and RAM, and any disk in a fork on a runtime of size classes, and copies of the same sizes take only the source's, of the sizes the runtime gives",
+    "copies that grow take any vCPUs and no lower RAM or disk, and copies of any sizes take any vCPUs and RAM, and any disk in a fork on a runtime of size classes, of the sizes the runtime gives",
     { traits: RuntimeTraits, given: Given, copy: Copy, from: Sizes, to: Sizes },
     ({ traits, given, copy, from, to }) =>
       Effect.sync(() => {
@@ -212,12 +211,7 @@ describe("copyRefusal", () => {
             (copy === "fork" && given.sizes._tag === "classes")) &&
           gives(given, to);
 
-        const grows = to.cpu >= from.cpu && to.ramMib >= from.ramMib;
-
-        const equal =
-          to.cpu === from.cpu &&
-          to.ramMib === from.ramMib &&
-          to.diskGib === from.diskGib;
+        const grows = to.ramMib >= from.ramMib;
 
         const sized = (copies: RuntimeTraits["copies"]) => ({
           ...traits,
@@ -228,10 +222,9 @@ describe("copyRefusal", () => {
         const taken = (copies: RuntimeTraits["copies"]) =>
           copyRefusal(sized(copies), "dev", copy, from, to) === undefined;
 
-        expect([taken("grow"), taken("any"), taken("same")]).toStrictEqual([
+        expect([taken("grow"), taken("any")]).toStrictEqual([
           disk && grows,
           anyDisk,
-          equal && gives(given, to),
         ]);
       })
   );

@@ -1,5 +1,9 @@
 import type { Handle } from "@clankerbox/host-contract";
-import { fitted, resizeRefusal } from "@clankerbox/host-contract/traits";
+import {
+  copyRefusal,
+  fitted,
+  resizeRefusal,
+} from "@clankerbox/host-contract/traits";
 import { describe, it } from "@effect/vitest";
 import { Capacity, Missing } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Fiber, Schedule, Stream } from "effect";
@@ -126,6 +130,43 @@ const marks = (runtime: Runtime, machine: Sized) =>
     machine,
     `printf '%s,' "$(cat "$root/etc/clankerbox-mark" 2>/dev/null)" "$(cat "$root/dev/shm/clankerbox-mark" 2>/dev/null)"`
   );
+
+const largerCopy = (
+  runtime: Runtime,
+  copy: "fork" | "restore",
+  from: Sizes
+): Sizes => {
+  const { traits } = runtime;
+
+  const candidates =
+    traits.sizes._tag === "classes"
+      ? traits.sizes.classes.map(({ cpu, ramMib, diskGib }) => ({
+          cpu,
+          ramMib,
+          diskGib,
+        }))
+      : [
+          {
+            cpu: from.cpu,
+            ramMib: from.ramMib * 2,
+            diskGib: from.diskGib * 2,
+          },
+        ];
+
+  const larger = candidates.find(
+    (sizes) =>
+      sizes.ramMib > from.ramMib &&
+      sizes.diskGib > from.diskGib &&
+      copyRefusal(traits, "copy", copy, from, sizes) === undefined
+  );
+
+  expect(
+    larger,
+    `a size larger than ${JSON.stringify(from)} to copy into`
+  ).toBeDefined();
+
+  return larger ?? from;
+};
 
 export const runtimeContract = (subject: Subject): void => {
   const lacking = subject.lacks ?? {};
@@ -263,30 +304,17 @@ export const runtimeContract = (subject: Subject): void => {
     );
 
     live(
-      "captures a machine only in the state its traits name, and makes a machine of the checkpoint",
+      "captures a stopped machine, leaving it stopped, and makes a machine of the checkpoint",
       () =>
         withFixture(({ runtime }) =>
           Effect.gen(function* () {
-            const { captureFrom } = runtime.traits;
             const machine = yield* made(runtime, "dev");
             const snap = { name: "snap", instance: second };
 
-            const refused =
-              captureFrom === "either"
-                ? undefined
-                : yield* Effect.gen(function* () {
-                    yield* runtime.stop(machine);
-
-                    const refusal = yield* Effect.flip(
-                      runtime.capture(machine, snap)
-                    );
-
-                    yield* runtime.start(machine, new Set());
-
-                    return refusal;
-                  });
+            yield* runtime.stop(machine);
 
             const { handle } = yield* runtime.capture(machine, snap);
+            const after = yield* stateOf(runtime, machine);
             const copy = sized("copy", third);
 
             const restored = yield* runtime.make(
@@ -298,9 +326,7 @@ export const runtimeContract = (subject: Subject): void => {
               nextFree()
             );
 
-            expect(refused?._tag ?? "none").toBe(
-              captureFrom === "either" ? "none" : "WrongState"
-            );
+            expect(after).toBe("stopped");
             expect(yield* runtime.find(copy)).toBe(restored.handle);
 
             yield* runtime.stop({ ...copy, handle: restored.handle });
@@ -317,11 +343,10 @@ export const runtimeContract = (subject: Subject): void => {
     const guestRuns = subject.runsNoGuest === undefined;
 
     live.skipIf(!guestRuns)(
-      `forks and restores a machine in each state its traits copy into a machine booted from a copy of its disk, holding none of its memory, leaving the source as it was${guestRuns ? "" : `: ${subject.runsNoGuest}`}`,
+      `forks a running and a stopped machine, and restores its checkpoint, into machines booted from a copy of its disk at larger sizes where the runtime takes them, holding none of its memory, leaving the source as it was${guestRuns ? "" : `: ${subject.runsNoGuest}`}`,
       () =>
         withFixture(({ runtime }) =>
           Effect.gen(function* () {
-            const { captureFrom } = runtime.traits;
             const source = yield* made(runtime, "dev");
 
             const wrote = yield* shell(
@@ -334,11 +359,27 @@ export const runtimeContract = (subject: Subject): void => {
               ].join("\n")
             );
 
-            const copyOf = (name: string, instance: string, origin: Origin) =>
+            const copyOf = (
+              name: string,
+              instance: string,
+              origin: Origin,
+              sizes = subject.sizes
+            ) =>
               Effect.map(
-                runtime.make(sized(name, instance), origin, nextFree()),
-                ({ handle }) => ({ ...sized(name, instance), handle })
+                runtime.make(
+                  { ...sized(name, instance), ...sizes },
+                  origin,
+                  nextFree()
+                ),
+                (answer) => ({
+                  ...sized(name, instance),
+                  ...sizes,
+                  handle: answer.handle,
+                  answered: answer.sizes,
+                })
               );
+
+            const larger = largerCopy(runtime, "restore", subject.sizes);
 
             const forked = yield* copyOf("fork", third, {
               _tag: "machine",
@@ -348,16 +389,22 @@ export const runtimeContract = (subject: Subject): void => {
             const snap = { name: "snap", instance: fifth };
             const { handle } = yield* runtime.capture(source, snap);
 
-            const restored = yield* copyOf("restored", sixth, {
-              _tag: "checkpoint",
-              checkpoint: { ...snap, ...subject.sizes, handle },
-            });
+            const restored = yield* copyOf(
+              "restored",
+              sixth,
+              {
+                _tag: "checkpoint",
+                checkpoint: { ...snap, ...subject.sizes, handle },
+              },
+              larger
+            );
 
             const kept = {
               source: yield* stateOf(runtime, source),
               fork: yield* stateOf(runtime, forked),
               copied: yield* marks(runtime, forked),
               restored: yield* marks(runtime, restored),
+              restoredSized: restored.answered,
             };
 
             yield* shell(
@@ -369,45 +416,39 @@ export const runtimeContract = (subject: Subject): void => {
             const sourceAfter = yield* marks(runtime, source);
             const copies = [forked, restored];
 
-            const stoppedHalf =
-              captureFrom === "either"
-                ? yield* Effect.gen(function* () {
-                    yield* runtime.stop(source);
+            yield* runtime.stop(source);
 
-                    const later = yield* copyOf("later", fourth, {
-                      _tag: "machine",
-                      machine: source,
-                    });
+            const laterSizes = largerCopy(runtime, "fork", subject.sizes);
 
-                    copies.push(later);
+            const later = yield* copyOf(
+              "later",
+              fourth,
+              { _tag: "machine", machine: source },
+              laterSizes
+            );
 
-                    return {
-                      stoppedSource: yield* stateOf(runtime, source),
-                      laterFork: yield* stateOf(runtime, later),
-                      laterCopied: yield* marks(runtime, later),
-                    };
-                  })
-                : {};
+            copies.push(later);
 
             expect({
               wrote,
               ...kept,
               sourceAfter,
-              ...stoppedHalf,
+              stoppedSource: yield* stateOf(runtime, source),
+              laterFork: yield* stateOf(runtime, later),
+              laterCopied: yield* marks(runtime, later),
+              laterSized: later.answered,
             }).toStrictEqual({
               wrote: "0: ",
               source: "running",
               fork: "running",
               copied: "0: disk,,",
               restored: "0: disk,,",
+              restoredSized: larger,
               sourceAfter: "0: disk,memory,",
-              ...(captureFrom === "either"
-                ? {
-                    stoppedSource: "stopped",
-                    laterFork: "running",
-                    laterCopied: "0: disk,,",
-                  }
-                : {}),
+              stoppedSource: "stopped",
+              laterFork: "running",
+              laterCopied: "0: disk,,",
+              laterSized: laterSizes,
             });
 
             for (const copy of copies) {

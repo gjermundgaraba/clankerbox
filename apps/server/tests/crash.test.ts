@@ -526,7 +526,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ]).toStrictEqual([
           "failed",
           "Unsizable",
-          "machine copy's host copies a machine only at its source's sizes or larger, so its vCPUs and RAM only grow from the source's 1 vCPU and 1G",
+          "machine copy's host copies a machine only at its source's RAM or more, so its RAM only grows from the source's 1G",
         ]);
         expect(fake.calls).not.toContain("restore copy");
       })

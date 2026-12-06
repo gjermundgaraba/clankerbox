@@ -3356,7 +3356,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a linux copy's vCPUs or RAM below its source's, and any copy's smaller disk, are Unsizable before a row is written",
+    "a linux copy's RAM below its source's, and any copy's smaller disk, are Unsizable before a row is written",
     () =>
       Effect.gen(function* () {
         const linux = yield* served(copiesRunning);
@@ -3380,7 +3380,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const refused = [
           yield* Effect.flip(
-            linux.client.forkMachine({ machine: "dev", name: "copy", cpu: 1 })
+            linux.client.forkMachine({
+              machine: "dev",
+              name: "copy",
+              cpu: 1,
+              ramMib: 512,
+            })
           ),
           yield* Effect.flip(
             linux.client.restoreMachine({
@@ -3399,11 +3404,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ).toStrictEqual([
           [
             "Unsizable",
-            "machine copy's host copies a machine only at its source's sizes or larger, so its vCPUs and RAM only grow from the source's 2 vCPUs and 1G",
+            "machine copy's host copies a machine only at its source's RAM or more, so its RAM only grows from the source's 1G",
           ],
           [
             "Unsizable",
-            "machine copy's host copies a machine only at its source's sizes or larger, so its vCPUs and RAM only grow from the source's 2 vCPUs and 1G",
+            "machine copy's host copies a machine only at its source's RAM or more, so its RAM only grows from the source's 1G",
           ],
           [
             "Unsizable",
@@ -3497,12 +3502,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ).toStrictEqual([
           [
             "WrongState",
-            "machine dev is stopped, and its host copies a machine only running, as it copies only memory: start it, then fork it",
+            "machine dev is stopped, and its host copies a machine only running: start it, then fork it",
             undefined,
           ],
           [
             "WrongState",
-            "machine dev is stopped, and its host copies a machine only running, as it copies only memory: start it, then capture it",
+            "machine dev is stopped, and its host copies a machine only running: start it, then capture it",
             undefined,
           ],
         ]);
@@ -3606,7 +3611,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect([refused._tag, refused.message]).toStrictEqual([
           "Unsizable",
-          "machine copy's host copies a machine only at its source's sizes or larger, so its vCPUs and RAM only grow from the source's 1 vCPU and 2G",
+          "machine copy's host copies a machine only at its source's RAM or more, so its RAM only grows from the source's 2G",
         ]);
         expect(refusal(yield* machine("copy"))).toStrictEqual([
           "failed",

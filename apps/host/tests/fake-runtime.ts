@@ -133,7 +133,6 @@ export const presets = {
       ...smolvm,
       runtime: RuntimeName.make("copies-running"),
       captureFrom: "running",
-      whyRunning: "it copies only memory",
       copies: "grow",
     },
     guest: "debian",

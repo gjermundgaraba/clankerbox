@@ -150,8 +150,14 @@ when it was measured on the operator's account.
   exec's timeout cut, in `tests/live/cut.ts`.)
 - The tunnel, `wss://.../v1/machines/{id}/tunnel/22`, takes the key in
   `Authorization`, carries raw TCP to sshd, and doesn't wake a stopped machine.
-- Memory, vCPUs and disk grow on a running machine and on a stopped one;
-  memory doesn't shrink (400).
+- Memory, vCPUs and disk grow on a running machine and on a stopped one, and
+  vCPUs shrink too, as the API reference says;
+  memory doesn't shrink (400). A stopped machine takes its new sizes at its
+  next start. A branch and a checkpoint take only a running source, and a
+  branch and a restore take their source's sizes, so the adapter starts a
+  stopped source for the copy and stops it again, one copy of a source at a
+  time, and resizes a copy between the stop and start its make does
+  (`smol-cloud.ts`'s `lent` and `make`; the live suite's copies case).
 - A branch answers its source's `autoStopSeconds` and `ttlSeconds`, and the
   source's delete answers 409 `conflict`, `checkpoint has 1 live branch;
   delete its branches before deleting it`, while the branch lives, whether

@@ -19,7 +19,15 @@ import type {
   Sizing,
   Missing,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { Deferred, Duration, Effect, Layer, Schema, Stream } from "effect";
+import {
+  Deferred,
+  Duration,
+  Effect,
+  Layer,
+  Schema,
+  Semaphore,
+  Stream,
+} from "effect";
 import type { Scope, FileSystem } from "effect";
 import { Hex } from "effect/encoding";
 import type { HttpClient } from "effect/http";
@@ -222,6 +230,12 @@ const holds = (record: MachineRecord, asked: Api.Sizes) =>
   (asked.memoryMb ?? record.resources.memoryMb) === record.resources.memoryMb &&
   (asked.diskGb ?? record.resources.diskGb) === record.resources.diskGb;
 
+const resourcesOf = (sizes: Sizing): Api.Sizes => ({
+  cpus: sizes.cpu,
+  memoryMb: sizes.ramMib,
+  diskGb: sizes.diskGib,
+});
+
 const sizesOf = (record: MachineRecord, asked: Sizes): Sizes => ({
   cpu: record.resources.cpus,
   ramMib: record.resources.memoryMb,
@@ -330,6 +344,20 @@ export const make = (
             message: `smol cloud answered none of ${triesAfterLoss} resizes of ${machine.name}, and holds it at ${found.resources.cpus} CPUs, ${found.resources.memoryMb} MiB and ${found.resources.diskGb ?? "an unknown"} GiB of disk`,
           }),
       });
+
+    const resizing = (machine: Target, to: Sizing) =>
+      resized(machine, resourcesOf(to)).pipe(
+        Effect.catchIf(fromApi, (error) =>
+          Effect.fail(
+            error._tag === "Refused" &&
+              (error.status === 400 || error.status === 422)
+              ? new Unsizable({
+                  message: `resize ${machine.name}: ${error.detail}`,
+                })
+              : internal(`resize ${machine.name}`)(error)
+          )
+        )
+      );
 
     const atLimit = Effect.map(
       Effect.all([api.account, api.inUse], { concurrency: "unbounded" }),
@@ -557,6 +585,48 @@ export const make = (
         "smol cloud",
         `bringing ${machine.name} ${goal}`
       )(toward(machine, goal));
+
+    const lenders = new Map<Handle, Semaphore.Semaphore>();
+
+    const lenderOf = (source: Target) => {
+      const known = lenders.get(source.handle);
+
+      if (known !== undefined) {
+        return known;
+      }
+
+      const lender = Semaphore.makeUnsafe(1);
+
+      lenders.set(source.handle, lender);
+
+      return lender;
+    };
+
+    const lent = <A, E>(source: Target, copy: Effect.Effect<A, E>) =>
+      Semaphore.withPermit(
+        lenderOf(source),
+        Effect.gen(function* () {
+          const found = yield* Effect.mapError(
+            record(source.handle),
+            internal(`the read of ${source.name}`)
+          );
+
+          if (stateOf(found) !== "stopped") {
+            return yield* copy;
+          }
+
+          yield* toward(source, "running");
+
+          return yield* copy.pipe(
+            Effect.ensuring(
+              Effect.ignore(toward(source, "stopped"), {
+                log: "Warn",
+                message: `couldn't stop ${source.name} again after copying it, so it runs until the control plane's next check stops it`,
+              })
+            )
+          );
+        })
+      );
 
     const byName = (name: string) =>
       Effect.map(listed, (all) => all.find((found) => found.name === name)?.id);
@@ -941,7 +1011,7 @@ export const make = (
 
           yield* planned(machine, account);
 
-          const handle = yield* created(
+          const copy = created(
             machine,
             creation(machine, origin, account)
           ).pipe(
@@ -966,12 +1036,26 @@ export const make = (
             Effect.catchIf(fromApi, failed(`make ${machine.name}`))
           );
 
+          const handle = yield* origin._tag === "machine"
+            ? lent(origin.machine, copy)
+            : copy;
+
           const made = targetOf(machine, handle);
 
           yield* toward(made, "running");
 
           if (origin._tag !== "image") {
             yield* toward(made, "stopped");
+
+            const stopped = yield* Effect.mapError(
+              api.machine(handle),
+              internal(`the read of ${machine.name}`)
+            );
+
+            if (!holds(stopped, resourcesOf(machine))) {
+              yield* resizing(made, machine);
+            }
+
             yield* toward(made, "running");
           }
 
@@ -1007,6 +1091,7 @@ export const make = (
           Effect.andThen(
             Effect.sync(() => {
               warnedHeld.delete(machine.handle);
+              lenders.delete(machine.handle);
               names.delete(machine.instance);
             })
           ),
@@ -1016,51 +1101,42 @@ export const make = (
           Effect.mapError((error) => new Internal({ message: error.message }))
         ),
       capture: (machine) =>
-        Effect.gen(function* () {
-          const checkpoint = yield* api.capture(machine.handle).pipe(
-            Effect.catch(
-              (error): Effect.Effect<never, Capacity | Internal | WrongState> =>
-                isConflict(error)
-                  ? Effect.fail(
-                      new WrongState({
-                        message: `capture ${machine.name}: ${error.message}`,
-                        machine: machine.name,
-                        state: error.code,
-                      })
-                    )
-                  : failed(`capture ${machine.name}`)(error)
-            )
-          );
+        lent(
+          machine,
+          Effect.gen(function* () {
+            const checkpoint = yield* api.capture(machine.handle).pipe(
+              Effect.catch(
+                (
+                  error
+                ): Effect.Effect<never, Capacity | Internal | WrongState> =>
+                  isConflict(error)
+                    ? Effect.fail(
+                        new WrongState({
+                          message: `capture ${machine.name}: ${error.message}`,
+                          machine: machine.name,
+                          state: error.code,
+                        })
+                      )
+                    : failed(`capture ${machine.name}`)(error)
+              )
+            );
 
-          if (!(yield* available(machine, checkpoint.id))) {
-            yield* Effect.ignore(api.deleteCheckpoint(checkpoint.id), {
-              log: "Warn",
-              message: `capture ${machine.name}: couldn't delete smol cloud's failed checkpoint ${checkpoint.id}`,
-            });
+            if (!(yield* available(machine, checkpoint.id))) {
+              yield* Effect.ignore(api.deleteCheckpoint(checkpoint.id), {
+                log: "Warn",
+                message: `capture ${machine.name}: couldn't delete smol cloud's failed checkpoint ${checkpoint.id}`,
+              });
 
-            return yield* new Internal({
-              message: `capture ${machine.name}: smol cloud's checkpoint ${checkpoint.id} failed`,
-            });
-          }
+              return yield* new Internal({
+                message: `capture ${machine.name}: smol cloud's checkpoint ${checkpoint.id} failed`,
+              });
+            }
 
-          return { handle: checkpoint.id };
-        }).pipe(bounded("smol cloud", `capture ${machine.name}`)),
+            return { handle: checkpoint.id };
+          })
+        ).pipe(bounded("smol cloud", `capture ${machine.name}`)),
       resize: (machine, to) =>
-        resized(machine, {
-          cpus: to.cpu,
-          memoryMb: to.ramMib,
-          diskGb: to.diskGib,
-        }).pipe(
-          Effect.catchIf(fromApi, (error) =>
-            Effect.fail(
-              error._tag === "Refused" &&
-                (error.status === 400 || error.status === 422)
-                ? new Unsizable({
-                    message: `resize ${machine.name}: ${error.detail}`,
-                  })
-                : internal(`resize ${machine.name}`)(error)
-            )
-          ),
+        resizing(machine, to).pipe(
           bounded("smol cloud", `resize ${machine.name}`)
         ),
       sizes: (machine) =>
