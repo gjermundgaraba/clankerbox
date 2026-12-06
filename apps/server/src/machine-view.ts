@@ -10,19 +10,11 @@ import { identityOf } from "./steps.ts";
 
 export interface Seen {
   readonly seen: MachineState;
-  readonly reboot?: string | undefined;
-  readonly why?: string | undefined;
 }
 
-export const heardOf = ({
-  state,
-  reboot,
-  why,
-}: {
-  readonly state: MachineState;
-  readonly reboot?: string;
-  readonly why?: string;
-}): Seen => ({ seen: state, reboot, why });
+export const heardOf = ({ state }: { readonly state: MachineState }): Seen => ({
+  seen: state,
+});
 
 export const readMachines = (
   hosts: Hosts,

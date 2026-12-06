@@ -257,7 +257,6 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   after: undefined,
   boots: 0,
   booting: false,
-  reboot: undefined,
   unasked: undefined,
   ...fields,
 });
@@ -564,7 +563,6 @@ layer(NodeServices.layer)((it) => {
               "tailnet",
               "boots",
               "booting",
-              "reboot",
               "unasked"
             )
           )
@@ -1062,6 +1060,50 @@ layer(NodeServices.layer)((it) => {
         expect(error._tag).toBe("CannotStart");
         expect(error.message).toContain(path.join(stateDir, databaseFile));
         expect(error.message).toContain("no such column");
+      })
+  );
+
+  it.effect(
+    "a store whose rows hold a reboot mark and a rebooted change reads on, the change cleared and the others kept without a cause",
+    () =>
+      Effect.gen(function* () {
+        const stateDir = yield* stateIn;
+        const at = DateTime.makeUnsafe("2026-11-21T00:00:00Z");
+
+        yield* withStore(stateDir, (store) =>
+          Effect.forEach(["rebooted", "stopped", "none"], (name) =>
+            store.insertMachine(row(name))
+          )
+        );
+
+        const db = new DatabaseSync(path.join(stateDir, databaseFile));
+
+        db.exec(`ALTER TABLE machines ADD COLUMN reboot TEXT;
+          UPDATE machines SET reboot = '2026-11-21T00:00:00Z';
+          UPDATE machines
+            SET unasked = '{"what":"rebooted","at":"2026-11-21T00:00:00.000Z"}'
+            WHERE name = 'rebooted';
+          UPDATE machines
+            SET unasked = '{"what":"stopped","at":"2026-11-21T00:00:00.000Z","why":"out of memory"}'
+            WHERE name = 'stopped';
+          PRAGMA user_version = ${migrations.length - 1}`);
+        db.close();
+
+        const read = yield* withStore(stateDir, (store) => store.machines);
+
+        expect(read.map(({ name, unasked }) => [name, unasked])).toStrictEqual([
+          ["none", undefined],
+          ["rebooted", undefined],
+          ["stopped", { what: "stopped", at }],
+        ]);
+        expect(
+          reading(stateDir, (after) =>
+            after
+              .prepare("SELECT name FROM pragma_table_info('machines')")
+              .all()
+              .map(({ name }) => name)
+          )
+        ).not.toContain("reboot");
       })
   );
 

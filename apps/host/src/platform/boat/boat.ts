@@ -59,13 +59,7 @@ import {
 import { rented } from "../tombstones.ts";
 import type { Found, MarkedMachine } from "../tombstones.ts";
 import * as Api from "./api.ts";
-import type {
-  ApiError,
-  ListedSnapshot,
-  OwnSandbox,
-  Sandbox,
-  SshKey,
-} from "./api.ts";
+import type { ApiError, ListedSnapshot, Sandbox, SshKey } from "./api.ts";
 import * as Ssh from "./ssh.ts";
 import type { Pin } from "./ssh.ts";
 import { filesBytes, traits as traitsOf, typeOf, types } from "./traits.ts";
@@ -169,42 +163,9 @@ const readAs: Readonly<Record<Held, MachineState>> = {
   gone: "missing",
 };
 
-const whyOf = (held: Held, error: string | undefined): string | undefined => {
-  if (held === "expired") {
-    return "boat deleted its disk 14 days into a stop";
-  }
-
-  return held === "error"
-    ? (error ?? "boat holds it in error, saying nothing")
-    : error;
-};
-
-const sightingOf = (sandbox: Sandbox | undefined): Sighting => {
-  const held = heldOf(sandbox);
-  const why = whyOf(held, sandbox?.error ?? undefined);
-
-  return {
-    state: readAs[held],
-    ...(why === undefined || readAs[held] === "running" ? {} : { why }),
-  };
-};
-
-const neverRebooted = "never";
-
-const rebootIn = (own: OwnSandbox): string =>
-  own.lastReboot?.at ?? neverRebooted;
-
-const ownSightingOf = (own: OwnSandbox | undefined): Sighting => {
-  const seen = sightingOf(own);
-
-  return own === undefined || seen.state !== "running"
-    ? seen
-    : { ...seen, reboot: rebootIn(own) };
-};
-
-const rebootReads = 8;
-
-const rebootReadBudget = Duration.seconds(4);
+const sightingOf = (sandbox: Sandbox | undefined): Sighting => ({
+  state: readAs[heldOf(sandbox)],
+});
 
 type Goal = "running" | "stopped" | "gone";
 
@@ -638,102 +599,6 @@ export const make = (
         found.find((sandbox) => heldOf(sandbox) !== "cancelled")
       );
 
-    /**
-     * Measured live on 2026-11-21, and documented by boat nowhere: a running sandbox's `updatedAt`
-     * in the list held still through 5 idle minutes, its minutely snapshots and an exec, and moved
-     * 10 to 25 s after each of five `systemctl reboot`s, a stop and a resume. The record's
-     * `updatedAt` can trail the list's by about a second, and in none of the five did the list's
-     * move before the record held the new `lastReboot`, read about every 1.2 s.
-     * https://docs.boat.dev/openapi/boat-v1.yaml (`Sandbox.updatedAt`, `Sandbox.lastReboot`)
-     */
-    const lastOwnRead = new Map<
-      string,
-      {
-        readonly updatedAt: string | undefined;
-        readonly reboot: string | undefined;
-        readonly rereadOwed: boolean;
-      }
-    >();
-
-    const rememberOwnRead = (
-      sandbox: OwnSandbox | undefined,
-      handle: string,
-      updatedAt: string | undefined
-    ) => {
-      if (sandbox === undefined || heldOf(sandbox) !== "running") {
-        lastOwnRead.delete(handle);
-
-        return;
-      }
-
-      const last = lastOwnRead.get(handle);
-      const reboot = rebootIn(sandbox);
-
-      lastOwnRead.set(handle, {
-        updatedAt,
-        reboot,
-        rereadOwed:
-          last !== undefined &&
-          last.updatedAt !== updatedAt &&
-          last.reboot === reboot,
-      });
-    };
-
-    const ownReadDue = (sandbox: Sandbox) => {
-      const last = lastOwnRead.get(sandbox.id);
-
-      return (
-        heldOf(sandbox) === "running" &&
-        (last === undefined ||
-          last.rereadOwed ||
-          last.updatedAt !== (sandbox.updatedAt ?? undefined))
-      );
-    };
-
-    const rebootsOf = (
-      inList: readonly Sandbox[],
-      hostListed: readonly Sandbox[]
-    ) =>
-      Effect.gen(function* () {
-        const found = new Map<string, string>();
-
-        const runningNow = new Set(
-          hostListed.flatMap((sandbox) =>
-            heldOf(sandbox) === "running" ? [sandbox.id] : []
-          )
-        );
-
-        for (const handle of lastOwnRead.keys()) {
-          if (!runningNow.has(handle)) {
-            lastOwnRead.delete(handle);
-          }
-        }
-
-        yield* Effect.forEach(
-          inList.filter(ownReadDue),
-          ({ id, updatedAt }) =>
-            api.sandbox(id).pipe(
-              Effect.tap((own) =>
-                Effect.sync(() => {
-                  if (own !== undefined) {
-                    found.set(id, rebootIn(own));
-                  }
-
-                  rememberOwnRead(own, id, updatedAt ?? undefined);
-                })
-              ),
-              Effect.catch((error) =>
-                Effect.logDebug(
-                  `couldn't read ${id}'s reboot mark, so this read keeps the last: ${error.message}`
-                )
-              )
-            ),
-          { concurrency: rebootReads, discard: true }
-        ).pipe(Effect.timeoutOption(rebootReadBudget));
-
-        return found;
-      });
-
     const markedMachines = Effect.gen(function* () {
       const sandboxes = yield* api.sandboxes(mark);
       const saved = yield* snapshots;
@@ -955,51 +820,25 @@ export const make = (
 
         if (machines.length === 1 && only !== undefined) {
           return api.sandbox(only.handle).pipe(
-            Effect.map((sandbox): Observed => {
-              rememberOwnRead(
-                sandbox,
-                only.handle,
-                sandbox?.updatedAt ?? undefined
-              );
-
-              return new Map([[only.name, ownSightingOf(sandbox)]]);
-            }),
+            Effect.map(
+              (sandbox): Observed => new Map([[only.name, sightingOf(sandbox)]])
+            ),
             Effect.mapError(internal(`couldn't read ${only.name}`))
           );
         }
 
         return api.sandboxes(mark).pipe(
           Effect.mapError(internal("couldn't list this host's machines")),
-          Effect.flatMap((sandboxes) => {
+          Effect.map((sandboxes): Observed => {
             const byId = new Map(
               sandboxes.map((sandbox) => [sandbox.id, sandbox])
             );
 
-            const seen = machines.map(
-              (machine) =>
-                [machine, sightingOf(byId.get(machine.handle))] as const
-            );
-
-            return Effect.map(
-              rebootsOf(
-                machines.flatMap(({ handle }) => {
-                  const found = byId.get(handle);
-
-                  return found === undefined ? [] : [found];
-                }),
-                sandboxes
-              ),
-              (reboots): Observed =>
-                new Map(
-                  seen.map(([machine, sighting]) => {
-                    const reboot = reboots.get(machine.handle);
-
-                    return [
-                      machine.name,
-                      reboot === undefined ? sighting : { ...sighting, reboot },
-                    ];
-                  })
-                )
+            return new Map(
+              machines.map((machine) => [
+                machine.name,
+                sightingOf(byId.get(machine.handle)),
+              ])
             );
           })
         );

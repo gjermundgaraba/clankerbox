@@ -39,16 +39,10 @@ const app = (config: Served) =>
           }),
         readMachines: ({ machines }) =>
           Effect.map(operations.read(machines), (observed) =>
-            machines.map(({ name }) => {
-              const { state, reboot, why } = sightingIn(observed, { name });
-
-              return {
-                name,
-                state,
-                ...(reboot === undefined ? {} : { reboot }),
-                ...(why === undefined ? {} : { why }),
-              };
-            })
+            machines.map(({ name }) => ({
+              name,
+              ...sightingIn(observed, { name }),
+            }))
           ),
         readSizes: ({ machine }) => operations.sizes(machine),
         readCapacity: ({ machines }) => operations.capacity(machines),

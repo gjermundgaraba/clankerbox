@@ -363,12 +363,7 @@ const sightingOf = (recorded: RecordState | "missing"): Sighting => {
     return { state: "missing" };
   }
 
-  return recorded === startsAfresh
-    ? {
-        state: "stopped",
-        why: "smolvm reads its VM unreachable: its VM manager runs, but the agent in it doesn't answer",
-      }
-    : { state: stateOf(recorded) };
+  return { state: recorded === startsAfresh ? "stopped" : stateOf(recorded) };
 };
 
 const leftBehind = (

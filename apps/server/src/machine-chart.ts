@@ -57,8 +57,6 @@ export interface Read extends Begins {
   readonly joins: boolean;
   readonly awaiting: boolean;
   readonly at: Unasked["at"];
-  readonly reboot?: string | undefined;
-  readonly why?: string | undefined;
   readonly stoppedUnasked: HostError;
 }
 
@@ -214,14 +212,6 @@ const noticed = (atRest: boolean) => (args: On<"read">) => {
   const { context, event } = args;
   const { seen, at } = event;
   const next = decided(args);
-  const reboot = event.reboot ?? context.reboot;
-
-  const rebooted =
-    seen === "running" &&
-    event.reboot !== undefined &&
-    context.reboot !== undefined &&
-    event.reboot !== context.reboot;
-
   const started = atRest && seen === "running" && context.desired !== "running";
 
   const what: Unasked["what"] | undefined = (() => {
@@ -233,10 +223,6 @@ const noticed = (atRest: boolean) => (args: On<"read">) => {
       return "started";
     }
 
-    if (rebooted) {
-      return "rebooted";
-    }
-
     const wasRunning =
       atRest || (context.prepared && context.resize === undefined);
 
@@ -245,22 +231,16 @@ const noticed = (atRest: boolean) => (args: On<"read">) => {
       : undefined;
   })();
 
-  const why = what === "stopped" || what === "lost" ? event.why : undefined;
-
   const facts = {
     ...(next !== undefined && "context" in next ? next.context : {}),
-    reboot,
-    ...(rebooted || started ? { boots: context.boots + 1 } : {}),
-    ...(what === undefined
-      ? {}
-      : { unasked: { what, at, ...(why === undefined ? {} : { why }) } }),
+    ...(started ? { boots: context.boots + 1 } : {}),
+    ...(what === undefined ? {} : { unasked: { what, at } }),
   };
 
   if (what === "stopped") {
     return {
       target: "#machine.made.failed",
       context: {
-        reboot,
         unasked: facts.unasked,
         error: event.stoppedUnasked,
       },
@@ -271,17 +251,13 @@ const noticed = (atRest: boolean) => (args: On<"read">) => {
     return { target: next.target, context: facts };
   }
 
-  return reboot === context.reboot && what === undefined
-    ? undefined
-    : { context: facts };
+  return what === undefined ? undefined : { context: facts };
 };
 
 const fromLost = (args: On<"read">) => {
   const next = noticed(false)(args);
 
-  return next?.target === "#machine.made.lost"
-    ? { target: next.target, context: { reboot: next.context.reboot } }
-    : next;
+  return next?.target === "#machine.made.lost" ? { target: next.target } : next;
 };
 
 export const machine = setup({
@@ -389,10 +365,7 @@ export const machine = setup({
             ask: (args) => ({ context: asked(args) }),
             resize: (args) => ({ context: owed(args) }),
             delete: { target: "#machine.deleting.draining" },
-            lost: ({ context }) => ({
-              target: "#machine.made.observing",
-              context: context.booting ? { reboot: undefined } : {},
-            }),
+            lost: { target: "#machine.made.observing" },
           },
           states: {
             starting: {
@@ -410,7 +383,6 @@ export const machine = setup({
                       boots:
                         context.boots +
                         (event.status === "done" && context.booting ? 1 : 0),
-                      ...(context.booting ? { reboot: undefined } : {}),
                     },
                   };
                 },

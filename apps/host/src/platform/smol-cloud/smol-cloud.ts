@@ -177,13 +177,9 @@ const stateOf = (record: MachineRecord | undefined): MachineState => {
   }
 };
 
-const sightingOf = (record: MachineRecord | undefined): Sighting =>
-  record?.state === "error"
-    ? {
-        state: stateOf(record),
-        why: record.error ?? "smol cloud holds it in error, saying nothing",
-      }
-    : { state: stateOf(record) };
+const sightingOf = (record: MachineRecord | undefined): Sighting => ({
+  state: stateOf(record),
+});
 
 const isGone = (error: ApiError) =>
   error._tag === "Refused" && error.status === 404;

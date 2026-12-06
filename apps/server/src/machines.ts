@@ -172,9 +172,9 @@ export class Machines extends Context.Service<Machines, Interface>()(
   "@clankerbox/server/Machines"
 ) {}
 
-export const stoppedUnasked = (machine: string, why: string | undefined) =>
+export const stoppedUnasked = (machine: string) =>
   new WrongState({
-    message: `${machine} was stopped by its runtime, not by a request${why === undefined ? ", and the runtime gave no cause" : `: ${why}`}. Its memory and processes are gone, and nothing will start it again: start it to boot it cold`,
+    message: `${machine} was stopped by its runtime, not by a request. Its memory and processes are gone, and nothing will start it again: start it to boot it cold`,
     machine,
     state: "stopped",
   });
@@ -643,9 +643,7 @@ export const make = (
             found.after !== undefined &&
             (yield* unbegun(found.after)),
           at: yield* DateTime.now,
-          reboot: heard.reboot,
-          why: heard.why,
-          stoppedUnasked: stoppedUnasked(name, heard.why),
+          stoppedUnasked: stoppedUnasked(name),
         });
 
         if (answer.at === "written" && answer.next !== "removed") {
@@ -742,7 +740,6 @@ export const make = (
           after: undefined,
           boots: 0,
           booting: false,
-          reboot: undefined,
           unasked: undefined,
         };
 

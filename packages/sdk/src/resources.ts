@@ -213,7 +213,6 @@ export const templateRef = (
  *   control plane doesn't start it again: it rests `failed`, its `error` a `WrongState` saying so,
  *   until a request asks it to run, and a start boots it cold.
  * - `started`: one asked to stay stopped that runs, which the control plane stops again.
- * - `rebooted`: one its runtime reports booted again in place while it ran.
  * - `lost`: one its runtime no longer has, which can only be deleted.
  *
  * A disk its runtime put back to older files, or a `/workspace` it emptied, as smol cloud may to a
@@ -221,14 +220,11 @@ export const templateRef = (
  * stopped where it ran records `stopped` alone, and one that comes back running records nothing at
  * all.
  *
- * `at` is the read that found it, so the change came at or before it. `why` is the cause, on a
- * `stopped` or `lost` machine, in its runtime's own words where it names one, such as an idle stop
- * or an out-of-memory kill, and without it the runtime didn't say.
+ * `at` is the read that found it, so the change came at or before it.
  */
 export const Unasked = Schema.Struct({
-  what: Schema.Literals(["stopped", "started", "rebooted", "lost"]),
+  what: Schema.Literals(["stopped", "started", "lost"]),
   at: Schema.DateTimeUtcFromString,
-  why: Schema.optionalKey(Schema.String),
 }).annotate({ identifier: "Unasked" });
 
 export type Unasked = typeof Unasked.Type;
@@ -245,16 +241,10 @@ export type Unasked = typeof Unasked.Type;
  * (`state` `unknown`) and it was last read running and is asked to run still. `tailnet` is on a
  * machine that requests the tailnet, as a create from a base asks, its template's build asked, or
  * the source of its fork or restore asked. `boots` counts the cold boots the machine ran in that the
- * control plane knows of: its first, each start that booted it from stopped, each reboot in place
- * its runtime reported, and each read that found it running while asked to stay stopped. While it
- * holds, its memory and processes are those of one boot, but for a stop and start its runtime made
- * by itself between two reads, which only a runtime that reports its reboots shows, and only boat
- * does, so on any other runtime an unchanged count doesn't prove the machine's memory and
- * processes survived. A reboot in
- * place between a start's boot and the next read isn't counted either, as that read takes the
- * runtime's reboot mark afresh. A runtime that reports reboots reports
- * a machine that never rebooted in place as such, so its first reboot counts as each later one does.
- * A boot a host makes inside another step
+ * control plane knows of: its first, each start that booted it from stopped, and each read that
+ * found it running while asked to stay stopped. No runtime reports a reboot in place, or a stop and
+ * start it made by itself between two reads, so an unchanged count doesn't prove the machine's
+ * memory and processes survived. A boot a host makes inside another step
  * that leaves the machine stopped, as a fork may, counts none, as nothing ran in it for the
  * machine's owner. A copy counts its own from its first.
  * `unasked` is the last change no request asked for, kept until another replaces it.

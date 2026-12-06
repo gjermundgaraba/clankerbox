@@ -526,13 +526,7 @@ layer(NodeServices.layer)((it) => {
         new Map([
           ["dev", { state: "running" }],
           ["two", { state: "stopped" }],
-          [
-            "far",
-            {
-              state: "stopped",
-              why: "smolvm reads its VM unreachable: its VM manager runs, but the agent in it doesn't answer",
-            },
-          ],
+          ["far", { state: "stopped" }],
           ["gone", { state: "missing" }],
         ])
       );

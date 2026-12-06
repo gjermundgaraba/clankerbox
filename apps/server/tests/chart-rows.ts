@@ -38,7 +38,6 @@ export const facts = (fields?: Partial<Facts>): Facts => ({
   after: undefined,
   boots: 0,
   booting: false,
-  reboot: undefined,
   unasked: undefined,
   ...fields,
 });

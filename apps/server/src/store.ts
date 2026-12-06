@@ -131,7 +131,6 @@ export const Facts = Schema.Struct({
   after: UndefinedFromNull(Schema.String),
   boots: Schema.Int,
   booting: Schema.BooleanFromBit,
-  reboot: UndefinedFromNull(Schema.String),
   unasked: UndefinedFromNull(Schema.fromJsonString(Unasked)),
 });
 

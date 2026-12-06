@@ -65,8 +65,6 @@ export interface FakeSandbox {
   failed: boolean;
   cancelled: boolean;
   stoppedAt: number | undefined;
-  rebootedAt: string | undefined;
-  updatedAtApartFromReboot?: string | undefined;
   relay: Relay;
 }
 
@@ -546,7 +544,6 @@ export const fakeBoat = (
     );
 
     let quotaOn = false;
-    let readsThrottled = false;
     let starts = 0;
     let queue = Promise.resolve();
 
@@ -580,15 +577,10 @@ export const fakeBoat = (
       type: sandbox.type,
       labels: sandbox.labels,
       createdAt: sandbox.createdAt,
-      updatedAt:
-        sandbox.updatedAtApartFromReboot ??
-        sandbox.rebootedAt ??
-        sandbox.createdAt,
+      updatedAt: sandbox.createdAt,
       dataExpiredAt: sandbox.dataExpired ? sandbox.createdAt : null,
       hydrated: sandbox.hydratingFor === 0,
       error: sandbox.failed ? "fake boat failed its sandbox" : null,
-      lastReboot:
-        sandbox.rebootedAt === undefined ? null : { at: sandbox.rebootedAt },
     });
 
     const sandboxJson = (sandbox: FakeSandbox) => {
@@ -670,7 +662,6 @@ export const fakeBoat = (
         failed: failingNext,
         cancelled: cancellingNext,
         stoppedAt: undefined,
-        rebootedAt: undefined,
         relay: await listen(),
       };
 
@@ -1152,9 +1143,7 @@ export const fakeBoat = (
       return {
         status: 200,
         body: {
-          sandboxes: matching
-            .slice(from, from + limit)
-            .map((sandbox) => ({ ...sandboxJson(sandbox), lastReboot: null })),
+          sandboxes: matching.slice(from, from + limit).map(sandboxJson),
           pageInfo: { nextCursor: next, hasMore: next !== null, limit },
         },
       };
@@ -1282,14 +1271,6 @@ export const fakeBoat = (
 
       switch (action) {
         case undefined: {
-          if (readsThrottled && method === "GET") {
-            return refused(
-              429,
-              "IP_RATE_LIMIT_EXCEEDED",
-              "fake boat throttles reads"
-            );
-          }
-
           if (sandbox.cancelled) {
             removed(sandbox);
           }
@@ -1685,26 +1666,6 @@ export const fakeBoat = (
             sandbox.failed = true;
           }
         }),
-      touch: (id: string, at: string) =>
-        Effect.sync(() => {
-          const sandbox = sandboxes.get(id);
-
-          if (sandbox !== undefined) {
-            sandbox.updatedAtApartFromReboot = at;
-          }
-        }),
-      throttleReads: (on: boolean) =>
-        Effect.sync(() => {
-          readsThrottled = on;
-        }),
-      reboot: (id: string, at: string) =>
-        Effect.sync(() => {
-          const sandbox = sandboxes.get(id);
-
-          if (sandbox !== undefined) {
-            sandbox.rebootedAt = at;
-          }
-        }),
       archiveSlowly: (id: string, reads: number) =>
         Effect.promise(async () => {
           const sandbox = sandboxes.get(id);
@@ -1771,9 +1732,6 @@ export interface FakeBoat {
   readonly vanish: (id: string) => Effect.Effect<void>;
   readonly vanishNow: (id: string) => void;
   readonly fail: (id: string) => Effect.Effect<void>;
-  readonly throttleReads: (on: boolean) => Effect.Effect<void>;
-  readonly touch: (id: string, at: string) => Effect.Effect<void>;
-  readonly reboot: (id: string, at: string) => Effect.Effect<void>;
   readonly archiveSlowly: (id: string, reads: number) => Effect.Effect<void>;
   readonly expire: (id: string) => Effect.Effect<void>;
   readonly malformedSnapshot: (
