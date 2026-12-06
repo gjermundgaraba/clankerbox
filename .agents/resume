@@ -6,3 +6,5 @@ set -euo pipefail
 # larger than RAM and swap, which an orb with 4 GB has, and oxlint then panics
 # (oxc-project/oxc#20331).
 sudo sysctl -qw vm.overcommit_memory=1
+
+sudo systemctl start docker.socket
