@@ -638,6 +638,14 @@ export const make = (
         found.find((sandbox) => heldOf(sandbox) !== "cancelled")
       );
 
+    /**
+     * Measured live on 2026-11-21, and documented by boat nowhere: a running sandbox's `updatedAt`
+     * in the list held still through 5 idle minutes, its minutely snapshots and an exec, and moved
+     * 10 to 25 s after each of five `systemctl reboot`s, a stop and a resume. The record's
+     * `updatedAt` can trail the list's by about a second, and in none of the five did the list's
+     * move before the record held the new `lastReboot`, read about every 1.2 s.
+     * https://docs.boat.dev/openapi/boat-v1.yaml (`Sandbox.updatedAt`, `Sandbox.lastReboot`)
+     */
     const lastOwnRead = new Map<
       string,
       {

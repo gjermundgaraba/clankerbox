@@ -50,7 +50,7 @@ interface Written {
     Record<string, { cpu: number; ramMib: number; diskGib: number }>
   >;
   readonly snapshotExpiry?: string;
-  readonly tokenFile?: string;
+  readonly token?: string;
 }
 
 const large = { cpu: 8, ramMib: 16_384, diskGib: 80 };
@@ -156,7 +156,7 @@ layer(NodeServices.layer)((it) => {
         const result = yield* dispatched(
           spawnEnv,
           stub,
-          { ...settings, server: secureUrl, tokenFile: "orbs.token" },
+          { ...settings, server: secureUrl, token: "orbs.token" },
           { "orbs.token": `${Redacted.value(token)}\n` }
         );
 

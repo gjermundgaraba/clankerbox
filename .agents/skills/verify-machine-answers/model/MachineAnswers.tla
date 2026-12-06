@@ -7,7 +7,7 @@ CONSTANTS Clients, Creator, Desires, Drifts, LandsLate,
 None == "none"
 DriftUnread == "unread"
 DriftRead == "read"
-LateMayLand == "out"
+LateMayLand == "mayLand"
 LateLanded == "landed"
 LateSwept == "swept"
 Everyone == Clients \cup {Creator}

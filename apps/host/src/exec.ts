@@ -76,10 +76,6 @@ const endedRecords = "${CLANKERBOX_ROOT-}/var/run/clankerbox-ended";
 // `exec env -- "$@" 3>&-` holds fd 3 there, and a daemon it starts holds the exec's output open;
 // a bare `exec`'s redirections keep nothing to undo:
 // https://github.com/apple-oss-distributions/bash/blob/bash-144/bash-3.2/redir.c#L1006-L1015
-const valuesPerSet = 1000;
-const linesPerJoin = 1000;
-const everyHundredthName = "*00";
-
 const launcher = [
   "set -e",
   `[ ! -e "${endedRecords}/\${1#${markName}=}" ] || exit 143`,
@@ -92,7 +88,7 @@ const launcher = [
   "    c=$((c + 1))",
   `    IFS= read -r "l$c"`,
   `    p="$p \\"\\$l$c\\""`,
-  `    case $c in ${everyHundredthName}) h=$h$p p= ;; esac`,
+  "    case $c in *00) h=$h$p p= ;; esac",
   "  done",
   `  eval "join_lines $h$p"`,
   "}",
@@ -110,16 +106,16 @@ const launcher = [
   "  left=$((lines - 1)) k=0 pieces='\"$value\"'",
   `  while [ "$left" -gt 0 ]; do`,
   "    k=$((k + 1))",
-  `    piece $((left > ${linesPerJoin} ? ${linesPerJoin} : left))`,
+  "    piece $((left > 1000 ? 1000 : left))",
   `    eval "q$k=\\$joined"`,
   `    pieces="$pieces \\"\\$q$k\\""`,
-  `    left=$((left - ${linesPerJoin}))`,
+  "    left=$((left - 1000))",
   "  done",
   `  [ "$k" -eq 0 ] || { eval "join_lines $pieces"; value=$joined; }`,
   `  eval "v$j=\\$value"`,
   `  part="$part \\"\\$v$j\\""`,
-  `  case $j in ${everyHundredthName}) held=$held$part part= ;; esac`,
-  `  if [ "$j" -eq ${valuesPerSet} ] || [ "$i" -eq "$values" ]; then`,
+  "  case $j in *00) held=$held$part part= ;; esac",
+  `  if [ "$j" -eq 1000 ] || [ "$i" -eq "$values" ]; then`,
   `    eval "set -- \\"\\$@\\"$held$part"`,
   "    j=0 held= part=",
   "  fi",
@@ -231,19 +227,6 @@ END {
 }
 `;
 
-const freezeSoNoneForksThenKill = [
-  "while :; do",
-  "  round S",
-  `  [ "$count" -gt 0 ] || ended`,
-  `  if [ -n "$fresh" ]; then`,
-  "    kill -s STOP $fresh 2>/dev/null",
-  "  else",
-  "    kill -s KILL $found 2>/dev/null",
-  `    sleep "$tick"`,
-  "  fi",
-  "done",
-];
-
 export const endScript = [
   "IFS=' ' read -r mark seconds || mark=",
   `case $mark in '' | *[!0-9a-f]*) echo "clankerbox: no mark to end" >&2; exit 2 ;; esac`,
@@ -323,7 +306,16 @@ export const endScript = [
   "  fi",
   `  sleep "$tick"`,
   "done",
-  ...freezeSoNoneForksThenKill,
+  "while :; do",
+  "  round S",
+  `  [ "$count" -gt 0 ] || ended`,
+  `  if [ -n "$fresh" ]; then`,
+  "    kill -s STOP $fresh 2>/dev/null",
+  "  else",
+  "    kill -s KILL $found 2>/dev/null",
+  `    sleep "$tick"`,
+  "  fi",
+  "done",
 ].join("\n");
 
 const attached = (

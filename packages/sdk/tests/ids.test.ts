@@ -86,7 +86,7 @@ describe("ids", () => {
     }
   });
 
-  it("a new machine's name is never smolvm's builders', bare or as a prefix, on every runtime, and only a whole word counts", () => {
+  it("a new machine's name is never smolvm's builders', bare or as a prefix, and only a whole word counts", () => {
     const isMachineName = Schema.is(MachineName);
 
     for (const name of [

@@ -10,11 +10,11 @@ export type Job =
 
 export const capturedOn = "27.2";
 
-const runsAProcess = new Map<string, boolean>([
-  ["not running", false],
-  ["spawn scheduled", false],
-  ["xpcproxy", true],
-  ["running", true],
+const states = new Map<string, Job["_tag"]>([
+  ["not running", "exited"],
+  ["spawn scheduled", "exited"],
+  ["xpcproxy", "running"],
+  ["running", "running"],
 ]);
 
 const line = (output: string, key: string): string | undefined =>
@@ -35,13 +35,13 @@ export const parse = (output: string): Result.Result<Job, string> => {
     return Result.fail("no state or arguments this host reads");
   }
 
-  const running = runsAProcess.get(state);
+  const read = states.get(state);
 
-  if (running === undefined) {
+  if (read === undefined) {
     return Result.fail(`the state "${state}", which this host doesn't know`);
   }
 
-  if (running) {
+  if (read === "running") {
     return Result.succeed({ _tag: "running", program });
   }
 

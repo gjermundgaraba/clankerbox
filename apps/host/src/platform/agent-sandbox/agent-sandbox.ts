@@ -658,7 +658,7 @@ export const make = (
             )
       );
 
-    const onDiskArch = {
+    const placed = {
       nodeSelector: { "kubernetes.io/arch": settings.arch ?? "amd64" },
       ...(settings.runtimeClassName === undefined
         ? {}
@@ -680,7 +680,7 @@ export const make = (
           terminationGracePeriodSeconds: graceSeconds,
           enableServiceLinks: false,
           automountServiceAccountToken: false,
-          ...onDiskArch,
+          ...placed,
           containers: [
             {
               name: guestContainer,
@@ -735,7 +735,7 @@ export const make = (
         automountServiceAccountToken: false,
         enableServiceLinks: false,
         terminationGracePeriodSeconds: 5,
-        ...onDiskArch,
+        ...placed,
         containers: [
           {
             name: "fill",

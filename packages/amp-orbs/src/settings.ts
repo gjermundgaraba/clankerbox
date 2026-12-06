@@ -23,7 +23,7 @@ export const Settings = Schema.Struct({
   sizes: Schema.Record(Schema.String, Sizes),
   user: Schema.optionalKey(Schema.NonEmptyString),
   snapshotExpiry: Schema.optionalKey(Schema.DurationFromString),
-  tokenFile: Schema.optionalKey(Schema.String),
+  token: Schema.optionalKey(Schema.String),
 });
 
 export interface Loaded {
@@ -81,13 +81,13 @@ export const loadSettings = Effect.fn("loadSettings")(function* (
     fallback,
     user: settings.user ?? defaultUser,
     snapshotExpiry: settings.snapshotExpiry ?? defaultSnapshotExpiry,
-    ...(settings.tokenFile === undefined
+    ...(settings.token === undefined
       ? {}
       : {
           token: yield* readToken(
             (yield* Path.Path).resolve(
               (yield* Path.Path).dirname(file),
-              settings.tokenFile
+              settings.token
             ),
             "caller"
           ),

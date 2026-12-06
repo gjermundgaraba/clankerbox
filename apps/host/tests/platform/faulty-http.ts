@@ -72,7 +72,7 @@ export const faultyHttp = <E, R>(
       Effect.sync(() => {
         dropping.add(dropped);
       }),
-    claimCreatesHeld: Effect.sync(() => {
+    landLate: Effect.sync(() => {
       const armed: Landing = { pending: undefined };
 
       landing = armed;
