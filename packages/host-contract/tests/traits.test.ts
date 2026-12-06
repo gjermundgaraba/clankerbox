@@ -248,13 +248,16 @@ describe("pinRefusal", () => {
   ]);
 
   it.effect.prop(
-    "what was made under one pin is refused under any other, naming both, and taken under its own",
+    "what was made under one pin is refused under any other, naming both, and taken under its own, while a checkpoint with no pin holds no RAM state and restores under any",
     { of: Of, under: Pin, runs: Pin },
     ({ of, under, runs }) =>
       Effect.sync(() => {
         const refusal = pinRefusal(of, under, runs);
 
-        if (under === runs) {
+        if (
+          under === runs ||
+          ("restoreOfAnyCheckpoint" in of && under === undefined)
+        ) {
           expect(refusal).toBeUndefined();
         } else {
           expect(refusal?._tag).toBe("PinMismatch");

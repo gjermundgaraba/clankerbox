@@ -13,6 +13,7 @@ export interface Done {
   readonly status: "done";
   readonly at: NonNullable<CheckpointFacts["failedAt"]>;
   readonly handle?: Handle;
+  readonly pin?: NonNullable<CheckpointFacts["pin"]>;
 }
 
 export interface NotDone {
@@ -69,7 +70,7 @@ const makingRegion = <const Step extends "capture" | "fetch">(step: Step) =>
             if (event.status === "done") {
               return {
                 target: "#checkpoint.ready",
-                context: { handle },
+                context: { handle, pin: event.pin ?? context.pin },
               } as const;
             }
 

@@ -286,7 +286,7 @@ export const runtimeContract = (subject: Subject): void => {
                     return refusal;
                   });
 
-            const handle = yield* runtime.capture(machine, snap);
+            const { handle } = yield* runtime.capture(machine, snap);
             const copy = sized("copy", third);
 
             const restored = yield* runtime.make(
@@ -346,7 +346,7 @@ export const runtimeContract = (subject: Subject): void => {
             });
 
             const snap = { name: "snap", instance: fifth };
-            const handle = yield* runtime.capture(source, snap);
+            const { handle } = yield* runtime.capture(source, snap);
 
             const restored = yield* copyOf("restored", sixth, {
               _tag: "checkpoint",
@@ -429,7 +429,7 @@ export const runtimeContract = (subject: Subject): void => {
             const snap = { name: "snap", instance: second };
             const unheld = { name: "other", instance: third };
 
-            const handle = yield* runtime.capture(machine, snap);
+            const { handle } = yield* runtime.capture(machine, snap);
             const absent = runtime.derivedCheckpointHandle(unheld);
 
             if (absent !== undefined) {
@@ -453,7 +453,7 @@ export const runtimeContract = (subject: Subject): void => {
             const machine = yield* made(runtime, "dev");
             const snap = { name: "snap", instance: second };
 
-            const handle = yield* runtime.capture(machine, snap);
+            const { handle } = yield* runtime.capture(machine, snap);
 
             yield* runtime.deleteCheckpoint({ ...snap, handle });
 
@@ -644,12 +644,12 @@ export const runtimeContract = (subject: Subject): void => {
           Effect.gen(function* () {
             const machine = yield* made(runtime, "dev");
 
-            const kept = yield* runtime.capture(machine, {
+            const { handle: kept } = yield* runtime.capture(machine, {
               name: "kept",
               instance: first,
             });
 
-            const other = yield* runtime.capture(machine, {
+            const { handle: other } = yield* runtime.capture(machine, {
               name: "other",
               instance: second,
             });
@@ -686,12 +686,12 @@ export const runtimeContract = (subject: Subject): void => {
           Effect.gen(function* () {
             const machine = yield* made(runtime, "dev");
 
-            const kept = yield* runtime.capture(machine, {
+            const { handle: kept } = yield* runtime.capture(machine, {
               name: "kept",
               instance: first,
             });
 
-            const other = yield* runtime.capture(machine, {
+            const { handle: other } = yield* runtime.capture(machine, {
               name: "other",
               instance: second,
             });

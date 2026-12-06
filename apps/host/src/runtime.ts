@@ -205,6 +205,11 @@ export const unshared = (runtime: RuntimeName): Builds => ({
     ),
 });
 
+export interface Captured {
+  readonly handle: Handle;
+  readonly pin?: string;
+}
+
 export interface Interface {
   readonly traits: RuntimeTraits;
   readonly guest: "debian" | "macos";
@@ -252,7 +257,7 @@ export interface Interface {
   readonly capture: (
     machine: Target,
     checkpoint: Identity
-  ) => Effect.Effect<Handle, RoomError | StateError>;
+  ) => Effect.Effect<Captured, RoomError | StateError>;
   readonly resize: (
     machine: Sized,
     to: Sizing,

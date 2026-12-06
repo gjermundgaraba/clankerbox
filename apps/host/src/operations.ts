@@ -914,11 +914,11 @@ export const make = (
               () => cleared
             );
 
-            const handle = yield* runtime
+            const captured = yield* runtime
               .capture(machine, checkpoint)
               .pipe(Effect.onError(() => discarded));
 
-            progress.outcome = { ...progress.outcome, handle };
+            progress.outcome = { ...progress.outcome, ...captured };
           });
         }
 

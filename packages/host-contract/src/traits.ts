@@ -302,9 +302,11 @@ export const pinRefusal = (
     });
   }
 
-  return new PinMismatch({
-    message: `checkpoint ${of.restoreOfAnyCheckpoint} holds RAM state saved under ${savedStatePin ?? "no pin"}, and this host runs ${host}; it restores only under the same one`,
-  });
+  return savedStatePin === undefined
+    ? undefined
+    : new PinMismatch({
+        message: `checkpoint ${of.restoreOfAnyCheckpoint} holds RAM state saved under ${savedStatePin}, and this host runs ${host}; it restores only under the same one`,
+      });
 };
 
 export const idLength = 32;

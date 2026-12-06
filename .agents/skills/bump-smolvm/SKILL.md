@@ -20,7 +20,7 @@ separately, and don't deploy, change production hosts, or commit unless asked.
   `smolvm --version` that isn't a `major.minor.patch` at or above it.
   `requirements.test.ts` fails until README states it. `pin` (`smolvm
   <version> <platform>-<arch>`) names the release the host's smolvm reports,
-  and is recorded on every machine and checkpoint. The floor is 1.37.7, the
+  and is recorded on every machine and on each checkpoint of a running one. The floor is 1.37.7, the
   tested release, as the code takes the not-found text of 1.37.0, the
   templates' unshared expansion of 1.37.0 and live vCPUs on Linux aarch64 of
   1.37.2 (each claim below), and only 1.37.7's source was read. The
@@ -752,8 +752,8 @@ as it is.
   nothing outside tests prunes. A checkpoint without a digest is unpacked
   there to learn one (`install_tar`). A resume, which keeps its identity, runs
   `/bin/true` in the guest before it returns (`probe_restored_guest`,
-  src/agent/fork.rs). Ours: `pin`, so a checkpoint is restored only under the
-  release that saved it, and a running machine is captured or forked only
+  src/agent/fork.rs). Ours: `pin`, so a checkpoint of a running machine is
+  restored only under the release that saved it, and a running machine is captured or forked only
   when its VM booted under the host's (`pinned` and `copiedPinned` in
   `apps/host/src/operations.ts`, over the host contract's `pinRefusal`); under it a
   restore's digest is the installed rootfs's, so the store stays empty. If

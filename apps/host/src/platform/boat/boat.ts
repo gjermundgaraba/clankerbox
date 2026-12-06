@@ -1077,7 +1077,7 @@ export const make = (
           yield* copyable(machine);
           yield* savedAs(machine, name, "capture");
 
-          return Handle.make(name);
+          return { handle: Handle.make(name) };
         }),
       resize: (machine, to) =>
         Effect.gen(function* () {

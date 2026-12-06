@@ -2401,7 +2401,7 @@ layer(NodeServices.layer)((it) => {
           forwards: ["10000:22"],
         });
 
-        const handle = yield* runtime.capture(machine, ramCheckpoint);
+        const { handle } = yield* runtime.capture(machine, ramCheckpoint);
         const captured = yield* readDirectory(held);
         const before = model.spawner.calls.length;
 

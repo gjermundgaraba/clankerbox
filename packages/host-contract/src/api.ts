@@ -156,6 +156,7 @@ export type Operation = typeof Operation.Type;
 
 export const Outcome = Schema.Struct({
   handle: Schema.optionalKey(Handle),
+  pin: Schema.optionalKey(Schema.String),
   endpoint: Schema.optionalKey(SshEndpoint),
   hostKey: Schema.optionalKey(Schema.String),
   sizes: Schema.optionalKey(Sizes),

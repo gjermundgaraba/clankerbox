@@ -1724,32 +1724,33 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a ram checkpoint restores only under its pin, and writes nothing otherwise",
+    "a checkpoint of a running machine restores only under its pin, and writes nothing otherwise, while one of a stopped machine restores under any",
     () =>
       Effect.gen(function* () {
         const { client, host, store } = yield* withSource();
 
-        const hot = yield* client.captureCheckpoint({
-          machine: "dev",
-          name: "hot",
-        });
+        yield* client.captureCheckpoint({ machine: "dev", name: "hot" });
+        yield* client.stopMachine({ id: "dev" });
+        yield* client.captureCheckpoint({ machine: "dev", name: "cold" });
 
-        const row = Option.getOrThrow(yield* store.findCheckpoint(hot.id));
-
-        yield* store.insertCheckpoint({ ...row, name: "old", pin: "fake 0" });
+        host.fake.repin("fake 2");
         host.fake.calls.length = 0;
 
         const refused = yield* Effect.flip(
-          client.restoreMachine({ checkpoint: "old", name: "copy" })
+          client.restoreMachine({ checkpoint: "hot", name: "copy" })
         );
 
         expect(refused).toBeInstanceOf(PinMismatch);
         expect(refused.message).toBe(
-          "checkpoint old holds RAM state saved under fake 0, and this host runs fake 1; it restores only under the same one"
+          "checkpoint hot holds RAM state saved under fake 1, and this host runs fake 2; it restores only under the same one"
         );
         expect(callsTo(host, "restore")).toStrictEqual([]);
         expect(host.fake.machines.has("copy")).toBe(false);
         expect(yield* machineNames({ store })).toStrictEqual(["dev"]);
+
+        yield* client.restoreMachine({ checkpoint: "cold", name: "copy" });
+
+        expect(yield* machineNames({ store })).toStrictEqual(["dev", "copy"]);
       })
   );
 
