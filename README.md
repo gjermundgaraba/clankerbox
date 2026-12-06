@@ -79,7 +79,7 @@ A smolvm host's runtime pin names the smolvm release in its `runtime.smolvm.pref
 
 - Install the new release into its own prefix, as above, point `runtime.smolvm.prefix` at it and restart the host. Keep the old prefix until its last machine is deleted, since running VMs and their disks still use it.
 - A machine left running across the move can't be forked or captured until it is stopped and started again: a `fork`, `checkpoint capture` or `stop --capture` of it answers `PinMismatch` and records nothing.
-- Checkpoints of a running machine captured before hold its RAM state, and can't be restored: a `restore` of one answers `PinMismatch` and records nothing. Delete them, and capture again where needed. Those of a stopped machine restore under any release.
+- Checkpoints of a running machine captured before hold its RAM state, and can't be restored: a `restore` of one answers `PinMismatch` and records nothing. Delete them, and capture again where needed. Those of a stopped machine that a host of this release or later captured restore under any release.
 - Each template build's copy on the host is `outdated`, so no create from it goes there: build each template again once every smolvm host has moved.
 - The first create of each base pulls its image again.
 
