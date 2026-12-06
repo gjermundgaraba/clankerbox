@@ -66,7 +66,6 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
-  sightingIn,
   stateIn,
   targetOf,
   timeoutFail,
@@ -76,7 +75,6 @@ import type {
   Handle,
   Held,
   Observed,
-  Sighting,
   Origin,
   Sized,
   Target,
@@ -1268,16 +1266,16 @@ export const make = (
     const readAlone = (machine: Ref) =>
       Effect.flatMap(found(machine), (handle) =>
         handle === undefined
-          ? Effect.succeed<Sighting>({ state: "missing" })
+          ? Effect.succeed<MachineState>("missing")
           : Effect.map(observed([targetOf(machine, handle)]), (seen) =>
-              sightingIn(seen, machine)
+              stateIn(seen, machine)
             )
       ).pipe(
         inTime(`the ${traits.runtime} runtime's read of ${machine.name}`),
         Effect.catch((error) =>
           Effect.as(
             Effect.logWarning(`read ${machine.name}: ${error.message}`),
-            { state: "unknown" } satisfies Sighting
+            "unknown" as const
           )
         ),
         Effect.map((seen) => [machine.name, seen] as const)
@@ -1310,7 +1308,7 @@ export const make = (
           return new Map(
             machines.map(({ name }) => [
               name,
-              resolved.get(name) ?? sightingIn(seen, { name }),
+              resolved.get(name) ?? stateIn(seen, { name }),
             ])
           );
         })

@@ -409,7 +409,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           })
         );
         expect(yield* runtime.observe([machine])).toStrictEqual(
-          new Map([[machine.name, { state: "running" }]])
+          new Map([[machine.name, "running"]])
         );
       })
   );
@@ -636,7 +636,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           run: false,
           jobExit: 2,
           log: `VM "${vm}" is already running!\n`,
-          state: { state: "running" },
+          state: "running",
         });
       })
   );
@@ -1591,9 +1591,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(observed).toStrictEqual(
           new Map([
-            [up.name, { state: "running" }],
-            [down.name, { state: "stopped" }],
-            [gone.name, { state: "missing" }],
+            [up.name, "running"],
+            [down.name, "stopped"],
+            [gone.name, "missing"],
           ])
         );
         expect(
@@ -1671,7 +1671,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           setAgain: mac.clockSets.slice(before).map((each) => each.vm),
         }).toStrictEqual({
           refused: "Internal",
-          state: new Map([[machine.name, { state: "running" }]]),
+          state: new Map([[machine.name, "running"]]),
           setAgain: [vm],
         });
       })
@@ -1703,14 +1703,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             .filter((line) => line.startsWith("launchctl kickstart")),
           after: yield* runtime.observe([machine]),
         }).toStrictEqual({
-          observed: new Map([[machine.name, { state: "stopped" }]]),
+          observed: new Map([[machine.name, "stopped"]]),
           used: [
             { resource: "runningVms", limit: 2, used: 0 },
             { resource: "cpu", used: 0 },
             { resource: "ramMib", used: 0 },
           ],
           kickstarted: [`launchctl kickstart gui/501/${vm}`],
-          after: new Map([[machine.name, { state: "running" }]]),
+          after: new Map([[machine.name, "running"]]),
         });
       })
   );
@@ -1781,8 +1781,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           unreadable.map(
             () =>
               new Map([
-                [machine.name, { state: "unknown" }],
-                [other.name, { state: "stopped" }],
+                [machine.name, "unknown"],
+                [other.name, "stopped"],
               ])
           )
         );
@@ -1829,8 +1829,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(reads._tag === "Some" ? reads.value : "hung").toStrictEqual([
           new Map([
-            ["growing", { state: "stopped" }],
-            ["other", { state: "running" }],
+            ["growing", "stopped"],
+            ["other", "running"],
           ]),
           vmOf(growing),
         ]);
@@ -1920,7 +1920,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
           expect([executable, observed]).toStrictEqual([
             executable,
-            new Map([[machine.name, { state: "running" }]]),
+            new Map([[machine.name, "running"]]),
           ]);
           expect(used[0]).toStrictEqual({
             resource: "runningVms",
@@ -1932,7 +1932,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             `tart exec ${vm} sudo -n /sbin/shutdown -h now`,
           ]);
           expect(yield* runtime.observe([machine])).toStrictEqual(
-            new Map([[machine.name, { state: "stopped" }]])
+            new Map([[machine.name, "stopped"]])
           );
         }
       })
@@ -2040,7 +2040,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         expect(yield* runtime.observe([machine])).toStrictEqual(
-          new Map([[machine.name, { state: "missing" }]])
+          new Map([[machine.name, "missing"]])
         );
       })
   );
@@ -2081,7 +2081,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         mac.starting.add(vmOf(machine));
 
         expect(yield* runtime.observe([machine])).toStrictEqual(
-          new Map([[machine.name, { state: "running" }]])
+          new Map([[machine.name, "running"]])
         );
       })
   );

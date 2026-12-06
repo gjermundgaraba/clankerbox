@@ -59,10 +59,6 @@ export const MachineState = Machine.fields.state;
 
 export type MachineState = typeof MachineState.Type;
 
-export const Sighting = Schema.Struct({ state: MachineState });
-
-export type Sighting = typeof Sighting.Type;
-
 const TailnetKey = Schema.RedactedFromValue(Schema.String);
 
 const bootedUnderPin = { pin: Schema.optionalKey(Schema.String) };
@@ -237,7 +233,7 @@ export const HostHttp = ActionHttp.make(
       description:
         "Read each machine's state from the runtime. A machine it couldn't read is unknown.",
       input: Schema.Struct({ machines: Schema.Array(Ref) }),
-      success: Schema.Array(Schema.Struct({ name: Name, ...Sighting.fields })),
+      success: Schema.Array(Schema.Struct({ name: Name, state: MachineState })),
     }),
     Action.make("readSizes", {
       ...read,

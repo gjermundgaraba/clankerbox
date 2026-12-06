@@ -447,10 +447,10 @@ describe("the smol cloud runtime on its host", () => {
         const { runtime, fake } = yield* onHost();
         const dev = yield* made(runtime, "dev");
 
-        yield* fake.fail(dev.handle, "the node it ran on was lost");
+        yield* fake.fail(dev.handle);
 
         expect(yield* runtime.observe([dev])).toStrictEqual(
-          new Map([[dev.name, { state: "stopped" }]])
+          new Map([[dev.name, "stopped"]])
         );
       })
     )
@@ -801,8 +801,8 @@ describe("the smol cloud runtime over an account without a card", () => {
           ).pipe(Effect.provide(Logger.layer([capturing(lines)])));
 
           expect(Object.fromEntries(observed)).toStrictEqual({
-            dev: { state: "running" },
-            web: { state: "running" },
+            dev: "running",
+            web: "running",
           });
           expect(
             lines.filter((line) =>

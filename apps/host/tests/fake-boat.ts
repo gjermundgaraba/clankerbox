@@ -577,10 +577,8 @@ export const fakeBoat = (
       type: sandbox.type,
       labels: sandbox.labels,
       createdAt: sandbox.createdAt,
-      updatedAt: sandbox.createdAt,
       dataExpiredAt: sandbox.dataExpired ? sandbox.createdAt : null,
       hydrated: sandbox.hydratingFor === 0,
-      error: sandbox.failed ? "fake boat failed its sandbox" : null,
     });
 
     const sandboxJson = (sandbox: FakeSandbox) => {

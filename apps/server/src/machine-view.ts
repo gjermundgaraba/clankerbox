@@ -8,18 +8,10 @@ import { desiredOf, phaseOf } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { identityOf } from "./steps.ts";
 
-export interface Seen {
-  readonly seen: MachineState;
-}
-
-export const heardOf = ({ state }: { readonly state: MachineState }): Seen => ({
-  seen: state,
-});
-
-export const readMachines = (
+export const readStates = (
   hosts: Hosts,
   rows: readonly MachineRow[]
-): Effect.Effect<ReadonlyMap<string, Seen>> =>
+): Effect.Effect<ReadonlyMap<string, MachineState>> =>
   Effect.gen(function* () {
     const [kept, undone] = Arr.partition(rows, (found) =>
       found.state === "undone" ? Result.fail(found.name) : Result.succeed(found)
@@ -38,29 +30,11 @@ export const readMachines = (
       { concurrency: "unbounded" }
     );
 
-    return new Map<string, Seen>([
-      ...undone.map((name) => [name, { seen: "missing" }] as const),
-      ...answers
-        .flat()
-        .map((answer) => [answer.name, heardOf(answer)] as const),
+    return new Map<string, MachineState>([
+      ...undone.map((name) => [name, "missing"] as const),
+      ...answers.flat().map(({ name, state }) => [name, state] as const),
     ]);
   });
-
-export const readStates = (
-  hosts: Hosts,
-  rows: readonly MachineRow[]
-): Effect.Effect<ReadonlyMap<string, MachineState>> =>
-  Effect.map(
-    readMachines(hosts, rows),
-    (heard) =>
-      new Map(Array.from(heard, ([name, { seen }]) => [name, seen] as const))
-  );
-
-export const seenOf = (hosts: Hosts, found: MachineRow): Effect.Effect<Seen> =>
-  Effect.map(
-    readMachines(hosts, [found]),
-    (heard) => heard.get(found.name) ?? { seen: "unknown" }
-  );
 
 export const stateIn = (
   found: MachineRow,

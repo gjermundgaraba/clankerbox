@@ -32,7 +32,7 @@ export interface FakeMachine {
   readonly restoredFrom: string | undefined;
   readonly branchedFrom: string | undefined;
   readonly rootBranch: string;
-  failedWith?: string | undefined;
+  failed?: true;
 }
 
 export interface FakeCheckpoint {
@@ -71,7 +71,7 @@ export interface FakeSmolCloud {
     id?: string | number
   ) => Effect.Effect<void>;
   readonly capturedUnanswered: (id: string) => Effect.Effect<void>;
-  readonly fail: (id: string, why: string) => Effect.Effect<void>;
+  readonly fail: (id: string) => Effect.Effect<void>;
   readonly calls: readonly string[];
   readonly machines: ReadonlyMap<string, FakeMachine>;
   readonly checkpoints: ReadonlyMap<string, FakeCheckpoint>;
@@ -145,9 +145,7 @@ const answer = (status: number, body?: unknown): Answer =>
 const recordOf = (machine: FakeMachine) => ({
   id: machine.id,
   name: machine.name,
-  ...(machine.failedWith === undefined
-    ? { state: machine.state }
-    : { state: "error", error: machine.failedWith }),
+  state: machine.failed === true ? "error" : machine.state,
   ...(machine.branchedFrom === undefined
     ? {}
     : { parentMachineId: machine.branchedFrom }),
@@ -1034,12 +1032,12 @@ export const fakeSmolCloud = (
             await capture(machine);
           }
         }),
-      fail: (id: string, why: string) =>
+      fail: (id: string) =>
         Effect.sync(() => {
           const machine = machines.get(id);
 
           if (machine !== undefined) {
-            machine.failedWith = why;
+            machine.failed = true;
           }
         }),
       calls,

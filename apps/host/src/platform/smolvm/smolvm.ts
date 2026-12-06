@@ -51,7 +51,6 @@ import type {
   MachineRef,
   MachineState,
   Observed,
-  Sighting,
   Sizes,
   StateError,
   Target,
@@ -159,7 +158,7 @@ const machineReadWait = Duration.subtract(stateReadWait, Duration.seconds(1));
 
 export const observeEach = (
   machines: readonly Target[],
-  read: (machine: Target) => Effect.Effect<Sighting, Internal>
+  read: (machine: Target) => Effect.Effect<MachineState, Internal>
 ): Effect.Effect<Observed> =>
   Effect.flatMap(Semaphore.make(observeConcurrency), (turns) =>
     Effect.forEach(
@@ -175,12 +174,12 @@ export const observeEach = (
                   message: `no answer within ${Duration.format(machineReadWait)}`,
                 })
             ),
-            Effect.catch((error): Effect.Effect<Sighting> =>
+            Effect.catch((error): Effect.Effect<MachineState> =>
               Effect.as(
                 Effect.logWarning(
                   `couldn't read ${machine.name}'s state: ${error.message}`
                 ),
-                { state: "unknown" }
+                "unknown" as const
               )
             ),
             Effect.map((state) => [machine.name, state] as const)
@@ -358,12 +357,12 @@ export const stateOf = (state: RecordState): MachineState =>
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/config.rs#L55-L63
 const startsAfresh: RecordState = "unreachable";
 
-const sightingOf = (recorded: RecordState | "missing"): Sighting => {
+const seenAs = (recorded: RecordState | "missing"): MachineState => {
   if (recorded === "missing") {
-    return { state: "missing" };
+    return "missing";
   }
 
-  return { state: recorded === startsAfresh ? "stopped" : stateOf(recorded) };
+  return recorded === startsAfresh ? "stopped" : stateOf(recorded);
 };
 
 const leftBehind = (
@@ -558,13 +557,11 @@ export const make = (
 
     const observe = (machines: readonly Target[]) =>
       observeEach(machines, (machine) =>
-        Effect.map(status(machine.handle), sightingOf)
+        Effect.map(status(machine.handle), seenAs)
       );
 
     const holdingRam = (machines: readonly Target[]) =>
-      observeEach(machines, (machine) =>
-        Effect.map(state(machine.handle), (seen): Sighting => ({ state: seen }))
-      );
+      observeEach(machines, (machine) => state(machine.handle));
 
     const copyable = (machine: Target) =>
       Effect.flatMap(

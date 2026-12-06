@@ -41,11 +41,11 @@ describe.runIf(dir !== "")("agent-sandbox, on kind", () => {
         const both = yield* runtime.observe([a, b]);
 
         expect(Object.fromEntries(one)).toStrictEqual({
-          a: { state: "missing" },
+          a: "missing",
         });
         expect(Object.fromEntries(both)).toStrictEqual({
-          a: { state: "missing" },
-          b: { state: "missing" },
+          a: "missing",
+          b: "missing",
         });
         expect(single).toHaveLength(1);
         expect(single[0]).toMatch(

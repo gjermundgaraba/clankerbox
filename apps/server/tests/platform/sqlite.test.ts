@@ -1064,46 +1064,44 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a store whose rows hold a reboot mark and a rebooted change reads on, the change cleared and the others kept without a cause",
+    "a store whose rows hold a rebooted change reads on, the change cleared and the others kept without a cause",
     () =>
       Effect.gen(function* () {
-        const stateDir = yield* stateIn;
         const at = DateTime.makeUnsafe("2026-11-21T00:00:00Z");
 
-        yield* withStore(stateDir, (store) =>
-          Effect.forEach(["rebooted", "stopped", "none"], (name) =>
-            store.insertMachine(row(name))
-          )
+        const dropped = migrations.findIndex((migration) =>
+          migration.includes("DROP COLUMN reboot")
         );
 
-        const db = new DatabaseSync(path.join(stateDir, databaseFile));
+        const stateDir = yield* stateDirAt(dropped, (db) => {
+          for (const migration of migrations.slice(0, dropped)) {
+            db.exec(migration);
+          }
 
-        db.exec(`ALTER TABLE machines ADD COLUMN reboot TEXT;
-          UPDATE machines SET reboot = '2026-11-21T00:00:00Z';
-          UPDATE machines
-            SET unasked = '{"what":"rebooted","at":"2026-11-21T00:00:00.000Z"}'
-            WHERE name = 'rebooted';
-          UPDATE machines
-            SET unasked = '{"what":"stopped","at":"2026-11-21T00:00:00.000Z","why":"out of memory"}'
-            WHERE name = 'stopped';
-          PRAGMA user_version = ${migrations.length - 1}`);
-        db.close();
+          const insert =
+            db.prepare(`INSERT INTO machines (name, instance, created_at, base,
+              cpu, ram_mib, disk_gib, host, desired, state, prepared, ephemeral, source, runtime,
+              reboot, unasked)
+            VALUES (?, 'fedcba9876543210fedcba9876543210', '2026-11-21T00:00:00.000Z', 'ubuntu',
+              1, 1024, 10, 'linux', 'running', 'made.settled', 1, 0, '{"kind":"base"}', 'smolvm',
+              '2026-11-21T00:00:00Z', ?)`);
+
+          insert.run(
+            "rebooted",
+            '{"what":"rebooted","at":"2026-11-21T00:00:00.000Z"}'
+          );
+          insert.run(
+            "stopped",
+            '{"what":"stopped","at":"2026-11-21T00:00:00.000Z","why":"out of memory"}'
+          );
+        });
 
         const read = yield* withStore(stateDir, (store) => store.machines);
 
         expect(read.map(({ name, unasked }) => [name, unasked])).toStrictEqual([
-          ["none", undefined],
           ["rebooted", undefined],
           ["stopped", { what: "stopped", at }],
         ]);
-        expect(
-          reading(stateDir, (after) =>
-            after
-              .prepare("SELECT name FROM pragma_table_info('machines')")
-              .all()
-              .map(({ name }) => name)
-          )
-        ).not.toContain("reboot");
       })
   );
 

@@ -42,7 +42,6 @@ import type {
   Interface,
   MachineState,
   Observed,
-  Sighting,
   Origin,
   Sizes,
   Target,
@@ -176,10 +175,6 @@ const stateOf = (record: MachineRecord | undefined): MachineState => {
     }
   }
 };
-
-const sightingOf = (record: MachineRecord | undefined): Sighting => ({
-  state: stateOf(record),
-});
 
 const isGone = (error: ApiError) =>
   error._tag === "Refused" && error.status === 404;
@@ -885,7 +880,7 @@ export const make = (
       if (machines.length === 1 && only !== undefined) {
         return Effect.map(
           record(only.handle),
-          (found): Observed => new Map([[only.name, sightingOf(found)]])
+          (found): Observed => new Map([[only.name, stateOf(found)]])
         );
       }
 
@@ -895,7 +890,7 @@ export const make = (
         return new Map(
           machines.map(({ name, handle }) => [
             name,
-            sightingOf(byHandle.get(handle)),
+            stateOf(byHandle.get(handle)),
           ])
         );
       });

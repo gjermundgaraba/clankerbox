@@ -43,7 +43,6 @@ import type {
   MachineState,
   Observed,
   Origin,
-  Sighting,
   Target,
 } from "../../runtime.ts";
 import { publishAddress } from "../../settings.ts";
@@ -163,9 +162,8 @@ const readAs: Readonly<Record<Held, MachineState>> = {
   gone: "missing",
 };
 
-const sightingOf = (sandbox: Sandbox | undefined): Sighting => ({
-  state: readAs[heldOf(sandbox)],
-});
+const seenAs = (sandbox: Sandbox | undefined): MachineState =>
+  readAs[heldOf(sandbox)];
 
 type Goal = "running" | "stopped" | "gone";
 
@@ -821,7 +819,7 @@ export const make = (
         if (machines.length === 1 && only !== undefined) {
           return api.sandbox(only.handle).pipe(
             Effect.map(
-              (sandbox): Observed => new Map([[only.name, sightingOf(sandbox)]])
+              (sandbox): Observed => new Map([[only.name, seenAs(sandbox)]])
             ),
             Effect.mapError(internal(`couldn't read ${only.name}`))
           );
@@ -837,7 +835,7 @@ export const make = (
             return new Map(
               machines.map((machine) => [
                 machine.name,
-                sightingOf(byId.get(machine.handle)),
+                seenAs(byId.get(machine.handle)),
               ])
             );
           })

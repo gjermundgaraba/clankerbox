@@ -44,7 +44,7 @@ import {
 } from "../../src/platform/boat/boat.ts";
 import { types } from "../../src/platform/boat/traits.ts";
 import { SweepEvery } from "../../src/platform/tombstones.ts";
-import { Handle, Runtime, sightingIn } from "../../src/runtime.ts";
+import { Handle, Runtime, stateIn } from "../../src/runtime.ts";
 import type { Interface, RuntimeError, Target } from "../../src/runtime.ts";
 import { fakeBoat } from "../fake-boat.ts";
 import type { FakeBoat, FakeBoatOptions } from "../fake-boat.ts";
@@ -646,7 +646,7 @@ describe("the boat runtime over fake boat", () => {
             starts: 1,
             marker: "fresh\n",
             saves: [],
-            source: new Map([[source.name, { state: "running" }]]),
+            source: new Map([[source.name, "running"]]),
           });
         })
       ),
@@ -798,7 +798,7 @@ describe("the boat runtime over fake boat", () => {
           expect(boat.starts() - from).toBe(0);
           expect([...boat.snapshots.keys()]).toStrictEqual([]);
           expect(yield* runtime.observe([source])).toStrictEqual(
-            new Map([[source.name, { state: "running" }]])
+            new Map([[source.name, "running"]])
           );
 
           const fitting = yield* forkAt("fits", types.large);
@@ -1082,9 +1082,9 @@ describe("the boat runtime over fake boat", () => {
             const observed = yield* runtime.observe(machines);
 
             expect(Object.fromEntries(observed)).toStrictEqual({
-              a: { state: "running" },
-              b: { state: "running" },
-              c: { state: "running" },
+              a: "running",
+              b: "running",
+              c: "running",
             });
           }),
         { pageSize: 1 }
@@ -1115,7 +1115,7 @@ describe("the boat runtime over fake boat", () => {
           const several = asked().slice(middle);
 
           expect(Object.fromEntries(one)).toStrictEqual({
-            a: { state: "running" },
+            a: "running",
           });
           expect(single).toStrictEqual([`GET /sandboxes/${a.handle}`]);
           expect(several).toStrictEqual(["GET /sandboxes?"]);
@@ -1283,7 +1283,7 @@ describe("each boat goal from each state boat holds", () => {
                 return [
                   held,
                   {
-                    observe: sightingIn(yield* runtime.observe([read]), read),
+                    observe: stateIn(yield* runtime.observe([read]), read),
                     find:
                       (yield* runtime.find(read)) === read.handle
                         ? "found"
@@ -1305,7 +1305,7 @@ describe("each boat goal from each state boat holds", () => {
 
           expect(Object.fromEntries(found)).toStrictEqual({
             running: {
-              observe: { state: "running" },
+              observe: "running",
               find: "found",
               capture: "done",
               start: "done",
@@ -1313,7 +1313,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             archiving: {
-              observe: { state: "stopped" },
+              observe: "stopped",
               find: "found",
               capture: "done",
               start: "done",
@@ -1321,7 +1321,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             stopped: {
-              observe: { state: "stopped" },
+              observe: "stopped",
               find: "found",
               capture: "done",
               start: "done",
@@ -1329,7 +1329,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             expired: {
-              observe: { state: "missing" },
+              observe: "missing",
               find: "found",
               capture: "Missing",
               start: "Missing",
@@ -1337,7 +1337,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             error: {
-              observe: { state: "stopped" },
+              observe: "stopped",
               find: "found",
               capture: "WrongState error",
               start: "done",
@@ -1345,7 +1345,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             cancelled: {
-              observe: { state: "missing" },
+              observe: "missing",
               find: "none",
               capture: "Missing",
               start: "Missing",
@@ -1353,7 +1353,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             gone: {
-              observe: { state: "missing" },
+              observe: "missing",
               find: "none",
               capture: "Missing",
               start: "Missing",

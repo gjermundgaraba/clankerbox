@@ -51,8 +51,8 @@ import type {
   Held,
   Identity,
   Interface,
+  MachineState,
   Origin,
-  Sighting,
   Sized,
   Sizes,
 } from "../../../src/runtime.ts";
@@ -524,10 +524,10 @@ layer(NodeServices.layer)((it) => {
 
       expect(observed).toStrictEqual(
         new Map([
-          ["dev", { state: "running" }],
-          ["two", { state: "stopped" }],
-          ["far", { state: "stopped" }],
-          ["gone", { state: "missing" }],
+          ["dev", "running"],
+          ["two", "stopped"],
+          ["far", "stopped"],
+          ["gone", "missing"],
         ])
       );
       expect(smolvmArgs(spawner.calls).map((args) => args[3])).toStrictEqual(
@@ -569,8 +569,8 @@ layer(NodeServices.layer)((it) => {
 
         expect(observed).toStrictEqual(
           new Map([
-            ["dev", { state: "unknown" }],
-            ["two", { state: "stopped" }],
+            ["dev", "unknown"],
+            ["two", "stopped"],
           ])
         );
         expect(logged).toStrictEqual([
@@ -610,8 +610,8 @@ layer(NodeServices.layer)((it) => {
         expect(Duration.format(waited)).toBe("8s");
         expect(value).toStrictEqual(
           new Map([
-            ["two", { state: "stopped" }],
-            ...hanging.map(({ name }) => [name, { state: "unknown" }] as const),
+            ["two", "stopped"],
+            ...hanging.map(({ name }) => [name, "unknown"] as const),
           ])
         );
       })
@@ -2536,7 +2536,7 @@ layer(NodeServices.layer)((it) => {
       yield* observeEach(
         Array.from({ length: 12 }, (_, index) => observed(`m${index}`)),
         () =>
-          Effect.gen(function* (): Effect.fn.Return<Sighting> {
+          Effect.gen(function* (): Effect.fn.Return<MachineState> {
             running += 1;
             most = Math.max(most, running);
 
@@ -2544,7 +2544,7 @@ layer(NodeServices.layer)((it) => {
 
             running -= 1;
 
-            return { state: "running" } satisfies Sighting;
+            return "running" satisfies MachineState;
           })
       );
 
@@ -2626,8 +2626,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         expect(Object.fromEntries(read)).toStrictEqual({
-          dev: { state: "running" },
-          two: { state: "unknown" },
+          dev: "running",
+          two: "unknown",
         });
         expect(capacity).toContainEqual({
           resource: "ramMib",

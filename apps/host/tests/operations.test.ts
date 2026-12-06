@@ -2955,9 +2955,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ]);
 
         expect(Object.fromEntries(states)).toStrictEqual({
-          ok: { state: "running" },
-          broken: { state: "unknown" },
-          gone: { state: "missing" },
+          ok: "running",
+          broken: "unknown",
+          gone: "missing",
         });
       })
   );

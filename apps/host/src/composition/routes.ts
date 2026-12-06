@@ -11,7 +11,7 @@ import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import { Effect, Layer } from "effect";
 
 import { Operations } from "../operations.ts";
-import { Runtime, sightingIn } from "../runtime.ts";
+import { Runtime, stateIn } from "../runtime.ts";
 import type { HostSettings } from "../settings.ts";
 
 type Served = Pick<HostSettings, "id" | "bases" | "tailnet">;
@@ -41,7 +41,7 @@ const app = (config: Served) =>
           Effect.map(operations.read(machines), (observed) =>
             machines.map(({ name }) => ({
               name,
-              ...sightingIn(observed, { name }),
+              state: stateIn(observed, { name }),
             }))
           ),
         readSizes: ({ machine }) => operations.sizes(machine),

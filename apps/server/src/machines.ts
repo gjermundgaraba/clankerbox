@@ -82,12 +82,10 @@ import type { MachineEvent, MachineRow, Move, Wish } from "./machine-chart.ts";
 import {
   machineOf,
   phaseShown,
-  seenOf,
   readStates,
   stateIn,
   stateOf,
 } from "./machine-view.ts";
-import type { Seen } from "./machine-view.ts";
 import {
   collect,
   cutShort,
@@ -618,12 +616,10 @@ export const make = (
           return yield* applying(name, { type: "refused", error: refused });
         }
 
-        const heard: Seen =
+        const seen: MachineState =
           stageOf(found.state) === "made"
-            ? (swept?.heard ?? (yield* seenOf(hosts, found)))
-            : { seen: "unknown" };
-
-        const { seen } = heard;
+            ? (swept?.seen ?? (yield* stateOf(hosts, found)))
+            : "unknown";
 
         const check = tailnets.get(name) ?? firstCheck;
 
