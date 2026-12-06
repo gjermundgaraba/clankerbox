@@ -89,15 +89,13 @@ One app per program: `clankerbox`, `clankerbox-server` and `clankerbox-host`
 publish from `apps/`, at the SDK's version. The CLI imports the SDK; the server
 and the host import the SDK and the host contract (`packages/host-contract`),
 and the server never imports the host, which it reaches only over the network;
-each provider (`packages/rivet-sandbox-agent`, `packages/amp-orbs`) imports the
-SDK; the SDK imports none of them. A client never reaches a host's API: it knows
+the SDK imports none of them. A client never reaches a host's API: it knows
 one URL, and hosts only as the operator's views `hosts` and `capacity`. Each
 package's `package.json` dependencies hold that boundary, since pnpm resolves
 nothing else. Its dev dependencies resolve in `src` as well, so the lint fence
 keeps an app's `src` off the apps its tests take. Tests are the one place apps
-meet: the server's take the host's `./testing`, the CLI's the server's, and
-each provider's the server's and the host's, each as a dev dependency. None of
-the `./testing` exports is published.
+meet: the server's take the host's `./testing` and the CLI's the server's, each
+as a dev dependency. None of the `./testing` exports is published.
 
 Code is grouped by domain, not by mechanism. In the server and the host, domain
 files sit flat in `src/`, adapters in `platform/` and the entry's assembly in
@@ -105,15 +103,14 @@ files sit flat in `src/`, adapters in `platform/` and the entry's assembly in
 Tests mirror `src/` under each package's `tests/`; suites over a served control
 plane (`apps/server/tests`) or the whole CLI span domains on purpose.
 
-Layers are chosen only at an entry: each app's `main.ts`, the SDK's `node.ts`,
-the Sandbox Agent provider's `index.ts` and the Amp orb provider's `main.ts`.
-Tests pass their own.
+Layers are chosen only at an entry: each app's `main.ts` and the SDK's
+`node.ts`. Tests pass their own.
 
 ## Tests
 
 - Every port a test of any package listens on is in one table, the host's
-  `tests/port-slot.ts`, whose global setup the host's, the server's, the CLI's
-  and both providers' tests each run to claim a slot for the run.
+  `tests/port-slot.ts`, whose global setup the host's, the server's and the
+  CLI's tests each run to claim a slot for the run.
 - Each runtime passes `apps/host/tests/runtime-contract.ts` over its own fake
   provider. agent-sandbox's runs over a real kind cluster instead:
   `vp run test:kind` in `apps/host` makes the cluster with the agent-sandbox
@@ -224,9 +221,6 @@ Tests pass their own.
   CI's `.github/stale-doc-names.ts` fails a change that removes a name from the
   code while a Markdown line it left alone still cites it in backticks; a fact
   told only in words, with no name, is still yours to find.
-
-Removable packages are not a practice here: the provider package is optional,
-but CI publishes it beside the SDK.
 
 ## Effect
 

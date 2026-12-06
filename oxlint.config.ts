@@ -19,13 +19,6 @@ const domainImports = [
   "^@clankerbox/host-contract(/traits)?$",
 ];
 
-const rivetNodeFiles = [
-  "packages/rivet-sandbox-agent/src/fetch.ts",
-  "packages/rivet-sandbox-agent/src/index.ts",
-  "packages/rivet-sandbox-agent/src/relay.ts",
-  "packages/rivet-sandbox-agent/src/tunnel.ts",
-];
-
 const providerClients = [
   "apps/host/src/platform/agent-sandbox/*.ts",
   "apps/host/src/platform/boat/*.ts",
@@ -61,10 +54,6 @@ export default config({
         "apps/host/tests/serving.ts",
         "apps/server/src/main.ts",
         "apps/server/tests/serve.ts",
-        "packages/amp-orbs/src/main.ts",
-        "packages/rivet-sandbox-agent/src/provider.ts",
-        "packages/rivet-sandbox-agent/tests/leave-tunnel.ts",
-        "packages/rivet-sandbox-agent/tests/provider.test.ts",
       ],
       rules: { "fence/no-manual-run": "off" },
     },
@@ -316,82 +305,6 @@ export default config({
             ],
             because:
               "a command imports effect, the SDK and its siblings; a client knows the control plane's contract, never a host's, and Node and @effect/platform-node are for main.ts",
-          },
-        ],
-      },
-    },
-    {
-      excludeFiles: rivetNodeFiles,
-      files: ["packages/rivet-sandbox-agent/src/**/*.ts"],
-      rules: {
-        "fence/allowed-imports": [
-          "error",
-          {
-            allow: [
-              "^\\./[a-z-]+\\.ts$",
-              "^effect$",
-              "^effect/(encoding|process)$",
-              "^@gjermundgaraba/clankerbox-sdk$",
-              "^sandbox-agent$",
-            ],
-            because:
-              "Node and @effect/platform-node enter the provider only in index.ts, its Layers, tunnel.ts, the ssh tunnel, relay.ts, the sandbox's port in front of it, and fetch.ts, the SDK's fetch through it",
-          },
-        ],
-      },
-    },
-    {
-      excludeFiles: ["packages/amp-orbs/src/main.ts"],
-      files: ["packages/amp-orbs/src/**/*.ts"],
-      rules: {
-        "fence/allowed-imports": [
-          "error",
-          {
-            allow: [
-              "^\\./[a-z-]+\\.ts$",
-              "^effect$",
-              "^effect/cli$",
-              "^@gjermundgaraba/clankerbox-sdk$",
-              "^node:crypto$",
-            ],
-            because:
-              "Node's services and HTTP client and @effect/platform-node enter the Amp orb provider only in main.ts, its Layers",
-          },
-        ],
-      },
-    },
-    {
-      files: rivetNodeFiles,
-      rules: {
-        "fence/allowed-imports": [
-          "error",
-          {
-            allow: [
-              "^\\./[a-z-]+\\.ts$",
-              "^effect$",
-              "^@effect/platform-node/[A-Za-z]+$",
-              "^@gjermundgaraba/clankerbox-sdk(/node)?$",
-              "^node:[a-z_/]+$",
-            ],
-            because:
-              "the provider's Node files take Node, @effect/platform-node and the SDK, never the server or the host its tests take",
-          },
-        ],
-      },
-    },
-    {
-      files: ["packages/amp-orbs/src/main.ts"],
-      rules: {
-        "fence/allowed-imports": [
-          "error",
-          {
-            allow: [
-              "^\\./[a-z-]+\\.ts$",
-              "^effect$",
-              "^@effect/platform-node/[A-Za-z]+$",
-            ],
-            because:
-              "the Amp orb provider's main.ts takes Node's Layers from @effect/platform-node, never the server or the host its tests take",
           },
         ],
       },

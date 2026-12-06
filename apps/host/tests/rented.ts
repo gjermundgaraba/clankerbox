@@ -2,31 +2,14 @@ import { createServer } from "node:net";
 import type { Server } from "node:net";
 import path from "node:path";
 
-import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { Effect, Exit, FileSystem, Scope } from "effect";
 
 import type { PortRange } from "../src/settings.ts";
-import type { FakeBoat } from "./fake-boat.ts";
-import type { FakeSmolCloud } from "./fake-smol-cloud.ts";
 import { rentedRange, suitePorts } from "./port-slot.ts";
-import { boat, smolCloud } from "./providers.ts";
+import { smolCloud } from "./providers.ts";
 import type { Provider } from "./serving.ts";
 import { startHostOver } from "./support.ts";
-
-export type RentedApi =
-  | { readonly runtime: "smol-cloud"; readonly fake: FakeSmolCloud }
-  | { readonly runtime: "boat"; readonly fake: FakeBoat };
-
-export type RentedRuntime = RentedApi["runtime"];
-
-export interface RentedHost {
-  readonly id: string;
-  readonly url: string;
-  readonly api: RentedApi;
-  readonly traits: RuntimeTraits;
-  readonly dispose: Effect.Effect<void>;
-}
 
 const guarded = (port: number): Effect.Effect<Server | undefined> =>
   Effect.callback((resume) => {
@@ -104,31 +87,9 @@ const startOn = <F>(provider: Provider<F>, dir: string, id: string) =>
       id: host.id,
       url: host.url,
       fake: api.fake,
-      traits: provider.traits,
       dispose: Scope.close(scope, Exit.void),
     };
   });
 
-export const startRentedHost = (
-  dir: string,
-  options: {
-    readonly runtime: RentedRuntime;
-    readonly id: string;
-    readonly guestPath?: string | undefined;
-  }
-) =>
-  options.runtime === "smol-cloud"
-    ? Effect.map(
-        startOn(smolCloud(options.guestPath), dir, options.id),
-        ({ fake, ...host }): RentedHost => ({
-          ...host,
-          api: { runtime: "smol-cloud", fake },
-        })
-      )
-    : Effect.map(
-        startOn(boat(), dir, options.id),
-        ({ fake, ...host }): RentedHost => ({
-          ...host,
-          api: { runtime: "boat", fake },
-        })
-      );
+export const startRentedHost = (dir: string, id: string) =>
+  startOn(smolCloud(), dir, id);
