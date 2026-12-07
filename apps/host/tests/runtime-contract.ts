@@ -19,6 +19,7 @@ import type {
   Sized,
   Sizes,
 } from "../src/runtime.ts";
+import { underTest } from "./call-stalls.ts";
 
 export type Dropped = "make" | "delete";
 
@@ -902,7 +903,7 @@ export const runtimeContract = (subject: Subject): void => {
                 const reached = yield* stall(after, at);
 
                 const making = yield* Effect.forkChild(
-                  runtime.make(machine, fromImage, nextFree())
+                  underTest(runtime.make(machine, fromImage, nextFree()))
                 );
 
                 if (!(yield* cutAt(reached, making))) {
@@ -943,7 +944,11 @@ export const runtimeContract = (subject: Subject): void => {
             for (const at of stallsAt) {
               for (let after = 0; ; after += 1) {
                 const reached = yield* stall(after, at);
-                const stopping = yield* Effect.forkChild(runtime.stop(machine));
+
+                const stopping = yield* Effect.forkChild(
+                  underTest(runtime.stop(machine))
+                );
+
                 const cut = yield* cutAt(reached, stopping);
 
                 yield* runtime.stop(machine);
@@ -988,7 +993,7 @@ export const runtimeContract = (subject: Subject): void => {
                 const reached = yield* stall(after, at);
 
                 const deleting = yield* Effect.forkChild(
-                  runtime.delete(machine, new Set())
+                  underTest(runtime.delete(machine, new Set()))
                 );
 
                 const cut = yield* cutAt(reached, deleting);

@@ -3,6 +3,7 @@ import { Effect, Layer } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { expect } from "vite-plus/test";
 
+import { underTest } from "../call-stalls.ts";
 import { faultyHttp } from "./faulty-http.ts";
 
 const cluster = "http://cluster.test";
@@ -50,6 +51,6 @@ it.effect(
       ]);
 
       yield* release;
-    }).pipe(Effect.provide(faulty.layer));
+    }).pipe(underTest, Effect.provide(faulty.layer));
   }
 );

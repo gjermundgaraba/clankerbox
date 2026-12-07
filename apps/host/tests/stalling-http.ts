@@ -14,14 +14,12 @@ export const stallingHttp = <E, R>(
     HttpClient.HttpClient,
     Effect.map(HttpClient.HttpClient, (client) =>
       HttpClient.transform(client, (response, request) =>
-        Effect.suspend(() => {
-          const held = stalls.next(counts?.(request));
-
-          return Effect.andThen(
+        Effect.flatMap(stalls.next(counts?.(request)), (held) =>
+          Effect.andThen(
             held("start"),
             Effect.tap(response, () => held("end"))
-          );
-        })
+          )
+        )
       )
     )
   ).pipe(Layer.provide(base));
