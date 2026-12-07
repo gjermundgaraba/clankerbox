@@ -55,11 +55,8 @@ const admits = (
         return new Map(
           refs.map((asking) => [
             asking.name,
-            {
-              state:
-                machines.find((held) => held.machine.name === asking.name)
-                  ?.state ?? "missing",
-            },
+            machines.find((held) => held.machine.name === asking.name)?.state ??
+              "missing",
           ])
         );
       });

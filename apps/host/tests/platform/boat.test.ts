@@ -44,7 +44,7 @@ import {
 } from "../../src/platform/boat/boat.ts";
 import { types } from "../../src/platform/boat/traits.ts";
 import { SweepEvery } from "../../src/platform/tombstones.ts";
-import { Handle, Runtime, sightingIn } from "../../src/runtime.ts";
+import { Handle, Runtime, stateIn } from "../../src/runtime.ts";
 import type { Interface, RuntimeError, Target } from "../../src/runtime.ts";
 import { fakeBoat } from "../fake-boat.ts";
 import type { FakeBoat, FakeBoatOptions } from "../fake-boat.ts";
@@ -646,9 +646,7 @@ describe("the boat runtime over fake boat", () => {
             starts: 1,
             marker: "fresh\n",
             saves: [],
-            source: new Map([
-              [source.name, { state: "running", reboot: "never" }],
-            ]),
+            source: new Map([[source.name, "running"]]),
           });
         })
       ),
@@ -800,7 +798,7 @@ describe("the boat runtime over fake boat", () => {
           expect(boat.starts() - from).toBe(0);
           expect([...boat.snapshots.keys()]).toStrictEqual([]);
           expect(yield* runtime.observe([source])).toStrictEqual(
-            new Map([[source.name, { state: "running", reboot: "never" }]])
+            new Map([[source.name, "running"]])
           );
 
           const fitting = yield* forkAt("fits", types.large);
@@ -1084,9 +1082,9 @@ describe("the boat runtime over fake boat", () => {
             const observed = yield* runtime.observe(machines);
 
             expect(Object.fromEntries(observed)).toStrictEqual({
-              a: { state: "running", reboot: "never" },
-              b: { state: "running", reboot: "never" },
-              c: { state: "running", reboot: "never" },
+              a: "running",
+              b: "running",
+              c: "running",
             });
           }),
         { pageSize: 1 }
@@ -1115,147 +1113,12 @@ describe("the boat runtime over fake boat", () => {
           yield* runtime.observe([a, b]);
 
           const several = asked().slice(middle);
-          const after = boat.requests.length;
-
-          yield* runtime.observe([a, b]);
 
           expect(Object.fromEntries(one)).toStrictEqual({
-            a: { state: "running", reboot: "never" },
+            a: "running",
           });
           expect(single).toStrictEqual([`GET /sandboxes/${a.handle}`]);
-          expect(several).toStrictEqual([
-            "GET /sandboxes?",
-            `GET /sandboxes/${b.handle}`,
-          ]);
-          expect(asked().slice(after)).toStrictEqual(["GET /sandboxes?"]);
-        })
-      ),
-    30_000
-  );
-
-  it.live(
-    "a read of several machines reads a running sandbox's own record for its reboot mark, as boat's list answers it null, only when first seen, run afresh or its updatedAt moved, once more after a move that showed no new mark, and again after a read boat throttled",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const a = yield* made(runtime, "a");
-          const b = yield* made(runtime, "b");
-          const c = yield* made(runtime, "c");
-          const machines = [a, b, c];
-
-          yield* runtime.stop(c);
-          yield* boat.reboot(a.handle, "2026-11-21T00:00:00Z");
-
-          const ownReads = (from: number) =>
-            boat.requests
-              .slice(from)
-              .flatMap(({ method, path: at }) =>
-                method === "GET" && at.startsWith("/sandboxes/")
-                  ? [at.slice("/sandboxes/".length)]
-                  : []
-              )
-              .filter((id, at, all) => all.indexOf(id) === at)
-              .toSorted();
-
-          const read = Effect.gen(function* () {
-            const from = boat.requests.length;
-            const observed = yield* runtime.observe(machines);
-
-            return {
-              seen: Object.fromEntries(
-                [...observed].map(([name, { state, reboot }]) => [
-                  name,
-                  reboot === undefined ? state : `${state} ${reboot}`,
-                ])
-              ),
-              ownReads: ownReads(from),
-            };
-          });
-
-          const first = yield* read;
-          const steady = yield* read;
-
-          yield* boat.reboot(b.handle, "2026-11-21T00:01:00Z");
-          yield* boat.throttleReads(true);
-
-          const throttled = yield* read;
-
-          yield* boat.throttleReads(false);
-
-          const retried = yield* read;
-
-          yield* runtime.start(c, new Set());
-
-          const runAfresh = yield* read;
-
-          yield* boat.touch(a.handle, "2026-11-21T00:02:00Z");
-
-          const moved = yield* read;
-
-          yield* boat.reboot(a.handle, "2026-11-21T00:02:30Z");
-
-          const owed = yield* read;
-          const settled = yield* read;
-
-          expect({
-            first,
-            steady,
-            throttled,
-            retried,
-            runAfresh,
-            moved,
-            owed,
-            settled,
-          }).toStrictEqual({
-            first: {
-              seen: {
-                a: "running 2026-11-21T00:00:00Z",
-                b: "running never",
-                c: "stopped",
-              },
-              ownReads: [a.handle, b.handle].toSorted(),
-            },
-            steady: {
-              seen: { a: "running", b: "running", c: "stopped" },
-              ownReads: [],
-            },
-            throttled: {
-              seen: { a: "running", b: "running", c: "stopped" },
-              ownReads: [b.handle],
-            },
-            retried: {
-              seen: {
-                a: "running",
-                b: "running 2026-11-21T00:01:00Z",
-                c: "stopped",
-              },
-              ownReads: [b.handle],
-            },
-            runAfresh: {
-              seen: { a: "running", b: "running", c: "running never" },
-              ownReads: [c.handle],
-            },
-            moved: {
-              seen: {
-                a: "running 2026-11-21T00:00:00Z",
-                b: "running",
-                c: "running",
-              },
-              ownReads: [a.handle],
-            },
-            owed: {
-              seen: {
-                a: "running 2026-11-21T00:02:30Z",
-                b: "running",
-                c: "running",
-              },
-              ownReads: [a.handle],
-            },
-            settled: {
-              seen: { a: "running", b: "running", c: "running" },
-              ownReads: [],
-            },
-          });
+          expect(several).toStrictEqual(["GET /sandboxes?"]);
         })
       ),
     30_000
@@ -1420,7 +1283,7 @@ describe("each boat goal from each state boat holds", () => {
                 return [
                   held,
                   {
-                    observe: sightingIn(yield* runtime.observe([read]), read),
+                    observe: stateIn(yield* runtime.observe([read]), read),
                     find:
                       (yield* runtime.find(read)) === read.handle
                         ? "found"
@@ -1442,7 +1305,7 @@ describe("each boat goal from each state boat holds", () => {
 
           expect(Object.fromEntries(found)).toStrictEqual({
             running: {
-              observe: { state: "running", reboot: "never" },
+              observe: "running",
               find: "found",
               capture: "done",
               start: "done",
@@ -1450,7 +1313,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             archiving: {
-              observe: { state: "stopped" },
+              observe: "stopped",
               find: "found",
               capture: "done",
               start: "done",
@@ -1458,7 +1321,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             stopped: {
-              observe: { state: "stopped" },
+              observe: "stopped",
               find: "found",
               capture: "done",
               start: "done",
@@ -1466,10 +1329,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             expired: {
-              observe: {
-                state: "missing",
-                why: "boat deleted its disk 14 days into a stop",
-              },
+              observe: "missing",
               find: "found",
               capture: "Missing",
               start: "Missing",
@@ -1477,10 +1337,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             error: {
-              observe: {
-                state: "stopped",
-                why: "fake boat failed its sandbox",
-              },
+              observe: "stopped",
               find: "found",
               capture: "WrongState error",
               start: "done",
@@ -1488,7 +1345,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             cancelled: {
-              observe: { state: "missing" },
+              observe: "missing",
               find: "none",
               capture: "Missing",
               start: "Missing",
@@ -1496,7 +1353,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             gone: {
-              observe: { state: "missing" },
+              observe: "missing",
               find: "none",
               capture: "Missing",
               start: "Missing",

@@ -82,12 +82,10 @@ import type { MachineEvent, MachineRow, Move, Wish } from "./machine-chart.ts";
 import {
   machineOf,
   phaseShown,
-  seenOf,
   readStates,
   stateIn,
   stateOf,
 } from "./machine-view.ts";
-import type { Seen } from "./machine-view.ts";
 import {
   collect,
   cutShort,
@@ -172,9 +170,9 @@ export class Machines extends Context.Service<Machines, Interface>()(
   "@clankerbox/server/Machines"
 ) {}
 
-export const stoppedUnasked = (machine: string, why: string | undefined) =>
+export const stoppedUnasked = (machine: string) =>
   new WrongState({
-    message: `${machine} was stopped by its runtime, not by a request${why === undefined ? ", and the runtime gave no cause" : `: ${why}`}. Its memory and processes are gone, and nothing will start it again: start it to boot it cold`,
+    message: `${machine} was stopped by its runtime, not by a request. Its memory and processes are gone, and nothing will start it again: start it to boot it cold`,
     machine,
     state: "stopped",
   });
@@ -618,12 +616,10 @@ export const make = (
           return yield* applying(name, { type: "refused", error: refused });
         }
 
-        const heard: Seen =
+        const seen: MachineState =
           stageOf(found.state) === "made"
-            ? (swept?.heard ?? (yield* seenOf(hosts, found)))
-            : { seen: "unknown" };
-
-        const { seen } = heard;
+            ? (swept?.seen ?? (yield* stateOf(hosts, found)))
+            : "unknown";
 
         const check = tailnets.get(name) ?? firstCheck;
 
@@ -643,9 +639,7 @@ export const make = (
             found.after !== undefined &&
             (yield* unbegun(found.after)),
           at: yield* DateTime.now,
-          reboot: heard.reboot,
-          why: heard.why,
-          stoppedUnasked: stoppedUnasked(name, heard.why),
+          stoppedUnasked: stoppedUnasked(name),
         });
 
         if (answer.at === "written" && answer.next !== "removed") {
@@ -742,7 +736,6 @@ export const make = (
           after: undefined,
           boots: 0,
           booting: false,
-          reboot: undefined,
           unasked: undefined,
         };
 

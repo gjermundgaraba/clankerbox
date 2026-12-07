@@ -130,8 +130,7 @@ Tests pass their own.
   the built host, control plane and CLI.
 - A fake of a provider is written from what we believe of it, so a test against
   it proves only that the code does what we believed. A signal read from a
-  provider's undocumented behaviour, such as boat's reboot mark, which its list
-  omits and its own record holds, is proven only by driving the real adapter
+  provider's undocumented behaviour is proven only by driving the real adapter
   against the account and replaying what it read through the real chart.
 
 ## Weakenings the auth guards must refuse

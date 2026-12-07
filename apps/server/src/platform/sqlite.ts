@@ -245,6 +245,8 @@ export const migrations: readonly string[] = [
     minted_at TEXT NOT NULL,
     revoked_at TEXT
   ) STRICT`,
+  `ALTER TABLE machines DROP COLUMN reboot;
+  UPDATE machines SET unasked = NULL WHERE unasked ->> 'what' = 'rebooted'`,
 ];
 
 const isSqliteError = (

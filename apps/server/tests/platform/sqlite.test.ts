@@ -257,7 +257,6 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   after: undefined,
   boots: 0,
   booting: false,
-  reboot: undefined,
   unasked: undefined,
   ...fields,
 });
@@ -564,7 +563,6 @@ layer(NodeServices.layer)((it) => {
               "tailnet",
               "boots",
               "booting",
-              "reboot",
               "unasked"
             )
           )
@@ -1062,6 +1060,48 @@ layer(NodeServices.layer)((it) => {
         expect(error._tag).toBe("CannotStart");
         expect(error.message).toContain(path.join(stateDir, databaseFile));
         expect(error.message).toContain("no such column");
+      })
+  );
+
+  it.effect(
+    "a store whose rows hold a rebooted change reads on, the change cleared and the others kept without a cause",
+    () =>
+      Effect.gen(function* () {
+        const at = DateTime.makeUnsafe("2026-11-21T00:00:00Z");
+
+        const dropped = migrations.findIndex((migration) =>
+          migration.includes("DROP COLUMN reboot")
+        );
+
+        const stateDir = yield* stateDirAt(dropped, (db) => {
+          for (const migration of migrations.slice(0, dropped)) {
+            db.exec(migration);
+          }
+
+          const insert =
+            db.prepare(`INSERT INTO machines (name, instance, created_at, base,
+              cpu, ram_mib, disk_gib, host, desired, state, prepared, ephemeral, source, runtime,
+              reboot, unasked)
+            VALUES (?, 'fedcba9876543210fedcba9876543210', '2026-11-21T00:00:00.000Z', 'ubuntu',
+              1, 1024, 10, 'linux', 'running', 'made.settled', 1, 0, '{"kind":"base"}', 'smolvm',
+              '2026-11-21T00:00:00Z', ?)`);
+
+          insert.run(
+            "rebooted",
+            '{"what":"rebooted","at":"2026-11-21T00:00:00.000Z"}'
+          );
+          insert.run(
+            "stopped",
+            '{"what":"stopped","at":"2026-11-21T00:00:00.000Z","why":"out of memory"}'
+          );
+        });
+
+        const read = yield* withStore(stateDir, (store) => store.machines);
+
+        expect(read.map(({ name, unasked }) => [name, unasked])).toStrictEqual([
+          ["rebooted", undefined],
+          ["stopped", { what: "stopped", at }],
+        ]);
       })
   );
 

@@ -29,26 +29,9 @@ export const Sandbox = Schema.Struct({
   labels: Schema.optionalKey(Labels),
   dataExpiredAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   hydrated: Schema.optionalKey(Schema.Boolean),
-  updatedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  error: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 export type Sandbox = typeof Sandbox.Type;
-
-/**
- * A sandbox as `GET /sandboxes/{id}` answers it, with `lastReboot`, which
- * https://docs.boat.dev/openapi/boat-v1.yaml's `Sandbox` holds, but which its list,
- * `GET /sandboxes`, answers null for every sandbox, rebooted or not, as a live account showed on
- * 2026-11-21. So `Sandbox`, which a list decodes to, has no `lastReboot`, and only this has one.
- */
-export const OwnSandbox = Schema.Struct({
-  ...Sandbox.fields,
-  lastReboot: Schema.optionalKey(
-    Schema.NullOr(Schema.Struct({ at: Schema.String }))
-  ),
-});
-
-export type OwnSandbox = typeof OwnSandbox.Type;
 
 const Window = Schema.NullOr(
   Schema.Struct({ limit: Schema.Int, used: Schema.Int })
@@ -112,9 +95,7 @@ const ListedSnapshot = Schema.Struct({
 
 export type ListedSnapshot = typeof ListedSnapshot.Type;
 
-const Created = Schema.Struct({ sandbox: Sandbox });
-
-const Own = Schema.Struct({ sandbox: OwnSandbox });
+const One = Schema.Struct({ sandbox: Sandbox });
 
 const Listed = Schema.Struct({
   sandboxes: Schema.Array(Sandbox),
@@ -327,21 +308,21 @@ export const make = (url: string, key: Redacted.Redacted) =>
       limits: done(HttpClientRequest.get("/limits"), Limits),
       create: (body: Body, idempotencyKey: string) =>
         Effect.map(
-          done(keyed("/sandboxes", body, idempotencyKey), Created, "once"),
+          done(keyed("/sandboxes", body, idempotencyKey), One, "once"),
           ({ sandbox }) => sandbox
         ),
       fork: (source: string, body: Body, idempotencyKey: string) =>
         Effect.map(
           done(
             keyed(`/sandboxes/${source}/fork`, body, idempotencyKey),
-            Created,
+            One,
             "once"
           ),
           ({ sandbox }) => sandbox
         ),
       sandbox: (id: string) =>
         Effect.map(
-          found(HttpClientRequest.get(`/sandboxes/${id}`), Own),
+          found(HttpClientRequest.get(`/sandboxes/${id}`), One),
           (answer) => answer?.sandbox
         ),
       sandboxes: list,

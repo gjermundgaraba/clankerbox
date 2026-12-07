@@ -789,7 +789,7 @@ export const fakeRuntime = (options: FakeOptions) => {
       return new Map(
         refs.map((machine) => [
           machine.name,
-          { state: machineOf(machine)?.state ?? "missing" },
+          machineOf(machine)?.state ?? "missing",
         ])
       );
     });

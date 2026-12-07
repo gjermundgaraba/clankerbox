@@ -3,7 +3,6 @@ import type {
   MachineRef,
   MachineState,
   Ref,
-  Sighting,
 } from "@clankerbox/host-contract";
 import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import { Internal, Missing, readTimeout } from "@gjermundgaraba/clankerbox-sdk";
@@ -22,11 +21,7 @@ import type { Scope, Stream } from "effect";
 
 export { Handle } from "@clankerbox/host-contract";
 
-export type {
-  MachineRef,
-  MachineState,
-  Sighting,
-} from "@clankerbox/host-contract";
+export type { MachineRef, MachineState } from "@clankerbox/host-contract";
 
 export class CannotStart extends Schema.TaggedError<
   CannotStart,
@@ -47,17 +42,12 @@ export type RoomError = RuntimeError | Capacity;
 
 export type StateError = Missing | WrongState;
 
-export type Observed = ReadonlyMap<string, Sighting>;
-
-export const sightingIn = (
-  observed: Observed,
-  machine: Pick<MachineRef, "name">
-): Sighting => observed.get(machine.name) ?? { state: "unknown" };
+export type Observed = ReadonlyMap<string, MachineState>;
 
 export const stateIn = (
   observed: Observed,
   machine: Pick<MachineRef, "name">
-): MachineState => sightingIn(observed, machine).state;
+): MachineState => observed.get(machine.name) ?? "unknown";
 
 export type Sizes = Pick<MachineRef, "cpu" | "ramMib" | "diskGib">;
 

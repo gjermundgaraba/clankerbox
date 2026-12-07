@@ -13,7 +13,7 @@ import { hostLayer } from "../../src/composition/host.ts";
 import { Operations } from "../../src/operations.ts";
 import * as Box from "../../src/platform/box.ts";
 import * as Smolvm from "../../src/platform/smolvm/smolvm.ts";
-import { Runtime, sightingIn } from "../../src/runtime.ts";
+import { Runtime, stateIn } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
 import { hostConfig, loopbackServer, suitePorts } from "../support.ts";
 
@@ -172,7 +172,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
         const stateOf = (name: string) =>
           Effect.map(
             Effect.orDie(runtime.observe([target(name)])),
-            (observed) => sightingIn(observed, { name }).state
+            (observed) => stateIn(observed, { name })
           );
 
         const made = (
