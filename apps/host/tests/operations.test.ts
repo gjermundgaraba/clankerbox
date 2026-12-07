@@ -9,7 +9,6 @@ import {
   Internal,
   Missing,
   readTimeout,
-  Unsizable,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Setup, Sizing } from "@gjermundgaraba/clankerbox-sdk";
@@ -1512,7 +1511,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               _tag: "resize",
               machine: ref("dev"),
               to: { cpu: 2, diskGib: 20 },
-              machines: [],
             },
             3
           )
@@ -1535,6 +1533,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const host = yield* runner();
 
       yield* finished(host, makes("dev"));
+      yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
       host.fake.giveOnlyRamThenFailNextResize(
         new Internal({ message: "the disk didn't grow" })
       );
@@ -1545,9 +1544,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           _tag: "resize",
           machine: ref("dev"),
           to: { ramMib: 2048, diskGib: 20 },
-          machines: [],
         },
-        2
+        3
       );
 
       expect(errorOf(report)).toStrictEqual(["failed", "Internal"]);
@@ -1566,6 +1564,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const host = yield* runner();
 
         yield* finished(host, makes("dev"));
+        yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
 
         const unreadable = new Internal({ message: "no answer" });
         const to = { cpu: 2 };
@@ -1574,8 +1573,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const given = yield* finished(
           host,
-          { _tag: "resize", machine: ref("dev"), to, machines: [] },
-          2
+          { _tag: "resize", machine: ref("dev"), to },
+          3
         );
 
         host.fake.failNext("resize", new Internal({ message: "refused" }));
@@ -1583,8 +1582,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const refused = yield* finished(
           host,
-          { _tag: "resize", machine: ref("dev"), to, machines: [] },
-          3
+          { _tag: "resize", machine: ref("dev"), to },
+          4
         );
 
         expect(given.outcome.sizes).toStrictEqual({
@@ -1602,113 +1601,27 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a resize refused up front touches nothing, admission included, and says why",
+    "a resize refused up front touches nothing, a running machine's stop included, and says why",
     () =>
       Effect.gen(function* () {
-        const host = yield* runner({ as: "copiesRunning" });
-        const mac = yield* runner({ as: "tart" });
+        const host = yield* runner();
         const dev = ref("dev");
 
         yield* finished(host, makes("dev"));
-        yield* finished(
-          mac,
-          makes("dev", { source: { _tag: "base", base: "macos" } })
-        );
         host.fake.calls.length = 0;
-        mac.fake.calls.length = 0;
 
-        const admitted = [
-          host.fake.activations.length,
-          mac.fake.activations.length,
-        ];
-
-        const resizing = (
-          to: Sizing,
-          sequence: number,
-          on = host,
-          machine = dev
-        ) =>
-          finished(on, { _tag: "resize", machine, to, machines: [] }, sequence);
+        const resizing = (to: Sizing, sequence: number, machine = dev) =>
+          finished(host, { _tag: "resize", machine, to }, sequence);
 
         const disk = yield* resizing({ diskGib: 5 }, 2);
-        const live = yield* resizing({ cpu: 2, ramMib: 512 }, 3);
-        const gone = yield* resizing({ cpu: 2 }, 1, host, ref("gone"));
-        const running = yield* resizing({ ramMib: 2048 }, 2, mac);
+        const gone = yield* resizing({ cpu: 2 }, 1, ref("gone"));
 
-        expect(
-          [disk, live, running].map(({ error }) => [
-            error?._tag,
-            error?.message,
-          ])
-        ).toStrictEqual([
-          ["Unsizable", "machine dev's disk is 10G, and a disk only grows"],
-          [
-            "Unsizable",
-            "a running machine's RAM only grows, and dev has 1G: stop it to shrink it",
-          ],
-          [
-            "WrongState",
-            "machine dev is running, and the tart runtime resizes only a stopped machine: stop it first",
-          ],
+        expect([disk.error?._tag, disk.error?.message]).toStrictEqual([
+          "Unsizable",
+          "machine dev's disk is 10G, and a disk only grows",
         ]);
         expect(gone.error?._tag).toBe("Missing");
-        expect([...host.fake.calls, ...mac.fake.calls]).toStrictEqual([]);
-        expect([
-          host.fake.activations.length,
-          mac.fake.activations.length,
-        ]).toStrictEqual(admitted);
-      })
-  );
-
-  it.effect(
-    "sizes the runtime can't give are refused before admission and anything native, for a resize and a copy",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ as: "copiesRunning" });
-
-        const refused = new Unsizable({
-          message: "this host takes no 2G of RAM",
-        });
-
-        yield* finished(host, makes("dev"));
-        host.fake.sized.length = 0;
-
-        const admitted = host.fake.activations.length;
-
-        host.fake.refuseNextSizes(refused);
-
-        const resized = yield* finished(
-          host,
-          {
-            _tag: "resize",
-            machine: ref("dev"),
-            to: { ramMib: 2048 },
-            machines: [],
-          },
-          2
-        );
-
-        host.fake.refuseNextSizes(refused);
-
-        const forked = yield* finished(
-          host,
-          makes("copy", {
-            machine: { ramMib: 2048 },
-            source: { _tag: "machine", machine: ref("dev"), pin: "fake 1" },
-          })
-        );
-
-        const held = { cpu: 1, ramMib: 1024, diskGib: 10 };
-        const asked = { ...held, ramMib: 2048 };
-
-        expect([resized.error, forked.error]).toStrictEqual([refused, refused]);
-        expect(host.fake.sized).toStrictEqual([
-          ["dev", held, asked, true],
-          ["copy", held, asked, false],
-        ]);
-        expect(host.fake.calls).not.toContain("resize dev");
-        expect(host.fake.calls).not.toContain("fork copy");
-        expect(host.fake.activations).toHaveLength(admitted);
+        expect(host.fake.calls).toStrictEqual([]);
       })
   );
 
@@ -1721,37 +1634,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
       const report = yield* finished(
         host,
-        { _tag: "resize", machine: ref("dev"), to: { cpu: 2 }, machines: [] },
+        {
+          _tag: "resize",
+          machine: ref("dev"),
+          to: { cpu: 2 },
+        },
         2
       );
 
       expect(errorOf(report)).toStrictEqual(["failed", "Internal"]);
       expect(host.fake.calls).not.toContain("resize dev");
     })
-  );
-
-  it.effect(
-    "a live resize that adds RAM is admitted, with the RAM it adds",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ ramBudgetMib: 1024 });
-
-        yield* finished(host, makes("dev"));
-
-        const report = yield* finished(
-          host,
-          {
-            _tag: "resize",
-            machine: ref("dev"),
-            to: { ramMib: 2048 },
-            machines: [],
-          },
-          2
-        );
-
-        expect(errorOf(report)).toStrictEqual(["failed", "Capacity"]);
-        expect(host.fake.calls).not.toContain("resize dev");
-      })
   );
 
   it.effect("a step whose setup fails leaves the VM for its undo", () =>
@@ -2997,7 +2890,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a make, a start and a resize of another machine go on while one machine's search fails, and admission counts that one at its whole RAM and none its search finds nothing of",
+    "a make and a start of another machine go on while one machine's search fails, and admission counts that one at its whole RAM and none its search finds nothing of",
     () =>
       Effect.gen(function* () {
         const host = yield* runner({ ramBudgetMib: 3072 });
@@ -3031,29 +2924,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           3
         );
 
-        const resized = yield* finished(
-          host,
-          {
-            _tag: "resize",
-            machine: dev,
-            to: { ramMib: 2048 },
-            machines: [broken, gone],
-          },
-          4
-        );
-
         const refused = yield* finished(
           host,
           makes("big", {
-            machine: { ramMib: 1024 },
-            machines: [broken, gone, { ...dev, ramMib: 2048 }],
+            machine: { ramMib: 2048 },
+            machines: [broken, gone, dev],
           })
         );
 
-        expect(
-          [made, stopped, started, resized, refused].map(errorOf)
-        ).toStrictEqual([
-          ["done", undefined],
+        expect([made, stopped, started, refused].map(errorOf)).toStrictEqual([
           ["done", undefined],
           ["done", undefined],
           ["done", undefined],

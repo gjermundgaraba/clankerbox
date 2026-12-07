@@ -365,48 +365,23 @@ as it is.
   running machine adds a line to its `agent-console.log`. `machine ls` probes
   every running VM, up to about 3 s each (`list_vms`, src/cli/vm_common.rs),
   so it is never used to read one machine.
-- `machine resize --name X` with `--cpus`, `--mem` (MiB) and `--storage`
-  (GiB) resizes a `running` machine live, RAM first, then vCPUs, then disks,
-  each only growing (vCPUs shrink only on compatible Linux runtimes), RAM in
-  128 MiB steps above the boot memory (`target_added_mib`), and keeps what it
-  gave before a failure (`resize_vm`, src/cli/vm_common.rs). Any `--cpus`,
-  even the count the machine has, is refused off Linux x86_64 and aarch64
-  and macOS aarch64 before anything changes (`check_targets`,
-  `ensure_live_compute_platform`, src/agent/live_resize.rs). Each grow records
-  a durable intent for its one resource, writes the asked size to the record
-  before the guest takes it, and on a later failure says to retry the same
-  target, which finishes the guest's part and clears the intent; an intent
-  left pending refuses a grow of another resource ("an unfinished resize
-  belongs to a different target"), captures and branches, and no CLI command
-  shows or reconciles it, but a RAM grow clears a RAM intent whose runtime is
-  gone and whose new boot already holds its target
-  (`clear_met_memory_intent`) (`grow_memory_locked`, `grow_cpus_locked`,
-  `grow_disks_locked`, `begin_resize_intent`, src/agent/live_resize.rs;
-  `begin_resize`, src/db/resize.rs). A guest whose driver didn't take the RAM
-  growth device at boot refuses every live `--mem`, the size it has included
-  ("did not take its RAM growth device", `grow_memory_locked`); smolvm's own
-  kernel takes it. `machine update --name X` with `--cpus`,
+- `machine update --name X` with `--cpus`,
   `--mem` and `--storage` (only growing) takes a stopped or created machine,
   else `InvalidState`, a running one taking only labels, egress, ports and
   its environment (`changes_only_*`): it checks the vCPUs and RAM, at least 64 MiB
   (`MIN_MEMORY_MIB`, src/data/resources.rs), grows the disks, then writes all
-  three in one record update (`UpdateCmd`, src/cli/machine.rs). `create`,
-  `resize` and `update` parse `--cpus` as a `u8` and `--mem` as a `u32`
-  (`CreateCmd`, `ResizeCmd`, `UpdateCmd`); above 16 vCPUs `validate` only
+  three in one record update (`UpdateCmd`, src/cli/machine.rs). `create`
+  and `update` parse `--cpus` as a `u8` and `--mem` as a `u32`
+  (`CreateCmd`, `UpdateCmd`); above 16 vCPUs `validate` only
   warns that the VM runs with 16 (`MAX_EFFECTIVE_CPUS`, src/data/resources.rs,
-  documented for Hypervisor.framework), and a live vCPU grow past the VMM's
-  `PROTOTYPE_CPU_STATUS` capacity is refused (`grow_cpus_locked`). The status
+  documented for Hypervisor.framework). The status
   JSON carries `cpus`,
   `memory_mib` and `storage_gb`, null for the default 20 GiB
   (`machine_status_json`, src/cli/vm_common.rs; `DEFAULT_STORAGE_SIZE_GIB`,
-  src/data/storage.rs). Ours: the traits' `resize.running` is `grow`, so the
-  core refuses a smaller disk and a running machine's shrinks before anything
-  native. `resize` sends a stopped machine one `machine update` with every size
-  the request names, and a running one a `machine resize` per named size, RAM,
-  then vCPUs, then disk (`grown`), also a size the record holds, so asking for
-  the same sizes again finishes a grow cut short: off `x64` it leaves out vCPUs
-  the machine keeps, and a size it keeps that `unfinishedRefusal` refuses goes
-  on to the next. `sizes` and `decodeSizes` read the record back after every
+  src/data/storage.rs). Ours: the core refuses a smaller disk before
+  anything native, and stops a running machine before it resizes it, for the
+  control plane to start again, so the host never calls `machine resize`. `resize` sends the
+  stopped machine one `machine update` with every size the request names. `sizes` and `decodeSizes` read the record back after every
   resize and at each host's start, which reads eight at once, reading
   a null `storage_gb` as `defaultStorageGib`. A copy made from a RAM
   checkpoint, the restore of a running machine's capture or a running
@@ -430,21 +405,8 @@ as it is.
   A machine asked more boots with 16, logging "CPU limit of 16 reached",
   while its record keeps the count asked (measured on 1.34.1 with 17 and 32):
   `validate` only warns, and libkrun's MP table would take 254 on x86_64
-  (`MAX_SUPPORTED_CPUS`, src/arch/src/x86_64/mptable.rs). libkrun reserves a
-  running machine's live-resize slots for a boot of 16 or fewer, up to 16,
-  and refuses a checkpoint whose CPU capacity is past "the current firmware
-  limit" of 16 (`topology.vcpu_count = 16`, src/vmm/src/builder.rs; src/agent/krun.rs),
-  past which `grow_cpus_locked` refuses with the VMM's
-  `PROTOTYPE_CPU_STATUS` capacity. A bump re-reads `CONFIG_NR_CPUS` at the
-  new `libkrunfw` commit. A live RAM grow past the region
-  libkrun reserves, 64 GiB above the boot RAM cut to the guest's physical
-  address width (`memory_growth_region_size`), is refused "within the
-  platform aperture", which `grown` answers `Unsizable` (`apertureRefusal`):
-  the row doesn't hold the boot RAM, so no trait states it. `sizable`, which
-  the core calls before it admits a create, a copy or a resize, refuses as
-  `Unsizable` for a live grow or a copy's RAM off `ramStepMib` (from the row's
-  RAM, which is the boot memory plus earlier live steps); `traits` grows
-  vCPUs live on every architecture, and `grown` passes `--cpus` always.
+  (`MAX_SUPPORTED_CPUS`, src/arch/src/x86_64/mptable.rs). A bump re-reads
+  `CONFIG_NR_CPUS` at the new `libkrunfw` commit.
 - Concurrent CLI calls on different machines need no serializing: an inventory
   database in WAL mode with a 15 s busy timeout (`BUSY_TIMEOUT`, src/db.rs), a
   per-VM `vm.lock`, the uid allocation lock, the store's shared/exclusive lock
@@ -453,8 +415,8 @@ as it is.
   (src/cli/vm_common.rs). Only a prefix's first use races (the templates
   above). Within one machine, `machine exec` first takes that fork-source
   lock, blocking with no bound, and a start holds it through its workload's
-  launch, a capture through its RAM save, and a stop, a delete, a fork and a
-  live grow throughout (`connect_after_startup`, src/cli/vm_common.rs;
+  launch, a capture through its RAM save, and a stop, a delete and a fork
+  throughout (`connect_after_startup`, src/cli/vm_common.rs;
   `capture_with_completion`, src/portable_checkpoint.rs), so an exec waits for
   each. Ours: `observeConcurrency` 8, no host-side lock around smolvm, and
   each machine's status bounded by `machineReadWait` (8 s from the read's

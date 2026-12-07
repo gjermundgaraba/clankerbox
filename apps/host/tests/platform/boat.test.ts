@@ -327,7 +327,7 @@ describe("the boat runtime over fake boat", () => {
 
           const resized = boat.calls.length;
 
-          yield* runtime.resize(machine, types.large, false);
+          yield* runtime.resize(machine, types.large);
 
           expect(startsSince(boat, resized)).toBe(1);
           expect(yield* runtime.sizes(machine)).toStrictEqual(types.large);
@@ -661,7 +661,7 @@ describe("the boat runtime over fake boat", () => {
           const source = yield* made(runtime, "dev");
 
           yield* runtime.stop(source);
-          yield* runtime.resize(source, types.large, false);
+          yield* runtime.resize(source, types.large);
 
           const forkAt = (name: string) =>
             runtime.make(
@@ -779,7 +779,7 @@ describe("the boat runtime over fake boat", () => {
           const source = yield* made(runtime, "dev");
 
           yield* runtime.stop(source);
-          yield* runtime.resize(source, types.large, false);
+          yield* runtime.resize(source, types.large);
           yield* runtime.start(source, new Set());
           yield* boat.fill(source.handle, 60);
 
@@ -820,7 +820,7 @@ describe("the boat runtime over fake boat", () => {
 
           yield* runtime.stop(machine);
           yield* boat.dropAnswer("resume");
-          yield* runtime.resize(machine, types.default, false);
+          yield* runtime.resize(machine, types.default);
 
           expect(boat.sandboxes.get(machine.handle)).toMatchObject({
             type: "default",
@@ -844,7 +844,7 @@ describe("the boat runtime over fake boat", () => {
 
             yield* runtime.stop(machine);
             yield* boat.loseRequest("resume");
-            yield* runtime.resize(machine, types.default, false);
+            yield* runtime.resize(machine, types.default);
 
             expect(resumes.map(([line]) => line)).toStrictEqual([
               `POST /sandboxes/${machine.handle}/resume lost`,
@@ -889,7 +889,7 @@ describe("the boat runtime over fake boat", () => {
             const from = boat.starts();
 
             const failed = yield* Effect.flip(
-              runtime.resize(machine, types.default, false)
+              runtime.resize(machine, types.default)
             );
 
             expect(failed).toMatchObject({ _tag: "Internal" });
@@ -921,18 +921,18 @@ describe("the boat runtime over fake boat", () => {
           const machine = yield* made(runtime, "dev");
 
           yield* runtime.stop(machine);
-          yield* runtime.resize(machine, types.large, false);
-          yield* runtime.resize(machine, types.default, false);
+          yield* runtime.resize(machine, types.large);
+          yield* runtime.resize(machine, types.default);
 
           expect(yield* runtime.sizes(machine)).toStrictEqual(types.default);
 
-          yield* runtime.resize(machine, types.large, false);
+          yield* runtime.resize(machine, types.large);
           yield* boat.fill(machine.handle, 80);
 
           const sent = boat.calls.length;
 
           const failed = yield* Effect.flip(
-            runtime.resize(machine, types.default, false)
+            runtime.resize(machine, types.default)
           );
 
           expect(failed).toMatchObject({ _tag: "Unsizable" });
@@ -962,7 +962,7 @@ describe("the boat runtime over fake boat", () => {
           const from = boat.starts();
 
           const failed = yield* Effect.flip(
-            runtime.resize(machine, types.default, false)
+            runtime.resize(machine, types.default)
           );
 
           expect(failed.message).toContain("none of 3 resizes");
@@ -2089,11 +2089,7 @@ describe("a boat resize refused as running while boat reads the sandbox archived
           });
 
           const resizing = yield* Effect.forkChild(
-            runtime.resize(
-              { ...bx1, ...types.small },
-              { cpu: 4, ramMib: 8192 },
-              false
-            )
+            runtime.resize({ ...bx1, ...types.small }, { cpu: 4, ramMib: 8192 })
           );
 
           yield* TestClock.adjust("100 millis");
@@ -2131,11 +2127,7 @@ describe("a boat resize of a sandbox boat moves", () => {
         });
 
         const ended = yield* endedWithin(
-          runtime.resize(
-            { ...bx1, ...types.small },
-            { cpu: 4, ramMib: 8192 },
-            false
-          ),
+          runtime.resize({ ...bx1, ...types.small }, { cpu: 4, ramMib: 8192 }),
           "1 minute"
         );
 

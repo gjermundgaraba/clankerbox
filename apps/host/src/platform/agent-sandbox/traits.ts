@@ -5,7 +5,7 @@ export const traits: RuntimeTraits = {
   runtime: RuntimeName.make("agent-sandbox"),
   captureFrom: "either",
   copies: "any",
-  resize: { running: "none", stopped: "any" },
+  resize: "any",
   sizes: { _tag: "free" },
   limits: { least: {}, most: {} },
 };

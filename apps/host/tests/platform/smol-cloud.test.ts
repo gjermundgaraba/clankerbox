@@ -752,8 +752,7 @@ describe("the smol cloud runtime over an account without a card", () => {
             yield* Effect.flip(
               runtime.resize(
                 { ...dev, ...sizes },
-                { cpu: 1, ramMib: 17 * 1024, diskGib: 10 },
-                true
+                { cpu: 1, ramMib: 17 * 1024, diskGib: 10 }
               )
             )
           ).toMatchObject({ _tag: "Unsizable" });
@@ -1062,8 +1061,7 @@ describe("the smol cloud runtime over an account without a card", () => {
           yield* fake.faults.loseResize(2);
           yield* runtime.resize(
             { ...dev, ...sizes },
-            { cpu: 1, ramMib: 2048, diskGib: 10 },
-            true
+            { cpu: 1, ramMib: 2048, diskGib: 10 }
           );
 
           expect(fake.machines.get(dev.handle)?.memoryMb).toBe(2048);
@@ -1084,8 +1082,7 @@ describe("the smol cloud runtime over an account without a card", () => {
           const failed = yield* Effect.flip(
             runtime.resize(
               { ...dev, ...sizes },
-              { cpu: 1, ramMib: 2048, diskGib: 10 },
-              true
+              { cpu: 1, ramMib: 2048, diskGib: 10 }
             )
           );
 
@@ -1136,8 +1133,7 @@ describe("the smol cloud runtime over an account without a card", () => {
                   [
                     runtime.resize(
                       { ...dev, ...sizes },
-                      { cpu: 1, ramMib: 2048, diskGib: 10 },
-                      true
+                      { cpu: 1, ramMib: 2048, diskGib: 10 }
                     ),
                     Effect.andThen(resizeLost, settle),
                   ],
@@ -1167,8 +1163,7 @@ describe("the smol cloud runtime over an account without a card", () => {
           yield* fake.faults.dropAnswer("resize");
           yield* runtime.resize(
             { ...dev, ...sizes },
-            { cpu: 1, ramMib: 2048, diskGib: 10 },
-            true
+            { cpu: 1, ramMib: 2048, diskGib: 10 }
           );
 
           expect(fake.machines.get(dev.handle)?.memoryMb).toBe(2048);

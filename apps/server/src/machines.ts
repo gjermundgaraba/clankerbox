@@ -56,13 +56,7 @@ import {
   phaseOf as checkpointPhaseOf,
 } from "./checkpoint-chart.ts";
 import type { CheckpointRow } from "./checkpoint-chart.ts";
-import {
-  cloned,
-  copied,
-  refusedBySource,
-  restingAs,
-  uncopiable,
-} from "./copies.ts";
+import { cloned, copied, refusedBySource, uncopiable } from "./copies.ts";
 import type { Spec } from "./copies.ts";
 import { driver, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
@@ -989,7 +983,6 @@ export const make = (
           const refusal = resizeRefusal(
             info.traits,
             id,
-            restingAs(found, yield* stateOf(hosts, found)),
             found,
             sizedBy(found, sizing)
           );

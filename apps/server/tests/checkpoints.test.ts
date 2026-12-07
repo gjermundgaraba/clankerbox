@@ -814,21 +814,28 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           request("dev", { runtime: runtimes.copiesRunning })
         );
 
-        const resizing = host.fake.holdNext("resize");
+        yield* client.stopMachine({ id: "dev" });
+        host.fake.calls.length = 0;
 
-        const resize = yield* Effect.forkChild(
-          client.resizeMachine({ id: "dev", ramMib: 2048 })
+        const starting = host.fake.holdNext("start", { runsOn: true });
+
+        const start = yield* Effect.forkChild(
+          Effect.exit(client.startMachine({ id: "dev" }))
         );
 
-        yield* resizing.entered;
+        yield* starting.entered;
+
+        for (const held of host.fake.machines.values()) {
+          held.state = "running";
+        }
 
         const stopping = yield* Effect.forkChild(
           client.stopMachine({ id: "dev", capture: { name: "snap" } })
         );
 
         yield* Effect.sleep(Duration.sum(readTimeout, Duration.seconds(2)));
-        yield* resizing.release;
-        yield* Fiber.join(resize);
+        yield* starting.release;
+        yield* Fiber.join(start);
 
         const stopped = yield* Fiber.join(stopping).pipe(
           Effect.timeout(Duration.seconds(30))
@@ -1193,13 +1200,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           request("dev", { runtime: runtimes.copiesRunning })
         );
 
-        const resizing = host.fake.holdNext("resize");
+        yield* client.stopMachine({ id: "dev" });
+        host.fake.calls.length = 0;
 
-        const resize = yield* Effect.forkChild(
-          client.resizeMachine({ id: "dev", ramMib: 2048 })
+        const starting = host.fake.holdNext("start", { runsOn: true });
+
+        const start = yield* Effect.forkChild(
+          Effect.exit(client.startMachine({ id: "dev" }))
         );
 
-        yield* resizing.entered;
+        yield* starting.entered;
+
+        for (const held of host.fake.machines.values()) {
+          held.state = "running";
+        }
 
         const asking = yield* Effect.forkChild(
           client.stopMachine({ id: "dev", capture: { name: "snap" } })
@@ -1213,8 +1227,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           (desired) => desired === "stopped"
         );
 
-        yield* resizing.release;
-        yield* Fiber.join(resize);
+        yield* starting.release;
+        yield* Fiber.join(start);
 
         const stopped = yield* eventually(
           client.getMachine({ id: "dev" }),
@@ -1251,13 +1265,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           request("dev", { runtime: runtimes.copiesRunning })
         );
 
-        const resizing = host.fake.holdNext("resize");
+        yield* client.stopMachine({ id: "dev" });
+        host.fake.calls.length = 0;
 
-        const resize = yield* Effect.forkChild(
-          Effect.exit(client.resizeMachine({ id: "dev", ramMib: 2048 }))
+        const starting = host.fake.holdNext("start", { runsOn: true });
+
+        const start = yield* Effect.forkChild(
+          Effect.exit(client.startMachine({ id: "dev" }))
         );
 
-        yield* resizing.entered;
+        yield* starting.entered;
+
+        for (const held of host.fake.machines.values()) {
+          held.state = "running";
+        }
 
         const asking = yield* Effect.forkChild(
           Effect.flip(
@@ -1274,8 +1295,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* eventually(store.findMachine("dev"), (found) =>
           Option.exists(found, (row) => stageOf(row) === "deleting")
         );
-        yield* resizing.release;
-        yield* Fiber.join(resize);
+        yield* starting.release;
+        yield* Fiber.join(start);
         yield* Fiber.join(deleting);
 
         const refused = yield* Fiber.join(asking);

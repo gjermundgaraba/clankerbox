@@ -124,7 +124,6 @@ export interface Made {
 export type Booting =
   | "createMachine"
   | "startMachine"
-  | "resizeMachine"
   | "forkMachine"
   | "restoreMachine";
 
@@ -220,12 +219,6 @@ export interface Interface {
   readonly baseImages: "haveLoginUser" | "lackLoginUser";
   readonly admission: Admission | undefined;
   readonly builds: Builds;
-  readonly sizable: (
-    machine: Pick<MachineRef, "name">,
-    from: Sizes,
-    to: Sizes,
-    live: boolean
-  ) => Effect.Effect<void, Unsizable>;
   readonly startup: Effect.Effect<void, RuntimeError>;
   readonly find: (
     machine: Identity
@@ -260,8 +253,7 @@ export interface Interface {
   ) => Effect.Effect<Captured, RoomError | StateError>;
   readonly resize: (
     machine: Sized,
-    to: Sizing,
-    running: boolean
+    to: Sizing
   ) => Effect.Effect<void, RuntimeError | Unsizable>;
   readonly sizes: (machine: Target) => Effect.Effect<Sizing, RuntimeError>;
   readonly deleteCheckpoint: (

@@ -803,7 +803,6 @@ export const make = (
           Stream.unwrap(Effect.map(lastPin(machine), (pin) => tcp(pin)(input))),
       },
       startup: Effect.void,
-      sizable: (machine, _from, to) => Effect.asVoid(typeFor(to, machine.name)),
       find: (machine) =>
         searched(machine).pipe(
           Effect.map((sandbox) =>

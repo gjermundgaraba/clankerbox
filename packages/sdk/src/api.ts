@@ -155,16 +155,9 @@ export const Http = ActionHttp.make(
     }),
     Action.make("resizeMachine", {
       ...write,
-      error: [
-        Invalid,
-        NotFound,
-        NotMade,
-        WrongState,
-        Unsizable,
-        Internal,
-      ] as const,
+      error: [Invalid, NotFound, NotMade, Unsizable, Internal] as const,
       description:
-        "Give a machine other vCPUs, RAM or disk. Its runtime says what a running and what a stopped machine take of vCPUs and RAM: any; only larger ones, live on a running machine, needing room for its RAM as a start does; or none, so stop a running one or start a stopped one first where the other state takes a resize. Sizes past what its runtime gives a machine, or grows a running one to, are Unsizable, naming the limit, and a state its runtime takes no resize in WrongState: before anything is recorded where its host was read and the machine is at rest, and otherwise as the resize's error once its host decides. A disk only grows, and its guest grows its filesystem into it, at once on a machine resized while it runs and at the next boot otherwise. It waits for a step under way, and the next step waits for it; a resize that fails part way keeps what the runtime gave.",
+        "Give a machine other vCPUs, RAM or disk. Its runtime says what it takes of vCPUs and RAM: any, or any vCPUs and the RAM it has or more. A running machine is stopped, as a stop does, resized, then started again as a start does, needing room for its new RAM, unless a later request asked it to stay stopped, so its memory and processes are lost; one whose start finds no room, or whose resize fails part way, is left stopped and failed. Sizes past what its runtime gives a machine are Unsizable, naming the limit: before anything is recorded where the machine is made and its host is known, and otherwise as the resize's error once its host decides. A disk only grows, and its guest grows its filesystem into it at the next boot. It waits for a step under way, and the next step waits for it; a resize that fails part way keeps what the runtime gave.",
       input: ResizeRequest,
       success: Machine,
     }),

@@ -1069,8 +1069,14 @@ const factsWritten: readonly Write[] = [
     { state: "made.observing", prepared: false },
   ],
   [
-    "a resize done tells its sizes, and leaves the machine prepared",
-    rowAt("made.stepping.resizing", prepared),
+    "a resize leaves the machine unprepared, as its host stops one that runs",
+    rowAt("made.observing", { ...prepared, resize: { cpu: 2 } }),
+    read("running"),
+    { state: "made.stepping.resizing", prepared: false, resize: undefined },
+  ],
+  [
+    "a resize done tells its sizes",
+    rowAt("made.stepping.resizing"),
     report("done", { sizes }),
     { state: "made.observing", ...sizes },
   ],

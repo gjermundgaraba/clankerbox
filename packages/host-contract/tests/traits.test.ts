@@ -14,8 +14,6 @@ const Small = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 }));
 
 const Sizes = Schema.Struct({ cpu: Small, ramMib: Small, diskGib: Small });
 
-const State = Schema.Literals(["running", "stopped"]);
-
 const Copy = Schema.Literals(["fork", "restore"]);
 
 const Bound = Schema.Struct({
@@ -79,52 +77,18 @@ const ramShrinks = (from: Sized, to: Sized) => to.ramMib < from.ramMib;
 
 describe("resizeRefusal", () => {
   it.effect.prop(
-    "a resize is refused Unsizable where its disk shrinks on a runtime of free sizes, WrongState in a known state its runtime takes none in, and Unsizable where its runtime doesn't give its sizes, takes only growth there and its RAM shrinks, or grows a running machine live and the grow is off its RAM steps, past its RAM growth or of vCPUs it grows none of",
-    {
-      traits: RuntimeTraits,
-      given: Given,
-      state: Schema.UndefinedOr(State),
-      from: Sizes,
-      to: Sizes,
-    },
-    ({ traits, given, state, from, to }) =>
+    "a resize is refused Unsizable where its disk shrinks on a runtime of free sizes, its runtime doesn't give its sizes, or only grows a machine's RAM and it shrinks",
+    { traits: RuntimeTraits, given: Given, from: Sizes, to: Sizes },
+    ({ traits, given, from, to }) =>
       Effect.sync(() => {
-        const refusal = resizeRefusal(
-          { ...traits, ...given },
-          "dev",
-          state,
-          from,
-          to
-        );
-
-        const takes = state === undefined ? "none" : traits.resize[state];
-
-        const unfitted =
-          !gives(given, to) || (takes === "grow" && ramShrinks(from, to));
-
-        const diskShrinks =
-          to.diskGib < from.diskGib && given.sizes._tag === "free";
-
-        const wrongState =
-          !diskShrinks && state !== undefined && takes === "none";
-
-        const { live } = traits.resize;
-        const grown = to.ramMib - from.ramMib;
-
-        const liveRefused =
-          state === "running" &&
-          live !== undefined &&
-          ((live.ramStepMib !== undefined && grown % live.ramStepMib !== 0) ||
-            (live.ramGrowthMib !== undefined && grown > live.ramGrowthMib) ||
-            (!live.cpu && to.cpu > from.cpu));
+        const refusal = resizeRefusal({ ...traits, ...given }, "dev", from, to);
 
         const unsizable =
-          diskShrinks || (!wrongState && (unfitted || liveRefused));
+          (to.diskGib < from.diskGib && given.sizes._tag === "free") ||
+          !gives(given, to) ||
+          (traits.resize === "grow" && ramShrinks(from, to));
 
-        expect([
-          refusal?._tag === "WrongState",
-          refusal?._tag === "Unsizable",
-        ]).toStrictEqual([wrongState, unsizable]);
+        expect(refusal?._tag).toBe(unsizable ? "Unsizable" : undefined);
 
         if (refusal !== undefined) {
           expect(refusal.message).toContain("dev");

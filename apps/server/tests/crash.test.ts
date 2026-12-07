@@ -329,6 +329,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const [host] = served.hosts;
 
         yield* client.create("dev", request("dev"));
+        yield* client.stopMachine({ id: "dev" });
 
         const resizing = host!.fake.holdNext("resize");
 

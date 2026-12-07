@@ -148,9 +148,6 @@ const statusOf = (report: TailnetReport | undefined): TailnetStatus => {
     : { state: "joined", name: report.name };
 };
 
-const sourceSizes = (source: Exclude<Source, { _tag: "base" }>) =>
-  source._tag === "checkpoint" ? source.checkpoint : source.machine;
-
 const keyOf = ({ resource, name }: Resource) => `${resource} ${name}`;
 
 const sizedOf = (machine: MachineRef, handle: Handle): Sized => ({
@@ -236,6 +233,8 @@ const apartFromItsRequest = <E>(
 
 type Make = Extract<Step, { readonly _tag: "make" }>;
 
+type Resize = Extract<Step, { readonly _tag: "resize" }>;
+
 interface Accepted {
   readonly sequence: number;
   readonly id: string;
@@ -266,8 +265,9 @@ const leftBy = (
   step: Step
 ): { readonly name: string; readonly leaving: Leaving } | undefined => {
   switch (step._tag) {
-    case "stop": {
-      return { name: step.machine.name, leaving: step._tag };
+    case "stop":
+    case "resize": {
+      return { name: step.machine.name, leaving: "stop" };
     }
 
     case "remove": {
@@ -276,7 +276,6 @@ const leftBy = (
 
     case "make":
     case "start":
-    case "resize":
     case "join":
     case "capture":
     case "deleteCheckpoint":
@@ -500,66 +499,6 @@ export const make = (
     ) =>
       Effect.scoped(Effect.andThen(admitted(action, machine, machines), act));
 
-    const resized = (
-      progress: Progress,
-      ref: MachineRef,
-      request: Sizing,
-      machines: readonly MachineRef[]
-    ) =>
-      Effect.gen(function* () {
-        const { name } = ref;
-        const to = sizedBy(ref, request);
-        const unsized = resizeRefusal(traits, name, undefined, ref, to);
-
-        if (unsized !== undefined) {
-          return yield* unsized;
-        }
-
-        const machine = yield* machineTarget(ref);
-        const seen = yield* stateNow(machine, "resized");
-
-        if (seen === "missing") {
-          return yield* missing(traits.runtime, machine);
-        }
-
-        const live = seen === "running";
-        const refusal = resizeRefusal(traits, name, seen, machine, to);
-
-        if (refusal !== undefined) {
-          return yield* refusal;
-        }
-
-        yield* runtime.sizable(machine, machine, to, live);
-
-        if (live && to.ramMib > machine.ramMib) {
-          yield* admitted("resizeMachine", { ...ref, ...to }, machines);
-        }
-
-        const result = yield* Effect.exit(
-          runtime.resize(machine, request, live)
-        );
-
-        const given = Exit.isSuccess(result);
-        const known = given ? to : machine;
-
-        const sizes = yield* runtime.sizes(machine).pipe(
-          inTime(`the ${traits.runtime} runtime's read of ${name}'s sizes`),
-          Effect.map((read) => sizedBy(known, read)),
-          Effect.catch((error) =>
-            Effect.as(
-              Effect.logWarning(
-                `resize ${name}: couldn't read its sizes back, so the host keeps ${given ? "those asked" : "those it had"}: ${error.message}`
-              ),
-              { cpu: known.cpu, ramMib: known.ramMib, diskGib: known.diskGib }
-            )
-          )
-        );
-
-        progress.outcome = { ...progress.outcome, sizes };
-
-        yield* result;
-      });
-
     const joined = (
       machine: Target,
       hostname: string,
@@ -739,6 +678,56 @@ export const make = (
         })
       );
 
+    const resized = (progress: Progress, step: Resize) =>
+      Effect.gen(function* () {
+        const { name } = step.machine;
+        const to = sizedBy(step.machine, step.to);
+        const machine = yield* machineTarget(step.machine);
+        const seen = yield* stateNow(machine, "resized");
+
+        if (seen === "missing") {
+          return yield* missing(traits.runtime, machine);
+        }
+
+        const refusal = resizeRefusal(traits, name, machine, to);
+
+        if (refusal !== undefined) {
+          return yield* refusal;
+        }
+
+        if (seen === "running") {
+          yield* beforeLeaving(
+            machine,
+            "stop",
+            step.hook,
+            Effect.succeed(seen)
+          );
+          yield* runtime.stop(machine);
+        }
+
+        const result = yield* Effect.exit(runtime.resize(machine, step.to));
+
+        const given = Exit.isSuccess(result);
+        const known = given ? to : machine;
+
+        const sizes = yield* runtime.sizes(machine).pipe(
+          inTime(`the ${traits.runtime} runtime's read of ${name}'s sizes`),
+          Effect.map((read) => sizedBy(known, read)),
+          Effect.catch((error) =>
+            Effect.as(
+              Effect.logWarning(
+                `resize ${name}: couldn't read its sizes back, so the host keeps ${given ? "those asked" : "those it had"}: ${error.message}`
+              ),
+              { cpu: known.cpu, ramMib: known.ramMib, diskGib: known.diskGib }
+            )
+          )
+        );
+
+        progress.outcome = { ...progress.outcome, sizes };
+
+        yield* result;
+      });
+
     const made = (
       progress: Progress,
       step: Make,
@@ -746,13 +735,6 @@ export const make = (
     ): Effect.Effect<void, HostError> =>
       Effect.gen(function* () {
         const { machine, source, machines, authorizedKeys, join, taken } = step;
-
-        yield* runtime.sizable(
-          machine,
-          source._tag === "base" ? machine : sourceSizes(source),
-          machine,
-          false
-        );
 
         const origin = yield* originOf(source);
 
@@ -900,9 +882,7 @@ export const make = (
         }
 
         case "resize": {
-          return Effect.scoped(
-            resized(progress, step.machine, step.to, step.machines)
-          );
+          return resized(progress, step);
         }
 
         case "capture": {

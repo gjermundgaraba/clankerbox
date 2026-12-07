@@ -109,7 +109,7 @@ const grown = (growth: Parameters<typeof cluster>[0]) =>
       }
     ).pipe(Effect.provideService(HttpClient.HttpClient, fake.client));
 
-    const resized = yield* runtime.resize(machine, { diskGib: 4 }, false).pipe(
+    const resized = yield* runtime.resize(machine, { diskGib: 4 }).pipe(
       Effect.as("resized"),
       Effect.catchTag("Unsizable", () => Effect.succeed("unsizable"))
     );

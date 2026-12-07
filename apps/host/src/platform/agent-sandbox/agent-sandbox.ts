@@ -1249,7 +1249,6 @@ export const make = (
           Channels.forward(endpoint, { namespace, name: machine.handle }, 22),
       },
       startup: Effect.void,
-      sizable: () => Effect.void,
       find: (machine) =>
         Effect.gen(function* () {
           const found = yield* Effect.all([

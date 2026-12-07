@@ -22,7 +22,7 @@ export const checkPort = (
 ): Effect.Effect<void, Capacity | Internal> => {
   const { name, port } = machine;
 
-  if (action === "resizeMachine" || port === undefined) {
+  if (port === undefined) {
     return Effect.void;
   }
 

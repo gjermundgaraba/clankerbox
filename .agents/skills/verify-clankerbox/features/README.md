@@ -13,7 +13,7 @@ that drive it here, with `--json` fields to check. `cb` is
 | A create takes no setup | `cb create bad --base ubuntu --runtime smolvm --cpu 1 --ram 1G --disk 10G --setup "$RUN/recipes/web"`, and `cb create --help` | exit 1, and stderr names `--setup` as an unrecognized flag; the help lists no `--setup` |
 | Templates | `cb template build "$RUN/recipes/web.yaml"`, `cb template list`, `cb create fast --template web`, `cb template build "$RUN/recipes/web.yaml"`, `cb create old --template web@1 --ram 2G` | the builds print `web@1` and `web@2`; `template list` shows `web  ubuntu  web@1  ready`; `get fast --json` has `template` `web@1`; `runtime-calls.txt` has `restore fast` and no `create fast`; `checkpoint list` shows no copy |
 | Checkpoints, fork, restore | `cb checkpoint capture app snap`, `cb restore snap copy`, `cb fork app twin`, `cb checkpoint delete snap` | `checkpoint get snap --json` has `machine` and `phase` `ready` |
-| Resize and capacity | `cb resize app --ram 2G --disk 20G`, `cb capacity --json` | a running machine's vCPUs and RAM only grow (`Unsizable`), a stopped one's shrink too; a disk never shrinks (`Unsizable`); `capacity` counts no stopped machine |
+| Resize and capacity | `cb resize app --ram 2G --disk 20G`, `cb capacity --json` | a running machine's resize answers once it runs again at its new sizes, `runtime-calls.txt` showing `stop`, `resize`, `start`; a stopped one's vCPUs and RAM grow or shrink too; a disk never shrinks (`Unsizable`); `capacity` counts no stopped machine |
 | RAM budget, one host | `RUN=$(launch.sh smolvm 2048)`; create 2G, then 1G | the second create's `error.tag` is `Capacity`, `retryable` `true`; `capacity --json` has `limit` |
 | A create moves to the next host | `RUN=$(launch.sh smolvm 2048 2)`; create 2G, then 2G | both `settled` with bare IDs; `capacity --json` shows one on each host; the client saw no host |
 | An unreachable host | `fault.sh "$RUN" kill-host smolvm-2` on a two-host run | `hosts --json` lists `smolvm-2` as down; a machine there reads `state` `unknown`; a create lands on `smolvm-1` |
@@ -34,7 +34,7 @@ that drive it here, with `--json` fields to check. `cb` is
 
 On a `tart` run (`launch.sh tart`) the base is `macos`, so drive with
 `--base macos --runtime tart` on a create; the run's template files name `macos` already. A capture or fork takes a
-stopped machine, and a resize of a running one answers `WrongState`. A copy takes
+stopped machine. A copy takes
 any vCPUs and RAM, and its disk still only grows; on smolvm a copy's vCPUs and RAM
 only grow too. A clone of a template's build takes at least its sizes on either runtime.
 

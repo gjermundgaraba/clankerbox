@@ -47,7 +47,7 @@ export const copied = (
   return refusal === undefined ? Effect.succeed(spec) : Effect.fail(refusal);
 };
 
-export const restingAs = (
+const restingAs = (
   found: MachineRow,
   seen: MachineState
 ): "running" | "stopped" | undefined =>
