@@ -13,7 +13,7 @@ export const traits: RuntimeTraits = {
   runtime: RuntimeName.make("tart"),
   captureFrom: "either",
   copies: "any",
-  resize: { running: "none", stopped: "any" },
+  resize: "any",
   sizes: { _tag: "free" },
   limits: {
     least: {},

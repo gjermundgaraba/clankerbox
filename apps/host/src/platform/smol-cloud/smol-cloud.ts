@@ -980,7 +980,6 @@ export const make = (
       },
       admission: undefined,
       builds: unshared(traits.runtime),
-      sizable: () => Effect.void,
       startup: Effect.void,
       find: (machine) =>
         Effect.andThen(

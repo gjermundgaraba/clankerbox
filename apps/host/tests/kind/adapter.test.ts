@@ -183,7 +183,7 @@ describe.runIf(dir !== "")("agent-sandbox, on kind", () => {
         const fresh = yield* checkTailnet(runtime, joiner, "joiner");
 
         yield* runtime.stop(joiner);
-        yield* runtime.resize(joiner, { cpu: 2 }, false);
+        yield* runtime.resize(joiner, { cpu: 2 });
         yield* runtime.start(joiner, new Set());
 
         const resized = yield* checkTailnet(runtime, joiner, "joiner");
@@ -299,7 +299,7 @@ describe.runIf(dir !== "")("agent-sandbox, on kind", () => {
 
         const tried = yield* Effect.all([
           Effect.exit(runtime.start(target, new Set())),
-          Effect.exit(runtime.resize(target, { diskGib: 2, cpu: 2 }, false)),
+          Effect.exit(runtime.resize(target, { diskGib: 2, cpu: 2 })),
           Effect.exit(
             runtime.make(
               { name: "copy", instance: hex(16), ...sizes },

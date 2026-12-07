@@ -969,7 +969,6 @@ export const make = (
 
         return Effect.as(copied(machine, handle), { handle });
       }),
-      sizable: () => Effect.void,
       resize: Effect.fn("Tart.resize")((machine, to) =>
         Effect.gen(function* () {
           const flags = sizeFlags(to);

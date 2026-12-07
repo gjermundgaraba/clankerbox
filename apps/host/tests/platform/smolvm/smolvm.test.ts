@@ -266,15 +266,6 @@ const waitFor = <A, E>(
 
 const locked: Reply = { exitCode: 1, stderr: "Error: database is locked\n" };
 
-const live = (flag: string, size: string) => [
-  "machine",
-  "resize",
-  "--name",
-  "dev-01234567",
-  flag,
-  size,
-];
-
 const parkedByOlderHost = (
   model: ReturnType<typeof smolvmModel>,
   child: Sized
@@ -1027,24 +1018,14 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a stopped machine is resized in one machine update, and a running one in one live machine resize per size, RAM, then vCPUs, then disk, each sending every size asked, also one it has, so a grow cut short finishes",
+    "a machine is resized in one machine update, and a resize asking nothing sends none",
     () =>
       Effect.gen(function* () {
         const spawner = scripted(() => {});
         const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-        yield* runtime.resize(
-          machine,
-          { cpu: 4, ramMib: 1024, diskGib: 30 },
-          false
-        );
-        yield* runtime.resize(
-          machine,
-          { cpu: 2, ramMib: 2048, diskGib: 40 },
-          true
-        );
-        yield* runtime.resize(machine, {}, false);
-        yield* runtime.resize(machine, {}, true);
+        yield* runtime.resize(machine, { cpu: 4, ramMib: 1024, diskGib: 30 });
+        yield* runtime.resize(machine, {});
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
           [
@@ -1059,97 +1040,7 @@ layer(NodeServices.layer)((it) => {
             "--storage",
             "30",
           ],
-          live("--mem", "2048"),
-          live("--cpus", "2"),
-          live("--storage", "40"),
         ]);
-      })
-  );
-
-  it.effect(
-    "a size a live resize keeps goes on to the next when smolvm holds another size's grow unfinished, and a size that changes fails",
-    () =>
-      Effect.gen(function* () {
-        const unfinished = {
-          exitCode: 1,
-          stderr:
-            "Error: live resize: an unfinished resize belongs to a different target or VM incarnation; reconcile it before another resize\n",
-        };
-
-        const spawner = scripted((call) =>
-          call.args[1] === "resize" && call.args.includes("--mem")
-            ? unfinished
-            : undefined
-        );
-
-        const runtime = yield* runtimeOf(yield* prepared(), spawner);
-        const before = spawner.calls.length;
-
-        yield* runtime.resize(machine, { cpu: 4, ramMib: 2048 }, true);
-
-        const refused = yield* Effect.flip(
-          runtime.resize(machine, { ramMib: 4096 }, true)
-        );
-
-        expect(
-          smolvmArgs(spawner.calls.slice(before - 1)).map((args) =>
-            args.slice(4)
-          )
-        ).toStrictEqual([
-          ["--mem", "2048"],
-          ["--cpus", "4"],
-          ["--mem", "4096"],
-        ]);
-        expect(failure(refused)[0]).toBe("Internal");
-      })
-  );
-
-  it.effect("a resize smolvm refuses fails with its last output", () =>
-    Effect.gen(function* () {
-      const spawner = scripted((call) =>
-        call.args[1] === "resize"
-          ? {
-              exitCode: 1,
-              stderr: "Error: not enough host memory for 4096 MiB\n",
-            }
-          : undefined
-      );
-
-      const runtime = yield* runtimeOf(yield* prepared(), spawner);
-
-      const refused = yield* Effect.flip(
-        runtime.resize(machine, { ramMib: 4096 }, true)
-      );
-
-      expect(failure(refused)).toStrictEqual([
-        "Internal",
-        "smolvm machine resize dev-01234567 exited 1: Error: not enough host memory for 4096 MiB",
-      ]);
-    })
-  );
-
-  it.effect(
-    "a live RAM grow past what smolvm's VMM reserved above the boot RAM, which the up-front check misses after earlier grows, fails Unsizable in the runtime, saying so",
-    () =>
-      Effect.gen(function* () {
-        const spawner = scripted((call) =>
-          call.args[1] === "resize"
-            ? {
-                exitCode: 1,
-                stderr:
-                  "Error: RAM resize: RAM growth not confirmed: ERR EIO RAM hot-add area must grow in 128 MiB units within the platform aperture; limits may be raised, reconcile before retrying\n",
-              }
-            : undefined
-        );
-
-        const runtime = yield* runtimeOf(yield* prepared(), spawner);
-
-        const refused = yield* Effect.flip(
-          runtime.resize(machine, { ramMib: 200_000 }, true)
-        );
-
-        expect(refused._tag).toBe("Unsizable");
-        expect(refused.message).toContain("64G above the RAM it booted with");
       })
   );
 
@@ -2031,7 +1922,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "smolvm's traits bound a machine at 64M of RAM at least, and at most at 16 vCPUs, the most its guest kernel boots, on every architecture, and the RAM its CLI parses, also for a running one, so a machine an older host gave more vCPUs is resized only to 16 or fewer and never copied; a live grow of vCPUs is sizable, and of RAM off its 128M steps Unsizable before anything native",
+    "smolvm's traits bound a machine at 64M of RAM at least, and at most at 16 vCPUs, the most its guest kernel boots, on every architecture, and the RAM its CLI parses, so a machine an older host gave more vCPUs is resized only to 16 or fewer and never copied",
     () =>
       Effect.gen(function* () {
         const settings = yield* prepared();
@@ -2044,11 +1935,8 @@ layer(NodeServices.layer)((it) => {
 
         const old = { ...machine, cpu: 32 };
 
-        const resized = (
-          state: "running" | "stopped",
-          cpu: number
-        ): string | undefined =>
-          resizeRefusal(runtime.traits, "dev", state, machine, {
+        const resized = (cpu: number): string | undefined =>
+          resizeRefusal(runtime.traits, "dev", machine, {
             ...machine,
             cpu,
           })?.message;
@@ -2060,18 +1948,13 @@ layer(NodeServices.layer)((it) => {
             fits({ ramMib: 2 ** 32 }),
           ],
           cpu: [fits({ cpu: 16 }), fits({ cpu: 17 })],
-          resized: [
-            resized("running", 16),
-            resized("running", 17),
-            resized("stopped", 16),
-            resized("stopped", 32),
-          ],
+          resized: [resized(16), resized(32)],
           given32: [
-            resizeRefusal(runtime.traits, "old", "stopped", old, {
+            resizeRefusal(runtime.traits, "old", old, {
               ...old,
               ramMib: 4096,
             })?._tag,
-            resizeRefusal(runtime.traits, "old", "stopped", old, {
+            resizeRefusal(runtime.traits, "old", old, {
               ...old,
               cpu: 16,
               ramMib: 4096,
@@ -2084,57 +1967,11 @@ layer(NodeServices.layer)((it) => {
           cpu: [true, false],
           resized: [
             undefined,
-            "the smolvm runtime gives any sizes from 64M of RAM up to 16 vCPUs and 4294967295M of RAM, and dev was asked 17 vCPUs, 2G of RAM and 20G of disk",
-            undefined,
             "the smolvm runtime gives any sizes from 64M of RAM up to 16 vCPUs and 4294967295M of RAM, and dev was asked 32 vCPUs, 2G of RAM and 20G of disk",
           ],
           given32: ["Unsizable", undefined, false],
         });
 
-        expect([
-          resizeRefusal(runtime.traits, "dev", "running", machine, {
-            ...machine,
-            ramMib: machine.ramMib + 65 * 1024,
-          })?.message,
-          resizeRefusal(runtime.traits, "dev", "running", machine, {
-            ...machine,
-            cpu: 4,
-          })?._tag,
-        ]).toStrictEqual([
-          "the smolvm runtime grows a running machine's RAM at most 64G above the RAM it booted with, and dev's would grow by 65G: give dev more once it is stopped",
-          undefined,
-        ]);
-
-        const refused = [
-          yield* Effect.flip(
-            runtime.sizable(
-              machine,
-              machine,
-              { ...machine, ramMib: 2100 },
-              true
-            )
-          ),
-        ];
-
-        yield* runtime.sizable(
-          machine,
-          machine,
-          { ...machine, cpu: 4, ramMib: 2100 },
-          false
-        );
-        yield* runtime.sizable(
-          machine,
-          machine,
-          { ...machine, cpu: 16, ramMib: 2176 },
-          true
-        );
-
-        expect(refused.map(failure)).toStrictEqual([
-          [
-            "Unsizable",
-            "the smolvm runtime grows a running machine's RAM in 128M steps, and dev's would grow from 2G to 2100M",
-          ],
-        ]);
         expect(spawner.calls).toHaveLength(before);
       })
   );
@@ -2651,7 +2488,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a start of a machine whose port another program holds fails Capacity naming the port and the cure, with nothing sent to boot it, while a running machine's resize or start, whose VM holds its port, goes on",
+    "a start of a machine whose port another program holds fails Capacity naming the port and the cure, with nothing sent to boot it, while a running machine's start, whose VM holds its port, goes on",
     () =>
       Effect.gen(function* () {
         const model = smolvmModel();
@@ -2664,12 +2501,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         const stopped = migrated("stopped", 10_000);
-        const grown = migrated("grown", 10_003);
         const again = migrated("again", 10_004);
 
         const states = new Map([
           [stopped, "stopped"],
-          [grown, "running"],
           [again, "running"],
         ] as const);
 
@@ -2692,15 +2527,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           [
             stopped.name,
             { _tag: "start", machine: stopped, keep: [], machines: onHost },
-          ],
-          [
-            grown.name,
-            {
-              _tag: "resize",
-              machine: grown,
-              to: { ramMib: 1152 },
-              machines: onHost,
-            },
           ],
           [
             again.name,
@@ -2737,7 +2563,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             "startMachine stopped needs port 10000 on 100.64.0.10, which another program on this host holds: free it, then ask again",
           ],
           ["done", undefined, undefined],
-          ["done", undefined, undefined],
         ]);
         expect(
           smolvmArgs(model.spawner.calls.slice(before)).filter(
@@ -2746,7 +2571,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ).toStrictEqual([]);
         expect(
           onHost.map((each) => model.vms.get(nativeName(each))?.state)
-        ).toStrictEqual(["stopped", "running", "running"]);
+        ).toStrictEqual(["stopped", "running"]);
       })
   );
 });

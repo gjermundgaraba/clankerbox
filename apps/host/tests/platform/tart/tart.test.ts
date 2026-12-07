@@ -1008,15 +1008,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         mac.vms.set(vm, "stopped");
 
-        yield* runtime.resize(machine, { cpu: 2, ramMib: 4096 }, false);
-        yield* runtime.resize(machine, { diskGib: 60 }, false);
-        yield* runtime.resize(machine, { diskGib: 100 }, false);
-        yield* runtime.resize(machine, { diskGib: 100 }, false);
-        yield* runtime.resize(machine, {}, false);
+        yield* runtime.resize(machine, { cpu: 2, ramMib: 4096 });
+        yield* runtime.resize(machine, { diskGib: 60 });
+        yield* runtime.resize(machine, { diskGib: 100 });
+        yield* runtime.resize(machine, { diskGib: 100 });
+        yield* runtime.resize(machine, {});
 
-        const least = yield* Effect.flip(
-          runtime.resize(machine, { cpu: 1 }, false)
-        );
+        const least = yield* Effect.flip(runtime.resize(machine, { cpu: 1 }));
 
         expect(calls(mac)).toStrictEqual([
           `tart set ${vm} --cpu 2 --memory 4096`,

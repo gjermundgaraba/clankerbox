@@ -26,7 +26,7 @@ import {
   WrongState,
   sizedBy,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Sizing, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
+import type { Sizing } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Deferred,
   Duration,
@@ -103,7 +103,7 @@ export const fixed: RuntimeTraits = {
   runtime: RuntimeName.make("fixed"),
   captureFrom: "either",
   copies: "any",
-  resize: { running: "none", stopped: "any" },
+  resize: "any",
   sizes: {
     _tag: "classes",
     classes: [
@@ -556,8 +556,6 @@ export const fakeRuntime = (options: FakeOptions) => {
   const findFailures = new Map<string, RuntimeError>();
   const searches: string[] = [];
   const partialResizes: RuntimeError[] = [];
-  const sizableRefusals: Unsizable[] = [];
-  const sized: Array<readonly [string, Sizes, Sizes, boolean]> = [];
   const removals: Array<readonly [string, ReadonlySet<Handle>]> = [];
   const starts: Array<readonly [string, ReadonlySet<Handle>]> = [];
 
@@ -1057,13 +1055,6 @@ export const fakeRuntime = (options: FakeOptions) => {
         traits,
         guest: preset.guest,
         kernel: "ownPerMachine",
-        sizable: (machine, from, to, live) => {
-          sized.push([machine.name, sizesOf(from), sizesOf(to), live]);
-
-          const refusal = sizableRefusals.shift();
-
-          return refusal === undefined ? Effect.void : Effect.fail(refusal);
-        },
         startup: Effect.sync(() => {
           record("startup");
         }),
@@ -1473,7 +1464,6 @@ export const fakeRuntime = (options: FakeOptions) => {
         found.sizes = sizing;
       }
     },
-    sized,
     searches,
     removals,
     starts,
@@ -1486,9 +1476,6 @@ export const fakeRuntime = (options: FakeOptions) => {
     },
     giveOnlyRamThenFailNextResize: (error: RuntimeError) => {
       partialResizes.push(error);
-    },
-    refuseNextSizes: (error: Unsizable) => {
-      sizableRefusals.push(error);
     },
     repin: (next: string | undefined) => {
       pin = next;

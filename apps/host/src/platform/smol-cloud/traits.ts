@@ -7,7 +7,7 @@ export const traits = (
   runtime: RuntimeName.make("smol-cloud"),
   captureFrom: "either",
   copies: "grow",
-  resize: { running: "grow", stopped: "grow" },
+  resize: "grow",
   sizes: { _tag: "free" },
   limits: { least: {}, most },
 });

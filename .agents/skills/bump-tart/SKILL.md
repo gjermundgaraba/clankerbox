@@ -170,9 +170,8 @@ Each: what Tart does, where, and what of ours depends on it.
   darwin VM's vCPUs or memory below its minimum throw "… at minimum (requested
   N)" before the config is saved (`setCPU`, `setMemory`, VMConfig.swift).
   `--cpu` and `--disk-size` parse as `UInt16`, `--memory` as `UInt64` (`Set`).
-  Ours: the traits' `resize.running` is `none`, so the core resizes only a
-  stopped VM, after it
-  refused a smaller disk; `resize` passes the vCPUs, memory and disk the
+  Ours: the core stops a running VM before it resizes it, on every runtime,
+  once it refused a smaller disk, and the control plane starts it again; `resize` passes the vCPUs, memory and disk the
   request names, a create's `set` all three, and the `set` after a fork's or
   restore's clone those that differ from its source's (`sizeFlags`); `set`
   makes `minimumRefusal` `Unsizable`, for a create too; the traits'

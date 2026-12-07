@@ -536,17 +536,6 @@ describe.runIf(live)("the smol cloud API, as the adapter relies on it", () => {
         expect(decoded(ExecResult)(sshd).exitCode).toBe(0);
         expect(yield* bannerOf(id)).toMatch(/^SSH-2\.0-/u);
 
-        expectStatus(
-          yield* call("POST", `/v1/machines/${id}/resize`, { memoryMb: 2048 }),
-          200,
-          "a live resize up"
-        );
-        expectStatus(
-          yield* call("POST", `/v1/machines/${id}/resize`, { memoryMb: 1024 }),
-          400,
-          "a live resize down"
-        );
-
         const capturedAnswer = yield* call(
           "POST",
           `/v1/machines/${id}/checkpoints?wait=true`

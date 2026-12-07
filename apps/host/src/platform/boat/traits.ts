@@ -48,7 +48,7 @@ export const traits = (
   runtime: RuntimeName.make("boat"),
   captureFrom: "either",
   copies: "any",
-  resize: { running: "none", stopped: "any" },
+  resize: "any",
   sizes: {
     _tag: "classes",
     classes: Arr.map(offered, (name) => ({ name, ...types[name] })),

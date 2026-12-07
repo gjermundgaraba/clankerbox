@@ -715,14 +715,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "resize grows a running machine live and refuses to shrink it, and capacity counts only running machines",
+    "resize grows a running machine by a restart and shrinks a stopped one, a disk only grows, and capacity counts only running machines",
     () =>
       Effect.gen(function* () {
         const { run } = yield* setUp();
 
         yield* run(["create", "dev", ...sizes]);
 
-        const grown = yield* run([
+        const hot = yield* run([
           "resize",
           "dev",
           "--ram",
@@ -731,22 +731,19 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "20G",
         ]);
 
-        const shrunk = yield* run(["resize", "dev", "--ram", "1G", "--json"]);
-        const hot = yield* run(["capacity", "--json"]);
+        const held = yield* run(["capacity", "--json"]);
 
         yield* run(["stop", "dev"]);
 
         const cold = yield* run(["resize", "dev", "--ram", "1G", "--cpu", "2"]);
-
         const idle = yield* run(["capacity", "--json"]);
         const disk = yield* run(["resize", "dev", "--disk", "10G", "--json"]);
 
-        expect(grown).toMatchObject({
+        expect(hot).toMatchObject({
           code: 0,
           stdout: "dev 1 vCPU, 2G RAM, 20G disk",
         });
-        expect(decodeFailure(shrunk.stdout).error.tag).toBe("Unsizable");
-        expect(yield* used(hot.stdout)).toStrictEqual([
+        expect(yield* used(held.stdout)).toStrictEqual([
           ["cpu", 1],
           ["ramMib", 2048],
         ]);

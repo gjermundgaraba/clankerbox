@@ -103,8 +103,9 @@ table.
 A pass covers this scope, and only it:
 
 - **One machine**, created once. Copies (fork, restore, capture), resize and
-  the tailnet join are out, so a resize's `Operation.to`, and a failing step
-  giving way to a resize owed, rest on `apps/server/tests`. A make's report may
+  the tailnet join are out, so a resize's `Operation.to`, a resize's stop and
+  start of a running machine, and a failing step giving way to a resize owed,
+  rest on `apps/server/tests`. A make's report may
   say it prepared the machine, as a copy's does, so the row rests with no start;
   the make is otherwise the scripted one below.
 - **The table holds what the model holds of a row**: its leaf, wish, `prepared`

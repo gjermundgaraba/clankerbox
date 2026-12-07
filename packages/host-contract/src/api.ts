@@ -111,7 +111,7 @@ export const Step = Schema.Union([
   Schema.TaggedStruct("resize", {
     machine: MachineRef,
     to: Sizing,
-    ...otherMachinesOnHost,
+    ...hooked,
   }),
   Schema.TaggedStruct("capture", {
     machine: MachineRef,

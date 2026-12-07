@@ -420,7 +420,7 @@ export const stubInfo = {
     checkpoint: "ram",
     captureFrom: "running",
     copies: "grow",
-    resize: { running: "grow", stopped: "any" },
+    resize: "any",
     sizes: { _tag: "free" },
     limits: { least: {}, most: {} },
   },

@@ -1,18 +1,12 @@
 import { totalmem } from "node:os";
 import path from "node:path";
 
-import { liveGrowthRefusal } from "@clankerbox/host-contract/traits";
-import {
-  formatMib,
-  Internal,
-  Invalid,
-  Unsizable,
-  WrongState,
-} from "@gjermundgaraba/clankerbox-sdk";
+import { Internal, Invalid, WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   HostError,
   Missing,
   Sizing,
+  Unsizable,
 } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Duration,
@@ -48,7 +42,6 @@ import type {
   Command,
   Identity,
   Interface,
-  MachineRef,
   MachineState,
   Observed,
   Sizes,
@@ -70,7 +63,7 @@ import {
   searchPath,
 } from "../process.ts";
 import { aloneOnBox, boxLock } from "./one-per-box.ts";
-import { ramGrowthMib, traits } from "./traits.ts";
+import { traits } from "./traits.ts";
 
 const Size = Schema.Int.check(Schema.isGreaterThan(0));
 
@@ -102,12 +95,6 @@ export interface Settings {
 
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/data/storage.rs#L14
 const defaultStorageGib = 20;
-
-// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/db/resize.rs#L179
-const unfinishedRefusal = "an unfinished resize belongs to a different target";
-
-// https://github.com/smol-machines/libkrun/blob/7641156ec061e9ce330ec262998111b2c9284ff3/src/vmm/src/memory_growth.rs#L28
-const apertureRefusal = "within the platform aperture";
 
 export const pathsIn = (stateDir: string) => ({
   dataDir: path.join(stateDir, "smolvm"),
@@ -375,19 +362,6 @@ const leftBehind = (
 
 const given = (flag: string, size: number | undefined) =>
   size === undefined ? [] : [flag, String(size)];
-
-const sizable = (
-  machine: Pick<MachineRef, "name">,
-  from: Sizes,
-  to: Sizes,
-  live: boolean
-) => {
-  const refusal = live
-    ? liveGrowthRefusal(traits, machine.name, from, to)
-    : undefined;
-
-  return refusal === undefined ? Effect.void : Effect.fail(refusal);
-};
 
 export const make = (
   settings: Settings,
@@ -819,49 +793,6 @@ export const make = (
               `machine update ${native}`
             )
           );
-    };
-
-    const grown = (native: string, machine: Sizes, to: Sizing) => {
-      const each: ReadonlyArray<readonly [string, number, number | undefined]> =
-        [
-          ["--mem", machine.ramMib, to.ramMib],
-          ["--cpus", machine.cpu, to.cpu],
-          ["--storage", machine.diskGib, to.diskGib],
-        ];
-
-      return Effect.forEach(
-        each,
-        ([flag, had, size]) =>
-          size === undefined
-            ? Effect.void
-            : Effect.flatMap(
-                smolvm(
-                  ["machine", "resize", "--name", native, flag, String(size)],
-                  `machine resize ${native}`
-                ),
-                (ran): Effect.Effect<void, Internal | Unsizable> => {
-                  if (
-                    ran.exitCode !== 0 &&
-                    ran.stderr.includes(apertureRefusal)
-                  ) {
-                    return Effect.fail(
-                      new Unsizable({
-                        message: `smolvm grows a running machine's RAM only within ${formatMib(ramGrowthMib)} above the RAM it booted with, or less on a host whose guests address less memory, and this one would grow to ${formatMib(size)}: stop it to give it more`,
-                      })
-                    );
-                  }
-
-                  return size === had &&
-                    ran.exitCode !== 0 &&
-                    ran.stderr.includes(unfinishedRefusal)
-                    ? Effect.void
-                    : Effect.asVoid(
-                        expect(ran, `smolvm machine resize ${native}`)
-                      );
-                }
-              ),
-        { discard: true }
-      );
     };
 
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/machine_spec.rs#L1440
@@ -1334,11 +1265,8 @@ export const make = (
           stopped(machine.handle, recorded)
         )
       ),
-      sizable,
-      resize: Effect.fn("Smolvm.resize")((machine, to, running) =>
-        running
-          ? grown(machine.handle, machine, to)
-          : updated(machine.handle, to)
+      resize: Effect.fn("Smolvm.resize")((machine, to) =>
+        updated(machine.handle, to)
       ),
       sizes: Effect.fn("Smolvm.sizes")((machine) => {
         const native = machine.handle;

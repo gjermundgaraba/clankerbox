@@ -183,7 +183,12 @@ export const machineStep = (
       }
 
       case "resize": {
-        return { _tag: "resize", machine: ref, to: op.to ?? {}, machines };
+        return {
+          _tag: "resize",
+          machine: ref,
+          to: op.to ?? {},
+          ...hook,
+        };
       }
 
       case "join": {

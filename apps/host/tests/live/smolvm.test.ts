@@ -70,7 +70,7 @@ const onHost = Effect.gen(function* () {
 
 describe.runIf(live)("the smolvm runtime on a host, live", () => {
   it.live(
-    "makes, forks running and stopped, grows live, captures running and stopped, and restores a machine, each copy holding its source's /root and /workspace",
+    "makes, forks running and stopped, grows running by a stop, captures running and stopped, and restores a machine, each copy holding its source's /root and /workspace",
     () =>
       Effect.gen(function* () {
         const { runtime, operations } = yield* onHost;
@@ -252,12 +252,20 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
           _tag: "resize",
           machine: refOf("dev", held.get("dev")),
           to: { ramMib: grown.ramMib },
-          machines: others(),
         });
 
         const sizes = yield* Effect.orDie(runtime.sizes(target("dev")));
 
-        expect(sizes.ramMib, "the live grow's RAM").toBe(grown.ramMib);
+        expect(sizes.ramMib, "the grown RAM").toBe(grown.ramMib);
+        expect(yield* stateOf("dev"), "the resize stopped it").toBe("stopped");
+
+        yield* step("dev", {
+          _tag: "start",
+          machine: refOf("dev", held.get("dev"), grown),
+          keep: [],
+          machines: others(),
+        });
+        yield* holdsMarkers("dev");
 
         yield* captured("snap-running", "dev", runtime.pin);
 

@@ -518,68 +518,52 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live(
-      "resizes a machine in a state its resize trait takes, and reads back the sizes it gave",
-      () =>
-        withFixture(({ runtime }) =>
-          Effect.gen(function* () {
-            const { traits } = runtime;
+    live("resizes a stopped machine, and reads back the sizes it gave", () =>
+      withFixture(({ runtime }) =>
+        Effect.gen(function* () {
+          const { traits } = runtime;
 
-            const state = (["stopped", "running"] as const).find(
-              (taking) => traits.resize[taking] !== "none"
-            );
+          const from = subject.sizes;
 
-            const from = subject.sizes;
+          const offered =
+            traits.sizes._tag === "classes"
+              ? traits.sizes.classes.map(({ cpu, ramMib, diskGib }) => ({
+                  cpu,
+                  ramMib,
+                  diskGib,
+                }))
+              : [
+                  {
+                    cpu: from.cpu * 2,
+                    ramMib: from.ramMib * 2,
+                    diskGib: from.diskGib,
+                  },
+                ];
 
-            const offered =
-              traits.sizes._tag === "classes"
-                ? traits.sizes.classes.map(({ cpu, ramMib, diskGib }) => ({
-                    cpu,
-                    ramMib,
-                    diskGib,
-                  }))
-                : [
-                    {
-                      cpu: from.cpu * 2,
-                      ramMib: from.ramMib * 2,
-                      diskGib: from.diskGib,
-                    },
-                  ];
+          const to = offered.find(
+            (sizes) =>
+              (sizes.cpu !== from.cpu || sizes.ramMib !== from.ramMib) &&
+              resizeRefusal(traits, "dev", from, sizes) === undefined
+          );
 
-            const to =
-              state === undefined
-                ? undefined
-                : offered.find(
-                    (sizes) =>
-                      (sizes.cpu !== from.cpu ||
-                        sizes.ramMib !== from.ramMib) &&
-                      resizeRefusal(traits, "dev", state, from, sizes) ===
-                        undefined
-                  );
+          if (to === undefined) {
+            return;
+          }
 
-            if (state === undefined || to === undefined) {
-              return;
-            }
+          const machine = yield* made(runtime, "dev");
 
-            const machine = yield* made(runtime, "dev");
-            const running = state === "running";
+          yield* runtime.stop(machine);
+          yield* runtime.resize(machine, to);
 
-            if (!running) {
-              yield* runtime.stop(machine);
-            }
+          const read = yield* runtime.sizes(machine);
 
-            yield* runtime.sizable(machine, from, to, running);
-            yield* runtime.resize(machine, to, running);
-
-            const read = yield* runtime.sizes(machine);
-
-            expect({
-              cpu: read.cpu ?? from.cpu,
-              ramMib: read.ramMib ?? from.ramMib,
-              diskGib: read.diskGib ?? from.diskGib,
-            }).toStrictEqual(to);
-          })
-        )
+          expect({
+            cpu: read.cpu ?? from.cpu,
+            ramMib: read.ramMib ?? from.ramMib,
+            diskGib: read.diskGib ?? from.diskGib,
+          }).toStrictEqual(to);
+        })
+      )
     );
 
     live.skipIf(subject.runsNoGuest !== undefined)(

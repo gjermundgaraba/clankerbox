@@ -7,11 +7,8 @@ import {
   Size,
   Sizes,
   Unsizable,
-  WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Schema } from "effect";
-
-const Growth = Schema.Literals(["grow", "any", "none"]);
 
 const Bounds = Schema.Struct({
   cpu: Schema.optionalKey(Size),
@@ -21,21 +18,11 @@ const Bounds = Schema.Struct({
 
 type Bounds = typeof Bounds.Type;
 
-const Live = Schema.Struct({
-  ramStepMib: Schema.optionalKey(Size),
-  ramGrowthMib: Schema.optionalKey(Size),
-  cpu: Schema.Boolean,
-});
-
 export const RuntimeTraits = Schema.Struct({
   runtime: RuntimeName,
   captureFrom: Schema.Literals(["running", "either"]),
   copies: Schema.Literals(["grow", "any"]),
-  resize: Schema.Struct({
-    running: Growth,
-    stopped: Growth,
-    live: Schema.optionalKey(Live),
-  }),
+  resize: Schema.Literals(["grow", "any"]),
   sizes: Schema.Union([
     Schema.TaggedStruct("free", {}),
     Schema.TaggedStruct("classes", {
@@ -118,57 +105,12 @@ export const givenSizes = (traits: RuntimeTraits): string => {
   ].join(" ");
 };
 
-const resizedStates = ({ resize }: RuntimeTraits): string => {
-  const taking = (["stopped", "running"] as const).filter(
-    (state) => resize[state] !== "none"
-  );
-
-  if (taking.length === 0) {
-    return "no machine";
-  }
-
-  return `${taking.length === 1 ? "only " : ""}a ${taking.join(" or ")} machine${resize.stopped === "none" ? "" : ": stop it first"}`;
-};
-
-export const liveGrowthRefusal = (
-  { runtime, resize: { live } }: RuntimeTraits,
+export const resizeRefusal = (
+  traits: RuntimeTraits,
   name: string,
   from: Sizes,
   to: Sizes
 ): Unsizable | undefined => {
-  if (live === undefined) {
-    return undefined;
-  }
-
-  const grown = to.ramMib - from.ramMib;
-  const stopFirst = `: give ${name} more once it is stopped`;
-
-  if (live.ramStepMib !== undefined && grown % live.ramStepMib !== 0) {
-    return new Unsizable({
-      message: `the ${runtime} runtime grows a running machine's RAM in ${formatMib(live.ramStepMib)} steps, and ${name}'s would grow from ${formatMib(from.ramMib)} to ${formatMib(to.ramMib)}`,
-    });
-  }
-
-  if (live.ramGrowthMib !== undefined && grown > live.ramGrowthMib) {
-    return new Unsizable({
-      message: `the ${runtime} runtime grows a running machine's RAM at most ${formatMib(live.ramGrowthMib)} above the RAM it booted with, and ${name}'s would grow by ${formatMib(grown)}${stopFirst}`,
-    });
-  }
-
-  return !live.cpu && to.cpu > from.cpu
-    ? new Unsizable({
-        message: `the ${runtime} runtime grows no running machine's vCPUs on this host, and ${name} has ${formatCpu(from.cpu)}${stopFirst}`,
-      })
-    : undefined;
-};
-
-export const resizeRefusal = (
-  traits: RuntimeTraits,
-  name: string,
-  state: "running" | "stopped" | undefined,
-  from: Sizes,
-  to: Sizes
-): WrongState | Unsizable | undefined => {
   const { runtime } = traits;
 
   if (to.diskGib < from.diskGib && traits.sizes._tag === "free") {
@@ -177,37 +119,17 @@ export const resizeRefusal = (
     });
   }
 
-  const unfitted = new Unsizable({
-    message: `the ${runtime} runtime gives ${givenSizes(traits)}, and ${name} was asked ${formatSizes(to)}`,
-  });
-
-  if (state === undefined) {
-    return fitted(traits, to) ? undefined : unfitted;
-  }
-
-  const takes = traits.resize[state];
-
-  if (takes === "none") {
-    return new WrongState({
-      message: `machine ${name} is ${state}, and the ${runtime} runtime resizes ${resizedStates(traits)}`,
-      machine: name,
-      state,
-    });
-  }
-
-  if (takes === "grow" && to.ramMib < from.ramMib) {
+  if (traits.resize === "grow" && to.ramMib < from.ramMib) {
     return new Unsizable({
-      message: `a ${state} machine's RAM only grows, and ${name} has ${formatMib(from.ramMib)}${state === "running" && traits.resize.stopped === "any" ? ": stop it to shrink it" : ""}`,
+      message: `the ${runtime} runtime only grows a machine's RAM, and ${name} has ${formatMib(from.ramMib)}`,
     });
   }
 
-  if (!fitted(traits, to)) {
-    return unfitted;
-  }
-
-  return state === "running"
-    ? liveGrowthRefusal(traits, name, from, to)
-    : undefined;
+  return fitted(traits, to)
+    ? undefined
+    : new Unsizable({
+        message: `the ${runtime} runtime gives ${givenSizes(traits)}, and ${name} was asked ${formatSizes(to)}`,
+      });
 };
 
 export const copyRefusal = (

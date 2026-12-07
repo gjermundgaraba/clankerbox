@@ -394,7 +394,9 @@ export const machine = setup({
             },
             resizing: {
               meta: { phase: "resizing", step: "resize", activity: "follow" },
-              entry: () => ({ context: { resize: undefined } }),
+              entry: () => ({
+                context: { resize: undefined, prepared: false },
+              }),
               on: {
                 reported: ({ context, event }) =>
                   event.status === "failed"
