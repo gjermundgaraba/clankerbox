@@ -3,8 +3,6 @@ import {
   fitted,
   formatSizes,
   givenSizes,
-  offered,
-  offers,
 } from "@clankerbox/host-contract/traits";
 import {
   buildId,
@@ -148,8 +146,12 @@ export const placing = (
         return Result.fail(missed(`runs ${info.traits.runtime}`));
       }
 
-      if (!offers(info, base)) {
-        return Result.fail(missed(`offers ${offered(info)}`));
+      if (!info.bases.includes(base)) {
+        return Result.fail(
+          missed(
+            `offers ${info.bases.length > 0 ? info.bases.join(", ") : "no bases"}`
+          )
+        );
       }
 
       const off = unjoined(info, ask);

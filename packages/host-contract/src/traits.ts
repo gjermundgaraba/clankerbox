@@ -49,16 +49,6 @@ export const RuntimeTraits = Schema.Struct({
 
 export type RuntimeTraits = typeof RuntimeTraits.Type;
 
-interface Offering {
-  readonly bases: readonly string[];
-}
-
-export const offers = ({ bases }: Offering, base: string): boolean =>
-  bases.includes(base);
-
-export const offered = ({ bases }: Offering): string =>
-  bases.length > 0 ? bases.join(", ") : "no bases";
-
 const same = (from: Sizes, to: Sizes): boolean =>
   to.cpu === from.cpu &&
   to.ramMib === from.ramMib &&

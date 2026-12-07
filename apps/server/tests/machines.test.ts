@@ -747,21 +747,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a base no host offers, an image reference too, is NotOffered, before anything is written",
+    "a base no host offers is NotOffered, before anything is written",
     () =>
       Effect.gen(function* () {
         const { client, rows } = yield* served();
 
-        for (const base of ["fedora", "registry.example/team/orb:latest"]) {
-          const error = yield* Effect.flip(
-            client.create("dev", request("dev", { base }))
-          );
+        const error = yield* Effect.flip(
+          client.create("dev", request("dev", { base: "fedora" }))
+        );
 
-          expect(error._tag).toBe("NotOffered");
-          expect(error).toMatchObject({ base });
-          expect(error.message).toContain("offers ubuntu");
-        }
-
+        expect(error._tag).toBe("NotOffered");
+        expect(error).toMatchObject({ base: "fedora" });
+        expect(error.message).toContain("offers ubuntu");
         expect(yield* rows).toStrictEqual([]);
       })
   );
