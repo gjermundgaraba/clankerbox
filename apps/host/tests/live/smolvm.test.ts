@@ -57,11 +57,7 @@ const onHost = Effect.gen(function* () {
   };
 
   const context = yield* Layer.build(
-    hostLayer(
-      config,
-      Smolvm.layer({ prefix, ramBudgetMib: 32 * 1024 }, config),
-      loopbackServer()
-    ).pipe(
+    hostLayer(config, Smolvm.layer({ prefix }, config), loopbackServer()).pipe(
       Layer.provide(Box.layer),
       Layer.provide(NodeHttpClient.layerNodeHttp),
       Layer.provide(NodeServices.layer)
@@ -212,6 +208,19 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
             expect(yield* stateOf(name)).toBe("running");
           });
 
+        const removed = (name: string) =>
+          Effect.gen(function* () {
+            yield* step(name, {
+              _tag: "remove",
+              machine: refOf(name, held.get(name)),
+              keep: [],
+            });
+            expect(
+              yield* Effect.orDie(runtime.find(target(name)))
+            ).toBeUndefined();
+            held.delete(name);
+          });
+
         const holdsMarkers = (name: string) =>
           Effect.map(shell(name, `cat ${markers}`), (output) => {
             expect(output, `${name} holds its source's files`).toBe(
@@ -253,6 +262,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
           ...pinned,
         });
         yield* holdsMarkers("fork-running");
+        yield* removed("fork-running");
 
         yield* step("dev", {
           _tag: "resize",
@@ -286,6 +296,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
           machine: refOf("dev", held.get("dev"), grown),
         });
         yield* holdsMarkers("fork-stopped");
+        yield* removed("fork-stopped");
 
         yield* captured("snap-stopped", "dev", undefined);
 
@@ -301,6 +312,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
             ...saved,
           });
           yield* holdsMarkers(copy);
+          yield* removed(copy);
         }
 
         expect(yield* stateOf("dev"), "the stopped source never booted").toBe(
@@ -315,17 +327,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
           kept.delete(name);
         }
 
-        for (const name of held.keys()) {
-          yield* step(name, {
-            _tag: "remove",
-            machine: refOf(name, held.get(name)),
-            keep: [],
-          });
-          expect(
-            yield* Effect.orDie(runtime.find(target(name)))
-          ).toBeUndefined();
-          held.delete(name);
-        }
+        yield* removed("dev");
       }).pipe(Effect.scoped),
     { timeout: 60 * 60 * 1000 }
   );
