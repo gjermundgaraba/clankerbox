@@ -29,7 +29,6 @@ const Live = Schema.Struct({
 
 export const RuntimeTraits = Schema.Struct({
   runtime: RuntimeName,
-  images: Schema.Literals(["named", "references"]),
   captureFrom: Schema.Literals(["running", "either"]),
   copies: Schema.Literals(["grow", "any"]),
   resize: Schema.Struct({
@@ -49,23 +48,6 @@ export const RuntimeTraits = Schema.Struct({
 }).annotate({ identifier: "RuntimeTraits" });
 
 export type RuntimeTraits = typeof RuntimeTraits.Type;
-
-export const isImageReference = (base: string): boolean => base.includes("/");
-
-interface Offering {
-  readonly bases: readonly string[];
-  readonly traits: RuntimeTraits;
-}
-
-export const offers = ({ bases, traits }: Offering, base: string): boolean =>
-  bases.includes(base) ||
-  (traits.images === "references" && isImageReference(base));
-
-export const offered = ({ bases, traits }: Offering): string =>
-  [
-    bases.length > 0 ? bases.join(", ") : "no bases",
-    ...(traits.images === "references" ? ["and any image reference"] : []),
-  ].join(", ");
 
 const same = (from: Sizes, to: Sizes): boolean =>
   to.cpu === from.cpu &&

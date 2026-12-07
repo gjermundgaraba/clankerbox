@@ -505,24 +505,6 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a base name holding a /, which marks an image reference, is Invalid",
-    () =>
-      Effect.gen(function* () {
-        const { loaded } = yield* load({
-          ...config,
-          bases: { "team/orb": image },
-        });
-
-        const error = yield* Effect.flip(loaded);
-
-        expect(error._tag).toBe("Invalid");
-        expect(error.message).toContain(
-          "a base name holds no /, which marks an image reference: team/orb"
-        );
-      })
-  );
-
-  it.effect(
     "a builds setting under smolvm or Tart is kept, and one whose endpoint holds credentials is Invalid",
     () =>
       Effect.gen(function* () {

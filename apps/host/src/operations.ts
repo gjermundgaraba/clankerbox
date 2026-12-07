@@ -14,6 +14,7 @@ import { pinRefusal, resizeRefusal } from "@clankerbox/host-contract/traits";
 import {
   Conflict,
   Internal,
+  NotOffered,
   timedOutExitCode,
   WrongState,
   sizedBy,
@@ -454,10 +455,16 @@ export const make = (
     const originOf = (source: Source): Effect.Effect<Origin, HostError> =>
       Effect.gen(function* () {
         if (source._tag === "base") {
-          return {
-            _tag: "image",
-            image: config.bases.get(source.base) ?? source.base,
-          } as const;
+          const image = config.bases.get(source.base);
+
+          if (image === undefined) {
+            return yield* new NotOffered({
+              message: `host ${config.id} offers no base ${source.base}`,
+              base: source.base,
+            });
+          }
+
+          return { _tag: "image", image } as const;
         }
 
         if (source._tag === "checkpoint") {

@@ -171,9 +171,7 @@ as it is.
   `SMOLVM_IMAGE_SEED_MAX_BYTES`). Bases go through `mirror.gcr.io`, a
   pull-through cache of Docker Hub, to avoid Docker Hub's anonymous pull
   limit. Ours: bases name `mirror.gcr.io` directly, by digest
-  (README); a
-  create from an image reference boots what its tag names then, with no
-  `--seed-digest-ttl`.
+  (README).
 
 **Names and paths**
 

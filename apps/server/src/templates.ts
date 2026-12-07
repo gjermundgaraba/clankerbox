@@ -2,7 +2,6 @@ import type { HostInfo } from "@clankerbox/host-contract";
 import {
   fetchable,
   newId,
-  offers,
   stopsBeforeCapture,
 } from "@clankerbox/host-contract/traits";
 import {
@@ -122,7 +121,7 @@ const unfetched = (
       info === undefined ||
       runtime === undefined ||
       !fetchable(runtime, info.traits) ||
-      !offers(info, made.base) ||
+      !info.bases.includes(made.base) ||
       records.some(({ host }) => host === info.id)
         ? undefined
         : outdated(info, made);
@@ -289,7 +288,7 @@ export const fetchesDue = (
             return info !== undefined &&
               info.builds &&
               fetchable(source.runtime, info.traits) &&
-              offers(info, made.base) &&
+              info.bases.includes(made.base) &&
               unjoined(info, made) === undefined &&
               outdated(info, made) === undefined &&
               !here.some(holds)

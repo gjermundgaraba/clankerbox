@@ -5,7 +5,6 @@ export const traits = (
   most: RuntimeTraits["limits"]["most"]
 ): RuntimeTraits => ({
   runtime: RuntimeName.make("smol-cloud"),
-  images: "references",
   captureFrom: "either",
   copies: "grow",
   resize: { running: "grow", stopped: "grow" },
