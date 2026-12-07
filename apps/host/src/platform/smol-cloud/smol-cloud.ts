@@ -1043,7 +1043,7 @@ export const make = (
             });
           }
 
-          return checkpoint.id;
+          return { handle: checkpoint.id };
         }).pipe(bounded("smol cloud", `capture ${machine.name}`)),
       resize: (machine, to) =>
         resized(machine, {

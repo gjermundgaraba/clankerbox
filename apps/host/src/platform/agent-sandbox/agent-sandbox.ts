@@ -1463,7 +1463,7 @@ export const make = (
             diskGib
           );
 
-          return Handle.make(name);
+          return { handle: Handle.make(name) };
         }),
       resize: (machine, to) =>
         Effect.gen(function* () {

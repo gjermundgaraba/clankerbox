@@ -1255,18 +1255,22 @@ export const make = (
       capture: Effect.fn("Smolvm.capture")(function* (machine, checkpoint) {
         const handle = nativeName(checkpoint);
 
-        yield* (yield* copyable(machine)) === "running"
-          ? Effect.asVoid(captureRam(machine, paths.store, storedAt(handle)))
-          : Effect.asVoid(packed(machine, storedAt(handle))).pipe(
-              Effect.onError(() =>
-                leftBehind(
-                  `remove what capture ${checkpoint.name} left`,
-                  removeAll(storedAt(handle))
-                )
-              )
-            );
+        if ((yield* copyable(machine)) === "running") {
+          yield* captureRam(machine, paths.store, storedAt(handle));
 
-        return handle;
+          return { handle, pin };
+        }
+
+        yield* packed(machine, storedAt(handle)).pipe(
+          Effect.onError(() =>
+            leftBehind(
+              `remove what capture ${checkpoint.name} left`,
+              removeAll(storedAt(handle))
+            )
+          )
+        );
+
+        return { handle };
       }),
       make: Effect.fn("Smolvm.make")(function* (machine, origin, port) {
         const taken = takenForBuilder(machine);

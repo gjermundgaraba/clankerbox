@@ -967,7 +967,7 @@ export const make = (
       capture: Effect.fn("Tart.capture")((machine, checkpoint) => {
         const handle = checkpointVm(checkpoint);
 
-        return Effect.as(copied(machine, handle), handle);
+        return Effect.as(copied(machine, handle), { handle });
       }),
       sizable: () => Effect.void,
       resize: Effect.fn("Tart.resize")((machine, to) =>

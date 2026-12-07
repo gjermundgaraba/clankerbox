@@ -364,7 +364,7 @@ describe("the smol cloud runtime on its host", () => {
           const { runtime, fake } = yield* onHost();
           const builder = yield* made(runtime, "builder");
 
-          const copy = yield* runtime.capture(builder, {
+          const { handle: copy } = yield* runtime.capture(builder, {
             name: "web-1",
             instance: "web-1",
           });
@@ -407,7 +407,7 @@ describe("the smol cloud runtime on its host", () => {
           const { runtime, fake } = yield* onHost();
           const dev = yield* made(runtime, "dev");
 
-          const snap = yield* runtime.capture(dev, {
+          const { handle: snap } = yield* runtime.capture(dev, {
             name: "snap",
             instance: "snap-1",
           });
@@ -464,7 +464,7 @@ describe("the smol cloud runtime on its host", () => {
           const { runtime, fake } = yield* onHost();
           const dev = yield* made(runtime, "dev");
 
-          const kept = yield* runtime.capture(dev, {
+          const { handle: kept } = yield* runtime.capture(dev, {
             name: "kept",
             instance: "kept-1",
           });
@@ -515,7 +515,7 @@ describe("the smol cloud runtime on its host", () => {
             false
           );
 
-          const snap = yield* runtime.capture(dev, {
+          const { handle: snap } = yield* runtime.capture(dev, {
             name: "snap",
             instance: "snap-1",
           });

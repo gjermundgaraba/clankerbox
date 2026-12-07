@@ -441,7 +441,7 @@ describe("the boat runtime over fake boat", () => {
           yield* runtime.stop(machine);
           yield* boat.dropAnswer("save");
 
-          const checkpoint = yield* runtime.capture(machine, {
+          const { handle: checkpoint } = yield* runtime.capture(machine, {
             name: "snap",
             instance: instanceOf("snap"),
           });
@@ -469,7 +469,7 @@ describe("the boat runtime over fake boat", () => {
           yield* runtime.stop(machine);
           yield* boat.saveAs(machine.handle, name, "2 seconds");
 
-          const handle = yield* runtime.capture(machine, checkpoint);
+          const { handle } = yield* runtime.capture(machine, checkpoint);
 
           expect(handle).toBe(name);
           expect(boat.snapshots.get(handle)?.status).toBe("ready");
@@ -488,7 +488,7 @@ describe("the boat runtime over fake boat", () => {
 
           yield* runtime.stop(machine);
 
-          const checkpoint = yield* runtime.capture(machine, {
+          const { handle: checkpoint } = yield* runtime.capture(machine, {
             name: "snap",
             instance: instanceOf("snap"),
           });
@@ -517,7 +517,7 @@ describe("the boat runtime over fake boat", () => {
 
           yield* runtime.stop(machine);
 
-          const checkpoint = yield* runtime.capture(machine, {
+          const { handle: checkpoint } = yield* runtime.capture(machine, {
             name: "snap",
             instance: instanceOf("snap"),
           });
@@ -555,7 +555,7 @@ describe("the boat runtime over fake boat", () => {
 
           expect(refused.message).toContain("Connection refused");
 
-          const handle = yield* runtime.capture(source, {
+          const { handle } = yield* runtime.capture(source, {
             name: "snap",
             instance: instanceOf("snap"),
           });

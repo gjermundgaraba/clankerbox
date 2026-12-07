@@ -1272,15 +1272,23 @@ export const fakeRuntime = (options: FakeOptions) => {
             checkpoint,
             Effect.andThen(
               copyable(machine),
-              Effect.flatMap(rootOf(machine), (root) =>
-                uninterruptibleWrite(async () => {
+              Effect.flatMap(rootOf(machine), (root) => {
+                const ram =
+                  machineOf(machine)?.state === "running" && pin !== undefined
+                    ? { pin }
+                    : {};
+
+                return uninterruptibleWrite(async () => {
                   await cp(root, checkpointRoot(checkpoint), {
                     recursive: true,
                   });
 
-                  return keptCheckpoint(checkpoint, machine.handle);
-                })
-              )
+                  return {
+                    handle: keptCheckpoint(checkpoint, machine.handle),
+                    ...ram,
+                  };
+                });
+              })
             ),
             () => {
               keptCheckpoint(checkpoint, machine.handle);

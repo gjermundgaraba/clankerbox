@@ -215,7 +215,11 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
 
         const grown = { ...sized, ramMib: sized.ramMib + 128 };
 
-        const captured = (name: string, machine: string) =>
+        const captured = (
+          name: string,
+          machine: string,
+          pin: string | undefined
+        ) =>
           Effect.gen(function* () {
             const report = yield* step(name, {
               _tag: "capture",
@@ -228,6 +232,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
               name,
               yield* Effect.orDie(Effect.fromNullishOr(report.outcome.handle))
             );
+            expect(report.outcome.pin, `${name}'s pin`).toBe(pin);
           });
 
         yield* made("dev", { _tag: "base", base: "ubuntu" });
@@ -254,7 +259,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
 
         expect(sizes.ramMib, "the live grow's RAM").toBe(grown.ramMib);
 
-        yield* captured("snap-running", "dev");
+        yield* captured("snap-running", "dev", runtime.pin);
 
         yield* step("dev", {
           _tag: "stop",
@@ -268,15 +273,18 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
         });
         yield* holdsMarkers("fork-stopped");
 
-        yield* captured("snap-stopped", "dev");
+        yield* captured("snap-stopped", "dev", undefined);
 
-        for (const checkpoint of ["snap-stopped", "snap-running"]) {
+        for (const [checkpoint, saved] of [
+          ["snap-stopped", {}],
+          ["snap-running", pinned],
+        ] as const) {
           const copy = `from-${checkpoint}`;
 
           yield* made(copy, {
             _tag: "checkpoint",
             checkpoint: refOf(checkpoint, kept.get(checkpoint), grown),
-            ...pinned,
+            ...saved,
           });
           yield* holdsMarkers(copy);
         }

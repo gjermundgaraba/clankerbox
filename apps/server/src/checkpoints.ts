@@ -122,7 +122,13 @@ const reportedBy = (
         cleared: outcome.cleared === true,
         ...made,
       }
-    : { type: "reported", status: "done", at, ...made };
+    : {
+        type: "reported",
+        status: "done",
+        at,
+        ...made,
+        ...(outcome.pin === undefined ? {} : { pin: outcome.pin }),
+      };
 };
 
 export const make = (settings: {
@@ -235,7 +241,7 @@ export const make = (settings: {
           machine: source,
           host: machine.host,
           runtime: machine.runtime,
-          pin: machine.pin,
+          pin: undefined,
           handle: undefined,
           base: machine.base,
           cpu: machine.cpu,

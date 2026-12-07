@@ -290,7 +290,10 @@ export const pinRefusal = (
   savedStatePin: string | undefined,
   hostPin: string | undefined
 ): PinMismatch | undefined => {
-  if (savedStatePin === hostPin) {
+  if (
+    savedStatePin === hostPin ||
+    ("restoreOfAnyCheckpoint" in of && savedStatePin === undefined)
+  ) {
     return undefined;
   }
 
@@ -303,7 +306,7 @@ export const pinRefusal = (
   }
 
   return new PinMismatch({
-    message: `checkpoint ${of.restoreOfAnyCheckpoint} holds RAM state saved under ${savedStatePin ?? "no pin"}, and this host runs ${host}; it restores only under the same one`,
+    message: `checkpoint ${of.restoreOfAnyCheckpoint} holds RAM state saved under ${savedStatePin}, and this host runs ${host}; it restores only under the same one`,
   });
 };
 

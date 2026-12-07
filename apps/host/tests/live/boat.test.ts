@@ -681,7 +681,7 @@ describe.runIf(live)("boat, against the real account", () => {
 
         note("snapshot", `cbx-${snapInstance}`);
 
-        const snapshot = yield* runtime.capture(ci, {
+        const { handle: snapshot } = yield* runtime.capture(ci, {
           name: "snap",
           instance: snapInstance,
         });
