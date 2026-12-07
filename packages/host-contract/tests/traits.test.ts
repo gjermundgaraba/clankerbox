@@ -5,8 +5,6 @@ import { expect } from "vite-plus/test";
 import {
   copyRefusal,
   fitted,
-  offered,
-  offers,
   pinRefusal,
   resizeRefusal,
   RuntimeTraits,
@@ -15,14 +13,6 @@ import {
 const Small = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 }));
 
 const Sizes = Schema.Struct({ cpu: Small, ramMib: Small, diskGib: Small });
-
-const Base = Schema.Literals([
-  "ubuntu",
-  "macos",
-  "registry.example/team/app:1",
-]);
-
-const Bases = Schema.Array(Schema.Literals(["ubuntu", "macos"]));
 
 const State = Schema.Literals(["running", "stopped"]);
 
@@ -65,49 +55,6 @@ const gives = ({ sizes: given, limits }: Given, sizes: Sized): boolean =>
         ramMib === sizes.ramMib &&
         diskGib === sizes.diskGib
     ));
-
-describe("offers", () => {
-  it.effect.prop(
-    "a host creates from each base it names, whatever its runtime",
-    { traits: RuntimeTraits, bases: Bases },
-    ({ traits, bases }) =>
-      Effect.sync(() => {
-        for (const base of bases) {
-          expect(offers({ bases, traits }, base)).toBe(true);
-        }
-      })
-  );
-
-  it.effect.prop(
-    "a base it doesn't name it takes only as an image reference, and only where its runtime takes references",
-    { traits: RuntimeTraits, bases: Bases, base: Base },
-    ({ traits, bases, base }) =>
-      Effect.sync(() => {
-        if (!bases.some((named) => named === base)) {
-          expect(offers({ bases, traits }, base)).toBe(
-            traits.images === "references" && base.startsWith("registry.")
-          );
-        }
-      })
-  );
-
-  it.effect.prop(
-    "a refusal names every base, and image references where they are taken",
-    { traits: RuntimeTraits, bases: Bases },
-    ({ traits, bases }) =>
-      Effect.sync(() => {
-        const text = offered({ bases, traits });
-
-        for (const base of bases) {
-          expect(text).toContain(base);
-        }
-
-        expect(text.includes("image reference")).toBe(
-          traits.images === "references"
-        );
-      })
-  );
-});
 
 describe("fitted", () => {
   it.effect.prop(

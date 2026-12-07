@@ -243,23 +243,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     );
 
     it.effect(
-      "a fleet of a smolvm host and a smol cloud host, which both take a base and an image reference at any sizes, places each runtime's ask on its own host alone",
+      "a fleet of a smolvm host and a smol cloud host, which both take a base at any sizes, places each runtime's ask on its own host alone",
       () =>
         Effect.sync(() => {
           const fleet = [up("local"), withTraits(up("cloud"), smolCloud)];
-          const reference = "docker.io/library/ubuntu:24.04";
 
           const sized = {
             ...asked,
             sizes: { cpu: 3, ramMib: 3000, diskGib: 33 },
           };
 
-          for (const base of ["ubuntu", reference]) {
-            expect(placed(fleet, base, sized)).toStrictEqual(["local"]);
-            expect(placed(fleet, base, sized, smolCloud.runtime)).toStrictEqual(
-              ["cloud"]
-            );
-          }
+          expect(placed(fleet, "ubuntu", sized)).toStrictEqual(["local"]);
+          expect(
+            placed(fleet, "ubuntu", sized, smolCloud.runtime)
+          ).toStrictEqual(["cloud"]);
 
           expect(
             refusal(fleet, "ubuntu", { ...asked, host: "cloud" })

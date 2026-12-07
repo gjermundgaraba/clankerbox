@@ -1,6 +1,5 @@
 import { isIP } from "node:net";
 
-import { isImageReference } from "@clankerbox/host-contract/traits";
 import {
   describeFileError,
   describeIssues,
@@ -33,16 +32,7 @@ const common = {
   listen: Schema.Struct({ address: AnyAddress, port: Port }),
   publish: Schema.optionalKey(Schema.Struct({ address: AnyAddress })),
   stateDir: Schema.String,
-  bases: Schema.Record(Schema.String, Schema.String).check(
-    Schema.makeFilter((bases) => {
-      const reference = Object.keys(bases).find(isImageReference);
-
-      return (
-        reference === undefined ||
-        `a base name holds no /, which marks an image reference: ${reference}`
-      );
-    })
-  ),
+  bases: Schema.Record(Schema.String, Schema.String),
   machinePorts: Schema.optionalKey(MachinePorts),
   tailnet: Schema.optionalKey(Schema.Boolean),
   callers: Schema.optionalKey(Schema.String),

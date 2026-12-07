@@ -46,7 +46,6 @@ export const traits = (
   offered: Arr.NonEmptyReadonlyArray<BoatType>
 ): RuntimeTraits => ({
   runtime: RuntimeName.make("boat"),
-  images: "named",
   captureFrom: "either",
   copies: "any",
   resize: { running: "none", stopped: "any" },

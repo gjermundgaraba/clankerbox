@@ -2564,7 +2564,10 @@ const migrated = (name: string, port: number): MachineRef => ({
 
 const operationsOver = (runtime: Interface) =>
   Layer.build(
-    Operations.layer({ id: "smolvm", bases: new Map() }).pipe(
+    Operations.layer({
+      id: "smolvm",
+      bases: new Map([["ubuntu", image]]),
+    }).pipe(
       Layer.provide(Reach.layer({ first: 10_100, last: 10_109 })),
       Layer.provideMerge(Layer.succeed(Runtime, runtime)),
       Layer.provide(
@@ -2614,7 +2617,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               ramMib: 1024,
               diskGib: 10,
             },
-            source: { _tag: "base", base: image },
+            source: { _tag: "base", base: "ubuntu" },
             taken: [10_000, 10_001],
             machines: [dev, two],
           },

@@ -96,6 +96,15 @@ const phases = (served: Pick<Started, "templates">) =>
 const opsOf = (host: TestHost) =>
   host.fake.calls.map((call) => call.split(" ")[0]);
 
+const twoBases = {
+  runtime: {
+    bases: new Map([
+      ["ubuntu", image],
+      ["debian", "registry.example/debian@sha256:00"],
+    ]),
+  },
+};
+
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
     "a build moves the current build only once its setup succeeds",
@@ -166,14 +175,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "each build keeps the base, sizes and setup timeout it asked, also a failed one, and a create clones the current build at its own",
     () =>
       Effect.gen(function* () {
-        const served = yield* withClient();
+        const served = yield* withClient(twoBases);
         const { client } = served;
 
         yield* client.buildTemplate(web({ cpu: 2, ramMib: 2048 }));
         yield* Effect.flip(
           client.buildTemplate(
             web({
-              base: "docker.io/library/debian:12",
+              base: "debian",
               cpu: 1,
               ramMib: 1024,
               diskGib: 20,
@@ -208,7 +217,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           )
         ).toStrictEqual([
           ["web@1", "ubuntu", 2, 2048, 10, 30],
-          ["web@2", "docker.io/library/debian:12", 1, 1024, 20, 60],
+          ["web@2", "debian", 1, 1024, 20, 60],
         ]);
         expect(made).toMatchObject({ template: "web@1", cpu: 2, diskGib: 10 });
       })
@@ -218,12 +227,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a rebuild onto another base keeps the older build its own base, so a create pinned to it clones it",
     () =>
       Effect.gen(function* () {
-        const { client } = yield* withClient();
+        const { client } = yield* withClient(twoBases);
 
         yield* client.buildTemplate(web({ cpu: 2 }));
-        yield* client.buildTemplate(
-          web({ base: "docker.io/library/debian:12", cpu: 1 })
-        );
+        yield* client.buildTemplate(web({ base: "debian", cpu: 1 }));
 
         const read = yield* client.getTemplate({ id: "web" });
         const made = yield* client.create("dev", { template: "web@1" });
@@ -238,12 +245,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ])
         ).toStrictEqual([
           ["web@1", "ubuntu", 2, [{ host: "smolvm", phase: "ready" }]],
-          [
-            "web@2",
-            "docker.io/library/debian:12",
-            1,
-            [{ host: "smolvm", phase: "ready" }],
-          ],
+          ["web@2", "debian", 1, [{ host: "smolvm", phase: "ready" }]],
         ]);
         expect(made).toMatchObject({
           template: "web@1",

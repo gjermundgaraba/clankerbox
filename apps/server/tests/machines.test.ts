@@ -747,59 +747,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a base no host offers is NotOffered, before anything is written",
+    "a base no host offers, an image reference too, is NotOffered, before anything is written",
     () =>
       Effect.gen(function* () {
         const { client, rows } = yield* served();
 
-        const error = yield* Effect.flip(
-          client.create("dev", request("dev", { base: "fedora" }))
-        );
+        for (const base of ["fedora", "registry.example/team/orb:latest"]) {
+          const error = yield* Effect.flip(
+            client.create("dev", request("dev", { base }))
+          );
 
-        expect(error._tag).toBe("NotOffered");
-        expect(error).toMatchObject({ base: "fedora" });
-        expect(error.message).toContain("offers ubuntu");
-        expect(yield* rows).toStrictEqual([]);
-      })
-  );
+          expect(error._tag).toBe("NotOffered");
+          expect(error).toMatchObject({ base });
+          expect(error.message).toContain("offers ubuntu");
+        }
 
-  it.effect(
-    "a linux host creates from an image reference no base names, and records it as the machine's base",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake } = yield* served();
-        const reference = "registry.example/team/orb:latest";
-
-        const named = yield* client.create("named", request("named"));
-
-        const made = yield* client.create(
-          "dev",
-          request("dev", { base: reference })
-        );
-
-        expect(named.base).toBe("ubuntu");
-        expect(fake.images.get("named")).not.toBe("ubuntu");
-        expect(made.base).toBe(reference);
-        expect(fake.images.get("dev")).toBe(reference);
-      })
-  );
-
-  it.effect(
-    "a mac host's create from an image reference is NotOffered, before anything is written",
-    () =>
-      Effect.gen(function* () {
-        const { client, rows } = yield* served({
-          hosts: [{ id: "tart", as: "tart" }],
-        });
-
-        const error = yield* Effect.flip(
-          client.create(
-            "dev",
-            request("dev", { base: "registry.example/team/orb:latest" })
-          )
-        );
-
-        expect(error._tag).toBe("NotOffered");
         expect(yield* rows).toStrictEqual([]);
       })
   );

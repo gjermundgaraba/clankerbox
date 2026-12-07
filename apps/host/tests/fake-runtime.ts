@@ -101,7 +101,6 @@ export interface Preset {
 
 export const fixed: RuntimeTraits = {
   runtime: RuntimeName.make("fixed"),
-  images: "named",
   captureFrom: "either",
   copies: "any",
   resize: { running: "none", stopped: "any" },

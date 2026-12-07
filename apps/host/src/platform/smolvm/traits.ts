@@ -28,7 +28,6 @@ export const ramGrowthMib = 64 * 1024;
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/agent/live_resize.rs#L391-L404
 export const traits: RuntimeTraits = {
   runtime: RuntimeName.make("smolvm"),
-  images: "references",
   captureFrom: "either",
   copies: "any",
   resize: {

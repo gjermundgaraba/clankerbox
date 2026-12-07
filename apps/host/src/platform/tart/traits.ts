@@ -11,7 +11,6 @@ export const diskGibOf = (gb: number): number =>
 
 export const traits: RuntimeTraits = {
   runtime: RuntimeName.make("tart"),
-  images: "named",
   captureFrom: "either",
   copies: "any",
   resize: { running: "none", stopped: "any" },
