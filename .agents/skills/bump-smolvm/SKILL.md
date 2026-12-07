@@ -501,7 +501,7 @@ as it is.
   `_MEMORY_MB`): `MemoryMax` at physical RAM less `host_reserved_memory_mib`,
   6% of it, at least 8 GiB and at most a quarter, runtime-only. Ours:
   `environment()` sets it; a host restart keeps VMs; README's install writes
-  a `smolvm.slice` unit with `MemoryMax=97%`, and the default RAM budget
+  a `smolvm.slice` unit with `MemoryMax=97%`, and the RAM budget
   leaves `host_reserved_memory_mib` (`reservedMib`), at least 6%, so
   admission stops below the cap; the VMs together share one CPU weight beside
   `system.slice`, the host's. A smolvm that sets these limits from the CLI,
