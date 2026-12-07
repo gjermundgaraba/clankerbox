@@ -201,7 +201,7 @@ as it is.
   the longer `port-forward.sock`, checked, and left out when too long
   (`PORT_FORWARD_SOCKET`, src/network/port_forward.rs; `launch_agent_vm`,
   src/agent/launcher.rs), and only a machine with credential bindings serves
-  the longer, unchecked `credentials.sock` (`CREDENTIALS_SOCKET`,
+  the longer, unchecked credentials socket (`CREDENTIALS_SOCKET`,
   `start_interceptor`, src/credentials.rs); `--auto-ports` adds
   `auto-ports.sock` and `port-forward.sock` on any backend. Linux allows 107
   bytes, and smolvm reaches a socket whose path is longer through a short
@@ -749,26 +749,6 @@ as it is.
   the kernel `boot_id` is not re-minted. Ours: preparation reseeds the RNG
   (`/dev/random` plus `RNDRESEEDCRNG`), re-mints the keys and SIGHUPs sshd on
   every runtime, whatever smolvm did.
-- The checkpoint store (crates/smolvm-checkpoint/src/store.rs) keeps each
-  checkpoint as `<store>/<name>.checkpoint/`, its `checkpoint.json` beside hard
-  links into `<store>/objects/`, each object named by the SHA-256 of its
-  plaintext (`digest`, #L85) and holding that chunk compressed, so an
-  object's name tells its bytes on every host. A capture in progress leaves
-  `.capture-owner` in the directory (#L28). `checkpoint-prune` removes each
-  object with one link left (#L1701), and adopting objects into the store
-  hashes only those the checkpoint's index names and takes one that is there
-  already as done (`adopt_objects`, #L3292). A restore checks the lineage ids
-  in `checkpoint.json` and needs no file beside it but the objects
-  (`validate_lineage_ids`, src/portable_checkpoint.rs). Ours: a publish uploads each
-  `objects/<64-hex>` file under `objects/smolvm/<name>` only when the bucket
-  lacks it, and every other file, `checkpoint.json` and `generations/*`
-  included, as 16 MiB gzip pieces under `objects/pieces/<sha>`, the SHA-256 of
-  the piece's plaintext, skipping each piece of zeros; a fetch links an object
-  the host's store holds already, downloads the rest into `<native>.fetching/`,
-  links each object into `objects/` and renames the directory into place, and a
-  host start removes any `.fetching/` left; a delete prunes after removing the
-  directory. A store whose objects are named or linked otherwise would make
-  every fetch download all of it, or a prune drop what a fetch linked.
 - `machine branch --from B --name C` needs `B` started `--branchable`, and the
   host calls it nowhere. Its first branch asked to freeze the source pauses `B`'s VMM for good, holding its RAM, and keeps
   the RAM state each later branch reuses; `B` then reads `frozen`

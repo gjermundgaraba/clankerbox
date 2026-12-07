@@ -4,7 +4,6 @@ import type { Server } from "node:net";
 import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import type { Caller, Tls } from "@gjermundgaraba/clankerbox-sdk/node";
 import {
   read as readFile,
@@ -28,7 +27,6 @@ import { expect } from "vite-plus/test";
 import { hostLayer, hostServer } from "../src/composition/host.ts";
 import { Operations } from "../src/operations.ts";
 import type { Interface as OperationsInterface } from "../src/operations.ts";
-import type { Store } from "../src/platform/bucket/builds.ts";
 import { Runtime } from "../src/runtime.ts";
 import type {
   Admission,
@@ -168,8 +166,7 @@ export const startHost = (
   options?: HostOptions & {
     readonly fake?: FakeRuntime;
     readonly as?: FakeRuntimeName;
-    readonly runtime?: Omit<FakeOptions, "dir" | "as" | "builds">;
-    readonly builds?: Store;
+    readonly runtime?: Omit<FakeOptions, "dir" | "as">;
   }
 ) => {
   const fake =
@@ -177,7 +174,6 @@ export const startHost = (
     fakeRuntime({
       dir,
       as: options?.as,
-      builds: options?.builds,
       ...options?.runtime,
     });
 
@@ -199,46 +195,6 @@ export const hostOn =
         ...options,
       });
     });
-
-export const memoryBuildStore = () => {
-  const objects = new Map<string, Uint8Array>();
-  const downloaded: string[] = [];
-
-  const store: Store = {
-    list: (prefix) =>
-      Effect.sync(() =>
-        [...objects.keys()].filter((key) => key.startsWith(prefix)).toSorted()
-      ),
-    get: (key) =>
-      Effect.suspend(() => {
-        const found = objects.get(key);
-
-        downloaded.push(key);
-
-        return found === undefined
-          ? Effect.fail(
-              new Internal({ message: `the build store has no ${key}` })
-            )
-          : Effect.succeed(found);
-      }),
-    put: (key, body) =>
-      Effect.sync(() => {
-        objects.set(key, body);
-      }),
-    remove: (keys) =>
-      Effect.sync(() => {
-        for (const key of keys) {
-          objects.delete(key);
-        }
-      }),
-  };
-
-  return {
-    store,
-    objects,
-    downloaded,
-  };
-};
 
 export const admitOn = (runtime: RuntimeInterface): Admission["admit"] =>
   runtime.admission?.admit ?? (() => Effect.die("the runtime admits"));

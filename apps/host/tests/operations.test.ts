@@ -64,7 +64,6 @@ import {
   accepts,
   holding,
   hostKeySetup,
-  memoryBuildStore,
   pause,
   roundTrip,
   strangerBinds,
@@ -1387,110 +1386,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "deleteCheckpoint snap",
         ]);
       })
-  );
-
-  it.effect(
-    "a fetch cut short after its install ends cancelled, keeps the checkpoint it installed, and leaves no staging folder",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ builds: memoryBuildStore().store });
-
-        yield* finished(host, makes("dev"));
-        yield* finished(host, capturingSnap);
-        yield* finished(
-          host,
-          { _tag: "publish", checkpoint: checkpoint("snap") },
-          2
-        );
-
-        const { entered, release } = host.fake.holdNext("install", {
-          runsOn: true,
-        });
-
-        const operation = delivery({
-          _tag: "fetch",
-          checkpoint: checkpoint("fetched"),
-          from: "snap",
-          build: "web@1",
-        });
-
-        yield* deliver(host, operation);
-        yield* entered;
-        yield* host.operations.cancel(operation.id);
-        yield* release;
-
-        const report = yield* ended(host, operation.id);
-
-        expect(report.status).toBe("cancelled");
-        expect(report.outcome.cleared).toBeUndefined();
-        expect(host.fake.calls).not.toContain("deleteCheckpoint fetched");
-        expect(yield* stored(host, "fetched")).toBe(true);
-        expect(yield* stored(host, "fetched", ".fetching")).toBe(false);
-      })
-  );
-
-  it.effect(
-    "a delete of a published copy that unpublishes it empties the build store of it, and one on a host with no store logs that it stays",
-    () => {
-      const logged: string[] = [];
-
-      return Effect.gen(function* () {
-        const { store: builds, objects } = memoryBuildStore();
-        const host = yield* runner({ builds });
-
-        yield* finished(host, makes("dev"));
-        yield* finished(host, capturingSnap);
-        yield* finished(
-          host,
-          { _tag: "publish", checkpoint: checkpoint("snap") },
-          2
-        );
-
-        const published = objects.size;
-
-        const deleted = yield* finished(
-          host,
-          {
-            _tag: "deleteCheckpoint",
-            checkpoint: checkpoint("snap"),
-            unpublish: true,
-          },
-          3
-        );
-
-        const bare = yield* runner();
-
-        yield* finished(bare, makes("dev"));
-        yield* finished(bare, capturingSnap);
-
-        const kept = yield* finished(
-          bare,
-          {
-            _tag: "deleteCheckpoint",
-            checkpoint: checkpoint("snap"),
-            unpublish: true,
-          },
-          2
-        );
-
-        expect({
-          published: published > 0,
-          left: objects.size,
-          statuses: [deleted.status, kept.status],
-          deleted: [host, bare].map((each) =>
-            each.fake.calls.includes("deleteCheckpoint snap")
-          ),
-        }).toStrictEqual({
-          published: true,
-          left: 0,
-          statuses: ["done", "done"],
-          deleted: [true, true],
-        });
-        expect(logged.join("\n")).toContain(
-          "so what it published stays in the build store"
-        );
-      }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
-    }
   );
 
   it.effect(

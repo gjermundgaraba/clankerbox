@@ -53,6 +53,7 @@ import { applied } from "./chart.ts";
 import {
   checkpointChart,
   fromBuild,
+  heldCopy,
   phaseOf as checkpointPhaseOf,
 } from "./checkpoint-chart.ts";
 import type { CheckpointRow } from "./checkpoint-chart.ts";
@@ -87,11 +88,12 @@ import {
   unreported,
   Unsendable,
 } from "./operations.ts";
-import { builtUnder, holding, placing, unjoinedCopy } from "./placement.ts";
-import type { BuiltUnder, Candidate } from "./placement.ts";
+import { placing, unjoinedCopy } from "./placement.ts";
+import type { Candidate } from "./placement.ts";
 import { machineStep, refOf } from "./steps.ts";
 import { madeOn, notFound, readUntil, Store } from "./store.ts";
 import type {
+  BuildRow,
   Interface as StoreInterface,
   Operation,
   TemplateRow,
@@ -172,8 +174,7 @@ export const stoppedUnasked = (machine: string) =>
   });
 
 const movesOn = (error: MachineRow["error"]): boolean =>
-  error?._tag === "Capacity" ||
-  (error?._tag === "Missing" && error.checkpoint !== undefined);
+  error?._tag === "Capacity";
 
 interface CreateHeldInMemory {
   readonly setup: Setup | undefined;
@@ -188,7 +189,7 @@ type BaseCreate = Exclude<CreateRequest, TemplateCreate>;
 const readyBuild = (
   found: Option.Option<TemplateRow>,
   { template, number }: ReturnType<typeof templateRef>
-): Result.Result<BuiltUnder, NotBuilt> => {
+): Result.Result<{ readonly id: string; readonly row: BuildRow }, NotBuilt> => {
   const builds = Option.match(found, {
     onNone: () => [],
     onSome: (row) => row.builds,
@@ -202,7 +203,7 @@ const readyBuild = (
       : ready.find((each) => each.number === number);
 
   if (build !== undefined) {
-    return Result.succeed(builtUnder(template, build));
+    return Result.succeed({ id: buildId(template, build.number), row: build });
   }
 
   const asked =
@@ -799,55 +800,44 @@ export const make = (
         const pinned = templateRef(ref);
         const { template } = pinned;
 
-        const made = yield* Effect.fromResult(
+        const { id: build, row: made } = yield* Effect.fromResult(
           readyBuild(yield* store.findTemplate(template), pinned)
         );
 
-        const build = made.id;
+        const again = `run clankerbox template build on ${template}'s template file`;
 
-        const records = (yield* store.checkpoints).filter(
-          (record) =>
-            record.build === build &&
-            checkpointPhaseOf(record.state) !== "deleting"
-        );
-
-        const byHost = (ready: boolean) =>
-          new Map(
-            records.flatMap((record) =>
-              (record.state === "ready") === ready
-                ? [[record.host, record] as const]
-                : []
-            )
-          );
-
-        const [first, ...rest] = yield* Effect.fromResult(
-          holding(
-            yield* hosts.reachAll,
-            byHost(true),
+        if (host !== undefined && host !== made.host) {
+          return yield* new NotBuilt({
+            message: `build ${build} is on host ${made.host}, not ${host}; ${again} with --host ${host} to build it there`,
             template,
-            made,
-            { sizes: sizedBy(made, sizing), host, tailnet: made.tailnet },
-            byHost(false)
-          )
-        );
+          });
+        }
 
-        const onCopy = ([{ id }, held]: (typeof rest)[number]): Candidate => ({
-          host: id,
-          source: { kind: "checkpoint", name: held.name },
-        });
+        const held = heldCopy(yield* store.checkpoints, build, made.host);
 
-        const [info, held] = first;
+        if (held?.state !== "ready") {
+          return yield* new NotBuilt({
+            message: `host ${made.host} holds no ready copy of build ${build}${held?.error === undefined ? "" : `: ${held.error.message}`}; ${again} to build it again`,
+            template,
+          });
+        }
 
-        return yield* born(
+        const info = yield* answering(hosts, made.host);
+        const refusal = unjoinedCopy(info, made, `build ${build}`);
+
+        if (refusal !== undefined) {
+          return yield* refusal;
+        }
+
+        return yield* copy(
           name,
           {
             spec: yield* cloned(name, build, held, sizing, info.traits),
             labels,
             template: build,
           },
-          onCopy(first),
           info,
-          { setup: undefined, untried: rest.map(onCopy) }
+          { host: made.host, source: { kind: "checkpoint", name: held.name } }
         );
       });
 

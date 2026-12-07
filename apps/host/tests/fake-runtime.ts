@@ -7,15 +7,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import {
-  access,
-  cp,
-  mkdir,
-  readdir,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { access, cp, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
@@ -41,19 +33,11 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { checkPort, PortProbe } from "../src/machine-ports.ts";
 import type { Probe } from "../src/machine-ports.ts";
 import * as BindProbe from "../src/platform/bind-probe.ts";
-import { throughBucket } from "../src/platform/bucket/builds.ts";
-import type { CheckpointFiles, Store } from "../src/platform/bucket/builds.ts";
 import { traits as smolvm } from "../src/platform/smolvm/traits.ts";
 import { traits as tart } from "../src/platform/tart/traits.ts";
 import { rented, SweepEvery } from "../src/platform/tombstones.ts";
 import type { MarkedMachine } from "../src/platform/tombstones.ts";
-import {
-  Handle,
-  missing,
-  missingCheckpoint,
-  Runtime,
-  unshared,
-} from "../src/runtime.ts";
+import { Handle, missing, missingCheckpoint, Runtime } from "../src/runtime.ts";
 import type {
   Activation,
   Admission,
@@ -84,8 +68,7 @@ export type Operation =
   | "capture"
   | "restore"
   | "fork"
-  | "deleteCheckpoint"
-  | "install";
+  | "deleteCheckpoint";
 
 export interface Preset {
   readonly traits: RuntimeTraits;
@@ -180,7 +163,6 @@ export interface FakeOptions {
   readonly probesPorts?: boolean | undefined;
   readonly publishAddress?: string | undefined;
   readonly onCall?: ((call: string) => void) | undefined;
-  readonly builds?: Store | undefined;
 }
 
 export const hostKeySetup = "ssh-keygen -A\n";
@@ -460,7 +442,6 @@ type Injections = { readonly [O in Operation]: Array<Injection<O>> };
 
 type Calls = Omit<Interface, "admission"> &
   Admission &
-  CheckpointFiles &
   Record<"create" | "restore" | "fork", Interface["make"]>;
 
 type FailureOf<O extends Operation> = Calls[O] extends (
@@ -468,22 +449,6 @@ type FailureOf<O extends Operation> = Calls[O] extends (
 ) => Effect.Effect<unknown, infer E, unknown>
   ? E
   : never;
-
-const filesIn = async (root: string): Promise<readonly string[]> => {
-  const found: string[] = [];
-
-  for (const entry of await readdir(root, { withFileTypes: true })) {
-    const file = path.join(root, entry.name);
-
-    if (entry.isDirectory()) {
-      found.push(...(await filesIn(file)));
-    } else if (entry.isFile()) {
-      found.push(file);
-    }
-  }
-
-  return found;
-};
 
 const uninterruptibleWrite = <A>(write: () => Promise<A>) =>
   Effect.uninterruptible(Effect.promise(write));
@@ -549,7 +514,6 @@ export const fakeRuntime = (options: FakeOptions) => {
     restore: [],
     fork: [],
     deleteCheckpoint: [],
-    install: [],
   };
 
   const observeFailures: Array<RuntimeError | "hang" | "die"> = [];
@@ -925,36 +889,6 @@ export const fakeRuntime = (options: FakeOptions) => {
       const layerScope = yield* Effect.scope;
       const bin = yield* Effect.sync(() => writeStubs(options.dir));
 
-      const files: CheckpointFiles = {
-        checkpointFiles: (checkpoint) =>
-          Effect.promise(async () => {
-            const root = heldCheckpoint(checkpoint);
-
-            const found = await filesIn(root);
-
-            return found.map((file) => ({
-              path: path.relative(root, file),
-              file,
-            }));
-          }),
-        held: () => Effect.undefined,
-        staging: (checkpoint) => `${checkpointRoot(checkpoint)}.fetching`,
-        install: (checkpoint, staged) =>
-          call(
-            "install",
-            checkpoint,
-            uninterruptibleWrite(async () => {
-              const root = checkpointRoot(checkpoint);
-
-              await rename(staged, root);
-              await mkdir(path.join(root, "dev"), { recursive: true });
-              furnish(root, bin);
-
-              return keptCheckpoint(checkpoint, undefined);
-            })
-          ),
-      };
-
       const probe: Probe =
         options.probesPorts === true
           ? yield* Effect.provide(PortProbe, BindProbe.layer)
@@ -1048,10 +982,6 @@ export const fakeRuntime = (options: FakeOptions) => {
                 ),
             }
           : undefined,
-        builds:
-          options.builds === undefined
-            ? unshared(traits.runtime)
-            : yield* throughBucket(options.builds, files),
         traits,
         guest: preset.guest,
         kernel: "ownPerMachine",

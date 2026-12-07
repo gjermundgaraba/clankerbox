@@ -161,11 +161,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           version,
           runtimeVersion: "fake",
           bases: ["ubuntu"],
-          images: { ubuntu: image },
           boot: operations.boot,
           pin: "fake 1",
           joins: false,
-          builds: false,
         });
       })
   );

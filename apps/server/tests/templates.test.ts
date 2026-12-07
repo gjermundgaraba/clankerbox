@@ -22,7 +22,15 @@ import {
   readDirectory,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
-import { Duration, Effect, Fiber, Logger, Option, References } from "effect";
+import {
+  DateTime,
+  Duration,
+  Effect,
+  Fiber,
+  Logger,
+  Option,
+  References,
+} from "effect";
 import { expect } from "vite-plus/test";
 
 import { Unanswered } from "../src/hosts.ts";
@@ -237,15 +245,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(read.current).toBe("web@2");
         expect(
-          read.builds.map(({ id, base, cpu, copies }) => [
-            id,
-            base,
-            cpu,
-            copies,
-          ])
+          read.builds.map(({ id, base, cpu }) => [id, base, cpu])
         ).toStrictEqual([
-          ["web@1", "ubuntu", 2, [{ host: "smolvm", phase: "ready" }]],
-          ["web@2", "debian", 1, [{ host: "smolvm", phase: "ready" }]],
+          ["web@1", "ubuntu", 2],
+          ["web@2", "debian", 1],
         ]);
         expect(made).toMatchObject({
           template: "web@1",
@@ -406,9 +409,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           id: "web@1",
           phase: "ready",
           host: "smolvm",
-          image,
         });
-        expect(built.pin).toBeDefined();
         expect(copy).toMatchObject({
           build: "web@1",
           runtime: "smolvm",
@@ -620,11 +621,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(built).toMatchObject({
           phase: "ready",
           host: "roomy",
-          image: "image/roomy",
         });
-        expect(
-          built.copies.filter(({ phase }) => phase === "ready")
-        ).toStrictEqual([{ host: "roomy", phase: "ready" }]);
         expect(
           served.hosts.map((host) => callsTo(host, "capture").length)
         ).toStrictEqual([0, 1]);
@@ -654,11 +651,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const after = yield* client.getTemplate({ id: "web" });
 
         expect(during.builds).toMatchObject([
-          { phase: "building", host: "roomy", image: "image/roomy" },
+          { phase: "building", host: "roomy" },
         ]);
         expect(error._tag).toBe("ScriptFailed");
         expect(after.builds).toMatchObject([
-          { phase: "failed", host: "roomy", image: "image/roomy" },
+          { phase: "failed", host: "roomy" },
         ]);
       })
   );
@@ -681,9 +678,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const read = yield* second.templates.get("web");
 
-        expect(read.builds).toMatchObject([
-          { phase: "failed", host: "roomy", image: "image/roomy" },
-        ]);
+        expect(read.builds).toMatchObject([{ phase: "failed", host: "roomy" }]);
       })
   );
 
@@ -714,7 +709,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a template whose current build has no copy left to clone reads failed, with that build current",
+    "a template whose current build has no copy left to clone reads failed, with that build current, also once the failed copy's row is gone",
     () =>
       Effect.gen(function* () {
         const served = yield* withClient();
@@ -729,10 +724,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const read = yield* eventually(
           client.getTemplate({ id: "web" }),
-          ({ builds }) => builds[0]?.copies[0]?.phase === "failed"
+          ({ builds }) => builds[0]?.error !== undefined
         );
 
-        expect(read).toMatchObject({ current: "web@1", state: "failed" });
+        yield* served.store.expire(
+          DateTime.add(yield* DateTime.now, { days: 2 })
+        );
+
+        const expired = yield* client.getTemplate({ id: "web" });
+
+        expect(yield* served.store.checkpoints).toStrictEqual([]);
+
+        for (const each of [read, expired]) {
+          expect(each).toMatchObject({ current: "web@1", state: "failed" });
+          expect(each.builds[0]?.error?._tag).toBe("Missing");
+        }
       })
   );
 

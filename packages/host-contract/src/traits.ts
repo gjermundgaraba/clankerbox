@@ -176,9 +176,6 @@ export const copyRefusal = (
 export const stopsBeforeCapture = (traits: RuntimeTraits): boolean =>
   traits.captureFrom !== "running";
 
-export const fetchable = (from: RuntimeName, to: RuntimeTraits): boolean =>
-  from === to.runtime;
-
 export const pinRefusal = (
   of:
     | { readonly copyOfRunning: string }

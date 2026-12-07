@@ -283,7 +283,6 @@ const checkpoint = (
   labels: undefined,
   expiresAt: undefined,
   build: undefined,
-  published: undefined,
   tailnet: false,
   ...fields,
 });
@@ -580,13 +579,17 @@ layer(NodeServices.layer)((it) => {
         );
         expect(
           after.checkpoints.map(without("runtime", "handle", "tailnet"))
-        ).toStrictEqual(before.checkpoints.map(without("kind", "port")));
+        ).toStrictEqual(
+          before.checkpoints.map(without("kind", "port", "published"))
+        );
         expect({
           ...after.rest,
           builds: after.rest["builds"]?.map(without("tailnet")),
         }).toStrictEqual({
           ...before.rest,
-          builds: before.rest["builds"]?.map(without("tailnet")),
+          builds: before.rest["builds"]?.map(
+            without("tailnet", "pin", "image")
+          ),
           hosts: [],
         });
         expect(dumped(stateDir)).toStrictEqual(once);
@@ -1101,6 +1104,100 @@ layer(NodeServices.layer)((it) => {
         expect(read.map(({ name, unasked }) => [name, unasked])).toStrictEqual([
           ["rebooted", undefined],
           ["stopped", { what: "stopped", at }],
+        ]);
+      })
+  );
+
+  it.effect(
+    "a store that shared builds through a bucket reads on: its fetched copies go to be deleted, unless they end on their own, a published one is ready, and no publish or fetch is left",
+    () =>
+      Effect.gen(function* () {
+        const shipped = migrations.length - 1;
+
+        const stateDir = yield* stateDirAt(shipped, (db) => {
+          for (const migration of migrations.slice(0, shipped)) {
+            db.exec(migration);
+          }
+
+          const insertCheckpoint = db.prepare(
+            `INSERT INTO checkpoints (name, instance, created_at, machine, host, base, cpu, ram_mib, disk_gib, state, build, published, runtime, handle)
+              VALUES ($name, '0123456789abcdef0123456789abcdef', '2026-12-01T00:00:00.000Z', 'builder', $host, 'ubuntu', 1, 1024, 10, $state, 'web@1', $published, 'smolvm', $name)`
+          );
+
+          for (const [name, host, state, published] of [
+            [
+              "built-0000000000000001",
+              "a",
+              "publishing.sent",
+              "built-0000000000000001",
+            ],
+            [
+              "fetched-0000000000000002",
+              "b",
+              "ready",
+              "built-0000000000000001",
+            ],
+            [
+              "fetched-0000000000000003",
+              "c",
+              "fetching.sent",
+              "built-0000000000000001",
+            ],
+            [
+              "fetched-0000000000000004",
+              "d",
+              "discarding.sent",
+              "built-0000000000000001",
+            ],
+          ] as const) {
+            insertCheckpoint.run({ name, host, state, published });
+          }
+
+          const insertOperation = db.prepare(
+            `INSERT INTO operations (id, kind, resource, name, host, boot, sequence, leases)
+              VALUES ($name, $kind, 'checkpoint', $name, $host, 'boot-1', $sequence, '[]')`
+          );
+
+          for (const [name, kind, host] of [
+            ["built-0000000000000001", "publish", "a"],
+            ["fetched-0000000000000003", "fetch", "c"],
+            ["fetched-0000000000000004", "deleteCheckpoint", "d"],
+          ] as const) {
+            insertOperation.run({ name, kind, host, sequence: name.length });
+          }
+
+          db.exec("UPDATE sequence SET last = 3");
+        });
+
+        const [checkpoints, operations] = yield* withStore(stateDir, (store) =>
+          Effect.all([
+            store.checkpoints,
+            Effect.forEach(
+              [
+                "built-0000000000000001",
+                "fetched-0000000000000003",
+                "fetched-0000000000000004",
+              ],
+              (name) =>
+                Effect.map(store.operationOn("checkpoint", name), (op) =>
+                  Option.map(op, ({ kind }) => kind)
+                )
+            ),
+          ])
+        );
+
+        expect(
+          checkpoints.map(({ name, state }) => [name, state])
+        ).toStrictEqual([
+          ["built-0000000000000001", "ready"],
+          ["fetched-0000000000000002", "deleting.due"],
+          ["fetched-0000000000000003", "deleting.due"],
+          ["fetched-0000000000000004", "discarding.sent"],
+        ]);
+        expect(operations).toStrictEqual([
+          Option.none(),
+          Option.none(),
+          Option.some("deleteCheckpoint"),
         ]);
       })
   );
@@ -1940,8 +2037,6 @@ layer(NodeServices.layer)((it) => {
           phase: "ready",
           error: undefined,
           host: "linux",
-          pin: "smolvm 0.0.0-test linux-x64",
-          image: "registry.example/ubuntu:24.04",
           base: "ubuntu",
           cpu: 2,
           ramMib: 4096,
@@ -1956,8 +2051,6 @@ layer(NodeServices.layer)((it) => {
           phase: "failed",
           error: new Internal({ message: "setup exited 3" }),
           host: "linux",
-          pin: undefined,
-          image: "debian",
           base: "debian",
           cpu: 1,
           ramMib: 1024,
@@ -2041,8 +2134,6 @@ layer(NodeServices.layer)((it) => {
         const facts = {
           error: undefined,
           host: "linux",
-          pin: undefined,
-          image: "ubuntu",
           base: "ubuntu",
           cpu: 2,
           ramMib: 4096,

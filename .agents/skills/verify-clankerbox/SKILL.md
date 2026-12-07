@@ -89,9 +89,7 @@ host declare `tailnet: true` and give its guests a fake `tailscale`;
 refuses every key, as a host that declares joins it can't deliver. A host
 started without it declares none, so `fault.sh start-host` without it gives a
 host that takes no machine requesting the tailnet. A fake runtime's host also reads `CLANKERBOX_FAKE_PIN`, the
-runtime pin its fake runs, `CLANKERBOX_FAKE_UBUNTU_IMAGE`, the image smolvm's
-`ubuntu` names, and `CLANKERBOX_FAKE_BUILDS`, a JSON file of a smolvm or Tart
-runtime's `builds` setting, for a build store.
+runtime pin its fake runs.
 
 The budget applies to each host. A `fixed` host's fake has no admission, so no
 start there is checked against it; it shows only as the limit its `capacity`

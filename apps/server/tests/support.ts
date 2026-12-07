@@ -248,7 +248,7 @@ export const templatesOver = (
     const { settings } = planned;
 
     const context = yield* Layer.buildWithScope(
-      Templates.layer(settings).pipe(
+      Templates.layer.pipe(
         Layer.provide(
           Layer.effect(
             Hosts.Hosts,

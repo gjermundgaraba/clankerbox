@@ -34,7 +34,6 @@ import {
   missingCheckpoint,
   Runtime,
   timeoutFail,
-  unshared,
 } from "../../runtime.ts";
 import type {
   Dial,
@@ -795,7 +794,6 @@ export const make = (
       pin: undefined,
       baseImages: "lackLoginUser",
       admission: undefined,
-      builds: unshared(traits.runtime),
       reach: {
         _tag: "relayed",
         address: publishAddress(host),

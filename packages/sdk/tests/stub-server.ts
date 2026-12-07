@@ -121,15 +121,10 @@ export const build = (id: string, fields?: Partial<Build>): Build => ({
   createdAt: DateTime.makeUnsafe("2026-10-01T00:00:00Z"),
   phase: "ready",
   host: "stub",
-  image: "ubuntu",
   base: "ubuntu",
   cpu: 1,
   ramMib: 1024,
   diskGib: 10,
-  copies:
-    (fields?.phase ?? "ready") === "ready"
-      ? [{ host: "stub", phase: "ready" }]
-      : [],
   ...fields,
 });
 
@@ -630,7 +625,6 @@ export const stubServer = (options: StubServerOptions = {}) => {
 
       const made = build(buildId(name, earlier.length + 1), {
         phase: "building",
-        image: base,
         base,
         cpu,
         ramMib,

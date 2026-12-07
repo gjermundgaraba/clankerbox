@@ -253,9 +253,7 @@ const instanceLeftBy = (step: Step): string | undefined => {
 
     case "remove":
     case "capture":
-    case "deleteCheckpoint":
-    case "publish":
-    case "fetch": {
+    case "deleteCheckpoint": {
       return undefined;
     }
   }
@@ -278,9 +276,7 @@ const leftBy = (
     case "start":
     case "join":
     case "capture":
-    case "deleteCheckpoint":
-    case "publish":
-    case "fetch": {
+    case "deleteCheckpoint": {
       return undefined;
     }
   }
@@ -780,13 +776,6 @@ export const make = (
         }
       });
 
-    const noBuildStore = (what: string) =>
-      Effect.fail(
-        new Internal({
-          message: `this host's ${runtime.traits.runtime} runtime shares no template builds, so it can't ${what}`,
-        })
-      );
-
     const perform = (
       progress: Progress,
       step: Exclude<Step, Make>
@@ -910,14 +899,7 @@ export const make = (
         }
 
         case "deleteCheckpoint": {
-          const { checkpoint } = step;
-
-          const unpublished =
-            step.unpublish === true
-              ? runtime.builds.unpublish(checkpoint.name)
-              : Effect.void;
-
-          return Effect.andThen(unpublished, checkpointDeleted(checkpoint));
+          return checkpointDeleted(step.checkpoint);
         }
 
         case "join": {
@@ -929,33 +911,6 @@ export const make = (
               tailnet: yield* joined(machine, step.hostname, step.key),
             };
           });
-        }
-
-        case "publish": {
-          const { builds } = runtime;
-
-          return Effect.flatMap(checkpointTarget(step.checkpoint), (target) =>
-            builds.shared
-              ? builds.publish(target)
-              : noBuildStore(`publish ${target.name}`)
-          );
-        }
-
-        case "fetch": {
-          const { checkpoint, from, build } = step;
-          const { builds } = runtime;
-
-          return Effect.tapError(
-            Effect.map(
-              builds.shared
-                ? builds.fetch(checkpoint, from, build)
-                : noBuildStore(`fetch build ${build}`),
-              (handle) => {
-                progress.outcome = { ...progress.outcome, handle };
-              }
-            ),
-            () => cleared
-          );
         }
       }
     };

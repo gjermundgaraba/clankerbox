@@ -178,32 +178,6 @@ export interface Admission {
   readonly admit: (activation: Activation) => Effect.Effect<void, RoomError>;
 }
 
-export interface SharedBuilds {
-  readonly shared: true;
-  readonly publish: (checkpoint: Target) => Effect.Effect<void, RuntimeError>;
-  readonly fetch: (
-    checkpoint: Identity,
-    from: string,
-    build: string
-  ) => Effect.Effect<Handle, RuntimeError>;
-  readonly unpublish: (name: string) => Effect.Effect<void, RuntimeError>;
-}
-
-export type Builds =
-  | SharedBuilds
-  | {
-      readonly shared: false;
-      readonly unpublish: SharedBuilds["unpublish"];
-    };
-
-export const unshared = (runtime: RuntimeName): Builds => ({
-  shared: false,
-  unpublish: (name) =>
-    Effect.logWarning(
-      `unpublish ${name}: this host's ${runtime} runtime shares no template builds, so what it published stays in the build store`
-    ),
-});
-
 export interface Captured {
   readonly handle: Handle;
   readonly pin?: string;
@@ -218,7 +192,6 @@ export interface Interface {
   readonly reach: Reach;
   readonly baseImages: "haveLoginUser" | "lackLoginUser";
   readonly admission: Admission | undefined;
-  readonly builds: Builds;
   readonly startup: Effect.Effect<void, RuntimeError>;
   readonly find: (
     machine: Identity

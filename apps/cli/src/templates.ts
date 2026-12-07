@@ -54,13 +54,12 @@ const templateText = (template: Template, now: DateTime.Utc) =>
     ]),
     "",
     table([
-      ["BUILD", "PHASE", "HOST", "BASE", "IMAGE", "AGE", "ERROR"],
+      ["BUILD", "PHASE", "HOST", "BASE", "AGE", "ERROR"],
       ...template.builds.map((build) => [
         build.id,
         build.phase,
         build.host,
         build.base,
-        build.image,
         age(build.createdAt, now),
         failure(build.error),
       ]),
@@ -78,18 +77,6 @@ const templateText = (template: Template, now: DateTime.Utc) =>
           : formatSeconds(build.setupTimeoutSeconds),
         build.tailnet === true ? "joins" : "-",
       ]),
-    ]),
-    "",
-    table([
-      ["BUILD", "COPY", "PHASE", "REASON"],
-      ...template.builds.flatMap((build) =>
-        build.copies.map((copy) => [
-          build.id,
-          copy.host,
-          copy.phase,
-          copy.reason ?? failure(copy.error),
-        ])
-      ),
     ]),
   ].join("\n");
 

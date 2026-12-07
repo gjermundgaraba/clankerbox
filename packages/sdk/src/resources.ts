@@ -314,37 +314,14 @@ export type Checkpoint = typeof Checkpoint.Type;
 const BuildPhase = Schema.Literals(["building", "ready", "failed"]);
 
 /**
- * A build's copy on one host. A host of the build's runtime that copies builds fetches each ready
- * build: the copy is `fetching` until it holds it, then `ready` for a create, or `failed` with its
- * error, which the next recheck fetches again. It is `outdated`, and takes no create, while its host
- * runs another runtime pin or names another image for the base than the build was made under, as
- * `reason` says. It is `excluded`, and takes no create, while its host joins no machine to the
- * tailnet and the build requests it, as `reason` says.
- */
-export const BuildCopy = Schema.Struct({
-  host: Schema.String,
-  phase: Schema.Literals([
-    "fetching",
-    "ready",
-    "failed",
-    "outdated",
-    "excluded",
-  ]),
-  reason: Schema.optionalKey(Schema.String),
-  error: Schema.optionalKey(HostError),
-}).annotate({ identifier: "BuildCopy" });
-
-export type BuildCopy = typeof BuildCopy.Type;
-
-/**
  * One build of a template: a machine made from `base` on `host` at the sizes given, its setup run
- * within `setupTimeoutSeconds`, on the tailnet with `tailnet`, captured under the runtime `pin`, and
- * deleted. `image` is what the base named on that host. With `tailnet`, each machine cloned from it
- * joins the tailnet too. A create clones a build only `ready`, at its sizes, or at larger ones
- * where its host's runtime gives a copy other sizes than its source's, and a ready build never
- * changes. A failed one, also one a restart of the control plane ended, keeps
- * its `error` until a later build ends. `copies` are where it is, by
- * host: a create clones it on a host whose copy is ready.
+ * within `setupTimeoutSeconds`, on the tailnet with `tailnet`, copied and deleted. The copy stays on
+ * `host`, and every machine cloned from the build runs there. With `tailnet`, each machine cloned
+ * from it joins the tailnet too. A create clones a build only `ready`, at its sizes, or at larger
+ * ones where its host's runtime gives a copy other sizes than its source's, and a ready build never
+ * changes. A failed one, also one a restart of the control plane ended, keeps its `error` until a
+ * later build ends. A ready one with an `error` is one whose copy its host lost, which takes no
+ * create until the template is built again.
  */
 export const Build = Schema.Struct({
   id: BuildId,
@@ -352,13 +329,10 @@ export const Build = Schema.Struct({
   phase: BuildPhase,
   error: Schema.optionalKey(HostError),
   host: Schema.String,
-  pin: Schema.optionalKey(Schema.String),
-  image: Schema.String,
   base: Schema.String,
   ...Sizes.fields,
   setupTimeoutSeconds: Schema.optionalKey(Size),
   tailnet: Schema.optionalKey(Schema.Literal(true)),
-  copies: Schema.Array(BuildCopy),
 }).annotate({ identifier: "Build" });
 
 export type Build = typeof Build.Type;
@@ -370,9 +344,8 @@ export const keptBuilds = 2;
  * A setup the control plane builds, each time from the base and sizes its build asks, and that a
  * create clones with no setup run. Each build is sent its own setup, which is never kept. `current`
  * is the newest ready build, which a create clones unless it pins another. `state` is `building`
- * while a build runs, else `ready` while the current build has a copy ready or being fetched, and
- * `failed` while no build is ready or none of the current one's copies is, as when the hosts lost
- * them, until a build ends ready.
+ * while a build runs, else `ready` while the current build holds no `error`, and `failed` while no
+ * build is ready or the current one's host lost its copy, until a build ends ready.
  */
 export const Template = Schema.Struct({
   id: Name,
@@ -386,7 +359,7 @@ export type Template = typeof Template.Type;
 
 /** A template's `current` build and its `state`, as its builds, oldest first, tell them. */
 export const builtFrom = (
-  builds: ReadonlyArray<Pick<Build, "id" | "phase" | "copies">>
+  builds: ReadonlyArray<Pick<Build, "id" | "phase" | "error">>
 ): Pick<Template, "current" | "state"> => {
   const built = builds.findLast(({ phase }) => phase === "ready");
   const current = built?.id;
@@ -403,11 +376,7 @@ export const builtFrom = (
 
   return {
     current: built.id,
-    state: built.copies.some(
-      ({ phase }) => phase === "ready" || phase === "fetching"
-    )
-      ? "ready"
-      : "failed",
+    state: built.error === undefined ? "ready" : "failed",
   };
 };
 

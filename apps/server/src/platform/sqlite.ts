@@ -247,6 +247,13 @@ export const migrations: readonly string[] = [
   ) STRICT`,
   `ALTER TABLE machines DROP COLUMN reboot;
   UPDATE machines SET unasked = NULL WHERE unasked ->> 'what' = 'rebooted'`,
+  `DELETE FROM operations WHERE kind IN ('publish', 'fetch');
+  UPDATE checkpoints SET state = 'deleting.due', error = NULL
+    WHERE name LIKE 'fetched-%' AND (state = 'ready' OR state LIKE 'fetching.%');
+  UPDATE checkpoints SET state = 'ready' WHERE state LIKE 'publishing.%';
+  ALTER TABLE checkpoints DROP COLUMN published;
+  ALTER TABLE builds DROP COLUMN pin;
+  ALTER TABLE builds DROP COLUMN image`,
 ];
 
 const isSqliteError = (

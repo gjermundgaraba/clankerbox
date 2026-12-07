@@ -476,7 +476,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a host that stops joining takes no fork, restore or clone of a source that requests the tailnet, and shows its build's copy excluded",
+    "a host that stops joining takes no fork, restore or clone of a source that requests the tailnet",
     () =>
       Effect.gen(function* () {
         const { tailnet } = minting();
@@ -513,23 +513,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           Effect.flip
         );
 
-        const template = yield* client.getTemplate({ id: "web" });
-
         expect(refused.map(({ _tag }) => _tag)).toStrictEqual([
           "NotOffered",
           "NotOffered",
-          "NotBuilt",
+          "NotOffered",
         ]);
         expect(refused[0]?.message).toContain(
           "joins no machine to the tailnet"
         );
-        expect(template.builds[0]?.copies).toStrictEqual([
-          {
-            host: host?.id,
-            phase: "excluded",
-            reason: `${host?.id} joins no machine to the tailnet, and web@1 requests it`,
-          },
-        ]);
         expect((yield* store.machines).map(({ name }) => name)).toStrictEqual([
           "dev",
         ]);
