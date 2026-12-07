@@ -73,9 +73,6 @@ export const AgentSandboxSettings = Schema.Struct({
   storageClass: Schema.optionalKey(Schema.String),
   runtimeClassName: Schema.optionalKey(Schema.String),
   arch: Schema.optionalKey(Schema.String),
-  unschedulableSeconds: Schema.optionalKey(
-    Schema.Int.check(Schema.isGreaterThan(0))
-  ),
 });
 
 export type AgentSandboxSettings = typeof AgentSandboxSettings.Type;
@@ -204,6 +201,8 @@ const readyWithin = Duration.minutes(10);
 const goneWithin = Duration.minutes(2);
 
 const growWithin = Duration.minutes(5);
+
+const unscheduledWithin = Duration.minutes(5);
 
 const fillWithin = (diskGib: number) => Duration.minutes(1 + diskGib);
 
@@ -389,6 +388,41 @@ const unschedulable = (conditions: readonly Condition[] | undefined) =>
       reason === "Unschedulable"
   );
 
+const unrunnable = (
+  what: string,
+  pod: Pod | undefined
+): Effect.Effect<void, Internal | Capacity> => {
+  const pulling = pod?.status?.containerStatuses?.find(({ state }) =>
+    neverStarts.has(state?.waiting?.reason ?? "")
+  )?.state?.waiting;
+
+  if (pulling !== undefined) {
+    return Effect.fail(
+      new Internal({
+        message: `${what}: ${pulling.reason ?? ""}: ${pulling.message ?? ""}`,
+      })
+    );
+  }
+
+  const stuck = unschedulable(pod?.status?.conditions);
+
+  if (stuck === undefined) {
+    return Effect.void;
+  }
+
+  const since = Date.parse(stuck.lastTransitionTime ?? "");
+
+  return Effect.flatMap(Clock.currentTimeMillis, (now) =>
+    now - since >= Duration.toMillis(unscheduledWithin)
+      ? Effect.fail(
+          new Capacity({
+            message: `${what}: the cluster scheduled it nowhere for ${Duration.format(unscheduledWithin)}: ${stuck.message ?? ""}`,
+          })
+        )
+      : Effect.void
+  );
+};
+
 /**
  * A claim's size: its capacity, or, once the controller has expanded the volume and only the next
  * mount's filesystem resize is left, the size it expanded it to, as capacity stays the old one
@@ -502,10 +536,6 @@ export const make = (
     const { namespace } = settings;
     const tokenFile = settings.tokenFile ?? `${serviceAccount}/token`;
     const url = settings.api ?? "https://kubernetes.default.svc";
-
-    const unschedulableFor = Duration.seconds(
-      settings.unschedulableSeconds ?? 120
-    );
 
     const readToken = Effect.mapError(
       Effect.map(fs.readFileString(tokenFile), (text) =>
@@ -750,41 +780,6 @@ export const make = (
       },
     });
 
-    const unrunnable = (
-      what: string,
-      pod: Pod | undefined
-    ): Effect.Effect<void, Internal | Capacity> => {
-      const pulling = pod?.status?.containerStatuses?.find(({ state }) =>
-        neverStarts.has(state?.waiting?.reason ?? "")
-      )?.state?.waiting;
-
-      if (pulling !== undefined) {
-        return Effect.fail(
-          new Internal({
-            message: `${what}: ${pulling.reason ?? ""}: ${pulling.message ?? ""}`,
-          })
-        );
-      }
-
-      const stuck = unschedulable(pod?.status?.conditions);
-
-      if (stuck === undefined) {
-        return Effect.void;
-      }
-
-      const since = Date.parse(stuck.lastTransitionTime ?? "");
-
-      return Effect.flatMap(Clock.currentTimeMillis, (now) =>
-        now - since >= Duration.toMillis(unschedulableFor)
-          ? Effect.fail(
-              new Capacity({
-                message: `${what}: the cluster scheduled it nowhere for ${Duration.format(unschedulableFor)}: ${stuck.message ?? ""}`,
-              })
-            )
-          : Effect.void
-      );
-    };
-
     const seeded = (
       target: {
         readonly instance: string;
@@ -849,7 +844,7 @@ export const make = (
             found === undefined ||
             found.status?.phase === "Succeeded" ||
             found.status?.phase === "Failed",
-          fillWithin(target.diskGib),
+          Duration.sum(unscheduledWithin, fillWithin(target.diskGib)),
           what
         );
 
