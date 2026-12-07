@@ -222,7 +222,7 @@ Upgrade the control plane, every host and every client together, as each refuses
 - A smolvm or Tart host stopped during a fetch for the upgrade leaves its partial download behind: remove any `checkpoints/*.fetching` directory under a smolvm host's `stateDir`, and `cbx-fetching` in a Tart host's Tart home, `~/.tart` unless `TART_HOME` sets it.
 - `template get` no longer lists a build's copies or its image. A build whose host lost its copy shows the error on the build.
 - An agent-sandbox host refuses to start while its config still sets `runtime.agent-sandbox.guestImage`, failing `Invalid` and naming the key. Remove the setting before restarting the host: every guest runs the `debian:trixie-slim` digest the release pins, so a cluster that pulled another image mirrors that digest on its nodes instead.
-- A smol cloud host refuses to start while its config still sets `runtime.smol-cloud.ttlSeconds`, failing `Invalid` and naming the key, and makes no machine with an expiry. Remove the setting before restarting the host. A machine it made before with an expiry keeps it, and smol cloud still deletes it when it expires.
+- A smol cloud host refuses to start while its config still sets `runtime.smol-cloud.ttlSeconds`, failing `Invalid` and naming the key. Remove the setting before restarting the host. A machine it made before with an expiry keeps it, and smol cloud still deletes it when it expires.
 
 ### Upgrading from 0.46
 
