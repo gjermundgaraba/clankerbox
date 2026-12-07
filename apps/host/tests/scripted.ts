@@ -70,7 +70,7 @@ export const scripted = (reply: (call: Call) => Reply | undefined) => {
         detached: command.options.detached !== false,
       };
 
-      const held = stalls.next();
+      const held = yield* stalls.next();
 
       yield* held("start");
       calls.push(call);

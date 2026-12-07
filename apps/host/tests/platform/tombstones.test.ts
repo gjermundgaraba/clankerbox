@@ -2,7 +2,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { Internal, RuntimeName } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Effect, Exit, FileSystem } from "effect";
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  PlatformError,
+} from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
@@ -227,6 +234,110 @@ layer(NodeServices.layer)((it) => {
           )
         ).toBe(true);
         expect(provider.state.made).toBe(0);
+      })
+  );
+
+  it.effect(
+    "a delete cut while it writes its tombstone leaves no write behind, so its retry answers and the instance stays buried",
+    () =>
+      Effect.gen(function* () {
+        const files = new Map<string, string>();
+        const reached = yield* Deferred.make<undefined>();
+        let landing: (() => void) | undefined;
+        let renames = 0;
+
+        const moved = (from: string, to: string) => {
+          const text = files.get(from);
+
+          if (text === undefined) {
+            return Effect.fail(
+              PlatformError.systemError({
+                _tag: "NotFound",
+                module: "FileSystem",
+                method: "rename",
+                pathOrDescriptor: from,
+              })
+            );
+          }
+
+          files.delete(from);
+          files.set(to, text);
+
+          return Effect.undefined;
+        };
+
+        const land = Effect.sync(() => {
+          const late = landing;
+
+          landing = undefined;
+          late?.();
+        });
+
+        const fs = FileSystem.makeNoop({
+          makeDirectory: () => Effect.void,
+          exists: (path) => Effect.sync(() => files.has(path)),
+          readFileString: (path) => Effect.sync(() => files.get(path) ?? ""),
+          writeFileString: (path, text) =>
+            Effect.andThen(
+              Effect.sync(() => files.set(path, text)),
+              land
+            ),
+          rename: (from, to) =>
+            Effect.suspend(() => {
+              renames += 1;
+
+              return renames === 1
+                ? Effect.callback<undefined, PlatformError.PlatformError>(
+                    (resume) => {
+                      landing = () => {
+                        resume(moved(from, to));
+                      };
+
+                      Deferred.doneUnsafe(reached, Effect.undefined);
+                    }
+                  )
+                : moved(from, to);
+            }),
+        });
+
+        const provider = account([]);
+
+        const kept = () =>
+          tombstoned(provider.runtime, {
+            dir: "/state",
+            marked: provider.marked,
+          }).pipe(Effect.provideService(FileSystem.FileSystem, fs));
+
+        const { runtime } = yield* kept();
+
+        const deleted = () =>
+          runtime.delete({ ...identity(2), handle: undefined }, new Set());
+
+        const deleting = yield* Effect.forkChild(deleted());
+
+        yield* Deferred.await(reached);
+
+        const retrying = yield* Effect.forkChild(
+          Effect.exit(Effect.andThen(Fiber.interrupt(deleting), deleted()))
+        );
+
+        yield* Fiber.await(retrying).pipe(
+          Effect.timeoutOption("100 millis"),
+          TestClock.withLive
+        );
+        yield* land;
+
+        const retried = yield* Fiber.join(retrying);
+        const after = yield* kept();
+
+        expect(Exit.isSuccess(retried)).toBe(true);
+        expect(
+          Exit.isFailure(
+            yield* Effect.exit(
+              after.runtime.make({ ...identity(2), ...sizes }, origin, 22)
+            )
+          )
+        ).toBe(true);
       })
   );
 

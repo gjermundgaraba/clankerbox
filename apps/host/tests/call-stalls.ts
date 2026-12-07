@@ -1,4 +1,4 @@
-import { Deferred, Effect } from "effect";
+import { Context, Deferred, Effect } from "effect";
 
 import type { Stalled, StallAt } from "./runtime-contract.ts";
 
@@ -8,6 +8,13 @@ interface Armed {
   readonly reached: Deferred.Deferred<undefined>;
   readonly released: Deferred.Deferred<undefined>;
 }
+
+export const UnderTest = Context.Reference<boolean>(
+  "@clankerbox/host/tests/call-stalls/UnderTest",
+  { defaultValue: () => false }
+);
+
+export const underTest = Effect.provideService(UnderTest, true);
 
 export const callStalls = () => {
   let armed: Armed | undefined;
@@ -47,22 +54,23 @@ export const callStalls = () => {
           ),
         };
       }),
-    next: (counted = true): ((at: StallAt) => Effect.Effect<void>) => {
-      if (armed === undefined || !counted) {
-        return held(undefined);
-      }
+    next: (counted = true) =>
+      Effect.map(UnderTest, (tested) => {
+        if (armed === undefined || !counted || !tested) {
+          return held(undefined);
+        }
 
-      if (armed.after > 0) {
-        armed.after -= 1;
+        if (armed.after > 0) {
+          armed.after -= 1;
 
-        return held(undefined);
-      }
+          return held(undefined);
+        }
 
-      const here = armed;
+        const here = armed;
 
-      armed = undefined;
+        armed = undefined;
 
-      return held(here);
-    },
+        return held(here);
+      }),
   };
 };

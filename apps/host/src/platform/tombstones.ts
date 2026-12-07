@@ -77,7 +77,7 @@ export const tombstoned = <
         Effect.mapError(failed("read the tombstones in"))
       );
 
-    const buried = new Map(
+    let buried: ReadonlyMap<string, DateTime.Utc> = new Map(
       read.map(({ instance, buriedAt }) => [instance, buriedAt])
     );
 
@@ -94,7 +94,13 @@ export const tombstoned = <
             fs.rename(`${file}.next`, file)
           )
         ),
-        Effect.mapError(failed("write the tombstones to"))
+        Effect.mapError(failed("write the tombstones to")),
+        Effect.andThen(
+          Effect.sync(() => {
+            buried = next;
+          })
+        ),
+        Effect.uninterruptible
       );
 
     const bury = (instance: string) =>
@@ -104,10 +110,7 @@ export const tombstoned = <
             return;
           }
 
-          const buriedAt = yield* DateTime.now;
-
-          yield* written(new Map(buried).set(instance, buriedAt));
-          buried.set(instance, buriedAt);
+          yield* written(new Map(buried).set(instance, yield* DateTime.now));
         })
       );
 
@@ -189,7 +192,6 @@ export const tombstoned = <
             written(next),
             Effect.sync(() => {
               for (const [instance] of old) {
-                buried.delete(instance);
                 undeleted.delete(instance);
               }
             })
