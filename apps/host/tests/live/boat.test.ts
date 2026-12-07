@@ -58,6 +58,14 @@ const evidence = process.env["CLANKERBOX_LIVE_EVIDENCE"];
 
 const api = process.env["BOAT_API"] ?? "https://boat.dev/api/v1";
 
+const environment = process.env["BOAT_ENVIRONMENT"];
+
+const settings = (dir: string) => ({
+  apiKeyFile: path.join(dir, "boat-key"),
+  api,
+  ...(environment === undefined ? {} : { environment }),
+});
+
 const minted = (prefix: string) =>
   `${prefix}-${Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(6)))}`;
 
@@ -112,7 +120,10 @@ const client = Effect.gen(function* () {
 
   yield* fs.writeFileString(file, key ?? "", { mode: 0o600 });
 
-  return { api: yield* Api.make(api, yield* apiKey("boat", file)), dir };
+  return {
+    api: yield* Api.make(api, yield* apiKey("boat", file), environment),
+    dir,
+  };
 });
 
 const leftovers = (boat: Api.Api) =>
@@ -547,14 +558,11 @@ describe.runIf(live)("boat, against the real account", () => {
         );
 
         const context = yield* Layer.build(
-          Boat.layer(
-            { apiKeyFile: path.join(dir, "boat-key"), api },
-            {
-              id: host,
-              stateDir: path.join(dir, "state"),
-              listen: { address: "127.0.0.1", port: 1 },
-            }
-          )
+          Boat.layer(settings(dir), {
+            id: host,
+            stateDir: path.join(dir, "state"),
+            listen: { address: "127.0.0.1", port: 1 },
+          })
         );
 
         const runtime = Context.get(context, Runtime);
@@ -733,14 +741,11 @@ describe.runIf(live)("boat, against the real account", () => {
         );
 
         const context = yield* Layer.build(
-          Boat.layer(
-            { apiKeyFile: path.join(dir, "boat-key"), api },
-            {
-              id: host,
-              stateDir: path.join(dir, "state"),
-              listen: { address: "127.0.0.1", port: 1 },
-            }
-          )
+          Boat.layer(settings(dir), {
+            id: host,
+            stateDir: path.join(dir, "state"),
+            listen: { address: "127.0.0.1", port: 1 },
+          })
         );
 
         const runtime = Context.get(context, Runtime);

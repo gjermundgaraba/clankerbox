@@ -149,6 +149,7 @@ export interface Body {
   readonly labels?: Readonly<Record<string, string>> | undefined;
   readonly from?: string | undefined;
   readonly name?: string | undefined;
+  readonly environment?: string | undefined;
 }
 
 const sealed = { noEnv: true, monitoring: false, ttlSeconds: null };
@@ -204,7 +205,11 @@ const resumeOf = (id: string, type: BoatType | undefined) =>
     )
   );
 
-export const make = (url: string, key: Redacted.Redacted) =>
+export const make = (
+  url: string,
+  key: Redacted.Redacted,
+  environment?: string
+) =>
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient;
 
@@ -294,7 +299,15 @@ export const make = (url: string, key: Redacted.Redacted) =>
       limits: done(HttpClientRequest.get("/limits"), Limits),
       create: (body: Body, idempotencyKey: string) =>
         Effect.map(
-          done(keyed("/sandboxes", body, idempotencyKey), One, "once"),
+          done(
+            keyed(
+              "/sandboxes",
+              environment === undefined ? body : { ...body, environment },
+              idempotencyKey
+            ),
+            One,
+            "once"
+          ),
           ({ sandbox }) => sandbox
         ),
       fork: (source: string, body: Body, idempotencyKey: string) =>

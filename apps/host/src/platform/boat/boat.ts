@@ -61,6 +61,7 @@ import { sizesOf, traits as traitsOf, typeOf } from "./traits.ts";
 export const BoatSettings = Schema.Struct({
   apiKeyFile: Schema.String,
   api: Schema.optionalKey(KeyedApiUrl),
+  environment: Schema.optionalKey(Schema.NonEmptyString),
 });
 
 export type BoatSettings = typeof BoatSettings.Type;
@@ -326,7 +327,8 @@ export const make = (
   Effect.gen(function* () {
     const api = yield* Api.make(
       settings.api ?? defaultApi,
-      yield* apiKey("boat", settings.apiKeyFile)
+      yield* apiKey("boat", settings.apiKeyFile),
+      settings.environment
     );
 
     const limits = yield* api.limits.pipe(
