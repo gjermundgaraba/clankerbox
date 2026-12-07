@@ -45,10 +45,13 @@ export const classOf = (sizes: Sizes): SizeClass | undefined =>
     );
   });
 
-/** `sizes` and, when they are a class, its name as `size`. */
-export const withClass = <A extends Sizes>(
-  sizes: A
-): A & { readonly size?: SizeClass } => {
+/** The sizes of `sizes` and, when they are a class, its name as `size`. */
+export const withClass = ({
+  cpu,
+  ramMib,
+  diskGib,
+}: Sizes): Sizes & { readonly size?: SizeClass } => {
+  const sizes = { cpu, ramMib, diskGib };
   const size = classOf(sizes);
 
   return size === undefined ? sizes : { ...sizes, size };

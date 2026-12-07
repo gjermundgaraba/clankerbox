@@ -81,11 +81,7 @@ const shown = (record: CheckpointRow): Checkpoint => ({
   createdAt: record.createdAt,
   machine: record.machine,
   base: record.base,
-  ...withClass({
-    cpu: record.cpu,
-    ramMib: record.ramMib,
-    diskGib: record.diskGib,
-  }),
+  ...withClass(record),
   phase: phaseOf(record.state),
   ...(record.labels === undefined ? {} : { labels: record.labels }),
   ...(record.expiresAt === undefined ? {} : { expiresAt: record.expiresAt }),

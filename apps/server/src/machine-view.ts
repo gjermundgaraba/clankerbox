@@ -84,11 +84,7 @@ export const machineOf = (
     runtime: found.runtime,
     createdAt: found.createdAt,
     base: found.base,
-    ...withClass({
-      cpu: found.cpu,
-      ramMib: found.ramMib,
-      diskGib: found.diskGib,
-    }),
+    ...withClass(found),
     state,
     desired: desiredOf(found),
     phase: phaseShown(found, seen),

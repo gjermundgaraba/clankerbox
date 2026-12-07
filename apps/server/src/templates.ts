@@ -88,11 +88,7 @@ const shownBuild = (
     host: row.host,
     ...(error === undefined ? {} : { error }),
     base: row.base,
-    ...withClass({
-      cpu: row.cpu,
-      ramMib: row.ramMib,
-      diskGib: row.diskGib,
-    }),
+    ...withClass(row),
     ...(row.setupTimeoutSeconds === undefined
       ? {}
       : { setupTimeoutSeconds: row.setupTimeoutSeconds }),
