@@ -145,18 +145,16 @@ describe("api", () => {
     }
   });
 
-  it("malformed IDs and names, a size that is no class, sizes given as numbers, and a resize that names no size, are refused with InvalidInput", async () => {
+  it("malformed IDs and names, a size that is no class, and a resize that names no size, are refused with InvalidInput", async () => {
     for (const [path, body] of [
       ["getMachine", { id: "linux_dev" }],
       ["createMachine", { ...create, id: "2dev" }],
       ["createMachine", { ...create, id: "a".repeat(63) }],
       ["createMachine", { ...create, size: "tiny" }],
-      ["createMachine", { ...create, cpu: 2 }],
       ["forkMachine", { machine: "dev", name: "a.b" }],
       ["resizeMachine", { id: "dev" }],
-      ["resizeMachine", { id: "dev", ramMib: 4096 }],
       ["forkMachine", { machine: "dev", name: "copy", size: "tiny" }],
-      ["restoreMachine", { checkpoint: "snap", name: "copy", diskGib: 80 }],
+      ["restoreMachine", { checkpoint: "snap", name: "copy", size: "tiny" }],
     ] as const) {
       const answer = await post(path, body);
 

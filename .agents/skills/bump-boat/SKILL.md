@@ -130,8 +130,8 @@ Each line names where the code holds it and how to check it again.
   `IP_RATE_LIMIT_EXCEEDED`, `sandbox_starting`, `sandbox_stopping`,
   `save_in_progress` and `ssh_host_key_unavailable` are waited out by
   `Retry-After`, and so is a 429 with any other code or none, as the YAML
-  says every 429 carries `Retry-After`. The YAML says its type_too_small code
-  refuses a resume onto a type whose disk is smaller than the data, but the operator's account took
+  says every 429 carries `Retry-After`. The YAML lists a refusal of a resume
+  onto a type whose disk is smaller than the data, but the operator's account took
   a sandbox holding 85G of written data on `large` onto `small`, so the
   adapter maps no such refusal: one fails the resize `Internal` with boat's
   code. A `/sshkey` 503 was never provoked either: `/sshkey` answered 200

@@ -187,7 +187,13 @@ const sized = (machine: Machine) =>
 
 export const resize = Command.make(
   "resize",
-  { ...mutationFlags, size: sizeFlag, machine: machineArgument },
+  {
+    ...mutationFlags,
+    size: sizeFlag(
+      "The size class to resize to, with at least the machine's RAM and disk."
+    ),
+    machine: machineArgument,
+  },
   (flags) =>
     printResource(flags, {
       call: (client) =>

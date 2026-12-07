@@ -13,25 +13,25 @@ import { Effect, Option, Predicate, Record, Schema } from "effect";
 import type { Command } from "effect/cli";
 import { Flag } from "effect/cli";
 
-export const sizeFlag = Flag.Literals("size", SizeClass.literals).pipe(
-  Flag.withDescription(
-    `The size class, as clankerbox hosts lists the ones each host offers: ${SizeClass.literals
-      .map((size) => {
-        const { cpu, ramMib, diskGib } = sizeClasses[size];
+const classes = SizeClass.literals
+  .map((size) => {
+    const { cpu, ramMib, diskGib } = sizeClasses[size];
 
-        return `${size} (${formatCpu(cpu)}, ${formatMib(ramMib)} RAM, ${formatGib(diskGib)} disk)`;
-      })
-      .join(", ")}.`
-  )
-);
+    return `${size} (${formatCpu(cpu)}, ${formatMib(ramMib)} RAM, ${formatGib(diskGib)} disk)`;
+  })
+  .join(", ");
+
+export const sizeFlag = (description: string) =>
+  Flag.Literals("size", SizeClass.literals).pipe(
+    Flag.withDescription(
+      `${description} The classes, as clankerbox hosts lists the ones each host offers: ${classes}.`
+    )
+  );
 
 export const copySizeArgument = {
-  size: sizeFlag.pipe(
-    Flag.withDescription(
-      "The copy's size class, with at least its source's RAM and disk; its source's sizes by default."
-    ),
-    Flag.optional
-  ),
+  size: sizeFlag(
+    "The copy's size class, with at least its source's RAM and disk; its source's sizes by default."
+  ).pipe(Flag.optional),
 };
 
 export const withSize = (size: Option.Option<SizeClass>) =>
@@ -75,12 +75,9 @@ export const specArguments = {
     ),
     Flag.withDefault(false)
   ),
-  size: sizeFlag.pipe(
-    Flag.withDescription(
-      "With --base, its size class; with --template, one with at least the build's RAM and disk, the build's sizes by default."
-    ),
-    Flag.optional
-  ),
+  size: sizeFlag(
+    "With --base, its size class; with --template, one with at least the build's RAM and disk, the build's sizes by default."
+  ).pipe(Flag.optional),
   ...hostArgument,
 };
 

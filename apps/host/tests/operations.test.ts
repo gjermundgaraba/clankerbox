@@ -1495,20 +1495,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
-        const dev = ref("dev");
+        const dev = ref("dev", sizeClasses.medium);
 
-        yield* finished(host, makes("dev"));
+        yield* finished(host, makes("dev", { machine: sizeClasses.medium }));
         host.fake.calls.length = 0;
 
         const resizing = (to: Sizing, sequence: number, machine = dev) =>
           finished(host, { _tag: "resize", machine, to }, sequence);
 
-        const disk = yield* resizing({ diskGib: 5 }, 2);
-        const gone = yield* resizing({ cpu: 2 }, 1, ref("gone"));
+        const smaller = yield* resizing(sizeClasses.small, 2);
+        const gone = yield* resizing(sizeClasses.small, 1, ref("gone"));
 
-        expect([disk.error?._tag, disk.error?.message]).toStrictEqual([
+        expect([smaller.error?._tag, smaller.error?.message]).toStrictEqual([
           "Unsizable",
-          "machine dev was asked 1 vCPU, 1G of RAM and 5G of disk, which is no size class",
+          "machine dev takes at least 8G of RAM and 80G of disk, and size class small gives 4G and 80G",
         ]);
         expect(gone.error?._tag).toBe("Missing");
         expect(host.fake.calls).toStrictEqual([]);

@@ -486,7 +486,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* client.create(
           "dev",
-          request("dev", { runtime: runtimes.copiesRunning })
+          request("dev", { runtime: runtimes.copiesRunning, size: "medium" })
         );
         yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
         fake.calls.length = 0;
@@ -504,7 +504,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           state: "making.due",
           prepared: false,
           hostKey: undefined,
-          ramMib: 512,
+          ...sizeClasses.small,
           source: { kind: "checkpoint", name: "snap" },
         });
 
@@ -527,7 +527,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ]).toStrictEqual([
           "failed",
           "Unsizable",
-          "machine copy was asked 2 vCPUs, 512M of RAM and 80G of disk, which is no size class",
+          "machine copy takes at least 8G of RAM and 80G of disk, and size class small gives 4G and 80G",
         ]);
         expect(fake.calls).not.toContain("restore copy");
       })
