@@ -68,22 +68,24 @@ const stallCaseTimeout = 120_000;
 const roundInstance = (at: StallAt, after: number) =>
   `${at === "start" ? "5" : "e"}${after.toString(16).padStart(7, "0")}${"ab".repeat(12)}`;
 
-const cutAt = <A, E>(stalled: Stalled, call: Fiber.Fiber<A, E>) =>
-  Effect.raceFirst(
-    Effect.as(stalled.reached, true),
-    Effect.as(Fiber.await(call), false)
-  ).pipe(
-    Effect.tap((cut) =>
-      cut
-        ? Effect.andThen(
-            Effect.sync(() => {
-              call.interruptUnsafe();
-            }),
-            Effect.andThen(stalled.release, Fiber.await(call))
-          )
-        : stalled.release
-    )
-  );
+const cutAt = <A, E>(stalled: Stalled, effect: Effect.Effect<A, E>) =>
+  Effect.gen(function* () {
+    const call = yield* Effect.forkChild(underTest(effect));
+
+    const cut = yield* Effect.raceFirst(
+      Effect.as(stalled.reached, true),
+      Effect.as(Fiber.await(call), false)
+    );
+
+    if (cut) {
+      call.interruptUnsafe();
+    }
+
+    yield* stalled.release;
+    yield* Fiber.await(call);
+
+    return cut;
+  });
 
 let nextPort = 23_000;
 
@@ -902,11 +904,12 @@ export const runtimeContract = (subject: Subject): void => {
                 const machine = sized("cut", roundInstance(at, after));
                 const reached = yield* stall(after, at);
 
-                const making = yield* Effect.forkChild(
-                  underTest(runtime.make(machine, fromImage, nextFree()))
+                const cut = yield* cutAt(
+                  reached,
+                  runtime.make(machine, fromImage, nextFree())
                 );
 
-                if (!(yield* cutAt(reached, making))) {
+                if (!cut) {
                   expect(yield* runtime.find(machine)).toBeDefined();
                   expect(after, "the calls it cut").toBeGreaterThan(0);
 
@@ -945,11 +948,7 @@ export const runtimeContract = (subject: Subject): void => {
               for (let after = 0; ; after += 1) {
                 const reached = yield* stall(after, at);
 
-                const stopping = yield* Effect.forkChild(
-                  underTest(runtime.stop(machine))
-                );
-
-                const cut = yield* cutAt(reached, stopping);
+                const cut = yield* cutAt(reached, runtime.stop(machine));
 
                 yield* runtime.stop(machine);
 
@@ -992,11 +991,10 @@ export const runtimeContract = (subject: Subject): void => {
 
                 const reached = yield* stall(after, at);
 
-                const deleting = yield* Effect.forkChild(
-                  underTest(runtime.delete(machine, new Set()))
+                const cut = yield* cutAt(
+                  reached,
+                  runtime.delete(machine, new Set())
                 );
-
-                const cut = yield* cutAt(reached, deleting);
 
                 yield* runtime.delete(machine, new Set());
 

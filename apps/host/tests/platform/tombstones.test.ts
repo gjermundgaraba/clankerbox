@@ -287,15 +287,14 @@ layer(NodeServices.layer)((it) => {
               renames += 1;
 
               return renames === 1
-                ? Effect.andThen(
-                    Deferred.succeed(reached, undefined),
-                    Effect.callback<undefined, PlatformError.PlatformError>(
-                      (resume) => {
-                        landing = () => {
-                          resume(moved(from, to));
-                        };
-                      }
-                    )
+                ? Effect.callback<undefined, PlatformError.PlatformError>(
+                    (resume) => {
+                      landing = () => {
+                        resume(moved(from, to));
+                      };
+
+                      Deferred.doneUnsafe(reached, Effect.undefined);
+                    }
                   )
                 : moved(from, to);
             }),
@@ -318,12 +317,15 @@ layer(NodeServices.layer)((it) => {
 
         yield* Deferred.await(reached);
 
-        const cut = yield* Effect.forkChild(Fiber.interrupt(deleting));
-        const retrying = yield* Effect.forkChild(Effect.exit(deleted()));
+        const retrying = yield* Effect.forkChild(
+          Effect.exit(Effect.andThen(Fiber.interrupt(deleting), deleted()))
+        );
 
-        yield* Effect.repeat(Effect.yieldNow, { times: 10 });
+        yield* Fiber.await(retrying).pipe(
+          Effect.timeoutOption("100 millis"),
+          TestClock.withLive
+        );
         yield* land;
-        yield* Fiber.join(cut);
 
         const retried = yield* Fiber.join(retrying);
         const after = yield* kept();
