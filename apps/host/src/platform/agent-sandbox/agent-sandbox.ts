@@ -62,7 +62,7 @@ import { traits } from "./traits.ts";
 
 const serviceAccount = "/var/run/secrets/kubernetes.io/serviceaccount";
 
-const defaultGuestImage =
+const guestImage =
   "debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2";
 
 export const AgentSandboxSettings = Schema.Struct({
@@ -70,7 +70,6 @@ export const AgentSandboxSettings = Schema.Struct({
   api: Schema.optionalKey(KeyedApiUrl),
   tokenFile: Schema.optionalKey(Schema.String),
   caFile: Schema.optionalKey(Schema.String),
-  guestImage: Schema.optionalKey(Schema.String),
   storageClass: Schema.optionalKey(Schema.String),
   runtimeClassName: Schema.optionalKey(Schema.String),
   arch: Schema.optionalKey(Schema.String),
@@ -503,7 +502,6 @@ export const make = (
     const { namespace } = settings;
     const tokenFile = settings.tokenFile ?? `${serviceAccount}/token`;
     const url = settings.api ?? "https://kubernetes.default.svc";
-    const guestImage = settings.guestImage ?? defaultGuestImage;
 
     const unschedulableFor = Duration.seconds(
       settings.unschedulableSeconds ?? 120
