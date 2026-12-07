@@ -105,7 +105,6 @@ export interface Creation {
   readonly name: string;
   readonly image: string;
   readonly sizes: Required<Sizes>;
-  readonly ttlSeconds: number | undefined;
 }
 
 export interface ExecBody {
@@ -304,9 +303,6 @@ export const make = (url: string, key: Redacted.Redacted) =>
           ports: [{ port: 22 }],
           network: open,
           autoStopSeconds: creation.autoStopSeconds,
-          ...(creation.ttlSeconds === undefined
-            ? {}
-            : { ttlSeconds: creation.ttlSeconds }),
         }),
       restore: (from: Handle, name: string, autoStopSeconds: number) =>
         machine("POST", `/v1/checkpoints/${from}/restore`, "change", {

@@ -76,7 +76,6 @@ export const defaultApi = "https://api.smolmachines.com";
 export const SmolCloudSettings = Schema.Struct({
   apiKeyFile: Schema.String.check(Schema.isNonEmpty()),
   api: Schema.optionalKey(KeyedApiUrl),
-  ttlSeconds: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
 });
 
 export type SmolCloudSettings = typeof SmolCloudSettings.Type;
@@ -288,7 +287,6 @@ const stagedStdin = () =>
   `/dev/shm/clankerbox-stdin-${Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(8)))}`;
 
 export const make = (
-  settings: SmolCloudSettings,
   host: Pick<HostSettings, "id" | "stateDir" | "listen" | "publish">,
   api: Api.Api,
   sockets: Socket.WebSocketConstructor["Service"]
@@ -647,7 +645,6 @@ export const make = (
               memoryMb: machine.ramMib,
               diskGb: machine.diskGib,
             },
-            ttlSeconds: settings.ttlSeconds,
             autoStopSeconds: autoStopSeconds(account),
           });
         }
@@ -1192,11 +1189,6 @@ export const layer = (
         yield* apiKey("smol cloud", settings.apiKeyFile)
       );
 
-      return yield* make(
-        settings,
-        host,
-        api,
-        yield* Socket.WebSocketConstructor
-      );
+      return yield* make(host, api, yield* Socket.WebSocketConstructor);
     }).pipe(Effect.provide(NodeSocket.layerWebSocketConstructor))
   );

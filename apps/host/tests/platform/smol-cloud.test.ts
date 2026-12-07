@@ -197,7 +197,6 @@ const flaky = Effect.gen(function* () {
   const failing = { deletes: 0 };
 
   const runtime = yield* SmolCloud.make(
-    { apiKeyFile: "/unused" },
     hostConfig(path.join(dir, "state"), undefined, hostId),
     {
       ...api,
@@ -1347,7 +1346,6 @@ const scriptedRuntime = (client: HttpClient.HttpClient, dir?: string) =>
     );
 
     return yield* SmolCloud.make(
-      { apiKeyFile: "/unused" },
       hostConfig(
         path.join(dir ?? (yield* scratch), "state"),
         undefined,
@@ -1549,9 +1547,6 @@ describe("a smol cloud create the provider refuses 422", () => {
           yield* refusedCreate(concurrency, {
             inUse: { machines: 1, started: 1 },
           })
-        ).toMatchObject({ _tag: "Internal" });
-        expect(
-          yield* refusedCreate("ttlSeconds exceeds the maximum of 86400")
         ).toMatchObject({ _tag: "Internal" });
 
         const unread = yield* refusedCreate(
