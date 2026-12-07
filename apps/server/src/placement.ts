@@ -1,11 +1,7 @@
 import type { HostInfo } from "@clankerbox/host-contract";
-import {
-  fitted,
-  formatSizes,
-  givenSizes,
-} from "@clankerbox/host-contract/traits";
+import { offered } from "@clankerbox/host-contract/traits";
 import { NotOffered, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
-import type { RuntimeName, Sizes } from "@gjermundgaraba/clankerbox-sdk";
+import type { RuntimeName, SizeClass } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Array as Arr, Result } from "effect";
 
@@ -19,11 +15,8 @@ interface Miss {
 
 const missed = (why: string): Miss => ({ why });
 
-const unsized = (info: HostInfo, sizes: Sizes): Miss => ({
-  why:
-    info.traits.sizes._tag === "classes"
-      ? `has no size class of ${formatSizes(sizes)}, and gives ${givenSizes(info.traits)}`
-      : `gives ${givenSizes(info.traits)}, not ${formatSizes(sizes)}`,
+const unsized = (info: HostInfo, size: SizeClass): Miss => ({
+  why: `offers ${offered(info.traits)}, not ${size}`,
   unsized: true,
 });
 
@@ -64,7 +57,7 @@ const sifted = <A>(
 };
 
 export interface Ask {
-  readonly sizes: Sizes;
+  readonly size: SizeClass;
   readonly host: string | undefined;
   readonly tailnet: boolean;
 }
@@ -145,9 +138,9 @@ export const placing = (
         return Result.fail(off);
       }
 
-      return fitted(info.traits, ask.sizes)
+      return info.traits.sizes.includes(ask.size)
         ? Result.succeed(info)
-        : Result.fail(unsized(info, ask.sizes));
+        : Result.fail(unsized(info, ask.size));
     }
   );
 
@@ -166,7 +159,7 @@ export const placing = (
   return Result.fail(
     unsizable
       ? new Unsizable({
-          message: `no ${runtime} host that offers base ${base}${onTailnet(ask)} gives the sizes asked: ${reasons}`,
+          message: `no ${runtime} host that offers base ${base}${onTailnet(ask)} offers size class ${ask.size}: ${reasons}`,
         })
       : new NotOffered({
           message: `no ${runtime} host offers base ${base}${onTailnet(ask)}: ${reasons}`,

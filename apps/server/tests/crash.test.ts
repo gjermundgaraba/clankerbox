@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { accepts } from "@gjermundgaraba/clankerbox-host/testing";
-import { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { Internal, sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime, Duration, Effect, Logger, Option, Schedule } from "effect";
 import { expect } from "vite-plus/test";
 
@@ -297,20 +297,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* applying(first.store, "dev", {
           type: "resize",
-          sizing: { cpu: 2, diskGib: 20 },
+          sizing: sizeClasses.medium,
         });
         yield* unsent(first.store, host!.operations.boot, "dev", "running");
         yield* applying(first.store, "dev", {
           type: "resize",
-          sizing: { cpu: 3 },
+          sizing: sizeClasses.large,
         });
 
         const second = yield* restart;
         const rest = Option.getOrThrow(yield* second.rests("dev"));
 
         expect([rest.cpu, rest.diskGib, rest.resize]).toStrictEqual([
-          3,
-          20,
+          8,
+          149,
           undefined,
         ]);
         expect(fake.calls.filter((call) => call === "resize dev")).toHaveLength(
@@ -333,17 +333,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const resizing = host!.fake.holdNext("resize");
 
-        yield* asking.resizeMachine({ id: "dev", ramMib: 2048 });
+        yield* asking.resizeMachine({ id: "dev", size: "medium" });
         yield* resizing.entered;
-        yield* asking.resizeMachine({ id: "dev", cpu: 2 });
+        yield* asking.resizeMachine({ id: "dev", size: "large" });
         yield* restartedHost(host!);
 
         const rest = yield* eventually(
           client.getMachine({ id: "dev" }),
-          ({ cpu, phase }) => cpu === 2 && phase === "settled"
+          ({ cpu, phase }) => cpu === 8 && phase === "settled"
         );
 
-        expect([rest.cpu, rest.ramMib]).toStrictEqual([2, 1024]);
+        expect([rest.cpu, rest.ramMib]).toStrictEqual([8, 16_384]);
       })
   );
 
@@ -527,7 +527,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ]).toStrictEqual([
           "failed",
           "Unsizable",
-          "machine copy's host copies a machine only at its source's RAM or more, so its RAM only grows from the source's 1G",
+          "machine copy was asked 2 vCPUs, 512M of RAM and 80G of disk, which is no size class",
         ]);
         expect(fake.calls).not.toContain("restore copy");
       })

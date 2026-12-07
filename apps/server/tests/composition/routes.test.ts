@@ -33,9 +33,7 @@ import {
 const spec: MachineSpec = {
   base: "ubuntu",
   runtime: RuntimeName.make("smolvm"),
-  cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  size: "small",
 };
 
 const versioned = (sent: string) => ({ [versionHeader]: sent });
@@ -105,7 +103,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const hosts = yield* client.hosts;
         const made = yield* client.create("dev", spec);
         const stopped = yield* client.stopMachine({ id: "dev" });
-        const resized = yield* client.resizeMachine({ id: "dev", cpu: 2 });
+
+        const resized = yield* client.resizeMachine({
+          id: "dev",
+          size: "medium",
+        });
+
         const started = yield* client.startMachine({ id: "dev" });
         const listed = yield* client.listMachines();
 
@@ -121,12 +124,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             version,
             runtimeVersion: "fake",
             bases: ["ubuntu"],
+            sizes: ["small", "medium", "large", "xlarge"],
           },
         ]);
         expect(made).toMatchObject({ id: "dev", state: "running" });
         expect(stopped.state).toBe("stopped");
         expect([resized.cpu, resized.ramMib, resized.diskGib]).toStrictEqual([
-          2, 1024, 10,
+          4, 8192, 80,
         ]);
         expect(started.state).toBe("running");
         expect(listed.map(({ id }) => id)).toStrictEqual(["dev"]);
@@ -251,7 +255,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const served = yield* running({
-          runtime: { runtime: { ramBudgetMib: 4096 } },
+          runtime: { runtime: { ramBudgetMib: 16_384 } },
         });
 
         const { fake } = served.hosts[0]!;
@@ -274,13 +278,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(before).toStrictEqual({
           usage: [
             { host: "smolvm", resource: "cpu", used: 0 },
-            { host: "smolvm", resource: "ramMib", limit: 4096, used: 0 },
+            { host: "smolvm", resource: "ramMib", limit: 16_384, used: 0 },
           ],
           unreported: [],
         });
         expect(after.usage).toStrictEqual([
-          { host: "smolvm", resource: "cpu", used: 1 },
-          { host: "smolvm", resource: "ramMib", limit: 4096, used: 1024 },
+          { host: "smolvm", resource: "cpu", used: 2 },
+          { host: "smolvm", resource: "ramMib", limit: 16_384, used: 4096 },
         ]);
         expect(unread).toStrictEqual({
           usage: [],

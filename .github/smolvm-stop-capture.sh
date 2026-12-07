@@ -34,7 +34,7 @@ wait_until_host_listed_up() {
 }
 wait_until_host_listed_up
 
-cb create dev --base ubuntu --runtime smolvm --cpu 2 --ram 2G --disk 10G
+cb create dev --base ubuntu --runtime smolvm --size small
 cb exec dev -- sh -c 'echo root-marker > /root/marker && mkdir -p /workspace && echo workspace-marker > /workspace/marker && sync'
 cb stop dev --capture snap
 cb get dev | tee /dev/stderr | grep -qE '\bstopped\b'

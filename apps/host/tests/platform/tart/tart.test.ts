@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 import path from "node:path";
 
 import type { Step } from "@clankerbox/host-contract";
-import { fitted } from "@clankerbox/host-contract/traits";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
@@ -1028,30 +1027,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "Unsizable",
           "machine dev's 1 vCPU and 8G are below what its guest takes: Error: VM should have 2 CPU cores at minimum (requested 1)",
         ]);
-      })
-  );
-
-  it.effect(
-    "Tart's traits bound a machine at the vCPUs and the disk tart set parses, whose GB a disk's GiB round up to",
-    () =>
-      Effect.gen(function* () {
-        const { runtime } = yield* runtimeOn();
-        const sized = { cpu: 4, ramMib: 8192, diskGib: 60 };
-
-        const fits = (sizes: Partial<typeof sized>) =>
-          fitted(runtime.traits, { ...sized, ...sizes });
-
-        const pastDisk =
-          Array.from({ length: 70_000 }, (_, gib) => gib).find(
-            (gib) => diskGb(gib) > 65_535
-          ) ?? 0;
-
-        expect([
-          fits({ cpu: 65_535 }),
-          fits({ cpu: 65_536 }),
-          fits({ diskGib: pastDisk - 1 }),
-          fits({ diskGib: pastDisk }),
-        ]).toStrictEqual([true, false, true, false]);
       })
   );
 

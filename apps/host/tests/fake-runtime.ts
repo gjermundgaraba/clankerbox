@@ -85,17 +85,7 @@ export interface Preset {
 export const fixed: RuntimeTraits = {
   runtime: RuntimeName.make("fixed"),
   captureFrom: "either",
-  copies: "any",
-  resize: "any",
-  sizes: {
-    _tag: "classes",
-    classes: [
-      { name: "small", cpu: 1, ramMib: 1024, diskGib: 10 },
-      { name: "default", cpu: 2, ramMib: 4096, diskGib: 20 },
-      { name: "large", cpu: 4, ramMib: 8192, diskGib: 40 },
-    ],
-  },
-  limits: { least: {}, most: {} },
+  sizes: ["small", "medium", "large"],
 };
 
 export const presets = {
@@ -115,7 +105,6 @@ export const presets = {
       ...smolvm,
       runtime: RuntimeName.make("copies-running"),
       captureFrom: "running",
-      copies: "grow",
     },
     guest: "debian",
     pin: "fake 1",

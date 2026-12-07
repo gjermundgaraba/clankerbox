@@ -1,8 +1,4 @@
-import {
-  formatSizes,
-  givenSizes,
-  isId,
-} from "@clankerbox/host-contract/traits";
+import { formatSizes, isId } from "@clankerbox/host-contract/traits";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import {
   sizedBy,
@@ -60,7 +56,7 @@ import * as Api from "./api.ts";
 import type { ApiError, ListedSnapshot, Sandbox, SshKey } from "./api.ts";
 import * as Ssh from "./ssh.ts";
 import type { Pin } from "./ssh.ts";
-import { filesBytes, traits as traitsOf, typeOf, types } from "./traits.ts";
+import { sizesOf, traits as traitsOf, typeOf } from "./traits.ts";
 
 export const BoatSettings = Schema.Struct({
   apiKeyFile: Schema.String,
@@ -447,7 +443,7 @@ export const make = (
       return type === undefined
         ? Effect.fail(
             new Unsizable({
-              message: `boat gives ${givenSizes(traits)}, and ${name} was asked ${formatSizes(sizes)}`,
+              message: `boat's plan gives the types ${offered.join(", ")}, and ${name} was asked ${formatSizes(sizes)}, which is none of them`,
             })
           )
         : Effect.succeed(type);
@@ -540,53 +536,6 @@ export const make = (
         return snapshot;
       });
 
-    /**
-     * Fails `Unsizable` where the data saved in `snapshot` is more than `type` holds, which boat's
-     * create from a saved snapshot doesn't check, where its `/fork` and resume do. Without it boat
-     * makes a silent partial copy: measured live on 2026-11-21, 90 GiB saved and made a small came
-     * up `idle` and healthy, `ls` showing every file at full size, and the files past its disk
-     * failed `Input/output error` on their first read. A save whose size boat doesn't say goes only
-     * to a type that holds at least as much as its source's.
-     * https://docs.boat.dev/machines/change-size.md
-     */
-    const fits = (
-      source: Target,
-      snapshot: Api.SavedSnapshot,
-      type: Api.BoatType,
-      name: string
-    ): Effect.Effect<void, Internal | Unsizable> =>
-      Effect.gen(function* () {
-        const summaries = yield* api
-          .snapshotsOf(source.handle)
-          .pipe(
-            Effect.mapError(
-              internal(`couldn't read the snapshots of ${source.name}`)
-            )
-          );
-
-        const held = summaries.find(
-          ({ id }) => id === snapshot.snapshotId
-        )?.contentSizeBytes;
-
-        if (held === undefined || held === null) {
-          const from = (yield* read(source))?.type;
-
-          if (isType(from) && filesBytes[from] <= filesBytes[type]) {
-            return;
-          }
-
-          return yield* new Unsizable({
-            message: `boat didn't say how much data ${source.name} holds, so ${name} isn't made at boat's ${type} type, which may hold less than its source's ${from ?? "type"}`,
-          });
-        }
-
-        if (held > filesBytes[type]) {
-          return yield* new Unsizable({
-            message: `machine ${name}'s source ${source.name} holds ${(held / 1e9).toFixed(1)} GB of data, more than the ${filesBytes[type] / 1e9} GB boat's ${type} type takes`,
-          });
-        }
-      });
-
     const snapshots = api.savedSnapshots(snapshotPrefix, (name) =>
       snapshotMark(name)
     );
@@ -675,13 +624,6 @@ export const make = (
         )
       );
 
-    /**
-     * Moves stopped machine `machine` to `type` through boat's resume, which counts a start. A
-     * resume boat refuses `type_too_small` is sent once and never again: boat's limits say a
-     * refused `rate_limited` start counts none, and say nothing of this refusal, so it spends at
-     * most one start whichever way boat counts it.
-     * https://docs.boat.dev/limits
-     */
     const retyped = (
       machine: Target,
       type: Api.BoatType
@@ -764,13 +706,7 @@ export const make = (
                         )
                       : Effect.fail(error),
                 }),
-                Effect.mapError((error) =>
-                  error._tag === "Refused" && error.code === "type_too_small"
-                    ? new Unsizable({
-                        message: `machine ${machine.name} holds more data than boat's ${type} type takes, and boat keeps it at ${now}: ${error.message}`,
-                      })
-                    : internal(`couldn't resize ${machine.name}`)(error)
-                )
+                Effect.mapError(internal(`couldn't resize ${machine.name}`))
               );
 
               taken = unsent === undefined;
@@ -867,27 +803,7 @@ export const make = (
               : undefined;
 
           if (origin._tag === "machine" && through !== undefined) {
-            const source = origin.machine;
-
-            yield* Effect.gen(function* () {
-              const snapshot = yield* savedAs(source, through, "fork");
-
-              yield* fits(source, snapshot, type, machine.name).pipe(
-                Effect.tapError(() =>
-                  api.unsave(through).pipe(
-                    bounded(
-                      "boat",
-                      `make ${machine.name}'s unsave of ${through}`
-                    ),
-                    Effect.catch((error) =>
-                      Effect.logWarning(
-                        `make ${machine.name}: couldn't delete snapshot ${through} after refusing the fork, so it bills until ${source.name}'s next start or delete deletes it: ${error.message}`
-                      )
-                    )
-                  )
-                )
-              );
-            });
+            yield* savedAs(origin.machine, through, "fork");
           }
 
           return yield* Effect.gen(function* () {
@@ -929,13 +845,7 @@ export const make = (
                   );
 
             const sandbox = yield* landed(machine, sent).pipe(
-              Effect.mapError((error) =>
-                error._tag === "Refused" && error.code === "type_too_small"
-                  ? new Unsizable({
-                      message: `machine ${machine.name}'s source holds more data than boat's ${type} type takes: ${error.message}`,
-                    })
-                  : failure(`make ${machine.name}`)(error)
-              )
+              Effect.mapError(failure(`make ${machine.name}`))
             );
 
             const handle = Handle.make(sandbox.id);
@@ -954,7 +864,7 @@ export const make = (
                 );
             }
 
-            return { handle, sizes: types[type] };
+            return { handle, sizes: sizesOf(type) };
           }).pipe(bounded("boat", `make ${machine.name}`));
         }),
       start: (machine, keep) =>
@@ -1084,7 +994,7 @@ export const make = (
         }).pipe(bounded("boat", `resize ${machine.name}`)),
       sizes: (machine) =>
         Effect.flatMap(read(machine), (sandbox) =>
-          Effect.map(sandboxType(machine, sandbox), (type) => types[type])
+          Effect.map(sandboxType(machine, sandbox), sizesOf)
         ),
       deleteCheckpoint: (checkpoint) =>
         api

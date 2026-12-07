@@ -103,9 +103,7 @@ export const request = (
   id: name,
   base: "ubuntu",
   runtime: runtimes.smolvm,
-  cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  size: "small",
   ...fields,
 });
 
@@ -419,10 +417,7 @@ export const stubInfo = {
     runtime: "smolvm",
     checkpoint: "ram",
     captureFrom: "running",
-    copies: "grow",
-    resize: "any",
-    sizes: { _tag: "free" },
-    limits: { least: {}, most: {} },
+    sizes: ["small"],
   },
   version,
   runtimeVersion: "fake",

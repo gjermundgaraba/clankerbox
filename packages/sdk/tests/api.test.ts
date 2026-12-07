@@ -38,9 +38,7 @@ const create = {
   id: "dev",
   base: "ubuntu",
   runtime: "smolvm",
-  cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  size: "small",
 };
 
 const answered = async (
@@ -147,18 +145,18 @@ describe("api", () => {
     }
   });
 
-  it("malformed IDs, names and sizes, and a resize that names no size, are refused with InvalidInput", async () => {
+  it("malformed IDs and names, a size that is no class, sizes given as numbers, and a resize that names no size, are refused with InvalidInput", async () => {
     for (const [path, body] of [
       ["getMachine", { id: "linux_dev" }],
       ["createMachine", { ...create, id: "2dev" }],
       ["createMachine", { ...create, id: "a".repeat(63) }],
-      ["createMachine", { ...create, cpu: 0 }],
-      ["createMachine", { ...create, cpu: 1.5 }],
+      ["createMachine", { ...create, size: "tiny" }],
+      ["createMachine", { ...create, cpu: 2 }],
       ["forkMachine", { machine: "dev", name: "a.b" }],
       ["resizeMachine", { id: "dev" }],
-      ["resizeMachine", { id: "dev", ramMib: 0 }],
-      ["forkMachine", { machine: "dev", name: "copy", cpu: 0 }],
-      ["restoreMachine", { checkpoint: "snap", name: "copy", diskGib: 1.5 }],
+      ["resizeMachine", { id: "dev", ramMib: 4096 }],
+      ["forkMachine", { machine: "dev", name: "copy", size: "tiny" }],
+      ["restoreMachine", { checkpoint: "snap", name: "copy", diskGib: 80 }],
     ] as const) {
       const answer = await post(path, body);
 

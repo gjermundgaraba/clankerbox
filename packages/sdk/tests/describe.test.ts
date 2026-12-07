@@ -80,18 +80,14 @@ it.effect(
             id: "dev",
             base: "ubuntu",
             runtime: "smolvm",
-            cpu: 0,
-            ramMib: 1024,
-            diskGib: 10,
+            size: "tiny",
           },
-          { id: "dev", template: "web", cpu: 0 },
+          { id: "dev", template: "web", size: "tiny" },
           {
             id: "2dev",
             base: "ubuntu",
             runtime: "smolvm",
-            cpu: 1,
-            ramMib: 1024,
-            diskGib: 10,
+            size: "small",
           },
           { id: "dev" },
         ],
@@ -104,12 +100,15 @@ it.effect(
           )
       );
 
+      const sizeExpected =
+        'size: Expected "small" | "medium" | "large" | "xlarge"';
+
       const name =
         "id: a name is 1 to 62 characters: it starts with a letter, then letters, digits and '-', with no '--' and no '-' at the end";
 
       expect(said).toStrictEqual([
-        Array.from({ length: 2 }, () => "cpu: Expected a value greater than 0"),
-        Array.from({ length: 2 }, () => "cpu: Expected a value greater than 0"),
+        Array.from({ length: 2 }, () => sizeExpected),
+        Array.from({ length: 2 }, () => sizeExpected),
         [name, name],
         Array.from({ length: 2 }, () => "a create names a template or a base"),
       ]);
@@ -120,7 +119,7 @@ it.effect(
   "a create read as the server reads it, refusing unknown fields, says what is wrong with the one it names, once, in either decode mode",
   () =>
     Effect.gen(function* () {
-      const sizes = { cpu: 1, ramMib: 1024, diskGib: 10 };
+      const sizes = { size: "small" };
 
       const said = yield* Effect.forEach(
         [
@@ -131,8 +130,6 @@ it.effect(
             id: "dev",
             base: "ubuntu",
             runtime: "smolvm",
-            cpu: 1,
-            ramMib: 1024,
           },
           { id: 5 },
         ],
@@ -153,7 +150,7 @@ it.effect(
           "base: not a known field",
           "extra: not a known field",
           "id: Expected string",
-          "diskGib: missing",
+          "size: missing",
           "a create names a template or a base",
         ].map((one) => [one, one])
       );

@@ -66,9 +66,10 @@ const templateText = (template: Template, now: DateTime.Utc) =>
     ]),
     "",
     table([
-      ["BUILD", "CPU", "RAM", "DISK", "SETUP_TIMEOUT", "TAILNET"],
+      ["BUILD", "SIZE", "CPU", "RAM", "DISK", "SETUP_TIMEOUT", "TAILNET"],
       ...template.builds.map((build) => [
         build.id,
+        build.size ?? "-",
         String(build.cpu),
         formatMib(build.ramMib),
         formatGib(build.diskGib),
@@ -86,7 +87,7 @@ export const buildTemplate = Command.make(
     ...mutationFlags,
     file: Argument.String("file").pipe(
       Argument.withDescription(
-        "A template file, such as web.yaml, which builds the template web: its base, the runtime to build it on, such as smolvm, which each clone runs on too, cpu, ram and disk, its setup, a script or a recipe directory holding setup.sh, against the file's directory, an optional setupTimeout, and tailnet: true, which runs the setup on the control plane's tailnet and joins each clone to it. The server runs the setup once, on a machine it copies and then deletes, and never keeps it."
+        "A template file, such as web.yaml, which builds the template web: its base, the runtime to build it on, such as smolvm, which each clone runs on too, its size class, its setup, a script or a recipe directory holding setup.sh, against the file's directory, an optional setupTimeout, and tailnet: true, which runs the setup on the control plane's tailnet and joins each clone to it. The server runs the setup once, on a machine it copies and then deletes, and never keeps it."
       )
     ),
     ...hostArgument,
@@ -135,7 +136,7 @@ export const getTemplate = Command.make(
     })
 ).pipe(
   Command.withDescription(
-    `${actionsByName.getTemplate.description} Prints each build kept, with its base, the sizes a create from it takes at least, and why it failed if it did.`
+    `${actionsByName.getTemplate.description} Prints each build kept, with its base, its size class and sizes, which a create from it takes unless it names a class with more, and why it failed if it did.`
   )
 );
 

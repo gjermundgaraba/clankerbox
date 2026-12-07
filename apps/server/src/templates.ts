@@ -8,6 +8,8 @@ import {
   keptBuilds,
   Missing,
   NotFound,
+  sizeClasses,
+  withClass,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Answered,
@@ -86,9 +88,11 @@ const shownBuild = (
     host: row.host,
     ...(error === undefined ? {} : { error }),
     base: row.base,
-    cpu: row.cpu,
-    ramMib: row.ramMib,
-    diskGib: row.diskGib,
+    ...withClass({
+      cpu: row.cpu,
+      ramMib: row.ramMib,
+      diskGib: row.diskGib,
+    }),
     ...(row.setupTimeoutSeconds === undefined
       ? {}
       : { setupTimeoutSeconds: row.setupTimeoutSeconds }),
@@ -333,15 +337,7 @@ export const make: Effect.Effect<
 
   const build = (request: BuildRequest) =>
     Effect.gen(function* () {
-      const {
-        template: name,
-        base,
-        cpu,
-        ramMib,
-        diskGib,
-        host: on,
-        runtime,
-      } = request;
+      const { template: name, base, size, host: on, runtime } = request;
 
       const refused = unserved(request.tailnet, tailnet);
 
@@ -351,16 +347,14 @@ export const make: Effect.Effect<
 
       const asked = {
         base,
-        cpu,
-        ramMib,
-        diskGib,
+        ...sizeClasses[size],
         setupTimeoutSeconds: request.setup.timeoutSeconds,
         tailnet: request.tailnet === true,
       };
 
       const placed = yield* Effect.fromResult(
         placing(yield* hosts.reachAll, base, runtime, {
-          sizes: { cpu, ramMib, diskGib },
+          size,
           host: on,
           tailnet: asked.tailnet,
         })

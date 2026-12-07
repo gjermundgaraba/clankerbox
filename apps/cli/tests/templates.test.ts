@@ -29,6 +29,7 @@ const TemplateJson = Schema.fromJsonString(
       Schema.Struct({
         id: Schema.String,
         base: Schema.String,
+        size: Schema.optionalKey(Schema.String),
         cpu: Schema.Int,
         ramMib: Schema.Int,
         diskGib: Schema.Int,
@@ -54,8 +55,8 @@ const home = (dir: string, name: string, url: string) =>
       cli(args, { http, env: { HOME: root } });
   });
 
-const webFile = (cpu: number) =>
-  `base: ubuntu\nruntime: smolvm\ncpu: ${cpu}\nram: 1G\ndisk: 10G\nsetupTimeout: 90s\nsetup: ../recipes/web\n`;
+const webFile = (size: string) =>
+  `base: ubuntu\nruntime: smolvm\nsize: ${size}\nsetupTimeout: 90s\nsetup: ../recipes/web\n`;
 
 const writeTemplate = (dir: string, contents: string) =>
   Effect.gen(function* () {
@@ -80,11 +81,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { dir, url } = yield* Effect.orDie(running());
         const run = yield* home(dir, "client", url);
-        const file = yield* writeTemplate(dir, webFile(1));
+        const file = yield* writeTemplate(dir, webFile("small"));
 
         const first = yield* run(["template", "build", file]);
 
-        yield* write(file, webFile(2));
+        yield* write(file, webFile("medium"));
 
         const rebuilt = yield* run(["template", "build", file]);
         const got = yield* run(["template", "get", "web", "--json"]);
@@ -97,27 +98,40 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           [0, "web@2"],
         ]);
 
-        const sizes = {
-          base: "ubuntu",
-          ramMib: 1024,
-          diskGib: 10,
-          setupTimeoutSeconds: 90,
-        };
+        const fields = { base: "ubuntu", setupTimeoutSeconds: 90 };
 
         expect(decodeTemplate(got.stdout)).toStrictEqual({
           current: "web@2",
           builds: [
-            { id: "web@1", ...sizes, cpu: 1 },
-            { id: "web@2", ...sizes, cpu: 2 },
+            {
+              id: "web@1",
+              ...fields,
+              size: "small",
+              cpu: 2,
+              ramMib: 4096,
+              diskGib: 80,
+            },
+            {
+              id: "web@2",
+              ...fields,
+              size: "medium",
+              cpu: 4,
+              ramMib: 8192,
+              diskGib: 80,
+            },
           ],
         });
         expect(text.stdout.split("\n")).toStrictEqual(
           expect.arrayContaining([
             expect.stringMatching(
-              /^BUILD\s+CPU\s+RAM\s+DISK\s+SETUP_TIMEOUT\s+TAILNET$/u
+              /^BUILD\s+SIZE\s+CPU\s+RAM\s+DISK\s+SETUP_TIMEOUT\s+TAILNET$/u
             ),
-            expect.stringMatching(/^web@1\s+1\s+1G\s+10G\s+1m30s\s+-$/u),
-            expect.stringMatching(/^web@2\s+2\s+1G\s+10G\s+1m30s\s+-$/u),
+            expect.stringMatching(
+              /^web@1\s+small\s+2\s+4G\s+80G\s+1m30s\s+-$/u
+            ),
+            expect.stringMatching(
+              /^web@2\s+medium\s+4\s+8G\s+80G\s+1m30s\s+-$/u
+            ),
           ])
         );
       })
@@ -132,7 +146,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const file = yield* writeTemplate(
           dir,
-          "base: ubuntu\nruntime: smolvm\ncpu: 1\nram: 1G\nsetup: ../recipes/web\n"
+          "base: ubuntu\nruntime: smolvm\nsetup: ../recipes/web\n"
         );
 
         const missing = yield* run(["template", "build", file, "--json"]);
@@ -151,7 +165,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(decodeFailure(missing.stdout).error).toMatchObject({
           tag: "Invalid",
           file,
-          message: `template file ${file}: disk: missing`,
+          message: `template file ${file}: size: missing`,
         });
         expect(flagged.code).not.toBe(0);
         expect(flagged.stderr).toContain("--base");
@@ -164,7 +178,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const { dir, url } = yield* Effect.orDie(running());
       const builder = yield* home(dir, "builder", url);
       const other = yield* home(dir, "other", url);
-      const file = yield* writeTemplate(dir, webFile(1));
+      const file = yield* writeTemplate(dir, webFile("small"));
 
       const empty = yield* other(["template", "list"]);
       const built = yield* builder(["template", "build", file]);

@@ -165,13 +165,15 @@ describe("machines", () => {
             "STATE",
             "BASE",
             "TEMPLATE",
+            "SIZE",
             "CPU",
             "RAM",
             "DISK",
             "AGE",
             "ERROR",
           ]);
-          expect(rows[1]?.split(/\s+/u).slice(4, 7)).toStrictEqual([
+          expect(rows[1]?.split(/\s+/u).slice(4, 8)).toStrictEqual([
+            "-",
             "1",
             "1G",
             "10G",
@@ -301,13 +303,8 @@ describe("machines", () => {
           expect(code).toBe(0);
           expect(stdout).toBe("dev");
           expect(
-            stub.creates.map(({ id, cpu, ramMib, diskGib }) => ({
-              id,
-              cpu,
-              ramMib,
-              diskGib,
-            }))
-          ).toStrictEqual([{ id: "dev", cpu: 2, ramMib: 4096, diskGib: 20 }]);
+            stub.creates.map(({ id, size }) => ({ id, size }))
+          ).toStrictEqual([{ id: "dev", size: "medium" }]);
         })
     );
 
@@ -339,10 +336,8 @@ describe("machines", () => {
                 "old",
                 "--template",
                 "web@1",
-                "--cpu",
-                "4",
-                "--ram",
-                "8G",
+                "--size",
+                "large",
                 "--config",
                 config,
               ],
@@ -356,7 +351,7 @@ describe("machines", () => {
           ]);
           expect(stub.creates).toStrictEqual([
             { id: "box", template: "web" },
-            { id: "old", template: "web@1", cpu: 4, ramMib: 8192 },
+            { id: "old", template: "web@1", size: "large" },
           ]);
         })
     );
@@ -428,8 +423,7 @@ describe("machines", () => {
           const runs = [
             yield* run(["--template", "web", "--base", "ubuntu"]),
             yield* run(["--base", "ubuntu"]),
-            yield* run(["--cpu", "2"]),
-            yield* run(["--template", "web", "--cpu", "0"]),
+            yield* run(["--size", "medium"]),
             yield* run(["--template", "web@x"]),
             yield* run(["--template", "web", "--tailnet"]),
           ];
@@ -446,17 +440,12 @@ describe("machines", () => {
               "Invalid",
               "create: a template's build has its base, so --template takes no --base",
             ],
+            [1, "Invalid", "create: --runtime: missing; --size: missing"],
             [
               1,
               "Invalid",
-              "create: --runtime: missing; --cpu: missing; --ram: missing; --disk: missing",
+              "create: give --template, or --base with --runtime and --size",
             ],
-            [
-              1,
-              "Invalid",
-              "create: give --template, or --base with --runtime, --cpu, --ram and --disk",
-            ],
-            [1, "Invalid", "create: --cpu: Expected a value greater than 0"],
             [1, "Invalid", expect.stringContaining("create: --template: ")],
             [
               1,
@@ -577,7 +566,7 @@ describe("machines", () => {
     );
 
     it.effect(
-      "resize sends the sizes it is given, in their units, and prints the sizes the machine then has",
+      "resize sends the size class it is given and prints the sizes the machine then has",
       () =>
         Effect.gen(function* () {
           const dir = yield* scratch;
@@ -586,27 +575,18 @@ describe("machines", () => {
           const stub = server({ machines: [machine("dev")] });
 
           const { code, stdout, stderr } = yield* cli(
-            [
-              "resize",
-              "dev",
-              "--ram",
-              "2G",
-              "--disk",
-              "30G",
-              "--config",
-              config,
-            ],
+            ["resize", "dev", "--size", "large", "--config", config],
             { server: stub }
           );
 
           expect(stderr).toBe("");
           expect(code).toBe(0);
-          expect(stdout).toBe("dev 1 vCPU, 2G RAM, 30G disk");
+          expect(stdout).toBe("dev large: 8 vCPUs, 16G RAM, 149G disk");
         })
     );
 
     it.effect(
-      "fork and restore send the sizes they are given, leaving out the rest",
+      "fork and restore send the size class they are given, and keep their source's sizes without one",
       () =>
         Effect.gen(function* () {
           const dir = yield* scratch;
@@ -623,8 +603,8 @@ describe("machines", () => {
                 "fork",
                 "dev",
                 "copy",
-                "--ram",
-                "2G",
+                "--size",
+                "small",
                 "--json",
                 "--config",
                 config,
@@ -632,18 +612,7 @@ describe("machines", () => {
               { server: stub }
             ),
             yield* cli(
-              [
-                "restore",
-                "snap",
-                "again",
-                "--cpu",
-                "4",
-                "--disk",
-                "40G",
-                "--json",
-                "--config",
-                config,
-              ],
+              ["restore", "snap", "again", "--json", "--config", config],
               { server: stub }
             ),
           ];
@@ -668,8 +637,8 @@ describe("machines", () => {
 
           expect(runs.map(({ code }) => code)).toStrictEqual([0, 0]);
           expect(printed).toStrictEqual([
-            [1, 2048, 10],
-            [4, 1024, 40],
+            [2, 4096, 80],
+            [1, 1024, 10],
           ]);
         })
     );
@@ -1013,26 +982,6 @@ describe("machines", () => {
           expect(stderr).toContain("give --capture NAME");
           expect(stub.calls).toStrictEqual([]);
         })
-    );
-
-    it.effect("resize with no size to give is refused before any call", () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const config = yield* writeConfig(dir);
-
-        const stub = server({ machines: [machine("dev")] });
-
-        const { code, stderr } = yield* cli(
-          ["resize", "dev", "--config", config],
-          { server: stub }
-        );
-
-        expect(code).toBe(1);
-        expect(stderr).toContain(
-          "a resize gives at least one of vCPUs, RAM and disk"
-        );
-        expect(stub.calls).toStrictEqual([]);
-      })
     );
   });
 });

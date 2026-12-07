@@ -81,9 +81,9 @@ when it was measured on the operator's account.
   `GET /v1/capacity` gives `machines`, `startedMachines` and
   `startedMemoryMb`. The account has no limit on vCPUs in all: five 1-vCPU
   machines ran at once on an account whose `effectiveMaxCpus` is 4. The host
-  reads one machine's most at its start, and fails to start if it can't, as
-  its traits' limits, so placement passes it over past them, and each make,
-  a fork's included, reads them again and refuses `Unsizable` sizes past a
+  reads one machine's most at its start, and fails to start if it can't,
+  offering the size classes within it, so placement passes it over for any
+  other, and each make, a fork's included, reads it again and refuses `Unsizable` sizes past a
   plan changed since. (`smol-cloud.ts`'s `perMachine` and `planned`;
   `traits.ts`; the tests of an unreadable plan and of a make past it.)
 - A create or resize past one machine's most answers 422 `unprocessable`,

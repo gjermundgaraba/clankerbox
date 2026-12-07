@@ -1,142 +1,40 @@
 import { describe, it } from "@effect/vitest";
+import { sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Schema } from "effect";
 import { expect } from "vite-plus/test";
 
-import {
-  copyRefusal,
-  fitted,
-  pinRefusal,
-  resizeRefusal,
-  RuntimeTraits,
-} from "../src/traits.ts";
+import { pinRefusal, resizeRefusal, RuntimeTraits } from "../src/traits.ts";
 
-const Small = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 }));
-
-const Sizes = Schema.Struct({ cpu: Small, ramMib: Small, diskGib: Small });
-
-const Copy = Schema.Literals(["fork", "restore"]);
-
-const Bound = Schema.Struct({
-  cpu: Schema.optionalKey(Small),
-  ramMib: Schema.optionalKey(Small),
-  diskGib: Schema.optionalKey(Small),
+const Sizes = Schema.Struct({
+  cpu: Schema.Literals([1, 2, 4, 8, 16]),
+  ramMib: Schema.Literals([2048, 4096, 8192, 16_384, 32_768]),
+  diskGib: Schema.Literals([10, 80, 149, 251]),
 });
-
-const Given = Schema.Struct({
-  sizes: Schema.Union([
-    Schema.TaggedStruct("free", {}),
-    Schema.TaggedStruct("classes", {
-      classes: Schema.NonEmptyArray(
-        Schema.Struct({ name: Schema.Literals(["a", "b"]), ...Sizes.fields })
-      ),
-    }),
-  ]),
-  limits: Schema.Struct({ least: Bound, most: Bound }),
-});
-
-type Given = typeof Given.Type;
-
-type Sized = typeof Sizes.Type;
-
-const names = ["cpu", "ramMib", "diskGib"] as const;
-
-const gives = ({ sizes: given, limits }: Given, sizes: Sized): boolean =>
-  names.every(
-    (name) =>
-      (limits.least[name] === undefined || sizes[name] >= limits.least[name]) &&
-      (limits.most[name] === undefined || sizes[name] <= limits.most[name])
-  ) &&
-  (given._tag === "free" ||
-    given.classes.some(
-      ({ cpu, ramMib, diskGib }) =>
-        cpu === sizes.cpu &&
-        ramMib === sizes.ramMib &&
-        diskGib === sizes.diskGib
-    ));
-
-describe("fitted", () => {
-  it.effect.prop(
-    "a runtime gives sizes within its least and most of each size it caps: any, or each of its size classes exactly",
-    { traits: RuntimeTraits, given: Given, sizes: Sizes },
-    ({ traits, given, sizes }) =>
-      Effect.sync(() => {
-        const sized = { ...traits, ...given };
-
-        expect(fitted(sized, sizes)).toBe(gives(given, sizes));
-
-        if (given.sizes._tag === "classes") {
-          for (const each of given.sizes.classes) {
-            expect(fitted(sized, each)).toBe(gives(given, each));
-          }
-        }
-      })
-  );
-});
-
-const ramShrinks = (from: Sized, to: Sized) => to.ramMib < from.ramMib;
 
 describe("resizeRefusal", () => {
   it.effect.prop(
-    "a resize is refused Unsizable where its disk shrinks on a runtime of free sizes, its runtime doesn't give its sizes, or only grows a machine's RAM and it shrinks",
-    { traits: RuntimeTraits, given: Given, from: Sizes, to: Sizes },
-    ({ traits, given, from, to }) =>
+    "a resize is taken only to a size class its host offers, with at least the machine's RAM and disk and any vCPUs",
+    { traits: RuntimeTraits, from: Sizes, to: Sizes },
+    ({ traits, from, to }) =>
       Effect.sync(() => {
-        const refusal = resizeRefusal({ ...traits, ...given }, "dev", from, to);
+        const refusal = resizeRefusal(traits, "dev", from, to);
 
-        const unsizable =
-          (to.diskGib < from.diskGib && given.sizes._tag === "free") ||
-          !gives(given, to) ||
-          (traits.resize === "grow" && ramShrinks(from, to));
+        const taken =
+          Object.entries(sizeClasses).some(
+            ([name, sizes]) =>
+              sizes.cpu === to.cpu &&
+              sizes.ramMib === to.ramMib &&
+              sizes.diskGib === to.diskGib &&
+              traits.sizes.some((offered) => offered === name)
+          ) &&
+          to.ramMib >= from.ramMib &&
+          to.diskGib >= from.diskGib;
 
-        expect(refusal?._tag).toBe(unsizable ? "Unsizable" : undefined);
+        expect(refusal?._tag).toBe(taken ? undefined : "Unsizable");
 
         if (refusal !== undefined) {
           expect(refusal.message).toContain("dev");
         }
-      })
-  );
-});
-
-describe("copyRefusal", () => {
-  it.effect.prop(
-    "a copy at its source's own sizes is made wherever the runtime gives them",
-    { traits: RuntimeTraits, given: Given, copy: Copy, from: Sizes },
-    ({ traits, given, copy, from }) =>
-      Effect.sync(() => {
-        expect(
-          copyRefusal({ ...traits, ...given }, "dev", copy, from, from) ===
-            undefined
-        ).toBe(gives(given, from));
-      })
-  );
-
-  it.effect.prop(
-    "copies that grow take any vCPUs and no lower RAM or disk, and copies of any sizes take any vCPUs and RAM, and any disk in a fork on a runtime of size classes, of the sizes the runtime gives",
-    { traits: RuntimeTraits, given: Given, copy: Copy, from: Sizes, to: Sizes },
-    ({ traits, given, copy, from, to }) =>
-      Effect.sync(() => {
-        const disk = to.diskGib >= from.diskGib && gives(given, to);
-
-        const anyDisk =
-          (to.diskGib >= from.diskGib ||
-            (copy === "fork" && given.sizes._tag === "classes")) &&
-          gives(given, to);
-
-        const grows = to.ramMib >= from.ramMib;
-
-        const sized = (copies: RuntimeTraits["copies"]) => ({
-          ...traits,
-          ...given,
-          copies,
-        });
-
-        const taken = (copies: RuntimeTraits["copies"]) =>
-          copyRefusal(sized(copies), "dev", copy, from, to) === undefined;
-
-        expect([taken("grow"), taken("any")]).toStrictEqual([
-          disk && grows,
-          anyDisk,
-        ]);
       })
   );
 });

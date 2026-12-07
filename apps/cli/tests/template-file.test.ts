@@ -18,9 +18,7 @@ const script = "#!/bin/sh\necho set up\n";
 const fields = {
   base: "base: ubuntu",
   runtime: "runtime: smolvm",
-  cpu: "cpu: 8",
-  ram: "ram: 16G",
-  disk: "disk: 100G",
+  size: "size: large",
   setup: "setup: gg-linux-dev",
 };
 
@@ -55,8 +53,8 @@ const fileRefusals = [
   {
     case: "a missing field",
     name: "web.yaml",
-    contents: yaml({ ...fields, disk: "" }),
-    message: "disk: missing",
+    contents: yaml({ ...fields, size: "" }),
+    message: "size: missing",
   },
   {
     case: "an unknown key",
@@ -65,11 +63,10 @@ const fileRefusals = [
     message: "setup_timeout: not a known field",
   },
   {
-    case: "an unknown unit",
+    case: "a size that is no class",
     name: "web.yaml",
-    contents: yaml({ ...fields, ram: "ram: 16T" }),
-    message:
-      'ram "16T" isn\'t a size: write a number and M or G, such as 512M or 8G',
+    contents: yaml({ ...fields, size: "size: huge" }),
+    message: 'size: Expected "small" | "medium" | "large" | "xlarge"',
   },
   {
     case: "a duration it can't read",
@@ -143,9 +140,7 @@ layer(NodeServices.layer)((it) => {
           template: "gg-linux-dev",
           base: "ubuntu",
           runtime: "smolvm",
-          cpu: 8,
-          ramMib: 16_384,
-          diskGib: 100,
+          size: "large",
           setup: {
             script: yield* readSetup(path.join(dir, "gg-linux-dev")),
             timeoutSeconds: 900,
@@ -172,9 +167,7 @@ layer(NodeServices.layer)((it) => {
           template: "web",
           base: "ubuntu",
           runtime: "smolvm",
-          cpu: 8,
-          ramMib: 16_384,
-          diskGib: 100,
+          size: "large",
           setup: { script },
         });
       })

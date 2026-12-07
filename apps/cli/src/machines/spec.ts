@@ -1,42 +1,43 @@
 import {
   BaseSpec,
   describeIssues,
+  formatCpu,
+  formatGib,
+  formatMib,
   Invalid,
+  SizeClass,
+  sizeClasses,
   TemplateSpec,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Option, Predicate, Record, Schema } from "effect";
 import type { Command } from "effect/cli";
 import { Flag } from "effect/cli";
 
-import { parsed } from "../command.ts";
-import { parseGib, parseMib } from "../units.ts";
+export const sizeFlag = Flag.Literals("size", SizeClass.literals).pipe(
+  Flag.withDescription(
+    `The size class, as clankerbox hosts lists the ones each host offers: ${SizeClass.literals
+      .map((size) => {
+        const { cpu, ramMib, diskGib } = sizeClasses[size];
 
-export const sizeArguments = {
-  cpu: Flag.Int("cpu").pipe(Flag.withDescription("vCPUs."), Flag.optional),
-  ram: Flag.String("ram").pipe(
-    Flag.withMetavar("SIZE"),
-    Flag.withDescription("RAM, such as 512M or 8G."),
-    Flag.optional
-  ),
-  disk: Flag.String("disk").pipe(
-    Flag.withMetavar("SIZE"),
-    Flag.withDescription("Disk, in whole GiB, such as 60G."),
+        return `${size} (${formatCpu(cpu)}, ${formatMib(ramMib)} RAM, ${formatGib(diskGib)} disk)`;
+      })
+      .join(", ")}.`
+  )
+);
+
+export const copySizeArgument = {
+  size: sizeFlag.pipe(
+    Flag.withDescription(
+      "The copy's size class, with at least its source's RAM and disk; its source's sizes by default."
+    ),
     Flag.optional
   ),
 };
 
-type SizeFlags = Command.Command.Config.Infer<typeof sizeArguments>;
-
-export const flagSizes = (flags: SizeFlags) =>
-  Effect.gen(function* () {
-    const ram = yield* parsed(flags.ram, "--ram", parseMib);
-    const disk = yield* parsed(flags.disk, "--disk", parseGib);
-
-    return {
-      cpu: Option.getOrUndefined(flags.cpu),
-      ramMib: Option.getOrUndefined(ram),
-      diskGib: Option.getOrUndefined(disk),
-    };
+export const withSize = (size: Option.Option<SizeClass>) =>
+  Option.match(size, {
+    onNone: () => ({}),
+    onSome: (given) => ({ size: given }),
   });
 
 export const hostArgument = {
@@ -52,7 +53,7 @@ export const specArguments = {
   template: Flag.String("template").pipe(
     Flag.withMetavar("NAME[@BUILD]"),
     Flag.withDescription(
-      "The template to create from: its current build, or the build named, such as web@3. The machine takes the build's sizes, or the larger ones given."
+      "The template to create from: its current build, or the build named, such as web@3. The machine takes the build's sizes, or the class --size names."
     ),
     Flag.optional
   ),
@@ -74,7 +75,12 @@ export const specArguments = {
     ),
     Flag.withDefault(false)
   ),
-  ...sizeArguments,
+  size: sizeFlag.pipe(
+    Flag.withDescription(
+      "With --base, its size class; with --template, one with at least the build's RAM and disk, the build's sizes by default."
+    ),
+    Flag.optional
+  ),
   ...hostArgument,
 };
 
@@ -84,9 +90,7 @@ const specNames = new Map<PropertyKey, string>([
   ["template", "--template"],
   ["base", "--base"],
   ["runtime", "--runtime"],
-  ["cpu", "--cpu"],
-  ["ramMib", "--ram"],
-  ["diskGib", "--disk"],
+  ["size", "--size"],
   ["host", "--host"],
 ]);
 
@@ -104,7 +108,7 @@ const refused = (command: string) => (error: Schema.SchemaError) =>
 
 export const flagsSpec = (command: string, flags: SpecFlags) =>
   Effect.gen(function* () {
-    const sizes = yield* flagSizes(flags);
+    const size = Option.getOrUndefined(flags.size);
     const host = Option.getOrUndefined(flags.host);
 
     if (Option.isSome(flags.template)) {
@@ -127,14 +131,14 @@ export const flagsSpec = (command: string, flags: SpecFlags) =>
       }
 
       return yield* decodeTemplateSpec(
-        defined({ template: flags.template.value, ...sizes, host }),
+        defined({ template: flags.template.value, size, host }),
         strictly
       ).pipe(Effect.mapError(refused(command)));
     }
 
     if (Option.isNone(flags.base)) {
       return yield* new Invalid({
-        message: `${command}: give --template, or --base with --runtime, --cpu, --ram and --disk`,
+        message: `${command}: give --template, or --base with --runtime and --size`,
       });
     }
 
@@ -142,7 +146,7 @@ export const flagsSpec = (command: string, flags: SpecFlags) =>
       defined({
         base: flags.base.value,
         runtime: Option.getOrUndefined(flags.runtime),
-        ...sizes,
+        size,
         host,
         tailnet: flags.tailnet ? true : undefined,
       }),

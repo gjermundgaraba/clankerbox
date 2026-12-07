@@ -24,8 +24,8 @@ Linux or macOS, with `vp install` done.
 
 ```sh
 S=.agents/skills/verify-clankerbox/scripts
-RUN=$($S/launch.sh)                  # or: $S/launch.sh tart, $S/launch.sh smolvm 2048 2, $S/launch.sh fixed:1,smolvm:1
-$S/cb.sh "$RUN" create dev --base ubuntu --runtime smolvm --cpu 1 --ram 1G --disk 10G
+RUN=$($S/launch.sh)                  # or: $S/launch.sh tart, $S/launch.sh smolvm 8192 2, $S/launch.sh fixed:1,smolvm:1
+$S/cb.sh "$RUN" create dev --base ubuntu --runtime smolvm --size small
 $S/cb.sh "$RUN" get dev --json
 $S/cleanup.sh "$RUN"
 ```
@@ -47,16 +47,16 @@ start then answers `Capacity` naming the port, as it should: free the port, or
 run one lane at a time, to keep such a start from failing.
 
 The fleet is a runtime, `smolvm` by default, with `hosts` of it, 1 by default:
-`launch.sh smolvm 2048 2`. Or it is `runtime:count` entries, comma-separated,
+`launch.sh smolvm 8192 2`. Or it is `runtime:count` entries, comma-separated,
 with no `hosts` argument: `launch.sh fixed:1,smolvm:1`. Hosts start in the
 fleet's order and are named `<runtime>-<n>`, numbered per runtime: `fixed-1`,
 `smolvm-1`. Each fakes its runtime with that runtime's traits:
 
-- `smolvm` and `tart`, as the real runtimes are, so a smolvm machine takes at
-  most 16 vCPUs, and a start of one whose port another program on
+- `smolvm` and `tart`, as the real runtimes are, so each offers every size
+  class, and a start of a smolvm machine whose port another program on
   this machine listens on fails `Capacity`, as a smolvm host's does;
-- `fixed`, which stands for no provider: size classes (`small` 1 vCPU, 1G, 10G;
-  `default` 2, 4G, 20G; `large` 4, 8G, 40G), disk
+- `fixed`, which stands for no provider: the size classes `small`, `medium`
+  and `large` alone, disk
   checkpoints, machines that stop unasked, and machines that carry the host's
   mark, so that at each recheck the host deletes what it marked whose instance
   the control plane retired and no step it holds names. Its base is `ubuntu`;
@@ -67,9 +67,9 @@ fleet's order and are named `<runtime>-<n>`, numbered per runtime: `fixed-1`,
   is `ubuntu`, and it takes no budget. On `smol-cloud`, `drift` is refused, as a
   smol cloud host isn't told a machine's instance by its name. On `boat`, each
   sandbox's SSH is a relay the fake opens, and the host's `ssh` runs the command
-  on this machine once the fake admits its key, host key alias and `--`; a create
-  takes one of boat's types, `small` (2 vCPUs, 4G, 80G), `default` (4, 8G, 80G)
-  or `large` (8, 16G, 149G); a capture or fork takes a stopped machine; and
+  on this machine once the fake admits its key, host key alias and `--`; it offers
+  the size classes of boat's types `small`, `default` and `large`, which are
+  `small`, `medium` and `large`; a capture or fork takes a stopped machine; and
   `CLANKERBOX_FAKE_BOAT_WARM_SECONDS` sets how long a stopped sandbox stays warm,
   so a start within it spends no start, which the fake keeps for minutes
   otherwise.
@@ -125,12 +125,11 @@ It holds the test operator key and is kept across restarts: append a key, then
 config names no keys.
 
 IDs are bare names. The base is `macos` on tart and `ubuntu` on every other
-runtime. A create on a fixed or boat host takes one class's sizes, and the
-recipes' template files name `small`'s on boat. The recheck
+runtime. A create names a size class. The recheck
 runs every 2 seconds. The optional budget is the RAM, in MiB, that a host refuses
 to pass. The run has two recipes, each a directory with a `setup.sh`, and
-beside each a template file naming it with the run's first runtime, its base and 1 vCPU, 1G of
-RAM and a 10G disk, or on boat 2 vCPUs, 4G and 80G: `$S/cb.sh "$RUN" template build "$RUN/recipes/web.yaml"`
+beside each a template file naming it with the run's first runtime, its base and the `small` size
+class: `$S/cb.sh "$RUN" template build "$RUN/recipes/web.yaml"`
 builds the template `web`, and a copy beside it under another name builds
 another. A create runs no setup. `$RUN/recipes/web` writes `$RUN/recipe-ran`.
 `$RUN/recipes/slow` touches `$RUN/setup-began` and waits for

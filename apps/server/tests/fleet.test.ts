@@ -55,9 +55,7 @@ const web: BuildRequest = {
   template: "web",
   base: "ubuntu",
   runtime: RuntimeName.make("fixed"),
-  cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  size: "small",
   setup: { script: "#!/bin/sh\n", timeoutSeconds: 30 },
 };
 

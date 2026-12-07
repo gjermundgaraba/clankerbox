@@ -45,7 +45,13 @@ import {
   withClient,
 } from "../command.ts";
 import { parseSeconds } from "../units.ts";
-import { flagSizes, flagsSpec, sizeArguments, specArguments } from "./spec.ts";
+import {
+  copySizeArgument,
+  flagsSpec,
+  sizeFlag,
+  specArguments,
+  withSize,
+} from "./spec.ts";
 import { encodeMachine, machineFields, machineRows } from "./view.ts";
 
 export const machines = filteredListCommand({
@@ -103,7 +109,7 @@ export const create = Command.make(
     })
 ).pipe(
   Command.withDescription(
-    "Create a machine from a template's build, or from a base with sizes. A create runs no setup: a template's build runs one, with clankerbox template build. A create waits until its machine runs, unless --no-wait. One whose make or copy fails deletes its machine, keeps its row to say why, and fails. Prints the new ID."
+    "Create a machine from a template's build, or from a base in a size class. A create runs no setup: a template's build runs one, with clankerbox template build. A create waits until its machine runs, unless --no-wait. One whose make or copy fails deletes its machine, keeps its row to say why, and fails. Prints the new ID."
   )
 );
 
@@ -177,23 +183,21 @@ export const stop = Command.make(
 );
 
 const sized = (machine: Machine) =>
-  `${machine.id} ${formatCpu(machine.cpu)}, ${formatMib(machine.ramMib)} RAM, ${formatGib(machine.diskGib)} disk`;
+  `${machine.id} ${machine.size ?? "no size class"}: ${formatCpu(machine.cpu)}, ${formatMib(machine.ramMib)} RAM, ${formatGib(machine.diskGib)} disk`;
 
 export const resize = Command.make(
   "resize",
-  { ...mutationFlags, ...sizeArguments, machine: machineArgument },
+  { ...mutationFlags, size: sizeFlag, machine: machineArgument },
   (flags) =>
     printResource(flags, {
       call: (client) =>
-        Effect.flatMap(flagSizes(flags), (sizes) =>
-          client.resizeMachine({ id: flags.machine, ...sizes })
-        ),
+        client.resizeMachine({ id: flags.machine, size: flags.size }),
       encode: encodeMachine,
       text: sized,
     })
 ).pipe(
   Command.withDescription(
-    `${actionsByName.resizeMachine.description} Prints the sizes it then has.`
+    `${actionsByName.resizeMachine.description} Prints the size class and sizes it then has.`
   )
 );
 
@@ -218,7 +222,7 @@ export const fork = Command.make(
   "fork",
   {
     ...mutationFlags,
-    ...sizeArguments,
+    ...copySizeArgument,
     label: labelFlag,
     machine: machineArgument,
     name: nameArgument,
@@ -227,12 +231,10 @@ export const fork = Command.make(
     printResource(flags, {
       call: (client) =>
         Effect.gen(function* () {
-          const sizes = yield* flagSizes(flags);
-
           return yield* client.forkMachine({
             machine: flags.machine,
             name: flags.name,
-            ...sizes,
+            ...withSize(flags.size),
             ...(yield* labelled(flags.label)),
           });
         }),
@@ -249,7 +251,7 @@ export const restore = Command.make(
   "restore",
   {
     ...mutationFlags,
-    ...sizeArguments,
+    ...copySizeArgument,
     label: labelFlag,
     checkpoint: checkpointArgument,
     name: nameArgument,
@@ -258,12 +260,10 @@ export const restore = Command.make(
     printResource(flags, {
       call: (client) =>
         Effect.gen(function* () {
-          const sizes = yield* flagSizes(flags);
-
           return yield* client.restoreMachine({
             checkpoint: flags.checkpoint,
             name: flags.name,
-            ...sizes,
+            ...withSize(flags.size),
             ...(yield* labelled(flags.label)),
           });
         }),

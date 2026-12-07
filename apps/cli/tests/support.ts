@@ -183,10 +183,6 @@ export const sizes = [
   "ubuntu",
   "--runtime",
   "smolvm",
-  "--cpu",
-  "2",
-  "--ram",
-  "4G",
-  "--disk",
-  "20G",
+  "--size",
+  "medium",
 ];

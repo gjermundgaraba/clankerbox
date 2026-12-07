@@ -52,18 +52,7 @@ const setUp = (options?: Parameters<typeof running>[0]) =>
 
 const twoHosts = { hosts: [{ id: "alpha" }, { id: "beta" }] };
 
-const sizes = [
-  "--base",
-  "ubuntu",
-  "--runtime",
-  "smolvm",
-  "--cpu",
-  "1",
-  "--ram",
-  "1G",
-  "--disk",
-  "10G",
-];
+const sizes = ["--base", "ubuntu", "--runtime", "smolvm", "--size", "small"];
 
 const setupScript = `#!/bin/sh
 set -eu
@@ -89,7 +78,7 @@ ${hostKeySetup}echo ran >>"${path.join(dir, "setup-runs")}"
     );
     yield* write(
       file,
-      "base: ubuntu\nruntime: smolvm\ncpu: 1\nram: 1G\ndisk: 10G\nsetup: web-setup.sh\n"
+      "base: ubuntu\nruntime: smolvm\nsize: small\nsetup: web-setup.sh\n"
     );
 
     return file;
@@ -271,17 +260,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { run } = yield* setUp({
           ...twoHosts,
-          runtime: { runtime: { ramBudgetMib: 2048 } },
+          runtime: { runtime: { ramBudgetMib: 8192 } },
         });
 
         const big = yield* run([
           "create",
           "big",
-          ...sizes.slice(0, 6),
-          "--ram",
-          "2G",
-          "--disk",
-          "10G",
+          ...sizes.slice(0, 4),
+          "--size",
+          "medium",
         ]);
 
         const small = yield* run(["create", "small", ...sizes]);
@@ -303,8 +290,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             ({ resource }) => resource === "ramMib"
           )
         ).toStrictEqual([
-          { host: "alpha", resource: "ramMib", used: 2048, limit: 2048 },
-          { host: "beta", resource: "ramMib", used: 1024, limit: 2048 },
+          { host: "alpha", resource: "ramMib", used: 8192, limit: 8192 },
+          { host: "beta", resource: "ramMib", used: 4096, limit: 8192 },
         ]);
       })
   );
@@ -339,12 +326,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               state: "up",
               runtime: "smolvm",
               bases: ["ubuntu"],
+              sizes: ["small", "medium", "large", "xlarge"],
             },
             {
               id: "beta",
               state: "up",
               runtime: "smolvm",
               bases: ["ubuntu"],
+              sizes: ["small", "medium", "large", "xlarge"],
             },
           ],
         });
@@ -353,7 +342,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ).toStrictEqual(["alpha", "beta"]);
 
         expect(capacity.code).toBe(0);
-        expect(capacity.stdout).toMatch(/^alpha\s+ram\s+1G\s+-$/mu);
+        expect(capacity.stdout).toMatch(/^alpha\s+ram\s+4G\s+-$/mu);
         expect(JSON.parse(parted.stdout)).toMatchObject({
           hosts: [
             { id: "alpha", state: "up" },
@@ -408,7 +397,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           )
         ).toStrictEqual([
           { host: "alpha", resource: "ramMib", used: 0 },
-          { host: "beta", resource: "ramMib", used: 1024 },
+          { host: "beta", resource: "ramMib", used: 4096 },
         ]);
       })
   );
@@ -526,8 +515,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           expect.arrayContaining([
             ["ID", "snap"],
             ["MACHINE", "dev"],
-            ["RAM", "1G"],
-            ["DISK", "10G"],
+            ["SIZE", "small"],
+            ["RAM", "4G"],
+            ["DISK", "80G"],
           ])
         );
         expect(removed).toMatchObject({ code: 0, stdout: "dev" });
@@ -558,7 +548,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* write(script, setupScript);
         yield* write(
           file,
-          "base: ubuntu\nruntime: smolvm\ncpu: 1\nram: 1G\ndisk: 10G\nsetup: setup.sh\n"
+          "base: ubuntu\nruntime: smolvm\nsize: small\nsetup: setup.sh\n"
         );
         yield* run(["template", "build", file]);
 
@@ -628,8 +618,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "large",
           "--template",
           "web",
-          "--ram",
-          "2G",
+          "--size",
+          "medium",
         ]);
 
         const got = yield* decodeJson(
@@ -644,7 +634,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
         expect([fast.code, fast.stdout]).toStrictEqual([0, "fast"]);
         expect([large.code, large.stdout]).toStrictEqual([0, "large"]);
-        expect(got).toStrictEqual({ template: "web@1", ramMib: 2048 });
+        expect(got).toStrictEqual({ template: "web@1", ramMib: 8192 });
         expect(yield* setupRuns(dir)).toBe(1);
       })
   );
@@ -715,47 +705,47 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "resize grows a running machine by a restart and shrinks a stopped one, a disk only grows, and capacity counts only running machines",
+    "resize grows a running machine by a restart and a stopped one in place, refuses a smaller class, and capacity counts only running machines",
     () =>
       Effect.gen(function* () {
         const { run } = yield* setUp();
 
         yield* run(["create", "dev", ...sizes]);
 
-        const hot = yield* run([
-          "resize",
-          "dev",
-          "--ram",
-          "2G",
-          "--disk",
-          "20G",
-        ]);
+        const hot = yield* run(["resize", "dev", "--size", "medium"]);
 
         const held = yield* run(["capacity", "--json"]);
 
         yield* run(["stop", "dev"]);
 
-        const cold = yield* run(["resize", "dev", "--ram", "1G", "--cpu", "2"]);
+        const cold = yield* run(["resize", "dev", "--size", "large"]);
         const idle = yield* run(["capacity", "--json"]);
-        const disk = yield* run(["resize", "dev", "--disk", "10G", "--json"]);
+
+        const smaller = yield* run([
+          "resize",
+          "dev",
+          "--size",
+          "medium",
+          "--json",
+        ]);
 
         expect(hot).toMatchObject({
           code: 0,
-          stdout: "dev 1 vCPU, 2G RAM, 20G disk",
+          stdout: "dev medium: 4 vCPUs, 8G RAM, 80G disk",
         });
         expect(yield* used(held.stdout)).toStrictEqual([
-          ["cpu", 1],
-          ["ramMib", 2048],
+          ["cpu", 4],
+          ["ramMib", 8192],
         ]);
         expect(cold).toMatchObject({
           code: 0,
-          stdout: "dev 2 vCPUs, 1G RAM, 20G disk",
+          stdout: "dev large: 8 vCPUs, 16G RAM, 149G disk",
         });
         expect(yield* used(idle.stdout)).toStrictEqual([
           ["cpu", 0],
           ["ramMib", 0],
         ]);
-        expect(decodeFailure(disk.stdout).error.tag).toBe("Unsizable");
+        expect(decodeFailure(smaller.stdout).error.tag).toBe("Unsizable");
       })
   );
 
@@ -764,17 +754,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { run } = yield* setUp({
-          runtime: { runtime: { ramBudgetMib: 2048 } },
+          runtime: { runtime: { ramBudgetMib: 8192 } },
         });
 
         const first = yield* run([
           "create",
           "big",
-          ...sizes.slice(0, 6),
-          "--ram",
-          "2G",
-          "--disk",
-          "10G",
+          ...sizes.slice(0, 4),
+          "--size",
+          "medium",
         ]);
 
         const second = yield* run(["create", "small", ...sizes, "--json"]);
@@ -796,8 +784,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ).toContainEqual({
           host: "smolvm",
           resource: "ramMib",
-          used: 2048,
-          limit: 2048,
+          used: 8192,
+          limit: 8192,
         });
       })
   );

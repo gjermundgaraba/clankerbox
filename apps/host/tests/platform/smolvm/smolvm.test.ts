@@ -2,11 +2,6 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 
 import type { MachineRef, Step } from "@clankerbox/host-contract";
-import {
-  copyRefusal,
-  fitted,
-  resizeRefusal,
-} from "@clankerbox/host-contract/traits";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
@@ -1917,61 +1912,6 @@ layer(NodeServices.layer)((it) => {
 
         expect(kept).toBe(true);
         expect([...model.vms.keys()]).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "smolvm's traits bound a machine at 64M of RAM at least, and at most at 16 vCPUs, the most its guest kernel boots, on every architecture, and the RAM its CLI parses, so a machine an older host gave more vCPUs is resized only to 16 or fewer and never copied",
-    () =>
-      Effect.gen(function* () {
-        const settings = yield* prepared();
-        const spawner = scripted(() => {});
-        const runtime = yield* runtimeOf(settings, spawner);
-        const before = spawner.calls.length;
-
-        const fits = (sizes: Partial<typeof machine>) =>
-          fitted(runtime.traits, { ...machine, ...sizes });
-
-        const old = { ...machine, cpu: 32 };
-
-        const resized = (cpu: number): string | undefined =>
-          resizeRefusal(runtime.traits, "dev", machine, {
-            ...machine,
-            cpu,
-          })?.message;
-
-        expect({
-          ramMib: [fits({ ramMib: 64 }), fits({ ramMib: 63 })],
-          mostRamMib: [
-            fits({ ramMib: 2 ** 32 - 1 }),
-            fits({ ramMib: 2 ** 32 }),
-          ],
-          cpu: [fits({ cpu: 16 }), fits({ cpu: 17 })],
-          resized: [resized(16), resized(32)],
-          given32: [
-            resizeRefusal(runtime.traits, "old", old, {
-              ...old,
-              ramMib: 4096,
-            })?._tag,
-            resizeRefusal(runtime.traits, "old", old, {
-              ...old,
-              cpu: 16,
-              ramMib: 4096,
-            })?._tag,
-            copyRefusal(runtime.traits, "dev", "fork", old, old) === undefined,
-          ],
-        }).toStrictEqual({
-          ramMib: [true, false],
-          mostRamMib: [true, false],
-          cpu: [true, false],
-          resized: [
-            undefined,
-            "the smolvm runtime gives any sizes from 64M of RAM up to 16 vCPUs and 4294967295M of RAM, and dev was asked 32 vCPUs, 2G of RAM and 20G of disk",
-          ],
-          given32: ["Unsizable", undefined, false],
-        });
-
-        expect(spawner.calls).toHaveLength(before);
       })
   );
 

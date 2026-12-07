@@ -1,45 +1,5 @@
-import { Invalid, mibPerGib } from "@gjermundgaraba/clankerbox-sdk";
+import { Invalid } from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime, Duration, Effect } from "effect";
-
-const sizePattern = /^(?<amount>\d+(?:\.\d+)?)(?<written>[mg])(?:i|b|ib)?$/iu;
-
-const parseSize = (
-  flag: string,
-  text: string,
-  unit: readonly [name: string, mib: number]
-) => {
-  const [name, size] = unit;
-  const { amount, written } = sizePattern.exec(text)?.groups ?? {};
-
-  if (amount === undefined || written === undefined) {
-    return Effect.fail(
-      new Invalid({
-        message: `${flag} ${JSON.stringify(text)} isn't a size: write a number and M or G, such as 512M or 8G`,
-      })
-    );
-  }
-
-  const units =
-    (Number(amount) * (written.toLowerCase() === "g" ? mibPerGib : 1)) / size;
-
-  return Number.isSafeInteger(units) && units > 0
-    ? Effect.succeed(units)
-    : Effect.fail(
-        new Invalid({
-          message: `${flag} ${JSON.stringify(text)} must come to whole ${name}, and at least one`,
-        })
-      );
-};
-
-export const parseMib = (
-  flag: string,
-  text: string
-): Effect.Effect<number, Invalid> => parseSize(flag, text, ["MiB", 1]);
-
-export const parseGib = (
-  flag: string,
-  text: string
-): Effect.Effect<number, Invalid> => parseSize(flag, text, ["GiB", mibPerGib]);
 
 export const spans: ReadonlyArray<readonly [unit: string, seconds: number]> = [
   ["d", 86_400],

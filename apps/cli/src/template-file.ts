@@ -6,19 +6,17 @@ import {
   Name,
   readSetup,
   RuntimeName,
-  Size,
+  SizeClass,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, FileSystem, Path, Schema } from "effect";
 import { Yaml } from "effect/encoding";
 
-import { parseGib, parseMib, parseSeconds } from "./units.ts";
+import { parseSeconds } from "./units.ts";
 
 const TemplateFile = Schema.Struct({
   base: Schema.String,
   runtime: RuntimeName,
-  cpu: Size,
-  ram: Schema.String,
-  disk: Schema.String,
+  size: SizeClass,
   setupTimeout: Schema.optionalKey(Schema.String),
   setup: Schema.String,
   tailnet: Schema.optionalKey(Schema.Boolean),
@@ -67,9 +65,6 @@ export const readTemplateFile = (
 
     const units = Effect.mapError(({ message }: Invalid) => invalid(message));
 
-    const ramMib = yield* units(parseMib("ram", fields.ram));
-    const diskGib = yield* units(parseGib("disk", fields.disk));
-
     const timeoutSeconds =
       fields.setupTimeout === undefined
         ? undefined
@@ -83,9 +78,7 @@ export const readTemplateFile = (
       template,
       base: fields.base,
       runtime: fields.runtime,
-      cpu: fields.cpu,
-      ramMib,
-      diskGib,
+      size: fields.size,
       setup:
         timeoutSeconds === undefined ? { script } : { script, timeoutSeconds },
       ...(fields.tailnet === true ? { tailnet: true } : {}),

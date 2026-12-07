@@ -1,5 +1,5 @@
 import type { MachineState } from "@clankerbox/host-contract";
-import { loginUser } from "@gjermundgaraba/clankerbox-sdk";
+import { loginUser, withClass } from "@gjermundgaraba/clankerbox-sdk";
 import type { Machine, TailnetStatus } from "@gjermundgaraba/clankerbox-sdk";
 import { Array as Arr, Effect, Result } from "effect";
 
@@ -84,9 +84,11 @@ export const machineOf = (
     runtime: found.runtime,
     createdAt: found.createdAt,
     base: found.base,
-    cpu: found.cpu,
-    ramMib: found.ramMib,
-    diskGib: found.diskGib,
+    ...withClass({
+      cpu: found.cpu,
+      ramMib: found.ramMib,
+      diskGib: found.diskGib,
+    }),
     state,
     desired: desiredOf(found),
     phase: phaseShown(found, seen),

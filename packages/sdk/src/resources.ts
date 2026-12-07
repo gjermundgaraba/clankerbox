@@ -18,7 +18,7 @@ import {
   RuntimeName,
 } from "./ids.ts";
 import { isBareIPAddress } from "./reach.ts";
-import { Size, Sizes } from "./sizes.ts";
+import { Size, SizeClass, Sizes } from "./sizes.ts";
 
 /**
  * The user a machine with an SSH login is logged in as: the user a host's preparation creates, or a
@@ -247,7 +247,8 @@ export type Unasked = typeof Unasked.Type;
  * memory and processes survived. A boot a host makes inside another step
  * that leaves the machine stopped, as a fork may, counts none, as nothing ran in it for the
  * machine's owner. A copy counts its own from its first.
- * `unasked` is the last change no request asked for, kept until another replaces it.
+ * `unasked` is the last change no request asked for, kept until another replaces it. `size` is the
+ * class its sizes are, if they are one.
  */
 export const Machine = Schema.Struct({
   id: Name,
@@ -257,6 +258,7 @@ export const Machine = Schema.Struct({
   template: Schema.optionalKey(BuildId),
   ...labelled,
   ...Sizes.fields,
+  size: Schema.optionalKey(SizeClass),
   state: Schema.Literals(["running", "stopped", "missing", "unknown"]),
   desired: Desired,
   phase: Phase,
@@ -307,6 +309,7 @@ export const Checkpoint = Schema.Struct({
   ...labelled,
   ...expiring,
   ...Sizes.fields,
+  size: Schema.optionalKey(SizeClass),
 }).annotate({ identifier: "Checkpoint" });
 
 export type Checkpoint = typeof Checkpoint.Type;
@@ -314,14 +317,14 @@ export type Checkpoint = typeof Checkpoint.Type;
 const BuildPhase = Schema.Literals(["building", "ready", "failed"]);
 
 /**
- * One build of a template: a machine made from `base` on `host` at the sizes given, its setup run
- * within `setupTimeoutSeconds`, on the tailnet with `tailnet`, copied and deleted. The copy stays on
- * `host`, and every machine cloned from the build runs there. With `tailnet`, each machine cloned
- * from it joins the tailnet too. A create clones a build only `ready`, at its sizes, or at larger
- * ones where its host's runtime gives a copy other sizes than its source's, and a ready build never
- * changes. A failed one, also one a restart of the control plane ended, keeps its `error` until a
- * later build ends. A ready one with an `error` is one whose copy its host lost, which takes no
- * create until the template is built again.
+ * One build of a template: a machine made from `base` on `host` in the size class given, its setup
+ * run within `setupTimeoutSeconds`, on the tailnet with `tailnet`, copied and deleted. The copy
+ * stays on `host`, and every machine cloned from the build runs there. With `tailnet`, each machine
+ * cloned from it joins the tailnet too. A create clones a build only `ready`, at its sizes, or in a
+ * class with at least its RAM and disk, and a ready build never changes. A failed one, also one a
+ * restart of the control plane ended, keeps its `error` until a later build ends. A ready one with
+ * an `error` is one whose copy its host lost, which takes no create until the template is built
+ * again.
  */
 export const Build = Schema.Struct({
   id: BuildId,
@@ -331,6 +334,7 @@ export const Build = Schema.Struct({
   host: Schema.String,
   base: Schema.String,
   ...Sizes.fields,
+  size: Schema.optionalKey(SizeClass),
   setupTimeoutSeconds: Schema.optionalKey(Size),
   tailnet: Schema.optionalKey(Schema.Literal(true)),
 }).annotate({ identifier: "Build" });
@@ -393,6 +397,7 @@ export const Host = Schema.Struct({
   version: Schema.optionalKey(Schema.String),
   runtimeVersion: Schema.optionalKey(Schema.String),
   bases: Schema.Array(Schema.String),
+  sizes: Schema.Array(SizeClass),
   problem: Schema.optionalKey(Schema.String),
 }).annotate({ identifier: "Host" });
 
@@ -557,7 +562,7 @@ export const Setup = Schema.Struct({
 
 export type Setup = typeof Setup.Type;
 
-/** Sizes to give a machine, each optional: one left out stays as it is, or as its source's. */
+/** Sizes a host gives a machine, each optional: one left out stays as it is. */
 export const Sizing = Schema.Struct({
   cpu: Schema.optional(Size),
   ramMib: Schema.optional(Size),
@@ -574,24 +579,28 @@ export const sizedBy = (from: Sizes, sizing: Sizing | undefined): Sizes => ({
 
 const placed = { host: Schema.optionalKey(HostId) };
 
-const fromTemplate = { template: TemplateRef, ...Sizing.fields, ...placed };
+const fromTemplate = {
+  template: TemplateRef,
+  size: Schema.optionalKey(SizeClass),
+  ...placed,
+};
 
 const fromBase = {
   base: Schema.String,
   runtime: RuntimeName,
-  ...Sizes.fields,
+  size: SizeClass,
   ...placed,
   tailnet: Schema.optionalKey(Schema.Literal(true)),
 };
 
 /**
- * A template's build, at its sizes or the larger ones given, with no setup run. Its clone runs on
+ * A template's build, at its sizes or in the class given, with no setup run. Its clone runs on
  * the build's runtime, as only hosts of that runtime hold a copy of the build.
  */
 export const TemplateSpec = Schema.Struct(fromTemplate);
 
 /**
- * A base on `runtime`, at the sizes given, with no setup run: only a template's build runs one.
+ * A base on `runtime`, in the size class given, with no setup run: only a template's build runs one.
  * Only a host of that runtime takes it, a host a full one moves it on to included. With `tailnet`,
  * the machine joins the control plane's tailnet, and only a host that joins machines to it takes
  * it.
@@ -660,19 +669,21 @@ export const CreateRequest = Schema.Record(Schema.String, Schema.Unknown).pipe(
 
 export type CreateRequest = typeof CreateRequest.Type;
 
-/** A copy of a machine, `machine`, to a new `name`, with the sizes given or its source's. */
+/** A copy of a machine, `machine`, to a new `name`, of the size class given or at its source's sizes. */
 export const ForkRequest = Schema.Struct({
   machine: Name,
   name: MachineName,
+  size: Schema.optionalKey(SizeClass),
   ...labelled,
 });
 
 export type ForkRequest = typeof ForkRequest.Type;
 
-/** A machine `name` made from a checkpoint, with the sizes given or the checkpoint's. */
+/** A machine `name` made from a checkpoint, of the size class given or at the checkpoint's sizes. */
 export const RestoreRequest = Schema.Struct({
   checkpoint: Name,
   name: MachineName,
+  size: Schema.optionalKey(SizeClass),
   ...labelled,
 });
 
@@ -760,23 +771,12 @@ export const Executed = Schema.Struct({
 
 export type Executed = typeof Executed.Type;
 
-export const ResizeRequest = Schema.Struct({
-  id: Name,
-  ...Sizing.fields,
-}).check(
-  Schema.makeFilter(
-    ({ cpu, ramMib, diskGib }) =>
-      cpu !== undefined ||
-      ramMib !== undefined ||
-      diskGib !== undefined ||
-      "a resize gives at least one of vCPUs, RAM and disk"
-  )
-);
+export const ResizeRequest = Schema.Struct({ id: Name, size: SizeClass });
 
 export type ResizeRequest = typeof ResizeRequest.Type;
 
 /**
- * A build of `template` from `base` on `runtime` at its sizes, with `setup`, on `host` if one is
+ * A build of `template` from `base` on `runtime` in its size class, with `setup`, on `host` if one is
  * named. Each build gives them all, and a setup without a timeout takes the host's. Only a host of
  * that runtime takes the build, so each of its clones runs on it too. With `tailnet`, its setup
  * runs on the control plane's tailnet and each machine cloned from it joins it.

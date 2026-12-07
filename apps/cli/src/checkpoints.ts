@@ -58,6 +58,7 @@ export const checkpointRows = (
 
 export const checkpointFields = (checkpoint: Checkpoint, now: DateTime.Utc) => [
   ...checkpointColumns.map(([label, cell]) => [label, cell(checkpoint, now)]),
+  ["SIZE", checkpoint.size ?? "-"],
   ["CPU", String(checkpoint.cpu)],
   ["RAM", formatMib(checkpoint.ramMib)],
   ["DISK", formatGib(checkpoint.diskGib)],

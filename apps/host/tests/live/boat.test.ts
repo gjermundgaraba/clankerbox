@@ -4,6 +4,7 @@ import path from "node:path";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
+import { sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
 import {
   read,
   scratch,
@@ -31,7 +32,6 @@ import type {
   SshKey,
 } from "../../src/platform/boat/api.ts";
 import * as Boat from "../../src/platform/boat/boat.ts";
-import { types } from "../../src/platform/boat/traits.ts";
 import { apiKey } from "../../src/platform/provider-http.ts";
 import { Runtime } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
@@ -560,8 +560,9 @@ describe.runIf(live)("boat, against the real account", () => {
         const runtime = Context.get(context, Runtime);
 
         yield* finding(
-          `the runtime's size classes: ${runtime.traits.sizes._tag === "classes" ? runtime.traits.sizes.classes.map(({ name }) => name).join(", ") : "free"}`
+          `the runtime's size classes: ${runtime.traits.sizes.join(", ")}`
         );
+        expect(runtime.traits.sizes).toContain("small");
 
         const providerKey = (machine: Target) =>
           Effect.map(
@@ -585,7 +586,11 @@ describe.runIf(live)("boat, against the real account", () => {
               : { key: Redacted.make(authKey), rejoin: false }
           );
 
-        const source = { name: "ci", instance: liveInstance(), ...types.small };
+        const source = {
+          name: "ci",
+          instance: liveInstance(),
+          ...sizeClasses.small,
+        };
 
         const made = yield* runtime.make(
           source,
@@ -630,11 +635,15 @@ describe.runIf(live)("boat, against the real account", () => {
 
         yield* runtime.stop(ci);
 
-        const twin = { name: "twin", instance: liveInstance(), ...types.small };
+        const twin = {
+          name: "twin",
+          instance: liveInstance(),
+          ...sizeClasses.small,
+        };
 
         const forked = yield* runtime.make(
           twin,
-          { _tag: "machine", machine: { ...ci, ...types.small } },
+          { _tag: "machine", machine: { ...ci, ...sizeClasses.small } },
           10_022
         );
 
@@ -657,8 +666,8 @@ describe.runIf(live)("boat, against the real account", () => {
         }
 
         yield* runtime.resize(
-          { ...ci, ...types.small },
-          { cpu: types.default.cpu, ramMib: types.default.ramMib }
+          { ...ci, ...sizeClasses.small },
+          { cpu: sizeClasses.medium.cpu, ramMib: sizeClasses.medium.ramMib }
         );
 
         const resized = yield* runtime.sizes(ci);
@@ -739,7 +748,7 @@ describe.runIf(live)("boat, against the real account", () => {
         const source = {
           name: "cut",
           instance: liveInstance(),
-          ...types.small,
+          ...sizeClasses.small,
         };
 
         const made = yield* runtime.make(
@@ -761,84 +770,6 @@ describe.runIf(live)("boat, against the real account", () => {
         );
       }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 10 * 60 * 1000 }
-  );
-
-  it.live(
-    "refuses Unsizable a fork of a running machine to a type its data doesn't fit, which goes through a save and a create from it",
-    () =>
-      Effect.gen(function* () {
-        const { api: boat, dir } = yield* client;
-
-        yield* finding(`host ${host}: the shrinking fork run's mark`);
-        yield* swept(boat);
-
-        yield* Effect.addFinalizer(() =>
-          Effect.gen(function* () {
-            const left = yield* swept(boat);
-
-            yield* finding(
-              `left at the end: ${left.swept.machines.length} sandboxes and ${left.swept.copies.length} saved snapshots of this run or one over`
-            );
-          }).pipe(Effect.orDie)
-        );
-
-        const context = yield* Layer.build(
-          Boat.layer(
-            { apiKeyFile: path.join(dir, "boat-key"), api },
-            {
-              id: host,
-              stateDir: path.join(dir, "state"),
-              listen: { address: "127.0.0.1", port: 1 },
-            }
-          )
-        );
-
-        const runtime = Context.get(context, Runtime);
-
-        const source = {
-          name: "full",
-          instance: liveInstance(),
-          ...types.large,
-        };
-
-        const made = yield* runtime.make(
-          source,
-          { _tag: "image", image: Boat.image },
-          10_022
-        );
-
-        note("sandbox", made.handle);
-
-        const machine = { ...source, handle: made.handle };
-
-        yield* Effect.addFinalizer(() =>
-          Effect.ignore(runtime.delete(machine, new Set()))
-        );
-
-        const filled = yield* runCommand(runtime, {
-          machine,
-          argv: ["/bin/sh", "-c", 'fallocate -l 60G "$HOME/fill" && sync'],
-        });
-
-        expect(filled.exitCode).toBe(0);
-
-        const fork = {
-          name: "small",
-          instance: liveInstance(),
-          ...types.small,
-        };
-
-        const failed = yield* Effect.flip(
-          runtime.make(fork, { _tag: "machine", machine }, 10_022)
-        );
-
-        yield* finding(
-          `a fork of a running large machine holding 60G to small: ${failed._tag}: ${failed.message}`
-        );
-
-        expect(failed._tag).toBe("Unsizable");
-      }).pipe(Effect.scoped, Effect.provide(services)),
-    { timeout: 30 * 60 * 1000 }
   );
 
   it.live(

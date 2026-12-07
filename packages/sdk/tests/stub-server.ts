@@ -31,6 +31,8 @@ import {
   version,
   versionCheck,
   versionHeader,
+  SizeClass,
+  sizeClasses,
   WrongState,
 } from "../src/index.ts";
 import type {
@@ -47,7 +49,6 @@ import type {
   Labels,
   Machine,
   Phase,
-  Sizing,
   Template,
 } from "../src/index.ts";
 
@@ -154,13 +155,12 @@ const labelled = <A extends Machine | Checkpoint>(
 });
 
 const sized = (
-  found: Pick<Machine, "cpu" | "ramMib" | "diskGib">,
-  sizes: Sizing
-) => ({
-  cpu: sizes.cpu ?? found.cpu,
-  ramMib: sizes.ramMib ?? found.ramMib,
-  diskGib: sizes.diskGib ?? found.diskGib,
-});
+  { cpu, ramMib, diskGib }: Pick<Machine, "cpu" | "ramMib" | "diskGib">,
+  size: SizeClass | undefined
+) =>
+  size === undefined
+    ? { cpu, ramMib, diskGib }
+    : { ...sizeClasses[size], size };
 
 const atRest = (row: Machine): Machine => {
   if (row.desired === "deleted") {
@@ -493,7 +493,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
             machine(request.id, {
               runtime: stubRuntime,
               base: ready.base,
-              ...sized(ready, request),
+              ...sized(ready, request.size),
               template: ready.id,
               state: "unknown",
               phase: "observing",
@@ -512,9 +512,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
           machine(request.id, {
             runtime: stubRuntime,
             base: request.base,
-            cpu: request.cpu,
-            ramMib: request.ramMib,
-            diskGib: request.diskGib,
+            ...sizeClasses[request.size],
             state: "unknown",
             phase: "observing",
           }),
@@ -526,7 +524,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
   const recordRestore = (
     source: string,
     name: string,
-    sizes: Sizing,
+    size: SizeClass | undefined,
     labels: Labels | undefined
   ) =>
     Effect.flatMap(findCheckpoint(source), (found) =>
@@ -535,7 +533,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
           machine(name, {
             runtime: stubRuntime,
             base: found.base,
-            ...sized(found, sizes),
+            ...sized(found, size),
             state: "unknown",
             phase: "observing",
           }),
@@ -618,7 +616,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
     request: BuildRequest
   ): Effect.Effect<Build, Answered<"buildTemplate">> =>
     Effect.sync(() => {
-      const { template: name, base, cpu, ramMib, diskGib, setup } = request;
+      const { template: name, base, size, setup } = request;
       const found = templates.get(name);
 
       const earlier = found?.builds ?? [];
@@ -626,9 +624,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
       const made = build(buildId(name, earlier.length + 1), {
         phase: "building",
         base,
-        cpu,
-        ramMib,
-        diskGib,
+        ...sizeClasses[size],
         ...(setup.timeoutSeconds === undefined
           ? {}
           : { setupTimeoutSeconds: setup.timeoutSeconds }),
@@ -646,6 +642,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
     version,
     runtimeVersion: options.runtimeVersion ?? "0.0.0-test",
     bases,
+    sizes: SizeClass.literals,
   };
 
   const app = Action.implement(Http.actions, {
@@ -688,21 +685,21 @@ export const stubServer = (options: StubServerOptions = {}) => {
       recording("startMachine", "machine.start", asked(id, "running")),
     stopMachine: (request) =>
       recording("stopMachine", "machine.stop", recordStop(request)),
-    resizeMachine: ({ id, ...sizes }) =>
+    resizeMachine: ({ id, size }) =>
       recording(
         "resizeMachine",
         "machine.resize",
         Effect.map(findMade(id), (found) =>
           writeMachine({
             ...found,
-            ...sized(found, sizes),
+            ...sized(found, size),
             phase: "observing",
           })
         )
       ),
     deleteMachine: ({ id }) =>
       recording("deleteMachine", "machine.delete", deleted(id)),
-    forkMachine: ({ machine: source, name, labels, ...sizes }) =>
+    forkMachine: ({ machine: source, name, labels, size }) =>
       recording(
         "forkMachine",
         "machine.fork",
@@ -712,7 +709,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
               machine(name, {
                 runtime: found.runtime,
                 base: found.base,
-                ...sized(found, sizes),
+                ...sized(found, size),
                 state: "unknown",
                 phase: "observing",
               }),
@@ -721,11 +718,11 @@ export const stubServer = (options: StubServerOptions = {}) => {
           )
         )
       ),
-    restoreMachine: ({ checkpoint: source, name, labels, ...sizes }) =>
+    restoreMachine: ({ checkpoint: source, name, labels, size }) =>
       recording(
         "restoreMachine",
         "machine.restore",
-        recordRestore(source, name, sizes, labels)
+        recordRestore(source, name, size, labels)
       ),
     execMachine: (request) =>
       recording("execMachine", "machine.exec", recordExec(request)),

@@ -156,9 +156,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(copy).toMatchObject({
           id: "copy",
           base: "ubuntu",
-          cpu: 1,
-          ramMib: 1024,
-          diskGib: 10,
+          cpu: 2,
+          ramMib: 4096,
+          diskGib: 80,
           state: "running",
           desired: "running",
           phase: "settled",
@@ -451,9 +451,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           machine: "dev",
           phase: "ready",
           base: "ubuntu",
-          cpu: 1,
-          ramMib: 1024,
-          diskGib: 10,
+          cpu: 2,
+          ramMib: 4096,
+          diskGib: 80,
+          size: "small",
         });
         expect(
           rows.map(({ name, pin, handle }) => [name, pin, handle])

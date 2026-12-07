@@ -1,17 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { formatMib } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
-import { Arbitrary, Effect, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { afterEach, expect } from "vite-plus/test";
 
-import {
-  formatSeconds,
-  parseGib,
-  parseMib,
-  parseSeconds,
-} from "../src/units.ts";
+import { formatSeconds, parseSeconds } from "../src/units.ts";
 import { cleanup, cli, serverIn, writeConfig } from "./support.ts";
 
 const stubs: StubServer[] = [];
@@ -20,14 +14,6 @@ const server = serverIn(stubs);
 
 const upTo = (maximum: number) =>
   Schema.Int.check(Schema.isBetween({ minimum: 1, maximum }));
-
-const ramSize = Arbitrary.map(
-  Arbitrary.all([
-    Arbitrary.schema(upTo(1 << 16)),
-    Arbitrary.schema(Schema.Literals([1, 256, 512, 1024])),
-  ]),
-  ([count, step]) => count * step
-);
 
 layer(NodeServices.layer)((it) => {
   afterEach(async () => {
@@ -69,86 +55,6 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect(
-    "--ram and --disk take a size with its unit, and --disk only whole GiB",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const config = yield* writeConfig(dir);
-        const stub = server();
-
-        const create = (name: string, ram: string, disk: string) =>
-          cli(
-            [
-              "create",
-              name,
-              "--base",
-              "ubuntu",
-              "--runtime",
-              "smolvm",
-              "--cpu",
-              "1",
-              "--ram",
-              ram,
-              "--disk",
-              disk,
-              "--config",
-              config,
-            ],
-            { server: stub }
-          );
-
-        const made = [
-          yield* create("a", "512M", "10G"),
-          yield* create("b", "1.5G", "2048M"),
-          yield* create("c", "2GiB", "10gib"),
-          yield* create("d", "8GB", "10Gi"),
-        ];
-
-        const refused = [
-          yield* create("e", "4096", "10G"),
-          yield* create("f", "1T", "10G"),
-          yield* create("g", "1.1G", "10G"),
-          yield* create("h", "0G", "10G"),
-          yield* create("i", "1G", "1500M"),
-        ];
-
-        expect(made.map(({ code }) => code)).toStrictEqual([0, 0, 0, 0]);
-        expect(
-          stub.creates.map(({ ramMib, diskGib }) => [ramMib, diskGib])
-        ).toStrictEqual([
-          [512, 10],
-          [1536, 2],
-          [2048, 10],
-          [8192, 10],
-        ]);
-        expect(refused.map(({ code, stderr }) => [code, stderr])).toStrictEqual(
-          [
-            [
-              1,
-              `clankerbox: Invalid: --ram "4096" isn't a size: write a number and M or G, such as 512M or 8G`,
-            ],
-            [
-              1,
-              `clankerbox: Invalid: --ram "1T" isn't a size: write a number and M or G, such as 512M or 8G`,
-            ],
-            [
-              1,
-              `clankerbox: Invalid: --ram "1.1G" must come to whole MiB, and at least one`,
-            ],
-            [
-              1,
-              `clankerbox: Invalid: --ram "0G" must come to whole MiB, and at least one`,
-            ],
-            [
-              1,
-              `clankerbox: Invalid: --disk "1500M" must come to whole GiB, and at least one`,
-            ],
-          ]
-        );
-      })
-  );
-
   it.effect.prop(
     "a duration is written largest unit first, each below the next, and parses back to its seconds",
     [upTo(10_000 * 86_400)],
@@ -172,19 +78,6 @@ layer(NodeServices.layer)((it) => {
           Number(d) * 86_400 + Number(h) * 3600 + Number(m) * 60 + Number(s)
         ).toBe(seconds);
         expect(yield* parseSeconds("--timeout", text)).toBe(seconds);
-      })
-  );
-
-  it.effect.prop(
-    "a RAM size prints in whole or half GiB or else MiB, reads back as printed, and M and G count MiB and GiB",
-    [ramSize],
-    ([mib]) =>
-      Effect.gen(function* () {
-        expect(formatMib(mib)).toMatch(/^(?:\d+M|\d+(?:\.5)?G)$/u);
-        expect(yield* parseMib("--ram", formatMib(mib))).toBe(mib);
-        expect(yield* parseMib("--ram", `${mib}M`)).toBe(mib);
-        expect(yield* parseMib("--ram", `${mib}G`)).toBe(mib * 1024);
-        expect(yield* parseGib("--disk", `${mib}G`)).toBe(mib);
       })
   );
 });

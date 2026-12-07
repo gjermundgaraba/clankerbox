@@ -79,9 +79,7 @@ const clocked = <A, E>(wait: Effect.Effect<A, E>) =>
 const spec: MachineSpec = {
   base: "ubuntu",
   runtime: RuntimeName.make("smolvm"),
-  cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  size: "small",
 };
 
 const full = {
@@ -190,7 +188,7 @@ describe("client", () => {
             yield* client.getMachine({ id: "dev" });
             yield* client.startMachine({ id: "dev" });
             yield* client.stopMachine({ id: "dev" });
-            yield* client.resizeMachine({ id: "dev", cpu: 2 });
+            yield* client.resizeMachine({ id: "dev", size: "medium" });
             yield* client.forkMachine({ machine: "dev", name: "copy" });
             yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
             yield* client.getCheckpoint({ id: "snap" });
@@ -217,13 +215,13 @@ describe("client", () => {
           const stub = server({ templates: [template("web")] });
 
           const made = yield* withClient(stub, (client) =>
-            client.create("box", { template: "web", ramMib: 2048 })
+            client.create("box", { template: "web", size: "medium" })
           );
 
           expect(stub.creates).toStrictEqual([
-            { id: "box", template: "web", ramMib: 2048 },
+            { id: "box", template: "web", size: "medium" },
           ]);
-          expect(made).toMatchObject({ template: "web@1", ramMib: 2048 });
+          expect(made).toMatchObject({ template: "web@1", ramMib: 8192 });
         })
     );
 
@@ -480,7 +478,7 @@ describe("client", () => {
               client.ensure("one", {
                 spec,
                 checkpoint: "snap",
-                sizing: { ramMib: 2048 },
+                size: "medium",
                 labels: { app: "web" },
               }),
               client.ensure("two", { spec, checkpoint: "broken" }),
@@ -496,7 +494,7 @@ describe("client", () => {
             restored.cpu,
             restored.ramMib,
             restored.labels,
-          ]).toStrictEqual([2, 2048, { app: "web" }]);
+          ]).toStrictEqual([4, 8192, { app: "web" }]);
           expect([created.id, created.state]).toStrictEqual(["two", "running"]);
           expect(fresh.labels).toStrictEqual({ app: "web" });
           expect(
@@ -709,15 +707,13 @@ describe("client", () => {
 
           const refused = yield* withClient(stub, (client) =>
             Effect.all([
-              Effect.flip(client.create("dev", { ...spec, cpu: 0 })),
-              Effect.flip(client.create("dev", { template: "web", cpu: 0 })),
+              Effect.flip(client.create("2dev", { template: "web" })),
               Effect.flip(client.create("2dev", spec)),
             ])
           );
 
           expect(refused.map(({ message }) => message)).toStrictEqual([
-            "createMachine dev: the request doesn't match the action's input: Expected a value greater than 0\n  at [\"cpu\"]",
-            "createMachine dev: the request doesn't match the action's input: Expected a value greater than 0\n  at [\"cpu\"]",
+            `createMachine 2dev: the request doesn't match the action's input: a name is 1 to 62 characters: it starts with a letter, then letters, digits and '-', with no '--' and no '-' at the end\n  at ["id"]`,
             `createMachine 2dev: the request doesn't match the action's input: a name is 1 to 62 characters: it starts with a letter, then letters, digits and '-', with no '--' and no '-' at the end\n  at ["id"]`,
           ]);
           expect(stub.calls).toStrictEqual([]);
@@ -1411,7 +1407,7 @@ describe("client", () => {
           const resized = yield* ticking(
             withClient(
               stub,
-              (client) => client.resizeMachine({ id: "dev", cpu: 4 }),
+              (client) => client.resizeMachine({ id: "dev", size: "medium" }),
               everyMinute
             )
           );
@@ -1434,7 +1430,7 @@ describe("client", () => {
           const resized = yield* ticking(
             withClient(
               stub,
-              (client) => client.resizeMachine({ id: "dev", cpu: 4 }),
+              (client) => client.resizeMachine({ id: "dev", size: "medium" }),
               everyMinute
             )
           );
@@ -1456,7 +1452,7 @@ describe("client", () => {
         ]);
 
         const error = yield* withClient(stub, (client) =>
-          Effect.flip(client.resizeMachine({ id: "dev", cpu: 4 }))
+          Effect.flip(client.resizeMachine({ id: "dev", size: "medium" }))
         );
 
         expect(error).toMatchObject({ _tag: "Superseded", by: "deleted" });
@@ -2188,7 +2184,7 @@ describe("client", () => {
                 created: client.create("new", spec),
                 started: client.startMachine({ id: "dev" }),
                 stopped: client.stopMachine({ id: "dev" }),
-                resized: client.resizeMachine({ id: "dev", cpu: 2 }),
+                resized: client.resizeMachine({ id: "dev", size: "medium" }),
                 forked: client.forkMachine({ machine: "dev", name: "copy" }),
                 restored: client.restoreMachine({
                   checkpoint: "snap",
@@ -2209,7 +2205,7 @@ describe("client", () => {
             created: { phase: "observing" },
             started: { phase: "observing", desired: "running" },
             stopped: { phase: "observing", desired: "stopped" },
-            resized: { phase: "observing", cpu: 2 },
+            resized: { phase: "observing", cpu: 4 },
             forked: { phase: "observing" },
             restored: { phase: "observing" },
             captured: { phase: "capturing" },

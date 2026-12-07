@@ -724,7 +724,7 @@ const onCloud = Effect.gen(function* () {
 
 describe("the smol cloud runtime over an account without a card", () => {
   it.live(
-    "states the account's per-machine sizes as its limits, refuses a make past them Unsizable before it sends the create, and such a resize as unsizable",
+    "offers the size classes within the account's per-machine sizes, refuses a make past them Unsizable before it sends the create, and such a resize as unsizable",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -735,14 +735,10 @@ describe("the smol cloud runtime over an account without a card", () => {
             runtime.make(big, { _tag: "image", image }, 10_022)
           );
 
-          expect(runtime.traits.limits.most).toStrictEqual({
-            cpu: 4,
-            ramMib: 16_384,
-            diskGib: 200,
-          });
+          expect(runtime.traits.sizes).toStrictEqual(["small", "medium"]);
           expect([refused._tag, refused.message]).toStrictEqual([
             "Unsizable",
-            "make big: the account's plan now gives any sizes up to 4 vCPUs, 16G of RAM and 200G of disk, and big was asked 5 vCPUs, 1G of RAM and 10G of disk",
+            "make big: the account's plan now gives a machine at most 4 vCPUs, 16G of RAM and 200G of disk, and big was asked 5 vCPUs, 1G of RAM and 10G of disk",
           ]);
 
           const dev = yield* made(runtime, "dev");

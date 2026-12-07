@@ -9,6 +9,7 @@ import {
   Internal,
   RuntimeName,
 } from "@gjermundgaraba/clankerbox-sdk";
+import type { SizeClass } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Effect, Option, Result } from "effect";
 
@@ -36,35 +37,12 @@ const up = (id: string, bases: readonly string[] = ["ubuntu"]): Up => ({
   problem: undefined,
 });
 
-const small = { cpu: 1, ramMib: 1024, diskGib: 10 };
-
-const classed = (
-  id: string,
-  first: typeof small,
-  ...rest: Array<typeof small>
-): Reached => {
+const classed = (id: string, ...sizes: SizeClass[]): Reached => {
   const reached = up(id);
-
-  const named = (sizes: typeof small, index: number) => ({
-    name: `c${index}`,
-    ...sizes,
-  });
 
   return {
     ...reached,
-    info: {
-      ...reached.info,
-      traits: {
-        ...reached.info.traits,
-        sizes: {
-          _tag: "classes",
-          classes: [
-            named(first, 0),
-            ...rest.map((sizes, index) => named(sizes, index + 1)),
-          ],
-        },
-      },
-    },
+    info: { ...reached.info, traits: { ...reached.info.traits, sizes } },
   };
 };
 
@@ -96,7 +74,7 @@ const incompatible = (id: string): Reached => ({
 
 const ids = (hosts: readonly HostInfo[]) => hosts.map(({ id }) => id);
 
-const asked = { sizes: small, host: undefined, tailnet: false };
+const asked: Ask = { size: "small", host: undefined, tailnet: false };
 
 const smolvm = RuntimeName.make("smolvm");
 
@@ -161,24 +139,26 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     );
 
     it.effect(
-      "skips a host whose size classes hold none exactly of the sizes asked, and says so when no other takes them",
+      "skips a host that doesn't offer the size class asked, and says so when no other takes it",
       () =>
         Effect.sync(() => {
-          const larger = { ...small, cpu: 2 };
-
           expect(
-            placed([classed("a", larger), classed("b", larger, small), up("c")])
+            placed([
+              classed("a", "medium"),
+              classed("b", "medium", "small"),
+              up("c"),
+            ])
           ).toStrictEqual(["b", "c"]);
-          expect(refusal([classed("a", larger)], "ubuntu")).toMatchObject({
+          expect(refusal([classed("a", "medium")], "ubuntu")).toMatchObject({
             _tag: "Unsizable",
             message:
-              "no smolvm host that offers base ubuntu gives the sizes asked: a has no size class of 1 vCPU, 1G of RAM and 10G of disk, and gives only its size classes c0 (2 vCPUs, 1G of RAM, 10G of disk)",
+              "no smolvm host that offers base ubuntu offers size class small: a offers the size classes medium, not small",
           });
         })
     );
 
     it.effect(
-      "a fleet of smolvm, smol cloud and boat hosts places an ask only on hosts of its runtime, saying of each other host the runtime it runs, and refuses sizes on boat by its types",
+      "a fleet of smolvm, smol cloud and boat hosts places an ask only on hosts of its runtime, saying of each other host the runtime it runs, and refuses a class its boat plan doesn't offer",
       () =>
         Effect.sync(() => {
           const fleet = [
@@ -187,15 +167,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             withTraits(up("boat-1"), boat),
           ];
 
-          const boatSmall = {
-            ...asked,
-            sizes: { cpu: 2, ramMib: 4096, diskGib: 80 },
-          };
+          const boatSmall = asked;
 
-          const odd = {
-            ...asked,
-            sizes: { cpu: 3, ramMib: 6144, diskGib: 40 },
-          };
+          const odd: Ask = { ...asked, size: "xlarge" };
 
           expect(
             [smolvm, smolCloud.runtime, boat.runtime].map((runtime) =>
@@ -205,7 +179,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           expect(refusal(fleet, "ubuntu", odd, boat.runtime)).toMatchObject({
             _tag: "Unsizable",
             message:
-              "no boat host that offers base ubuntu gives the sizes asked: smolvm-1 runs smolvm; smol-cloud-1 runs smol-cloud; boat-1 has no size class of 3 vCPUs, 6G of RAM and 40G of disk, and gives only its size classes small (2 vCPUs, 4G of RAM, 80G of disk), default (4 vCPUs, 8G of RAM, 80G of disk), large (8 vCPUs, 16G of RAM, 149G of disk)",
+              "no boat host that offers base ubuntu offers size class xlarge: smolvm-1 runs smolvm; smol-cloud-1 runs smol-cloud; boat-1 offers the size classes small, medium, large, not xlarge",
           });
           expect(
             refusal(fleet, "ubuntu", { ...boatSmall, host: "boat-1" })
@@ -241,15 +215,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     );
 
     it.effect(
-      "a fleet of a smolvm host and a smol cloud host, which both take a base at any sizes, places each runtime's ask on its own host alone",
+      "a fleet of a smolvm host and a smol cloud host, which both offer medium, places each runtime's ask on its own host alone",
       () =>
         Effect.sync(() => {
           const fleet = [up("local"), withTraits(up("cloud"), smolCloud)];
 
-          const sized = {
-            ...asked,
-            sizes: { cpu: 3, ramMib: 3000, diskGib: 33 },
-          };
+          const sized: Ask = { ...asked, size: "medium" };
 
           expect(placed(fleet, "ubuntu", sized)).toStrictEqual(["local"]);
           expect(
@@ -266,15 +237,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     );
 
     it.effect(
-      "a smol cloud host whose plan gives a machine at most 4 vCPUs, 16G of RAM and 200G of disk refuses a smol cloud ask past them Unsizable, naming them, though a smolvm host would take it",
+      "a smol cloud host whose plan gives a machine at most 4 vCPUs, 16G of RAM and 200G of disk refuses a smol cloud ask for large Unsizable, naming the classes it offers, though a smolvm host would take it",
       () =>
         Effect.sync(() => {
           const fleet = [up("local"), withTraits(up("cloud"), smolCloud)];
 
-          const big = {
-            ...asked,
-            sizes: { cpu: 8, ramMib: 1024, diskGib: 10 },
-          };
+          const big: Ask = { ...asked, size: "large" };
 
           expect(placed(fleet, "ubuntu", big)).toStrictEqual(["local"]);
           expect(
@@ -282,7 +250,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ).toMatchObject({
             _tag: "Unsizable",
             message:
-              "no smol-cloud host that offers base ubuntu gives the sizes asked: local runs smolvm; cloud gives any sizes up to 4 vCPUs, 16G of RAM and 200G of disk, not 8 vCPUs, 1G of RAM and 10G of disk",
+              "no smol-cloud host that offers base ubuntu offers size class large: local runs smolvm; cloud offers the size classes small, medium, not large",
           });
         })
     );
@@ -571,7 +539,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const served = yield* running({
           hosts: [{ id: "a" }, { id: "b" }],
-          runtime: { runtime: { ramBudgetMib: 1024 } },
+          runtime: { runtime: { ramBudgetMib: 4096 } },
         });
 
         const client = yield* clientOf(served.url);

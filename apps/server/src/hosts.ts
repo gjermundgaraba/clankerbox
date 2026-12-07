@@ -98,6 +98,7 @@ export const listed = ({ member, info, problem }: Reached): Host =>
         id: member.id,
         state: unread(problem),
         bases: [],
+        sizes: [],
         problem: problem.message,
       }
     : {
@@ -107,6 +108,7 @@ export const listed = ({ member, info, problem }: Reached): Host =>
         version: info.version,
         runtimeVersion: info.runtimeVersion,
         bases: info.bases,
+        sizes: info.traits.sizes,
       };
 
 export const answering = (

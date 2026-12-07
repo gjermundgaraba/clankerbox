@@ -1,18 +1,18 @@
 import type { MachineState } from "@clankerbox/host-contract";
-import { copyRefusal, formatSizes } from "@clankerbox/host-contract/traits";
+import { resizeRefusal, sizeRefusal } from "@clankerbox/host-contract/traits";
 import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import {
   isResting,
   NotBuilt,
-  sizedBy,
+  sizeClasses,
   templateRef,
-  Unsizable,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Internal,
   NotFound,
-  Sizing,
+  SizeClass,
+  Unsizable,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Option } from "effect";
 
@@ -31,20 +31,19 @@ export interface Spec {
 
 export const copied = (
   name: string,
-  copy: "fork" | "restore",
-  from: Spec,
-  sizing: Sizing | undefined,
+  { base, tailnet, cpu, ramMib, diskGib }: Spec,
+  size: SizeClass | undefined,
   traits: RuntimeTraits
 ): Effect.Effect<Spec, Unsizable> => {
-  const spec = {
-    base: from.base,
-    tailnet: from.tailnet,
-    ...sizedBy(from, sizing),
-  };
+  if (size === undefined) {
+    return Effect.succeed({ base, tailnet, cpu, ramMib, diskGib });
+  }
 
-  const refusal = copyRefusal(traits, name, copy, from, spec);
+  const refusal = sizeRefusal(traits, name, { cpu, ramMib, diskGib }, size);
 
-  return refusal === undefined ? Effect.succeed(spec) : Effect.fail(refusal);
+  return refusal === undefined
+    ? Effect.succeed({ base, tailnet, ...sizeClasses[size] })
+    : Effect.fail(refusal);
 };
 
 const restingAs = (
@@ -78,26 +77,6 @@ export const uncopiable = (
   });
 };
 
-export const cloned = (
-  name: string,
-  build: string,
-  from: Spec,
-  sizing: Sizing,
-  traits: RuntimeTraits
-): Effect.Effect<Spec, Unsizable> => {
-  const spec = sizedBy(from, sizing);
-
-  return spec.cpu < from.cpu ||
-    spec.ramMib < from.ramMib ||
-    spec.diskGib < from.diskGib
-    ? Effect.fail(
-        new Unsizable({
-          message: `machine ${name} takes at least build ${build}'s ${formatSizes(from)}`,
-        })
-      )
-    : copied(name, "restore", from, sizing, traits);
-};
-
 export const refusedBySource = (
   store: Store,
   found: MachineRow,
@@ -124,16 +103,11 @@ export const refusedBySource = (
           });
     }
 
-    return yield* copied(
-      found.name,
-      source.kind === "machine" ? "fork" : "restore",
-      from.value,
-      found,
-      traits
-    ).pipe(
-      Effect.match({
-        onFailure: (refusal) => refusal,
-        onSuccess: () => undefined,
-      })
-    );
+    const was = from.value;
+
+    return found.cpu === was.cpu &&
+      found.ramMib === was.ramMib &&
+      found.diskGib === was.diskGib
+      ? undefined
+      : resizeRefusal(traits, found.name, was, found);
   });

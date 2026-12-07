@@ -12,7 +12,7 @@ import path from "node:path";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
-import { WrongState } from "@gjermundgaraba/clankerbox-sdk";
+import { sizeClasses, WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import type { Scope } from "effect";
 import {
@@ -42,7 +42,6 @@ import {
   image,
   make,
 } from "../../src/platform/boat/boat.ts";
-import { types } from "../../src/platform/boat/traits.ts";
 import { SweepEvery } from "../../src/platform/tombstones.ts";
 import { Handle, Runtime, stateIn } from "../../src/runtime.ts";
 import type { Interface, RuntimeError, Target } from "../../src/runtime.ts";
@@ -85,7 +84,7 @@ const onFakeBoatWith = (options: Omit<FakeBoatOptions, "dir">) =>
 runtimeContract({
   name: "boat",
   image,
-  sizes: types.small,
+  sizes: sizeClasses.small,
   fixture: Effect.suspend(() => {
     const http = stallingHttp(NodeHttpClient.layerNodeHttp);
 
@@ -102,7 +101,7 @@ const instanceOf = (seed: string) =>
 
 const made = (runtime: Interface, name: string) =>
   Effect.gen(function* () {
-    const machine = { name, instance: instanceOf(name), ...types.small };
+    const machine = { name, instance: instanceOf(name), ...sizeClasses.small };
 
     const { handle } = yield* runtime.make(
       machine,
@@ -327,10 +326,12 @@ describe("the boat runtime over fake boat", () => {
 
           const resized = boat.calls.length;
 
-          yield* runtime.resize(machine, types.large);
+          yield* runtime.resize(machine, sizeClasses.large);
 
           expect(startsSince(boat, resized)).toBe(1);
-          expect(yield* runtime.sizes(machine)).toStrictEqual(types.large);
+          expect(yield* runtime.sizes(machine)).toStrictEqual(
+            sizeClasses.large
+          );
           expect(boat.sandboxes.get(machine.handle)?.running).toBe(false);
 
           yield* boat.keepStoppedFor(0);
@@ -574,7 +575,7 @@ describe("the boat runtime over fake boat", () => {
             const machine = {
               name,
               instance: instanceOf(name),
-              ...types.small,
+              ...sizeClasses.small,
             };
 
             const copy = yield* runtime.make(machine, origin, 10_022);
@@ -612,7 +613,7 @@ describe("the boat runtime over fake boat", () => {
           const machine = {
             name: "fork",
             instance: instanceOf("fork"),
-            ...types.small,
+            ...sizeClasses.small,
           };
 
           const fork = yield* runtime.make(
@@ -654,38 +655,25 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "a fork goes down a type its source's data fits, and one it doesn't fit is Unsizable at no start, its source left as it was",
+    "a fork of a stopped machine takes a larger type, its source left as it was",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
           const source = yield* made(runtime, "dev");
 
           yield* runtime.stop(source);
-          yield* runtime.resize(source, types.large);
 
-          const forkAt = (name: string) =>
-            runtime.make(
-              { name, instance: instanceOf(name), ...types.small },
-              { _tag: "machine", machine: source },
-              10_022
-            );
-
-          const fitting = yield* forkAt("fits");
-
-          expect(yield* runtime.sizes({ ...source, ...fitting })).toStrictEqual(
-            types.small
+          const fork = yield* runtime.make(
+            { name: "big", instance: instanceOf("big"), ...sizeClasses.large },
+            { _tag: "machine", machine: source },
+            10_022
           );
 
-          yield* boat.fill(source.handle, 80);
-
-          const from = boat.starts();
-          const failed = yield* Effect.flip(forkAt("unfit"));
-
-          expect(failed).toMatchObject({ _tag: "Unsizable" });
-          expect(failed.message).toContain("boat's small type");
-          expect(boat.starts() - from).toBe(0);
+          expect(yield* runtime.sizes({ ...source, ...fork })).toStrictEqual(
+            sizeClasses.large
+          );
           expect(boat.sandboxes.get(source.handle)).toMatchObject({
-            type: "large",
+            type: "small",
             running: false,
           });
         })
@@ -704,7 +692,11 @@ describe("the boat runtime over fake boat", () => {
 
           const forking = yield* Effect.forkChild(
             runtime.make(
-              { name: "fork", instance: instanceOf("fork"), ...types.small },
+              {
+                name: "fork",
+                instance: instanceOf("fork"),
+                ...sizeClasses.small,
+              },
               { _tag: "machine", machine: source },
               10_022
             )
@@ -740,7 +732,7 @@ describe("the boat runtime over fake boat", () => {
           const machine = {
             name: "fork",
             instance: instanceOf("fork"),
-            ...types.small,
+            ...sizeClasses.small,
           };
 
           yield* boat.savesLast("3 seconds");
@@ -772,46 +764,6 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "a fork of a running machine to a type its data doesn't fit is Unsizable at no start, which boat's create from the save would have taken, and leaves no save behind",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const source = yield* made(runtime, "dev");
-
-          yield* runtime.stop(source);
-          yield* runtime.resize(source, types.large);
-          yield* runtime.start(source, new Set());
-          yield* boat.fill(source.handle, 60);
-
-          const forkAt = (name: string, sizes: typeof types.small) =>
-            runtime.make(
-              { name, instance: instanceOf(name), ...sizes },
-              { _tag: "machine", machine: source },
-              10_022
-            );
-
-          const from = boat.starts();
-          const failed = yield* Effect.flip(forkAt("unfit", types.small));
-
-          expect(failed).toMatchObject({ _tag: "Unsizable" });
-          expect(failed.message).toContain("60.0 GB");
-          expect(boat.starts() - from).toBe(0);
-          expect([...boat.snapshots.keys()]).toStrictEqual([]);
-          expect(yield* runtime.observe([source])).toStrictEqual(
-            new Map([[source.name, "running"]])
-          );
-
-          const fitting = yield* forkAt("fits", types.large);
-
-          expect(yield* runtime.sizes({ ...source, ...fitting })).toStrictEqual(
-            types.large
-          );
-        })
-      ),
-    30_000
-  );
-
-  it.live(
     "a resize whose answer was lost finishes from what boat holds, and leaves the machine stopped at its new type",
     () =>
       onBoat(({ boat, runtime }) =>
@@ -820,13 +772,15 @@ describe("the boat runtime over fake boat", () => {
 
           yield* runtime.stop(machine);
           yield* boat.dropAnswer("resume");
-          yield* runtime.resize(machine, types.default);
+          yield* runtime.resize(machine, sizeClasses.medium);
 
           expect(boat.sandboxes.get(machine.handle)).toMatchObject({
             type: "default",
             running: false,
           });
-          expect(yield* runtime.sizes(machine)).toStrictEqual(types.default);
+          expect(yield* runtime.sizes(machine)).toStrictEqual(
+            sizeClasses.medium
+          );
         })
       ),
     30_000
@@ -844,7 +798,7 @@ describe("the boat runtime over fake boat", () => {
 
             yield* runtime.stop(machine);
             yield* boat.loseRequest("resume");
-            yield* runtime.resize(machine, types.default);
+            yield* runtime.resize(machine, sizeClasses.medium);
 
             expect(resumes.map(([line]) => line)).toStrictEqual([
               `POST /sandboxes/${machine.handle}/resume lost`,
@@ -889,7 +843,7 @@ describe("the boat runtime over fake boat", () => {
             const from = boat.starts();
 
             const failed = yield* Effect.flip(
-              runtime.resize(machine, types.default)
+              runtime.resize(machine, sizeClasses.medium)
             );
 
             expect(failed).toMatchObject({ _tag: "Internal" });
@@ -914,42 +868,6 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "a resize moves a machine down a type its data fits, and one it doesn't fit is Unsizable at one resume, left stopped where it was",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const machine = yield* made(runtime, "dev");
-
-          yield* runtime.stop(machine);
-          yield* runtime.resize(machine, types.large);
-          yield* runtime.resize(machine, types.default);
-
-          expect(yield* runtime.sizes(machine)).toStrictEqual(types.default);
-
-          yield* runtime.resize(machine, types.large);
-          yield* boat.fill(machine.handle, 80);
-
-          const sent = boat.calls.length;
-
-          const failed = yield* Effect.flip(
-            runtime.resize(machine, types.default)
-          );
-
-          expect(failed).toMatchObject({ _tag: "Unsizable" });
-          expect(failed.message).toContain("boat keeps it at large");
-          expect(
-            boat.calls.slice(sent).filter((line) => line.includes("/resume"))
-          ).toHaveLength(1);
-          expect(boat.sandboxes.get(machine.handle)).toMatchObject({
-            type: "large",
-            running: false,
-          });
-        })
-      ),
-    30_000
-  );
-
-  it.live(
     "a resize whose every request is lost fails after three, at no start",
     () =>
       onBoat(({ boat, runtime }) =>
@@ -962,7 +880,7 @@ describe("the boat runtime over fake boat", () => {
           const from = boat.starts();
 
           const failed = yield* Effect.flip(
-            runtime.resize(machine, types.default)
+            runtime.resize(machine, sizeClasses.medium)
           );
 
           expect(failed.message).toContain("none of 3 resizes");
@@ -1709,7 +1627,7 @@ describe("a boat make of a type the account's plan no longer offers", () => {
 
         const refused = yield* Effect.flip(
           runtime.make(
-            { name: "dev", instance: bx1.instance, ...types.small },
+            { name: "dev", instance: bx1.instance, ...sizeClasses.small },
             { _tag: "image", image: "ubuntu-24.04" },
             10_022
           )
@@ -2089,7 +2007,10 @@ describe("a boat resize refused as running while boat reads the sandbox archived
           });
 
           const resizing = yield* Effect.forkChild(
-            runtime.resize({ ...bx1, ...types.small }, { cpu: 4, ramMib: 8192 })
+            runtime.resize(
+              { ...bx1, ...sizeClasses.small },
+              { cpu: 4, ramMib: 8192 }
+            )
           );
 
           yield* TestClock.adjust("100 millis");
@@ -2127,7 +2048,10 @@ describe("a boat resize of a sandbox boat moves", () => {
         });
 
         const ended = yield* endedWithin(
-          runtime.resize({ ...bx1, ...types.small }, { cpu: 4, ramMib: 8192 }),
+          runtime.resize(
+            { ...bx1, ...sizeClasses.small },
+            { cpu: 4, ramMib: 8192 }
+          ),
           "1 minute"
         );
 

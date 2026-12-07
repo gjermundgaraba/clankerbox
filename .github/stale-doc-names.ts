@@ -90,6 +90,9 @@ const goneFiles = changed.filter((file) => !tracked.includes(file));
 const namedBy = (span: string) => (file: string) =>
   file === span || file.endsWith(`/${span}`);
 
+const isFolder = (span: string) =>
+  tracked.some((file) => file.split("/").slice(0, -1).includes(span));
+
 const stillNamed = (span: string) =>
   tracked.some(namedBy(span)) || sources.some((text) => text.includes(span));
 
@@ -133,7 +136,9 @@ for (const doc of tracked.filter((file) => file.endsWith(".md"))) {
 
       const cited =
         (flag !== undefined && goneFlags.has(flag) ? `--${flag}` : undefined) ??
-        words(name).find((word) => gone.has(word)) ??
+        (isFolder(span)
+          ? undefined
+          : words(name).find((word) => gone.has(word))) ??
         (stillNamed(span) ? undefined : goneFiles.find(namedBy(span))) ??
         (memberGone(span) ? span : undefined);
 

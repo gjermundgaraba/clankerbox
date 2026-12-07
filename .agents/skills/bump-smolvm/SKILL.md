@@ -388,12 +388,8 @@ as it is.
   machine's fork, comes up
   with its source's vCPUs and RAM, so `rebootedFrom` boots it, stops it,
   gives it the sizes that differ from its source's with `machine update`
-  and boots it again, and `copies` is `any`. The limits are traits
-  (`platform/smolvm/traits.ts`). The control plane checks them before it
-  records a create or a copy. It checks a resize before it records it only
-  when it knows the machine's host and the machine is made. Otherwise it
-  records the resize, and the host refuses it. The host checks them again
-  before it runs a resize. They are: at
+  and boots it again. Its traits offer every size class
+  (`platform/smolvm/traits.ts`), as each is within smolvm's bounds: at
   least `MIN_MEMORY_MIB` of RAM; at most the RAM the CLI parses, which
   `krun_set_vm_config` takes as a `u32` too (src/libkrun/src/lib.rs in the
   pinned `libkrun` submodule), and which a host's RAM budget refuses long
@@ -406,7 +402,8 @@ as it is.
   while its record keeps the count asked (measured on 1.34.1 with 17 and 32):
   `validate` only warns, and libkrun's MP table would take 254 on x86_64
   (`MAX_SUPPORTED_CPUS`, src/arch/src/x86_64/mptable.rs). A bump re-reads
-  `CONFIG_NR_CPUS` at the new `libkrunfw` commit.
+  `CONFIG_NR_CPUS` at the new `libkrunfw` commit, which must stay at least
+  `xlarge`'s 16 vCPUs.
 - Concurrent CLI calls on different machines need no serializing: an inventory
   database in WAL mode with a 15 s busy timeout (`BUSY_TIMEOUT`, src/db.rs), a
   per-VM `vm.lock`, the uid allocation lock, the store's shared/exclusive lock

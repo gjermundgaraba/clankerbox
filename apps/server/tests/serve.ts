@@ -49,15 +49,6 @@ while [ ! -e "${run}/setup-go" ]; do sleep 0.05; done
 echo slow-recipe >"${run}/recipe-ran"
 `;
 
-const templates = {
-  smolvm: "base: ubuntu\ncpu: 1\nram: 1G\ndisk: 10G\n",
-  tart: "base: macos\ncpu: 1\nram: 1G\ndisk: 10G\n",
-  boat: "base: ubuntu\ncpu: 2\nram: 4G\ndisk: 80G\n",
-} as const;
-
-const isTemplated = (runtime: string): runtime is keyof typeof templates =>
-  Object.hasOwn(templates, runtime);
-
 const memberOf = (run: string) => (file: string) => {
   const id = path.basename(file, ".url");
 
@@ -82,7 +73,7 @@ const clientFiles = (run: string, url: string) =>
     );
 
     const runtime = readFileSync(path.join(run, "runtime"), "utf8").trim();
-    const template = templates[isTemplated(runtime) ? runtime : "smolvm"];
+    const base = runtime === "tart" ? "macos" : "ubuntu";
 
     for (const [name, recipe] of [
       ["web", webRecipe(run)],
@@ -92,7 +83,7 @@ const clientFiles = (run: string, url: string) =>
       yield* write(path.join(run, "recipes", name, "setup.sh"), recipe);
       yield* write(
         path.join(run, "recipes", `${name}.yaml`),
-        `${template}runtime: ${runtime}\nsetup: ${name}\n`
+        `base: ${base}\nsize: small\nruntime: ${runtime}\nsetup: ${name}\n`
       );
     }
 

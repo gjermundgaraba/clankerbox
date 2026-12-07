@@ -1,10 +1,4 @@
-import {
-  fitted,
-  formatSizes,
-  givenSizes,
-  idLength,
-  isId,
-} from "@clankerbox/host-contract/traits";
+import { formatSizes, idLength, isId } from "@clankerbox/host-contract/traits";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import {
   Capacity,
@@ -68,7 +62,7 @@ import { rented } from "../tombstones.ts";
 import type { Found, MarkedMachine } from "../tombstones.ts";
 import * as Api from "./api.ts";
 import type { ApiError, MachineRecord, Refused } from "./api.ts";
-import { traits as traitsOf } from "./traits.ts";
+import { traits as traitsOf, within } from "./traits.ts";
 import { tunnel } from "./tunnel.ts";
 
 export const defaultApi = "https://api.smolmachines.com";
@@ -207,13 +201,13 @@ const perMachine = (account: Api.Account) => ({
 });
 
 const planned = (machine: Identity & Sizes, account: Api.Account) => {
-  const given = traitsOf(perMachine(account));
+  const most = perMachine(account);
 
-  return fitted(given, machine)
+  return within(machine, most)
     ? Effect.void
     : Effect.fail(
         new Unsizable({
-          message: `make ${machine.name}: the account's plan now gives ${givenSizes(given)}, and ${machine.name} was asked ${formatSizes(machine)}`,
+          message: `make ${machine.name}: the account's plan now gives a machine at most ${formatSizes(most)}, and ${machine.name} was asked ${formatSizes(machine)}`,
         })
       );
 };

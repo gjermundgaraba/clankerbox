@@ -1,13 +1,18 @@
 import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
-import { RuntimeName } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  RuntimeName,
+  SizeClass,
+  sizeClasses,
+} from "@gjermundgaraba/clankerbox-sdk";
+import type { Sizes } from "@gjermundgaraba/clankerbox-sdk";
 
-export const traits = (
-  most: RuntimeTraits["limits"]["most"]
-): RuntimeTraits => ({
+export const within = (sizes: Sizes, most: Sizes): boolean =>
+  sizes.cpu <= most.cpu &&
+  sizes.ramMib <= most.ramMib &&
+  sizes.diskGib <= most.diskGib;
+
+export const traits = (most: Sizes): RuntimeTraits => ({
   runtime: RuntimeName.make("smol-cloud"),
   captureFrom: "either",
-  copies: "grow",
-  resize: "grow",
-  sizes: { _tag: "free" },
-  limits: { least: {}, most },
+  sizes: SizeClass.literals.filter((size) => within(sizeClasses[size], most)),
 });

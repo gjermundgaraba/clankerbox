@@ -2,7 +2,7 @@ import type { HostInfo, MachineState, Report } from "@clankerbox/host-contract";
 import {
   newId,
   pinRefusal,
-  resizeRefusal,
+  sizeRefusal,
 } from "@clankerbox/host-contract/traits";
 import {
   buildId,
@@ -16,7 +16,7 @@ import {
   templateRef,
   Unavailable,
   Unconfirmed,
-  sizedBy,
+  sizeClasses,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
@@ -33,7 +33,6 @@ import type {
   ResizeRequest,
   RestoreRequest,
   Setup,
-  Sizing,
   Internal,
 } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
@@ -57,7 +56,7 @@ import {
   phaseOf as checkpointPhaseOf,
 } from "./checkpoint-chart.ts";
 import type { CheckpointRow } from "./checkpoint-chart.ts";
-import { cloned, copied, refusedBySource, uncopiable } from "./copies.ts";
+import { copied, refusedBySource, uncopiable } from "./copies.ts";
 import type { Spec } from "./copies.ts";
 import { driver, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
@@ -148,10 +147,10 @@ export interface Interface {
     id: string
   ) => Effect.Effect<void, Declared<"deleteMachine">>;
   readonly fork: (
-    request: ForkRequest & Sizing
+    request: ForkRequest
   ) => Effect.Effect<Machine, Answered<"forkMachine">>;
   readonly restore: (
-    request: RestoreRequest & Sizing
+    request: RestoreRequest
   ) => Effect.Effect<Machine, Answered<"restoreMachine">>;
   readonly exec: (
     request: ExecRequest
@@ -769,7 +768,8 @@ export const make = (
           host,
           runtime,
           tailnet: asks,
-          ...sizes
+          base,
+          size,
         } = request;
 
         const refused = unserved(asks, tailnet);
@@ -779,14 +779,14 @@ export const make = (
         }
 
         const [first, ...rest] = yield* Effect.fromResult(
-          placing(yield* hosts.reachAll, sizes.base, runtime, {
-            sizes,
+          placing(yield* hosts.reachAll, base, runtime, {
+            size,
             host,
             tailnet: asks === true,
           })
         );
 
-        const spec = { ...sizes, tailnet: asks === true };
+        const spec = { base, ...sizeClasses[size], tailnet: asks === true };
 
         return yield* born(name, { spec, labels }, onBase(first), first, {
           setup: undefined,
@@ -796,7 +796,7 @@ export const make = (
 
     const fromTemplate = (request: TemplateCreate) =>
       Effect.gen(function* () {
-        const { id: name, template: ref, labels, host, ...sizing } = request;
+        const { id: name, template: ref, labels, host, size } = request;
         const pinned = templateRef(ref);
         const { template } = pinned;
 
@@ -832,7 +832,7 @@ export const make = (
         return yield* copy(
           name,
           {
-            spec: yield* cloned(name, build, held, sizing, info.traits),
+            spec: yield* copied(name, held, size, info.traits),
             labels,
             template: build,
           },
@@ -853,17 +853,12 @@ export const make = (
         { setup: spec.setup, untried: rest.map(onBase), sending }
       ).pipe(Effect.asVoid);
 
-    const fork = ({
-      machine: id,
-      name,
-      labels,
-      ...sizing
-    }: ForkRequest & Sizing) =>
+    const fork = ({ machine: id, name, labels, size }: ForkRequest) =>
       Effect.gen(function* () {
         const from = yield* madeMachine(store, id);
 
         const info = yield* answering(hosts, from.host);
-        const spec = yield* copied(name, "fork", from, sizing, info.traits);
+        const spec = yield* copied(name, from, size, info.traits);
 
         const seen = yield* stateOf(hosts, from);
 
@@ -884,12 +879,7 @@ export const make = (
         });
       });
 
-    const restore = ({
-      checkpoint,
-      name,
-      labels,
-      ...sizing
-    }: RestoreRequest & Sizing) =>
+    const restore = ({ checkpoint, name, labels, size }: RestoreRequest) =>
       Effect.gen(function* () {
         const record = yield* Effect.fromResult(
           restorable(checkpoint, yield* store.findCheckpoint(checkpoint))
@@ -912,7 +902,7 @@ export const make = (
         return yield* copy(
           name,
           {
-            spec: yield* copied(name, "restore", record, sizing, info.traits),
+            spec: yield* copied(name, record, size, info.traits),
             labels,
           },
           info,
@@ -965,17 +955,12 @@ export const make = (
 
     const resize = (request: ResizeRequest) =>
       Effect.gen(function* () {
-        const { id, ...sizing } = request;
+        const { id, size } = request;
         const found = yield* row(id);
         const info = hosts.known(found.host);
 
         if (info !== undefined && stageOf(found.state) === "made") {
-          const refusal = resizeRefusal(
-            info.traits,
-            id,
-            found,
-            sizedBy(found, sizing)
-          );
+          const refusal = sizeRefusal(info.traits, id, found, size);
 
           if (refusal !== undefined) {
             return yield* refusal;
@@ -984,7 +969,7 @@ export const make = (
 
         const { next, moved } = yield* recorded(id, {
           type: "resize",
-          sizing,
+          sizing: sizeClasses[size],
         });
 
         return moved || stageOf(next.state) === "deleting"

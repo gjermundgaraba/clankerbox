@@ -243,6 +243,7 @@ layer(NodeServices.layer)((it) => {
             ["ID", "other"],
             ["PHASE", "ready"],
             ["MACHINE", "dev"],
+            ["SIZE", "-"],
             ["CPU", "1"],
             ["RAM", "1G"],
             ["DISK", "10G"],

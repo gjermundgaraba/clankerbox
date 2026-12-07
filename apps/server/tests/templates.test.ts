@@ -58,9 +58,7 @@ const web = (fields?: Partial<BuildRequest>): BuildRequest => ({
   template: "web",
   base: "ubuntu",
   runtime: RuntimeName.make("smolvm"),
-  cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  size: "small",
   setup,
   ...fields,
 });
@@ -186,14 +184,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const served = yield* withClient(twoBases);
         const { client } = served;
 
-        yield* client.buildTemplate(web({ cpu: 2, ramMib: 2048 }));
+        yield* client.buildTemplate(web({ size: "medium" }));
         yield* Effect.flip(
           client.buildTemplate(
             web({
               base: "debian",
-              cpu: 1,
-              ramMib: 1024,
-              diskGib: 20,
+              size: "small",
               setup: { ...exits3, timeoutSeconds: 60 },
             })
           )
@@ -206,9 +202,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const made = yield* client.create("dev", {
           template: "web",
-          cpu: current.cpu,
-          ramMib: current.ramMib,
-          diskGib: current.diskGib,
+          size: current.size!,
         });
 
         expect(read.current).toBe("web@1");
@@ -224,10 +218,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             ]
           )
         ).toStrictEqual([
-          ["web@1", "ubuntu", 2, 2048, 10, 30],
-          ["web@2", "debian", 1, 1024, 20, 60],
+          ["web@1", "ubuntu", 4, 8192, 80, 30],
+          ["web@2", "debian", 2, 4096, 80, 60],
         ]);
-        expect(made).toMatchObject({ template: "web@1", cpu: 2, diskGib: 10 });
+        expect(made).toMatchObject({
+          template: "web@1",
+          size: "medium",
+          cpu: 4,
+        });
       })
   );
 
@@ -237,8 +235,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client } = yield* withClient(twoBases);
 
-        yield* client.buildTemplate(web({ cpu: 2 }));
-        yield* client.buildTemplate(web({ base: "debian", cpu: 1 }));
+        yield* client.buildTemplate(web({ size: "medium" }));
+        yield* client.buildTemplate(web({ base: "debian" }));
 
         const read = yield* client.getTemplate({ id: "web" });
         const made = yield* client.create("dev", { template: "web@1" });
@@ -247,13 +245,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(
           read.builds.map(({ id, base, cpu }) => [id, base, cpu])
         ).toStrictEqual([
-          ["web@1", "ubuntu", 2],
-          ["web@2", "debian", 1],
+          ["web@1", "ubuntu", 4],
+          ["web@2", "debian", 2],
         ]);
         expect(made).toMatchObject({
           template: "web@1",
           base: "ubuntu",
-          cpu: 2,
+          cpu: 4,
         });
       })
   );
@@ -538,9 +536,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, store } = yield* withClient();
 
-        yield* client.buildTemplate(web({ cpu: 2 }));
+        yield* client.buildTemplate(web({ size: "medium" }));
         yield* client.buildTemplate(
-          web({ ramMib: 2048, setup: { script: setup.script } })
+          web({ size: "large", setup: { script: setup.script } })
         );
 
         const read = yield* client.getTemplate({ id: "web" });
@@ -549,14 +547,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(latest).toMatchObject({
           base: "ubuntu",
-          cpu: 1,
-          ramMib: 2048,
-          diskGib: 10,
+          size: "large",
+          cpu: 8,
+          ramMib: 16_384,
+          diskGib: 149,
         });
         expect(latest?.setupTimeoutSeconds).toBeUndefined();
         expect(copies.map(({ cpu, ramMib }) => [cpu, ramMib])).toStrictEqual([
-          [2, 1024],
-          [1, 2048],
+          [4, 8192],
+          [8, 16_384],
         ]);
       })
   );

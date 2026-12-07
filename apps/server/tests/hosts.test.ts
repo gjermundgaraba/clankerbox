@@ -283,11 +283,11 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             message: `this host runs clankerbox 0.42.0 and the caller is ${version}; their major.minor must match`,
           });
 
-          const { copies: _, ...uncopying } = info.traits;
+          const { sizes: _, ...unsized } = info.traits;
 
           const another = yield* stubHost(200, {
             ...info,
-            traits: uncopying,
+            traits: unsized,
           });
 
           const seen = yield* Effect.forEach(

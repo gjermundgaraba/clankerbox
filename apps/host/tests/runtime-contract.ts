@@ -1,11 +1,11 @@
 import type { Handle } from "@clankerbox/host-contract";
-import {
-  copyRefusal,
-  fitted,
-  resizeRefusal,
-} from "@clankerbox/host-contract/traits";
 import { describe, it } from "@effect/vitest";
-import { Capacity, Missing } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  Capacity,
+  classOf,
+  Missing,
+  sizeClasses,
+} from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Fiber, Schedule, Stream } from "effect";
 import type { Scope } from "effect";
 import { expect } from "vite-plus/test";
@@ -134,34 +134,16 @@ const marks = (runtime: Runtime, machine: Sized) =>
     `printf '%s,' "$(cat "$root/etc/clankerbox-mark" 2>/dev/null)" "$(cat "$root/dev/shm/clankerbox-mark" 2>/dev/null)"`
   );
 
-const largerCopy = (
-  runtime: Runtime,
-  copy: "fork" | "restore",
-  from: Sizes
-): Sizes => {
-  const { traits } = runtime;
+const offeredSizes = ({ traits }: Runtime): readonly Sizes[] =>
+  traits.sizes.map((size) => sizeClasses[size]);
 
-  const candidates =
-    traits.sizes._tag === "classes"
-      ? traits.sizes.classes.map(({ cpu, ramMib, diskGib }) => ({
-          cpu,
-          ramMib,
-          diskGib,
-        }))
-      : [
-          {
-            cpu: from.cpu,
-            ramMib: from.ramMib * 2,
-            diskGib: from.diskGib * 2,
-          },
-        ];
-
-  const larger = candidates.find(
-    (sizes) =>
-      sizes.ramMib > from.ramMib &&
-      sizes.diskGib > from.diskGib &&
-      copyRefusal(traits, "copy", copy, from, sizes) === undefined
-  );
+const largerCopy = (runtime: Runtime, from: Sizes): Sizes => {
+  const larger =
+    classOf(from) === undefined
+      ? { ...from, ramMib: from.ramMib * 2, diskGib: from.diskGib * 2 }
+      : offeredSizes(runtime).find(
+          (sizes) => sizes.ramMib > from.ramMib && sizes.diskGib > from.diskGib
+        );
 
   expect(
     larger,
@@ -246,13 +228,10 @@ export const runtimeContract = (subject: Subject): void => {
           Effect.gen(function* () {
             const machine = sized("dev");
 
-            expect(fitted(runtime.traits, subject.sizes)).toBe(true);
-
             const answer = yield* runtime.make(machine, fromImage, nextFree());
 
             const target = { ...machine, handle: answer.handle };
 
-            expect(fitted(runtime.traits, answer.sizes)).toBe(true);
             expect(yield* runtime.find(machine)).toBe(answer.handle);
             expect(yield* stateOf(runtime, target)).toBe("running");
 
@@ -382,7 +361,7 @@ export const runtimeContract = (subject: Subject): void => {
                 })
               );
 
-            const larger = largerCopy(runtime, "restore", subject.sizes);
+            const larger = largerCopy(runtime, subject.sizes);
 
             const forked = yield* copyOf("fork", third, {
               _tag: "machine",
@@ -421,7 +400,7 @@ export const runtimeContract = (subject: Subject): void => {
 
             yield* runtime.stop(source);
 
-            const laterSizes = largerCopy(runtime, "fork", subject.sizes);
+            const laterSizes = largerCopy(runtime, subject.sizes);
 
             const later = yield* copyOf(
               "later",
@@ -524,29 +503,13 @@ export const runtimeContract = (subject: Subject): void => {
     live("resizes a stopped machine, and reads back the sizes it gave", () =>
       withFixture(({ runtime }) =>
         Effect.gen(function* () {
-          const { traits } = runtime;
-
           const from = subject.sizes;
 
-          const offered =
-            traits.sizes._tag === "classes"
-              ? traits.sizes.classes.map(({ cpu, ramMib, diskGib }) => ({
-                  cpu,
-                  ramMib,
-                  diskGib,
-                }))
-              : [
-                  {
-                    cpu: from.cpu * 2,
-                    ramMib: from.ramMib * 2,
-                    diskGib: from.diskGib,
-                  },
-                ];
-
-          const to = offered.find(
+          const to = offeredSizes(runtime).find(
             (sizes) =>
               (sizes.cpu !== from.cpu || sizes.ramMib !== from.ramMib) &&
-              resizeRefusal(traits, "dev", from, sizes) === undefined
+              sizes.ramMib >= from.ramMib &&
+              sizes.diskGib >= from.diskGib
           );
 
           if (to === undefined) {

@@ -61,7 +61,6 @@ export interface FakeSandbox {
   hydratingFor: number;
   answeredHydrated: boolean | undefined;
   dataExpired: boolean;
-  dataGb: number;
   failed: boolean;
   cancelled: boolean;
   stoppedAt: number | undefined;
@@ -75,7 +74,6 @@ export interface FakeSnapshot {
   readonly type: Offered;
   readonly root: string;
   readonly snapshotId: string;
-  readonly dataGb: number;
   status: "saving" | "ready";
   readonly readyAt: number;
 }
@@ -195,14 +193,6 @@ const expired = (sandbox: FakeSandbox) =>
     "snapshot_data_expired",
     `sandbox ${sandbox.id}'s snapshot data was deleted after 14 days stopped`
   );
-
-// The GB of a user's own files each type's disk takes, as boat's docs list them:
-// https://docs.boat.dev/machines
-const filesGb: Readonly<Record<Offered, number>> = {
-  small: 51,
-  default: 51,
-  large: 111,
-};
 
 const typeIn = (asked: string | undefined, otherwise: Offered) => {
   const type = asked ?? otherwise;
@@ -656,7 +646,6 @@ export const fakeBoat = (
         hydratingFor: hydratingNext,
         answeredHydrated: undefined,
         dataExpired: false,
-        dataGb: 0,
         failed: failingNext,
         cancelled: cancellingNext,
         stoppedAt: undefined,
@@ -788,14 +777,6 @@ export const fakeBoat = (
         return expired(source);
       }
 
-      if (source.dataGb > filesGb[type]) {
-        return refused(
-          409,
-          "type_too_small",
-          `sandbox ${source.id} holds ${source.dataGb} GB, more than ${type}'s disk takes`
-        );
-      }
-
       return await make(
         key,
         async () =>
@@ -859,14 +840,6 @@ export const fakeBoat = (
               "sandbox_running_stop_first",
               "stop the sandbox before changing its type"
             );
-      }
-
-      if (sandbox.dataGb > filesGb[type]) {
-        return refused(
-          409,
-          "type_too_small",
-          `sandbox ${sandbox.id} holds ${sandbox.dataGb} GB, more than ${type}'s disk takes`
-        );
       }
 
       const kept =
@@ -1056,7 +1029,6 @@ export const fakeBoat = (
         type: source.type,
         root,
         snapshotId: minted("snap"),
-        dataGb: source.dataGb,
         status: before === undefined ? "saving" : "ready",
         readyAt: Date.now() + Duration.toMillis(lasts),
       };
@@ -1292,25 +1264,6 @@ export const fakeBoat = (
 
         case "stop": {
           return await stop(sandbox);
-        }
-
-        case "snapshots": {
-          return {
-            status: 200,
-            body: {
-              snapshots: [...snapshots.values()].flatMap((snapshot) =>
-                snapshot.sourceSandboxId === sandbox.id &&
-                settled(snapshot).status === "ready"
-                  ? [
-                      {
-                        id: snapshot.snapshotId,
-                        contentSizeBytes: snapshot.dataGb * 1e9,
-                      },
-                    ]
-                  : []
-              ),
-            },
-          };
         }
 
         case "sshkey": {
@@ -1691,14 +1644,6 @@ export const fakeBoat = (
         Effect.sync(() => {
           refusing.add(call);
         }),
-      fill: (id: string, gb: number) =>
-        Effect.sync(() => {
-          const sandbox = sandboxes.get(id);
-
-          if (sandbox !== undefined) {
-            sandbox.dataGb = gb;
-          }
-        }),
       calls,
       requests,
       sandboxes,
@@ -1743,7 +1688,6 @@ export interface FakeBoat {
     lasts?: Duration.Input
   ) => Effect.Effect<void>;
   readonly refuseOnce: (call: BoatCall) => Effect.Effect<void>;
-  readonly fill: (id: string, gb: number) => Effect.Effect<void>;
   readonly calls: readonly string[];
   readonly requests: readonly FakeRequest[];
   readonly sandboxes: ReadonlyMap<string, FakeSandbox>;

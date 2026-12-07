@@ -49,9 +49,9 @@ import type {
   ListFilter,
   Machine,
   MachineSpec,
-  Sizing,
   Template,
 } from "./resources.ts";
+import type { SizeClass } from "./sizes.ts";
 
 const ServerUrl = Schema.String.check(
   Schema.makeFilter(
@@ -137,12 +137,12 @@ export interface CreateOptions {
 
 /**
  * What `ensure` makes a machine from when none of its name exists: the `checkpoint` when one of
- * that name is ready, at `sizing` or the checkpoint's, else `spec`, as `create` would.
+ * that name is ready, in the `size` class or at the checkpoint's sizes, else `spec`, as `create` would.
  */
 export interface EnsureOptions extends CreateOptions {
   readonly spec: MachineSpec;
   readonly checkpoint?: string | undefined;
-  readonly sizing?: Sizing | undefined;
+  readonly size?: SizeClass | undefined;
 }
 
 type Reads = "getMachine" | "getCheckpoint" | "getTemplate";
@@ -837,7 +837,7 @@ export const make = (
 
     const madeFrom = (
       name: string,
-      { checkpoint, spec, sizing, labels }: EnsureOptions
+      { checkpoint, spec, size, labels }: EnsureOptions
     ): Effect.Effect<Machine, EnsureError> =>
       Effect.gen(function* () {
         const ready =
@@ -852,7 +852,7 @@ export const make = (
           ? yield* restoreMachine({
               checkpoint,
               name,
-              ...sizing,
+              ...(size === undefined ? {} : { size }),
               ...(labels === undefined ? {} : { labels }),
             })
           : yield* create(name, spec, { labels });

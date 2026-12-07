@@ -174,9 +174,8 @@ Each: what Tart does, where, and what of ours depends on it.
   once it refused a smaller disk, and the control plane starts it again; `resize` passes the vCPUs, memory and disk the
   request names, a create's `set` all three, and the `set` after a fork's or
   restore's clone those that differ from its source's (`sizeFlags`); `set`
-  makes `minimumRefusal` `Unsizable`, for a create too; the traits'
-  `limits.most` refuse more vCPUs than a `UInt16` holds, 65535, or a disk
-  past 65535 GB, which is 61034 GiB rounded down (`mostFlag`, `traits.ts`);
+  makes `minimumRefusal` `Unsizable`, for a create too; the largest size
+  class, 16 vCPUs and a 251G disk, is far inside what a `UInt16` holds;
   `sizes` and
   `decodeInfo` read the VM back after every resize, and after a resize its
   host lost, leaving out a null `Disk`, which `sizedBy` fills with the disk the

@@ -10,7 +10,16 @@ import { Command } from "effect/cli";
 import { clientFlags, listCommand, table, withClient } from "./command.ts";
 
 export const hostRows = (hosts: readonly Host[]) => [
-  ["ID", "STATE", "RUNTIME", "VERSION", "RUNTIME_VERSION", "BASES", "PROBLEM"],
+  [
+    "ID",
+    "STATE",
+    "RUNTIME",
+    "VERSION",
+    "RUNTIME_VERSION",
+    "BASES",
+    "SIZES",
+    "PROBLEM",
+  ],
   ...hosts.map((host) => [
     host.id,
     host.state,
@@ -18,6 +27,7 @@ export const hostRows = (hosts: readonly Host[]) => [
     host.version ?? "-",
     host.runtimeVersion ?? "-",
     host.bases.join(",") || "-",
+    host.sizes.join(",") || "-",
     host.problem ?? "-",
   ]),
 ];
@@ -66,7 +76,7 @@ const encodeCapacity = Schema.encodeSync(CapacityReport);
 export const hosts = listCommand({
   name: "hosts",
   description:
-    "List every host, for an operator: whether it answers, with its runtime, versions and bases.",
+    "List every host, for an operator: whether it answers, with its runtime, versions, bases and the size classes it offers.",
   key: "hosts",
   read: (client) => client.hosts,
   encode: encodeHost,

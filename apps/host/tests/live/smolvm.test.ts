@@ -6,6 +6,8 @@ import type { Handle, Operation, Report } from "@clankerbox/host-contract";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
+import { sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
+import type { Sizes } from "@gjermundgaraba/clankerbox-sdk";
 import { Context, Duration, Effect, Layer, Stream } from "effect";
 import { expect } from "vite-plus/test";
 
@@ -26,7 +28,7 @@ const image =
 
 const hostId = "smolvm-live";
 
-const sized = { cpu: 2, ramMib: 2048, diskGib: 10 };
+const sized: Sizes = sizeClasses.small;
 
 const instanceOf = (name: string) =>
   Buffer.from(name).toString("hex").padEnd(32, "0").slice(0, 32);
@@ -55,7 +57,11 @@ const onHost = Effect.gen(function* () {
   };
 
   const context = yield* Layer.build(
-    hostLayer(config, Smolvm.layer({ prefix }, config), loopbackServer()).pipe(
+    hostLayer(
+      config,
+      Smolvm.layer({ prefix, ramBudgetMib: 32 * 1024 }, config),
+      loopbackServer()
+    ).pipe(
       Layer.provide(Box.layer),
       Layer.provide(NodeHttpClient.layerNodeHttp),
       Layer.provide(NodeServices.layer)
@@ -213,7 +219,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
             );
           });
 
-        const grown = { ...sized, ramMib: sized.ramMib + 128 };
+        const grown = sizeClasses.medium;
 
         const captured = (
           name: string,
@@ -251,7 +257,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
         yield* step("dev", {
           _tag: "resize",
           machine: refOf("dev", held.get("dev")),
-          to: { ramMib: grown.ramMib },
+          to: grown,
         });
 
         const sizes = yield* Effect.orDie(runtime.sizes(target("dev")));

@@ -10,6 +10,7 @@ import {
   labelledWith,
   readTimeout,
   Unavailable,
+  withClass,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
@@ -80,9 +81,11 @@ const shown = (record: CheckpointRow): Checkpoint => ({
   createdAt: record.createdAt,
   machine: record.machine,
   base: record.base,
-  cpu: record.cpu,
-  ramMib: record.ramMib,
-  diskGib: record.diskGib,
+  ...withClass({
+    cpu: record.cpu,
+    ramMib: record.ramMib,
+    diskGib: record.diskGib,
+  }),
   phase: phaseOf(record.state),
   ...(record.labels === undefined ? {} : { labels: record.labels }),
   ...(record.expiresAt === undefined ? {} : { expiresAt: record.expiresAt }),

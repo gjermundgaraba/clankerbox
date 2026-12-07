@@ -185,9 +185,7 @@ const built = (options?: Parameters<typeof served>[0]) =>
       template: "web",
       ...request("unused", {
         runtime: runtimes[options?.hosts?.[0]?.as ?? "smolvm"],
-        cpu: 2,
-        ramMib: 2048,
-        diskGib: 20,
+        size: "medium",
       }),
       setup: countsRuns(plane.dir),
     });
@@ -832,7 +830,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             Effect.asVoid(client.stopMachine({ id: "dev" })),
             Effect.asVoid(client.forkMachine({ machine: "dev", name: "copy" })),
             Effect.asVoid(client.execMachine({ id: "dev", argv: ["true"] })),
-            Effect.asVoid(client.resizeMachine({ id: "dev", cpu: 2 })),
+            Effect.asVoid(client.resizeMachine({ id: "dev", size: "medium" })),
             Effect.asVoid(
               client.captureCheckpoint({ machine: "dev", name: "snap" })
             ),
@@ -984,7 +982,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const { entered, release } = fake.holdNext("sizes");
 
-        yield* asking.resizeMachine({ id: "dev", diskGib: 20 });
+        yield* asking.resizeMachine({ id: "dev", size: "medium" });
         yield* entered;
 
         const deleting = yield* Effect.forkChild(
@@ -1009,13 +1007,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       fake.failNext("create", new Internal({ message: "krun EINVAL" }));
       yield* Effect.flip(client.create("dev", request("dev")));
 
-      const again = yield* client.create("dev", request("dev", { cpu: 2 }));
+      const again = yield* client.create(
+        "dev",
+        request("dev", { size: "medium" })
+      );
 
       expect([...at(again), again.cpu, again.error]).toStrictEqual([
         "running",
         "running",
         "settled",
-        2,
+        4,
         undefined,
       ]);
     })
@@ -1037,14 +1038,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* eventually(rows, ([found]) => found?.state === "undone");
 
-        const again = yield* client.create("dev", request("dev", { cpu: 2 }));
+        const again = yield* client.create(
+          "dev",
+          request("dev", { size: "medium" })
+        );
 
         expect(held._tag).toBe("Conflict");
         expect([...at(again), again.cpu]).toStrictEqual([
           "running",
           "running",
           "settled",
-          2,
+          4,
         ]);
       })
   );
@@ -2097,14 +2101,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "sizes outside a host's size classes are refused for a resize, a fork and a restore before any runtime call",
+    "a size class its host doesn't offer is refused for a resize, a fork and a restore before any runtime call",
     () =>
       Effect.gen(function* () {
         const { client, fake } = yield* served({
           hosts: [{ id: "fixed", as: "fixed" }],
         });
 
-        const odd = { cpu: 3, ramMib: 6144, diskGib: 40 };
+        const odd = { size: "xlarge" } as const;
 
         yield* client.create(
           "dev",
@@ -2126,9 +2130,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const resized = yield* client.resizeMachine({
           id: "dev",
-          cpu: 2,
-          ramMib: 4096,
-          diskGib: 20,
+          size: "medium",
         });
 
         expect(refused.map(({ _tag }) => _tag)).toStrictEqual([
@@ -2136,9 +2138,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "Unsizable",
           "Unsizable",
         ]);
-        expect(refused[0]?.message).toContain("only its size classes");
+        expect(refused[0]?.message).toContain(
+          "offers the size classes small, medium, large"
+        );
         expect([resized.cpu, resized.ramMib, resized.diskGib]).toStrictEqual([
-          2, 4096, 20,
+          4, 8192, 80,
         ]);
         expect(
           fake.calls.filter((call) => /^(?:fork|restore|resize) /u.test(call))
@@ -2229,7 +2233,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { client, fake } = yield* served({
-          runtime: { runtime: { ramBudgetMib: 2048 } },
+          runtime: { runtime: { ramBudgetMib: 8192 } },
         });
 
         yield* client.create("a", request("a"));
@@ -2245,7 +2249,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(full._tag).toBe("Capacity");
         expect(full.message).toContain(
-          "needs 1G of RAM, and none of the host's 2G budget is free"
+          "needs 4G of RAM, and none of the host's 8G budget is free"
         );
         expect(before).toStrictEqual(["a", "b"]);
         expect(restart._tag).toBe("Capacity");
@@ -2262,13 +2266,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { client, fake } = yield* served({
-          runtime: { runtime: { ramBudgetMib: 4096 } },
+          runtime: { runtime: { ramBudgetMib: 16_384 } },
         });
 
         const { entered } = fake.holdNext("create");
 
         const creating = yield* Effect.forkChild(
-          Effect.flip(client.create("c", request("c", { ramMib: 2048 })))
+          Effect.flip(client.create("c", request("c", { size: "medium" })))
         );
 
         yield* entered;
@@ -2277,7 +2281,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect((yield* client.capacity).usage).toStrictEqual([
           { host: "smolvm", resource: "cpu", used: 0 },
-          { host: "smolvm", resource: "ramMib", limit: 4096, used: 0 },
+          { host: "smolvm", resource: "ramMib", limit: 16_384, used: 0 },
         ]);
       })
   );
@@ -2521,7 +2525,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { asking, client, fake } = yield* served({
-          runtime: { runtime: { ramBudgetMib: 4096 } },
+          runtime: { runtime: { ramBudgetMib: 16_384 } },
         });
 
         yield* client.create("a", request("a"));
@@ -2531,28 +2535,28 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const idle = yield* client.capacity;
         const { entered, release } = fake.holdNext("create");
 
-        yield* asking.create("c", request("c", { ramMib: 2048 }));
+        yield* asking.create("c", request("c", { size: "medium" }));
         yield* entered;
 
         const booting = yield* client.capacity;
 
         const full = yield* Effect.flip(
-          client.create("d", request("d", { ramMib: 2048 }))
+          client.create("d", request("d", { size: "medium" }))
         );
 
         yield* release;
 
         expect(idle.usage).toStrictEqual([
-          { host: "smolvm", resource: "cpu", used: 1 },
-          { host: "smolvm", resource: "ramMib", limit: 4096, used: 1024 },
+          { host: "smolvm", resource: "cpu", used: 2 },
+          { host: "smolvm", resource: "ramMib", limit: 16_384, used: 4096 },
         ]);
         expect(booting.usage).toStrictEqual([
-          { host: "smolvm", resource: "cpu", used: 2 },
-          { host: "smolvm", resource: "ramMib", limit: 4096, used: 3072 },
+          { host: "smolvm", resource: "cpu", used: 6 },
+          { host: "smolvm", resource: "ramMib", limit: 16_384, used: 12_288 },
         ]);
         expect(full._tag).toBe("Capacity");
         expect(full.message).toContain(
-          "needs 2G of RAM, and 1G of the host's 4G budget is free"
+          "needs 8G of RAM, and 4G of the host's 16G budget is free"
         );
       })
   );
@@ -2560,7 +2564,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect("a capacity read that fails names the host unreachable", () =>
     Effect.gen(function* () {
       const { client, fake } = yield* served({
-        runtime: { runtime: { ramBudgetMib: 4096 } },
+        runtime: { runtime: { ramBudgetMib: 16_384 } },
       });
 
       fake.failNext(
@@ -2586,19 +2590,19 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { client, fake } = yield* served({
-          runtime: { runtime: { ramBudgetMib: 2048 } },
+          runtime: { runtime: { ramBudgetMib: 8192 } },
         });
 
         yield* client.create("a", request("a"));
         unready(fake, "a");
 
         const full = yield* Effect.flip(
-          client.create("c", request("c", { ramMib: 2048 }))
+          client.create("c", request("c", { size: "medium" }))
         );
 
         expect(full._tag).toBe("Capacity");
         expect(full.message).toContain(
-          "needs 2G of RAM, and 1G of the host's 2G budget is free"
+          "needs 8G of RAM, and 4G of the host's 8G budget is free"
         );
       })
   );
@@ -2608,7 +2612,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { client, fake } = yield* served({
-          runtime: { runtime: { ramBudgetMib: 1536 } },
+          runtime: { runtime: { ramBudgetMib: 6144 } },
         });
 
         const { release, entered } = fake.holdNext("admit");
@@ -2644,7 +2648,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { client, fake } = yield* served({
-          runtime: { runtime: { ramBudgetMib: 1536 } },
+          runtime: { runtime: { ramBudgetMib: 6144 } },
         });
 
         yield* client.create("x", request("x"));
@@ -2788,88 +2792,34 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a resize gives a stopped machine any vCPUs and RAM and a larger disk, admitting nothing, and records them",
+    "a resize moves a stopped machine into a larger class, admitting nothing, and records its sizes",
     () =>
       Effect.gen(function* () {
         const { client, fake, row } = yield* served();
 
-        yield* client.create("dev", request("dev", { cpu: 2 }));
+        yield* client.create("dev", request("dev"));
         yield* client.stopMachine({ id: "dev" });
         fake.calls.length = 0;
 
         const resized = yield* client.resizeMachine({
           id: "dev",
-          cpu: 1,
-          ramMib: 512,
-          diskGib: 20,
+          size: "medium",
         });
 
-        expect(sizesOf(resized)).toStrictEqual([1, 512, 20]);
+        expect(sizesOf(resized)).toStrictEqual([4, 8192, 80]);
         expect(at(resized)).toStrictEqual(["stopped", "stopped", "settled"]);
-        expect(sizesOf(yield* row("dev"))).toStrictEqual([1, 512, 20]);
+        expect(sizesOf(yield* row("dev"))).toStrictEqual([4, 8192, 80]);
         expect(fake.calls).toStrictEqual(["resize dev", "sizes dev"]);
       })
   );
 
   it.effect(
-    "smolvm gives a machine at most 16 vCPUs, the most its guest kernel boots: a create, a stopped resize and a fork past that are refused Unsizable, naming it, before anything is recorded, and a stopped resize to it is taken",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake, row, rows } = yield* served();
-
-        const created = yield* Effect.flip(
-          client.create("big", request("big", { cpu: 17 }))
-        );
-
-        yield* client.create("dev", request("dev"));
-
-        const before = yield* row("dev");
-
-        fake.calls.length = 0;
-
-        const forked = yield* Effect.flip(
-          client.forkMachine({ machine: "dev", name: "copy", cpu: 17 })
-        );
-
-        expect(yield* row("dev")).toStrictEqual(before);
-
-        yield* client.stopMachine({ id: "dev" });
-
-        const stopped = yield* row("dev");
-
-        fake.calls.length = 0;
-
-        const resized = yield* Effect.flip(
-          client.resizeMachine({ id: "dev", cpu: 32 })
-        );
-
-        expect(
-          [created, forked, resized].map(({ _tag, message }) => [
-            _tag,
-            message.includes("up to 16 vCPUs"),
-          ])
-        ).toStrictEqual([
-          ["Unsizable", true],
-          ["Unsizable", true],
-          ["Unsizable", true],
-        ]);
-        expect(yield* row("dev")).toStrictEqual(stopped);
-        expect(fake.calls).toStrictEqual([]);
-        expect((yield* rows).map(({ name }) => name)).toStrictEqual(["dev"]);
-
-        const taken = yield* client.resizeMachine({ id: "dev", cpu: 16 });
-
-        expect(sizesOf(taken)).toStrictEqual([16, 1024, 10]);
-      })
-  );
-
-  it.effect(
-    "a resize past the most vCPUs smolvm gives a machine is refused before anything is recorded also where its last step failed, each time it is asked",
+    "a resize to a class with less RAM than the machine has is refused before anything is recorded also where its last step failed, each time it is asked",
     () =>
       Effect.gen(function* () {
         const { client, fake, machine, row } = yield* served();
 
-        yield* client.create("dev", request("dev"));
+        yield* client.create("dev", request("dev", { size: "medium" }));
         yield* client.stopMachine({ id: "dev" });
         fake.failNext("start", new Internal({ message: "start refused" }));
         yield* Effect.flip(client.startMachine({ id: "dev" }));
@@ -2880,7 +2830,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         fake.calls.length = 0;
 
         const refusals = yield* Effect.forEach([1, 2], () =>
-          Effect.flip(client.resizeMachine({ id: "dev", cpu: 32 }))
+          Effect.flip(client.resizeMachine({ id: "dev", size: "small" }))
         );
 
         expect(refusal(failed)).toStrictEqual(["failed", "Internal"]);
@@ -2896,25 +2846,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("a size left out of a resize stays as it is", () =>
-    Effect.gen(function* () {
-      const { client } = yield* served();
-
-      yield* client.create("dev", request("dev", { cpu: 2 }));
-      yield* client.stopMachine({ id: "dev" });
-
-      const resized = yield* client.resizeMachine({ id: "dev", diskGib: 30 });
-
-      expect(sizesOf(resized)).toStrictEqual([2, 1024, 30]);
-    })
-  );
-
   it.effect(
     "a running machine's resize stops it, resizes it and starts it again, admitted at its new RAM",
     () =>
       Effect.gen(function* () {
         const { client, fake } = yield* served({
-          runtime: { runtime: { ramBudgetMib: 3072 } },
+          runtime: { runtime: { ramBudgetMib: 12_288 } },
         });
 
         yield* client.create("a", request("a"));
@@ -2923,13 +2860,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const resized = yield* client.resizeMachine({
           id: "dev",
-          cpu: 2,
-          ramMib: 2048,
+          size: "medium",
         });
 
         const activation = fake.activations.at(-1);
 
-        expect(sizesOf(resized)).toStrictEqual([2, 2048, 10]);
+        expect(sizesOf(resized)).toStrictEqual([4, 8192, 80]);
         expect(at(resized)).toStrictEqual(["running", "running", "settled"]);
         expect(
           fake.calls.filter((call) =>
@@ -2940,7 +2876,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ).toStrictEqual(["stop dev", "resize dev", "admit dev", "start dev"]);
         expect([activation?.action, activation?.machine.ramMib]).toStrictEqual([
           "startMachine",
-          2048,
+          8192,
         ]);
       })
   );
@@ -2958,7 +2894,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         const failed = yield* Effect.flip(
-          client.resizeMachine({ id: "dev", cpu: 2, ramMib: 2048 })
+          client.resizeMachine({ id: "dev", size: "medium" })
         );
 
         const shown = yield* machine("dev");
@@ -2967,7 +2903,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "Internal",
           "smolvm resize: no CPUs",
         ]);
-        expect(sizesOf(shown)).toStrictEqual([1, 2048, 10]);
+        expect(sizesOf(shown)).toStrictEqual([2, 8192, 80]);
         expect(refusal(shown)).toStrictEqual(["failed", "Internal"]);
       })
   );
@@ -2981,20 +2917,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* client.create("dev", request("dev"));
 
         const refused = new Unsizable({
-          message: "this host takes no 2G of RAM",
+          message: "this host takes no 8G of RAM",
         });
 
         fake.failNext("fork", refused);
 
         const forked = yield* Effect.flip(
-          client.forkMachine({ machine: "dev", name: "copy", ramMib: 2048 })
+          client.forkMachine({ machine: "dev", name: "copy", size: "medium" })
         );
 
         yield* client.stopMachine({ id: "dev" });
         fake.failNext("resize", refused);
 
         const resized = yield* Effect.flip(
-          client.resizeMachine({ id: "dev", ramMib: 2048 })
+          client.resizeMachine({ id: "dev", size: "medium" })
         );
 
         expect(
@@ -3003,7 +2939,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ["Unsizable", refused.message],
           ["Unsizable", refused.message],
         ]);
-        expect(sizesOf(yield* machine("dev"))).toStrictEqual([1, 1024, 10]);
+        expect(sizesOf(yield* machine("dev"))).toStrictEqual([2, 4096, 80]);
         expect(refusal(yield* machine("copy"))).toStrictEqual([
           "failed",
           "Unsizable",
@@ -3022,18 +2958,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const { entered } = fake.holdNext("resize");
 
-        yield* asking.resizeMachine({ id: "dev", ramMib: 2048 });
+        yield* asking.resizeMachine({ id: "dev", size: "medium" });
         yield* entered;
-        fake.resizedTo("dev", { cpu: 1, ramMib: 2048, diskGib: 10 });
+        fake.resizedTo("dev", { cpu: 2, ramMib: 8192, diskGib: 80 });
 
         yield* restartedHost(host);
 
         const shown = yield* eventually(
           machine("dev"),
-          ({ phase, ramMib }) => phase === "settled" && ramMib === 2048
+          ({ phase, ramMib }) => phase === "settled" && ramMib === 8192
         );
 
-        expect(sizesOf(shown)).toStrictEqual([1, 2048, 10]);
+        expect(sizesOf(shown)).toStrictEqual([2, 8192, 80]);
       })
   );
 
@@ -3048,7 +2984,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const { entered } = fake.holdNext("resize");
 
-        yield* asking.resizeMachine({ id: "dev", ramMib: 2048 });
+        yield* asking.resizeMachine({ id: "dev", size: "medium" });
         yield* entered;
         fake.failNext("sizes", new Internal({ message: "status failed" }));
 
@@ -3059,7 +2995,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ({ phase }) => phase === "settled"
         );
 
-        expect(sizesOf(shown)).toStrictEqual([1, 1024, 10]);
+        expect(sizesOf(shown)).toStrictEqual([2, 4096, 80]);
       })
   );
 
@@ -3075,7 +3011,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* asking.stopMachine({ id: "dev" });
         yield* stopping.entered;
-        yield* asking.resizeMachine({ id: "dev", cpu: 2, ramMib: 512 });
+        yield* asking.resizeMachine({ id: "dev", size: "medium" });
         yield* pause;
 
         const whileStopping = [...fake.calls];
@@ -3097,8 +3033,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(whileStopping).not.toContain("resize dev");
         expect(whileResizing.at(-1)).toBe("resize dev");
-        expect(sizesOf(rest)).toStrictEqual([2, 512, 10]);
-        expect(fake.activations.at(-1)?.machine.ramMib).toBe(512);
+        expect(sizesOf(rest)).toStrictEqual([4, 8192, 80]);
+        expect(fake.activations.at(-1)?.machine.ramMib).toBe(8192);
       })
   );
 
@@ -3114,18 +3050,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const { entered, release } = fake.holdNext("resize", { runsOn: true });
 
-        yield* asking.resizeMachine({ id: "dev", cpu: 2 });
+        yield* asking.resizeMachine({ id: "dev", size: "medium" });
         yield* entered;
-        yield* asking.resizeMachine({ id: "dev", cpu: 3 });
+        yield* asking.resizeMachine({ id: "dev", size: "large" });
         yield* pause;
         yield* release;
 
         const rest = yield* eventually(
           machine("dev"),
-          ({ cpu, phase }) => cpu === 3 && phase === "settled"
+          ({ cpu, phase }) => cpu === 8 && phase === "settled"
         );
 
-        expect(sizesOf(rest)).toStrictEqual([3, 1024, 10]);
+        expect(sizesOf(rest)).toStrictEqual([8, 16_384, 149]);
         expect(fake.calls.filter((call) => call === "resize dev")).toHaveLength(
           2
         );
@@ -3147,7 +3083,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       yield* starting.entered;
 
       const resize = yield* Effect.forkChild(
-        client.resizeMachine({ id: "dev", cpu: 2 })
+        client.resizeMachine({ id: "dev", size: "medium" })
       );
 
       yield* eventually(row("dev"), ({ resize: owed }) => owed !== undefined);
@@ -3157,7 +3093,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const resized = yield* Fiber.join(resize);
       const rest = yield* machine("dev");
 
-      expect(sizesOf(resized)).toStrictEqual([2, 1024, 10]);
+      expect(sizesOf(resized)).toStrictEqual([4, 8192, 80]);
       expect(at(rest)).toStrictEqual(["running", "running", "settled"]);
     })
   );
@@ -3174,21 +3110,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { release, entered } = fake.holdNext("resize");
 
         const resize = yield* Effect.forkChild(
-          client.resizeMachine({ id: "dev", cpu: 2 })
+          client.resizeMachine({ id: "dev", size: "medium" })
         );
 
         yield* entered;
         yield* Fiber.interrupt(resize);
         yield* release;
 
-        const found = yield* eventually(row("dev"), ({ cpu }) => cpu === 2);
+        const found = yield* eventually(row("dev"), ({ cpu }) => cpu === 4);
 
-        expect(sizesOf(found)).toStrictEqual([2, 1024, 10]);
+        expect(sizesOf(found)).toStrictEqual([4, 8192, 80]);
       })
   );
 
   it.effect(
-    "a linux fork or restore given larger sizes than its source's is admitted at them and has them",
+    "a fork or restore into a larger class is admitted at its sizes and has them",
     () =>
       Effect.gen(function* () {
         const { client, fake } = yield* served();
@@ -3199,33 +3135,31 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const forked = yield* client.forkMachine({
           machine: "dev",
           name: "forked",
-          cpu: 2,
-          ramMib: 2048,
-          diskGib: 20,
+          size: "medium",
         });
 
         const restored = yield* client.restoreMachine({
           checkpoint: "snap",
           name: "restored",
-          ramMib: 4096,
+          size: "large",
         });
 
-        expect(sizesOf(forked)).toStrictEqual([2, 2048, 20]);
-        expect(sizesOf(restored)).toStrictEqual([1, 4096, 10]);
+        expect(sizesOf(forked)).toStrictEqual([4, 8192, 80]);
+        expect(sizesOf(restored)).toStrictEqual([8, 16_384, 149]);
         expect(
           fake.activations
             .filter(({ action }) => action !== "startMachine")
             .slice(-2)
             .map(({ action, machine }) => [action, machine.ramMib])
         ).toStrictEqual([
-          ["forkMachine", 2048],
-          ["restoreMachine", 4096],
+          ["forkMachine", 8192],
+          ["restoreMachine", 16_384],
         ]);
       })
   );
 
   it.effect(
-    "a linux copy's RAM below its source's, and any copy's smaller disk, are Unsizable before a row is written",
+    "a copy into a class with less RAM or disk than its source's is Unsizable before a row is written",
     () =>
       Effect.gen(function* () {
         const linux = yield* served(copiesRunning);
@@ -3236,12 +3170,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* linux.client.create(
           "dev",
-          request("dev", { runtime: runtimes.copiesRunning, cpu: 2 })
+          request("dev", { runtime: runtimes.copiesRunning, size: "medium" })
         );
         yield* linux.client.captureCheckpoint({ machine: "dev", name: "snap" });
         yield* mac.client.create(
           "dev",
-          request("dev", { runtime: runtimes.tart })
+          request("dev", { runtime: runtimes.tart, size: "large" })
         );
         yield* mac.client.stopMachine({ id: "dev" });
         linux.fake.calls.length = 0;
@@ -3252,19 +3186,22 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             linux.client.forkMachine({
               machine: "dev",
               name: "copy",
-              cpu: 1,
-              ramMib: 512,
+              size: "small",
             })
           ),
           yield* Effect.flip(
             linux.client.restoreMachine({
               checkpoint: "snap",
               name: "copy",
-              ramMib: 512,
+              size: "small",
             })
           ),
           yield* Effect.flip(
-            mac.client.forkMachine({ machine: "dev", name: "copy", diskGib: 5 })
+            mac.client.forkMachine({
+              machine: "dev",
+              name: "copy",
+              size: "medium",
+            })
           ),
         ];
 
@@ -3273,15 +3210,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ).toStrictEqual([
           [
             "Unsizable",
-            "machine copy's host copies a machine only at its source's RAM or more, so its RAM only grows from the source's 1G",
+            "machine copy takes at least 8G of RAM and 80G of disk, and size class small gives 4G and 80G",
           ],
           [
             "Unsizable",
-            "machine copy's host copies a machine only at its source's RAM or more, so its RAM only grows from the source's 1G",
+            "machine copy takes at least 8G of RAM and 80G of disk, and size class small gives 4G and 80G",
           ],
           [
             "Unsizable",
-            "machine copy's disk of 5G is below its source's 10G, and a disk only grows",
+            "machine copy takes at least 16G of RAM and 149G of disk, and size class medium gives 8G and 80G",
           ],
         ]);
         expect((yield* linux.rows).map(({ name }) => name)).toStrictEqual([
@@ -3451,59 +3388,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect(
-    "a mac fork whose source shrinks while it waits is made at the sizes it asked",
-    () =>
-      Effect.gen(function* () {
-        const { asking, client, fake } = yield* served({
-          hosts: [{ id: "tart", as: "tart" }],
-        });
-
-        yield* client.create(
-          "dev",
-          request("dev", { runtime: runtimes.tart, cpu: 4, ramMib: 8192 })
-        );
-        yield* client.stopMachine({ id: "dev" });
-
-        const { release, entered } = fake.holdNext("resize");
-
-        yield* asking.resizeMachine({ id: "dev", cpu: 2 });
-        yield* entered;
-
-        const fork = yield* Effect.forkChild(
-          client.forkMachine({ machine: "dev", name: "copy", cpu: 6 })
-        );
-
-        yield* pause;
-        yield* release;
-
-        expect(sizesOf(yield* Fiber.join(fork))).toStrictEqual([6, 8192, 10]);
-      })
-  );
-
-  it.effect("a mac fork takes smaller vCPUs and RAM than its source's", () =>
-    Effect.gen(function* () {
-      const { client } = yield* served({
-        hosts: [{ id: "tart", as: "tart" }],
-      });
-
-      yield* client.create(
-        "dev",
-        request("dev", { runtime: runtimes.tart, cpu: 4, ramMib: 8192 })
-      );
-      yield* client.stopMachine({ id: "dev" });
-
-      const forked = yield* client.forkMachine({
-        machine: "dev",
-        name: "copy",
-        cpu: 2,
-        ramMib: 4096,
-      });
-
-      expect(sizesOf(forked)).toStrictEqual([2, 4096, 10]);
-    })
-  );
-
   it.effect("a create from a template never sends a setup", () =>
     Effect.gen(function* () {
       const { client, dir, fake, row } = yield* built();
@@ -3517,7 +3401,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         phase: "settled",
         state: "running",
       });
-      expect(sizesOf(made)).toStrictEqual([2, 2048, 20]);
+      expect(sizesOf(made)).toStrictEqual([4, 8192, 80]);
       expect(source.kind).toBe("checkpoint");
       expect(fake.calls).toContain("restore box");
       expect(fake.calls).not.toContain("create box");
@@ -3563,7 +3447,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
       yield* client.buildTemplate({
         template: "web",
-        ...request("unused", { cpu: 2, ramMib: 2048, diskGib: 20 }),
+        ...request("unused", { size: "medium" }),
         setup: countsRuns(dir),
       });
 
@@ -3589,27 +3473,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         name: yield* copyOf("web@2"),
       });
     })
-  );
-
-  it.effect(
-    "a clone of a template past the most vCPUs its host gives a machine is refused Unsizable, naming the limit, before anything is recorded",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake, rows } = yield* built();
-
-        const refused = yield* Effect.flip(
-          client.create("big", { template: "web", cpu: 17 })
-        );
-
-        expect(refused._tag).toBe("Unsizable");
-        expect(refused.message).toBe(
-          "machine big's host gives any sizes from 64M of RAM up to 16 vCPUs and 4294967295M of RAM, and it was asked 17 vCPUs, 2G of RAM and 20G of disk"
-        );
-        expect(yield* rows).toStrictEqual([]);
-        expect(fake.calls.filter((call) => call.includes("big"))).toStrictEqual(
-          []
-        );
-      })
   );
 
   it.effect(
@@ -3660,7 +3523,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a create from a template takes the build's sizes or larger ones, on linux and mac, and refuses smaller ones Unsizable",
+    "a create from a template takes the build's sizes or a larger class, on linux and mac, and refuses a smaller one Unsizable",
     () =>
       Effect.gen(function* () {
         for (const as of ["smolvm", "tart"] as const) {
@@ -3668,28 +3531,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
           const larger = yield* client.create("larger", {
             template: "web",
-            cpu: 4,
-            ramMib: 4096,
-            diskGib: 40,
+            size: "large",
           });
 
-          const smaller = yield* Effect.forEach(
-            [{ cpu: 1 }, { ramMib: 1024 }, { diskGib: 10 }],
-            (sizing) =>
-              Effect.flip(
-                client.create("smaller", { template: "web", ...sizing })
-              )
+          const smaller = yield* Effect.flip(
+            client.create("smaller", { template: "web", size: "small" })
           );
 
-          expect(sizesOf(larger)).toStrictEqual([4, 4096, 40]);
-          expect(smaller.map(({ _tag }) => _tag)).toStrictEqual([
+          expect(sizesOf(larger)).toStrictEqual([8, 16_384, 149]);
+          expect([smaller._tag, smaller.message]).toStrictEqual([
             "Unsizable",
-            "Unsizable",
-            "Unsizable",
+            "machine smaller takes at least 8G of RAM and 80G of disk, and size class small gives 4G and 80G",
           ]);
-          expect(smaller[0]?.message).toContain(
-            "takes at least build web@1's 2 vCPUs"
-          );
         }
       })
   );

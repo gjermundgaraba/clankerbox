@@ -10,6 +10,7 @@ import {
   Missing,
   readTimeout,
   WrongState,
+  sizeClasses,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Setup, Sizing } from "@gjermundgaraba/clankerbox-sdk";
 import {
@@ -1405,21 +1406,19 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             {
               _tag: "resize",
               machine: ref("dev"),
-              to: { cpu: 2, diskGib: 20 },
+              to: sizeClasses.small,
             },
             3
           )
         );
 
         yield* reading.entered;
-        host.fake.resizedTo("dev", { cpu: 2, ramMib: 1024 });
+        host.fake.resizedTo("dev", { cpu: 2, ramMib: 4096 });
         yield* reading.release;
 
-        expect((yield* Fiber.join(resizing)).outcome.sizes).toStrictEqual({
-          cpu: 2,
-          ramMib: 1024,
-          diskGib: 20,
-        });
+        expect((yield* Fiber.join(resizing)).outcome.sizes).toStrictEqual(
+          sizeClasses.small
+        );
       })
   );
 
@@ -1438,7 +1437,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         {
           _tag: "resize",
           machine: ref("dev"),
-          to: { ramMib: 2048, diskGib: 20 },
+          to: sizeClasses.small,
         },
         3
       );
@@ -1446,7 +1445,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       expect(errorOf(report)).toStrictEqual(["failed", "Internal"]);
       expect(report.outcome.sizes).toStrictEqual({
         cpu: 1,
-        ramMib: 2048,
+        ramMib: 4096,
         diskGib: 10,
       });
     })
@@ -1462,7 +1461,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
 
         const unreadable = new Internal({ message: "no answer" });
-        const to = { cpu: 2 };
+        const to = sizeClasses.small;
 
         host.fake.failNext("sizes", unreadable);
 
@@ -1481,11 +1480,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           4
         );
 
-        expect(given.outcome.sizes).toStrictEqual({
-          cpu: 2,
-          ramMib: 1024,
-          diskGib: 10,
-        });
+        expect(given.outcome.sizes).toStrictEqual(sizeClasses.small);
         expect(refused.status).toBe("failed");
         expect(refused.outcome.sizes).toStrictEqual({
           cpu: 1,
@@ -1513,7 +1508,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect([disk.error?._tag, disk.error?.message]).toStrictEqual([
           "Unsizable",
-          "machine dev's disk is 10G, and a disk only grows",
+          "machine dev was asked 1 vCPU, 1G of RAM and 5G of disk, which is no size class",
         ]);
         expect(gone.error?._tag).toBe("Missing");
         expect(host.fake.calls).toStrictEqual([]);

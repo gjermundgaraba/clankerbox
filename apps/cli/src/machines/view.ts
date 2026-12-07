@@ -20,6 +20,7 @@ const machineColumns: ReadonlyArray<
   ["STATE", stateLabel],
   ["BASE", (machine) => machine.base],
   ["TEMPLATE", (machine) => machine.template ?? "-"],
+  ["SIZE", (machine) => machine.size ?? "-"],
   ["CPU", (machine) => String(machine.cpu)],
   ["RAM", (machine) => formatMib(machine.ramMib)],
   ["DISK", (machine) => formatGib(machine.diskGib)],
