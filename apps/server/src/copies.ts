@@ -58,7 +58,7 @@ export const restingAs = (
 export const uncopiable = (
   source: MachineRow,
   seen: MachineState,
-  { captureFrom, whyRunning }: RuntimeTraits,
+  { captureFrom }: RuntimeTraits,
   action: "fork" | "capture"
 ): WrongState | undefined => {
   const resting = restingAs(source, seen);
@@ -72,7 +72,7 @@ export const uncopiable = (
   }
 
   return new WrongState({
-    message: `machine ${source.name} is ${seen}, and its host copies a machine only running${whyRunning === undefined ? "" : `, as ${whyRunning}`}: start it, then ${action} it`,
+    message: `machine ${source.name} is ${seen}, and its host copies a machine only running: start it, then ${action} it`,
     machine: source.name,
     state: seen,
   });

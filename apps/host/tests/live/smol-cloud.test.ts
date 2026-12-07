@@ -1187,6 +1187,102 @@ describe.runIf(live)("the smol cloud runtime on a host, live", () => {
   );
 });
 
+describe.runIf(live)("the smol cloud adapter's copies, live", () => {
+  it.live(
+    "forks and captures a stopped machine, stopping it again, and restores the checkpoint into more RAM and disk and fewer vCPUs",
+    () =>
+      Effect.gen(function* () {
+        expect(key, "SMOL_MACHINES_API_KEY is set").not.toBe("");
+
+        yield* clearLeftovers;
+
+        const { runtime } = yield* onHost;
+
+        const kept = (target: Target) =>
+          Effect.addFinalizer(() =>
+            Effect.ignore(runtime.delete(target, new Set()))
+          );
+
+        const source = refOf("lender");
+
+        const lender = yield* runtime.make(
+          { ...source, cpu: 2 },
+          { _tag: "image", image },
+          10_023
+        );
+
+        noted(lender.handle);
+
+        const target = { ...source, cpu: 2, handle: lender.handle };
+
+        yield* kept(target);
+        yield* runtime.stop(target);
+
+        const fork = refOf("borrower");
+
+        const forked = yield* runtime.make(
+          fork,
+          { _tag: "machine", machine: target },
+          10_024
+        );
+
+        noted(forked.handle);
+        yield* kept({ ...fork, handle: forked.handle });
+
+        const afterFork = yield* stateOf(lender.handle);
+        const snap = refOf("lent");
+        const { handle: snapHandle } = yield* runtime.capture(target, snap);
+
+        mintedCheckpoint(snapHandle);
+
+        const afterCapture = yield* stateOf(lender.handle);
+
+        const larger = refOf("larger");
+        const to = { ...larger, cpu: 1, ramMib: 4096, diskGib: 30 };
+
+        const restored = yield* runtime.make(
+          to,
+          {
+            _tag: "checkpoint",
+            checkpoint: { ...snap, cpu: 2, handle: snapHandle },
+          },
+          10_025
+        );
+
+        noted(restored.handle);
+        yield* kept({ ...larger, handle: restored.handle });
+
+        const held = yield* machine(restored.handle);
+
+        answered("a fork of a stopped machine, its source after", afterFork);
+        answered(
+          "a capture of a stopped machine, its source after",
+          afterCapture
+        );
+        answered("a restore into larger sizes", held.resources);
+
+        expect({
+          afterFork,
+          forked: forked.sizes,
+          afterCapture,
+          restored: restored.sizes,
+          held: held.resources,
+        }).toStrictEqual({
+          afterFork: "stopped",
+          forked: { cpu: 1, ramMib: 2048, diskGib: 20 },
+          afterCapture: "stopped",
+          restored: { cpu: 1, ramMib: 4096, diskGib: 30 },
+          held: { cpus: 1, memoryMb: 4096, diskGb: 30 },
+        });
+      }).pipe(
+        Effect.scoped,
+        Effect.ensuring(Effect.andThen(clearLeftovers, deleteMinted)),
+        Effect.provide(NodeHttpClient.layerNodeHttp)
+      ),
+    Duration.toMillis(Duration.minutes(20))
+  );
+});
+
 describe.runIf(live)("the smol cloud account after the live runs", () => {
   it.live(
     "holds nothing of its run, and lists what other live runs hold",

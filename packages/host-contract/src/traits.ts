@@ -31,8 +31,7 @@ export const RuntimeTraits = Schema.Struct({
   runtime: RuntimeName,
   images: Schema.Literals(["named", "references"]),
   captureFrom: Schema.Literals(["running", "either"]),
-  whyRunning: Schema.optionalKey(Schema.String),
-  copies: Schema.Literals(["grow", "any", "same"]),
+  copies: Schema.Literals(["grow", "any"]),
   resize: Schema.Struct({
     running: Growth,
     stopped: Growth,
@@ -214,9 +213,9 @@ export const resizeRefusal = (
     });
   }
 
-  if (takes === "grow" && (to.cpu < from.cpu || to.ramMib < from.ramMib)) {
+  if (takes === "grow" && to.ramMib < from.ramMib) {
     return new Unsizable({
-      message: `a ${state} machine's vCPUs and RAM only grow, and ${name} has ${formatCpu(from.cpu)} and ${formatMib(from.ramMib)}${state === "running" && traits.resize.stopped === "any" ? ": stop it to shrink them" : ""}`,
+      message: `a ${state} machine's RAM only grows, and ${name} has ${formatMib(from.ramMib)}${state === "running" && traits.resize.stopped === "any" ? ": stop it to shrink it" : ""}`,
     });
   }
 
@@ -242,25 +241,18 @@ export const copyRefusal = (
     });
   }
 
-  const held = `the source's ${formatCpu(from.cpu)} and ${formatMib(from.ramMib)}`;
   const shrunkDisk = `machine ${name}'s disk of ${formatGib(to.diskGib)} is below its source's ${formatGib(from.diskGib)}, and a disk only grows`;
 
   const refused = (() => {
     switch (traits.copies) {
-      case "same": {
-        return same(from, to)
-          ? undefined
-          : `machine ${name}'s host copies a machine only at its source's own sizes, so it keeps ${held} and its ${formatGib(from.diskGib)} disk`;
-      }
-
       case "grow": {
         if (to.diskGib < from.diskGib) {
           return shrunkDisk;
         }
 
-        return to.cpu >= from.cpu && to.ramMib >= from.ramMib
+        return to.ramMib >= from.ramMib
           ? undefined
-          : `machine ${name}'s host copies a machine only at its source's sizes or larger, so its vCPUs and RAM only grow from ${held}`;
+          : `machine ${name}'s host copies a machine only at its source's RAM or more, so its RAM only grows from the source's ${formatMib(from.ramMib)}`;
       }
 
       case "any": {
