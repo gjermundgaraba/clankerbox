@@ -495,7 +495,10 @@ layer(NodeServices.layer)((it) => {
         { ...config, labels: [] },
         { ...config, kind: "mac" },
         { ...config, id: "Smolvm" },
-        { ...config, runtime: { smolvm: { prefix: "/opt", ramBudgetMib: 0 } } },
+        {
+          ...config,
+          runtime: { smolvm: { prefix: "/opt", ramBudgetMib: 4096 } },
+        },
       ]) {
         const { loaded } = yield* load(contents);
 

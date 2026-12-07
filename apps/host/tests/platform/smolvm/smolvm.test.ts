@@ -283,11 +283,10 @@ const parkedByOlderHost = (
 };
 
 layer(NodeServices.layer)((it) => {
-  it("the RAM budget defaults to physical RAM less smolvm's own reserve, and a set one is kept", () => {
-    expect(ramBudget(undefined, 16_384)).toBe(12_288);
-    expect(ramBudget(undefined, 65_536)).toBe(57_344);
-    expect(ramBudget(undefined, 773_120)).toBe(726_733);
-    expect(ramBudget(1_000_000, 16_384)).toBe(1_000_000);
+  it("the RAM budget is physical RAM less smolvm's own reserve", () => {
+    expect(ramBudget(16_384)).toBe(12_288);
+    expect(ramBudget(65_536)).toBe(57_344);
+    expect(ramBudget(773_120)).toBe(726_733);
   });
 
   it.effect(

@@ -57,7 +57,6 @@ const Size = Schema.Int.check(Schema.isGreaterThan(0));
 
 export const SmolvmSettings = Schema.Struct({
   prefix: Schema.String,
-  ramBudgetMib: Schema.optionalKey(Size),
 });
 
 const mib = 1024 * 1024;
@@ -69,8 +68,8 @@ const reservedMib = (hostRamMib: number) =>
     Math.floor(hostRamMib / 4)
   );
 
-export const ramBudget = (set: number | undefined, hostRamMib: number) =>
-  set ?? hostRamMib - reservedMib(hostRamMib);
+export const ramBudget = (hostRamMib: number) =>
+  hostRamMib - reservedMib(hostRamMib);
 
 export interface Settings {
   readonly prefix: string;
@@ -1228,10 +1227,7 @@ export const layer = (
         {
           prefix: settings.prefix,
           publishAddress: publishAddress(config),
-          ramBudgetMib: ramBudget(
-            settings.ramBudgetMib,
-            Math.floor(totalmem() / mib)
-          ),
+          ramBudgetMib: ramBudget(Math.floor(totalmem() / mib)),
           stateDir: config.stateDir,
         },
         box
