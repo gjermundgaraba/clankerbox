@@ -8,7 +8,6 @@ import type { Internal, Setup } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Option } from "effect";
 import type { Redacted } from "effect";
 
-import { isPublished } from "./checkpoint-chart.ts";
 import type { CheckpointRow } from "./checkpoint-chart.ts";
 import { stageOf } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
@@ -201,9 +200,7 @@ export const machineStep = (
       }
 
       case "capture":
-      case "deleteCheckpoint":
-      case "publish":
-      case "fetch": {
+      case "deleteCheckpoint": {
         return yield* new Unsendable({
           why: `a machine takes no ${op.kind} step`,
         });
@@ -217,30 +214,13 @@ export const checkpointStep = (
   op: Operation
 ): Effect.Effect<Step, Internal | Unsendable> =>
   Effect.gen(function* () {
-    const checkpoint = checkpointRefOf(record);
-    const { published, build } = record;
-
     if (op.kind === "deleteCheckpoint") {
-      return {
-        _tag: "deleteCheckpoint",
-        checkpoint: identityOf(record),
-        ...(isPublished(record) ? { unpublish: true } : {}),
-      };
-    }
-
-    if (op.kind === "publish") {
-      return { _tag: "publish", checkpoint };
-    }
-
-    if (op.kind === "fetch") {
-      return published === undefined || build === undefined
-        ? yield* new Unsendable({ why: "it names no published build" })
-        : { _tag: "fetch", checkpoint, from: published, build };
+      return { _tag: "deleteCheckpoint", checkpoint: identityOf(record) };
     }
 
     const from = copyOf(yield* store.findMachine(record.machine));
 
     return from === undefined
       ? yield* new Unsendable({ why: `its machine ${record.machine} went` })
-      : { _tag: "capture", checkpoint, ...from };
+      : { _tag: "capture", checkpoint: checkpointRefOf(record), ...from };
   });

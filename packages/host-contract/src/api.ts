@@ -118,20 +118,11 @@ export const Step = Schema.Union([
     checkpoint: CheckpointRef,
     ...bootedUnderPin,
   }),
-  Schema.TaggedStruct("deleteCheckpoint", {
-    checkpoint: Ref,
-    unpublish: Schema.optionalKey(Schema.Literal(true)),
-  }),
+  Schema.TaggedStruct("deleteCheckpoint", { checkpoint: Ref }),
   Schema.TaggedStruct("join", {
     machine: MachineRef,
     hostname: Schema.String,
     key: Schema.optionalKey(TailnetKey),
-  }),
-  Schema.TaggedStruct("publish", { checkpoint: CheckpointRef }),
-  Schema.TaggedStruct("fetch", {
-    checkpoint: CheckpointRef,
-    from: Schema.String,
-    build: Schema.String,
   }),
 ]);
 
@@ -183,11 +174,9 @@ export const HostInfo = Schema.Struct({
   version: Schema.String,
   runtimeVersion: Schema.String,
   bases: Schema.Array(Schema.String),
-  images: Schema.Record(Schema.String, Schema.String),
   boot: Schema.String,
   pin: Schema.optionalKey(Schema.String),
   joins: Schema.Boolean,
-  builds: Schema.Boolean,
 }).annotate({ identifier: "HostInfo" });
 
 export type HostInfo = typeof HostInfo.Type;

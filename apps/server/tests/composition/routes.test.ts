@@ -385,7 +385,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           }),
           yield* post(url, "stopMachine", {
             id: "dev",
-            capture: { name: "fetched-0123456789abcdef" },
+            capture: { name: "built-fedcba9876543210" },
           }),
         ];
 

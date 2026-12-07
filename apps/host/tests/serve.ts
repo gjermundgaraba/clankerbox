@@ -5,11 +5,10 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import type { Caller, Tls } from "@gjermundgaraba/clankerbox-sdk/node";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Effect, FileSystem, Logger, Schema } from "effect";
+import { Effect, Logger } from "effect";
 
 import { loadConfig } from "../src/composition/config.ts";
 import * as NodeBox from "../src/platform/box.ts";
-import * as S3 from "../src/platform/bucket/s3.ts";
 import { publishAddress } from "../src/settings.ts";
 import { fakeRuntime } from "./fake-runtime.ts";
 import type { FakeRuntimeName } from "./fake-runtime.ts";
@@ -28,12 +27,12 @@ import {
 } from "./support.ts";
 
 const usage =
-  "usage: serve.ts <run-dir> <host-id> [smolvm|tart|fixed] [ram-budget-mib], with CLANKERBOX_FAKE_BUILDS, CLANKERBOX_FAKE_FAIL_FIND (names whose search fails), CLANKERBOX_FAKE_PIN, CLANKERBOX_FAKE_UBUNTU_IMAGE and CLANKERBOX_HOST_CONFIG (a host config whose listen, publish, callers and tls the host takes) optional";
+  "usage: serve.ts <run-dir> <host-id> [smolvm|tart|fixed] [ram-budget-mib], with CLANKERBOX_FAKE_FAIL_FIND (names whose search fails), CLANKERBOX_FAKE_PIN and CLANKERBOX_HOST_CONFIG (a host config whose listen, publish, callers and tls the host takes) optional";
 
 const [runArg, idArg, runtimeArg = "smolvm", budgetArg] = process.argv.slice(2);
 
 const offered = {
-  smolvm: ["ubuntu", process.env["CLANKERBOX_FAKE_UBUNTU_IMAGE"] ?? ubuntu],
+  smolvm: ["ubuntu", ubuntu],
   tart: ["macos", "registry.example/macos@sha256:00"],
   fixed: ["ubuntu", ubuntu],
   copiesRunning: ["ubuntu", ubuntu],
@@ -65,10 +64,6 @@ const parsed = () => {
 const failingFinds = (process.env["CLANKERBOX_FAKE_FAIL_FIND"] ?? "")
   .split(",")
   .filter((name) => name !== "");
-
-const decodeBuilds = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(S3.BuildsSettings)
-);
 
 interface Configured {
   readonly address?: string;
@@ -103,18 +98,6 @@ const configured = Effect.gen(function* () {
   return read;
 });
 
-const bucket = Effect.gen(function* () {
-  const file = process.env["CLANKERBOX_FAKE_BUILDS"];
-
-  return file === undefined
-    ? undefined
-    : yield* S3.make(
-        yield* decodeBuilds(
-          yield* (yield* FileSystem.FileSystem).readFileString(file)
-        )
-      ).pipe(Effect.provide(NodeHttpClient.layerNodeHttp));
-});
-
 runServe(
   Effect.gen(function* () {
     const { run, id, runtime, ramBudgetMib } = yield* Effect.try(parsed);
@@ -130,7 +113,6 @@ runServe(
           writeTailscaleStubs(path.join(kept, "bin"), tailscaleRefuses);
         }
 
-        const builds = yield* bucket;
         const { publishAddress: published, ...listening } = yield* configured;
 
         const host = yield* startHost(dir, {
@@ -149,7 +131,6 @@ runServe(
             pin: process.env["CLANKERBOX_FAKE_PIN"],
             probesPorts: true,
             publishAddress: published,
-            builds,
             onCall: (call) => {
               appendFileSync(
                 path.join(evidence, "runtime-calls.txt"),

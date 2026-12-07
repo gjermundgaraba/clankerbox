@@ -31,11 +31,9 @@ const app = (config: Served) =>
             version,
             runtimeVersion: runtime.version,
             bases: [...config.bases.keys()],
-            images: Object.fromEntries(config.bases),
             boot: operations.boot,
             ...(runtime.pin === undefined ? {} : { pin: runtime.pin }),
             joins: config.tailnet === true,
-            builds: runtime.builds.shared,
           }),
         readMachines: ({ machines }) =>
           Effect.map(operations.read(machines), (observed) =>

@@ -69,21 +69,19 @@ describe("ids", () => {
   it("a checkpoint's name never begins as a build's copy does, and only a name the control plane mints is a copy", () => {
     const isCheckpointName = Schema.is(CheckpointName);
 
-    for (const name of ["dev", "builtin", "built", "fetched", "pre-built-1"]) {
+    for (const name of ["dev", "builtin", "built", "pre-built-1"]) {
       expect(isCheckpointName(name), name).toBe(true);
       expect(isBuildCopy(name), name).toBe(false);
     }
 
-    for (const name of ["built-x", "fetched-0123456789ABCDEF"]) {
+    for (const name of ["built-x", "built-0123456789ABCDEF"]) {
       expect(isCheckpointName(name), name).toBe(false);
       expect(isBuildCopy(name), name).toBe(false);
     }
 
-    for (const name of ["built-0123456789abcdef", "fetched-fedcba9876543210"]) {
-      expect(isCheckpointName(name), name).toBe(false);
-      expect(isBuildCopy(name), name).toBe(true);
-      expect(isBuildCopy(`${name}-0f3a9c1e`), name).toBe(false);
-    }
+    expect(isCheckpointName("built-0123456789abcdef")).toBe(false);
+    expect(isBuildCopy("built-0123456789abcdef")).toBe(true);
+    expect(isBuildCopy("built-0123456789abcdef-0f3a9c1e")).toBe(false);
   });
 
   it("a new machine's name is never smolvm's builders', bare or as a prefix, and only a whole word counts", () => {

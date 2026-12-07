@@ -14,7 +14,7 @@ import { Effect, Option, Result } from "effect";
 
 import { Incompatible, Unanswered } from "../src/hosts.ts";
 import type { Reached } from "../src/hosts.ts";
-import { holding, placing } from "../src/placement.ts";
+import { placing } from "../src/placement.ts";
 import type { Ask } from "../src/placement.ts";
 import { clientOf, request, restartedHost, running } from "./support.ts";
 
@@ -24,10 +24,8 @@ const info = (id: string, bases: readonly string[]): HostInfo => ({
   version: "0",
   runtimeVersion: "fake",
   bases,
-  images: Object.fromEntries(bases.map((base) => [base, `image/${base}`])),
   boot: "boot",
   joins: false,
-  builds: false,
 });
 
 type Up = Extract<Reached, { readonly problem: undefined }>;
@@ -319,195 +317,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     );
   });
 
-  describe("holding", () => {
-    const copies = new Map([
-      ["d", "copy-d"],
-      ["b", "copy-b"],
-    ]);
-
-    const holders = (
-      reached: readonly Reached[],
-      ask: Ask = asked,
-      unready: Parameters<typeof holding>[5] = new Map()
-    ) =>
-      holding(
-        reached,
-        copies,
-        "web",
-        {
-          id: "web@1",
-          base: "ubuntu",
-          pin: undefined,
-          image: "image/ubuntu",
-          tailnet: ask.tailnet,
-          ...small,
-        },
-        ask,
-        unready
-      );
-
-    it.effect(
-      "passes over a host whose copy is still fetched or failed, saying which, and advises a build only for the failed one",
-      () =>
-        Effect.sync(() => {
-          const unready = new Map([
-            ["a", { state: "fetching.sent", error: undefined }],
-            [
-              "c",
-              {
-                state: "failed",
-                error: new Internal({ message: "the bucket lost it" }),
-              },
-            ],
-          ] as const);
-
-          const message = (reached: readonly Reached[]) =>
-            Result.getOrThrow(Result.flip(holders(reached, asked, unready)))
-              .message;
-
-          expect(message([up("a")])).toBe(
-            "no host can take a clone of build web@1: a holds a copy of web@1 that isn't ready yet"
-          );
-          expect(message([up("a"), up("c")])).toBe(
-            "no host can take a clone of build web@1: a holds a copy of web@1 that isn't ready yet; c holds a copy of web@1 that failed: the bucket lost it; run clankerbox template build on web's template file to build it again"
-          );
-        })
-    );
-
-    it.effect(
-      "passes over a holder whose size classes hold none of the sizes asked, and keeps only the host an ask names",
-      () =>
-        Effect.sync(() => {
-          const larger = { ...small, ramMib: 2048 };
-
-          const pick = (reached: readonly Reached[], ask: Ask = asked) =>
-            Result.map(holders(reached, ask), (taken) =>
-              taken.map(([{ id }]) => id)
-            );
-
-          expect(pick([classed("b", larger), up("d")])).toStrictEqual(
-            Result.succeed(["d"])
-          );
-          expect(
-            Result.getOrThrow(Result.flip(holders([classed("b", larger)])))
-          ).toMatchObject({
-            _tag: "Unsizable",
-            message:
-              "no host that holds a current copy of build web@1 gives the sizes asked: b has no size class of 1 vCPU, 1G of RAM and 10G of disk, and gives only its size classes c0 (1 vCPU, 2G of RAM, 10G of disk)",
-          });
-          expect(
-            pick([up("b"), up("d")], { ...asked, host: "d" })
-          ).toStrictEqual(Result.succeed(["d"]));
-          expect(
-            Result.getOrThrow(
-              Result.flip(holders([up("b")], { ...asked, host: "nope" }))
-            )
-          ).toMatchObject({ _tag: "NotOffered", base: "ubuntu" });
-        })
-    );
-
-    it.effect(
-      "offers the hosts holding a copy of the build in config order, each with its copy",
-      () =>
-        Effect.sync(() => {
-          expect(
-            Result.getOrThrow(
-              holders(["a", "b", "c", "d"].map((id) => up(id)))
-            ).map(([{ id }, copy]) => [id, copy])
-          ).toStrictEqual([
-            ["b", "copy-b"],
-            ["d", "copy-d"],
-          ]);
-        })
-    );
-
-    it.effect(
-      "with no holder that can take it, a silent one is Unavailable and a draining one NotBuilt",
-      () =>
-        Effect.sync(() => {
-          const noReply = Result.getOrThrow(
-            Result.flip(holders([up("a"), silent("b"), draining("d")]))
-          );
-
-          const passed = Result.getOrThrow(
-            Result.flip(holders([up("a"), draining("b")]))
-          );
-
-          expect(Action.isUnavailable(noReply)).toBe(true);
-          expect(noReply.message).toContain("b failed: connection refused");
-          expect(passed).toMatchObject({
-            _tag: "NotBuilt",
-            template: "web",
-            message:
-              "no host can take a clone of build web@1: a holds no copy of web@1; b is draining; run clankerbox template build on web's template file to build it again",
-          });
-        })
-    );
-
-    it.effect(
-      "a silent host that holds no copy is passed over as one that holds none, not as one that might have taken the clone",
-      () =>
-        Effect.sync(() => {
-          expect(
-            Result.getOrThrow(
-              Result.flip(holders([silent("a"), draining("b")]))
-            )
-          ).toMatchObject({
-            _tag: "NotBuilt",
-            message:
-              "no host can take a clone of build web@1: a holds no copy of web@1; b is draining; run clankerbox template build on web's template file to build it again",
-          });
-        })
-    );
-
-    it.effect(
-      "an ask that names a host answers as that host alone would, and advises a build there only where one cures it",
-      () =>
-        Effect.sync(() => {
-          const others = [up("b"), up("d")];
-
-          const named = (host: Reached) =>
-            Result.getOrThrow(
-              Result.flip(
-                holders([...others, host], { ...asked, host: host.member.id })
-              )
-            );
-
-          for (const lacking of [up("a"), silent("a")]) {
-            expect(named(lacking)).toMatchObject({
-              _tag: "NotBuilt",
-              template: "web",
-              message:
-                "no host can take a clone of build web@1: a holds no copy of web@1; run clankerbox template build on web's template file with --host a to build it there",
-            });
-          }
-
-          expect(
-            Result.getOrThrow(
-              Result.flip(
-                holders([up("a"), draining("b")], { ...asked, host: "b" })
-              )
-            )
-          ).toMatchObject({
-            _tag: "NotBuilt",
-            template: "web",
-            message: "no host can take a clone of build web@1: b is draining",
-          });
-          expect(
-            Result.getOrThrow(
-              Result.flip(
-                holders([up("a"), silent("b")], { ...asked, host: "b" })
-              )
-            )
-          ).toMatchObject({
-            _tag: "Unavailable",
-            message:
-              "no host answered that can take a clone of build web@1: b failed: connection refused",
-          });
-        })
-    );
-  });
-
   it.effect(
     "a create, a create from a template and a build that name a host land on that host",
     () =>
@@ -528,7 +337,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host: "c",
         });
 
-        yield* client.create("clone", { template: "web", host: "c" });
+        yield* client.create("clone", { template: "web" });
 
         expect(yield* hostOf(served, "dev")).toStrictEqual(Option.some("b"));
         expect(built.host).toBe("c");
@@ -555,7 +364,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           _tag: "NotBuilt",
           template: "web",
           message:
-            "no host can take a clone of build web@1: b holds no copy of web@1; run clankerbox template build on web's template file with --host b to build it there",
+            "build web@1 is on host a, not b; run clankerbox template build on web's template file with --host b to build it there",
         });
 
         yield* client.buildTemplate({ ...file, host: "b" });

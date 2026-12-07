@@ -204,9 +204,8 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   disk.** They may carry secrets, and are never stored or logged. A make that
   hasn't reached its host when the control plane ends can't be sent again, and
   is undone.
-- **Nothing ambiguous moves a create.** Only a `Capacity` failure, or a
-  `Missing` naming the checkpoint a template's create restores, moves a create
-  to the next host.
+- **Nothing ambiguous moves a create.** Only a `Capacity` failure moves a
+  create to the next host.
 - **Shell comments.** Lint doesn't read the recipes' shell scripts; a comment
   there states only a platform or upstream fact the script can't show.
 - **A lint fence** (`tools/lint-fence`, each rule with its tests; settings in

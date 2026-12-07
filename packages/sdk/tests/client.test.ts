@@ -667,7 +667,7 @@ describe("client", () => {
               Effect.flip(
                 client.stopMachine({
                   id: "dev",
-                  capture: { name: "fetched-x" },
+                  capture: { name: "built-y" },
                 })
               ),
             ])

@@ -114,9 +114,7 @@ export const wants = (kind: Operation["kind"], desired: Asked): boolean => {
     case "remove":
     case "resize":
     case "capture":
-    case "deleteCheckpoint":
-    case "publish":
-    case "fetch": {
+    case "deleteCheckpoint": {
       return true;
     }
   }

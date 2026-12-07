@@ -12,8 +12,6 @@ import { files } from "../process.ts";
  * `tart get` open each VM's disk through `diskutil`.
  */
 export interface Home {
-  readonly vms: string;
-  readonly fetching: string;
   readonly directory: (vm: string) => string;
   readonly runLock: (vm: string) => string;
   readonly countsAsVm: (vm: string) => Effect.Effect<boolean, Internal>;
@@ -42,8 +40,6 @@ export const make = (
   const directory = (vm: string) => path.join(vms, vm);
 
   return {
-    vms,
-    fetching: path.join(home, "cbx-fetching"),
     directory,
     // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L48
     runLock: (vm) => path.join(directory(vm), "config.json"),

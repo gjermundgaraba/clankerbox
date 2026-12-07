@@ -128,8 +128,8 @@ export class NotOffered extends Schema.TaggedError<
 
 /**
  * `template` has no ready build to clone: no build of it has succeeded, or none is kept of the one
- * pinned, or no host that could take its clone holds a current copy of it. A build of the template
- * on such a host makes one.
+ * pinned, or its build's host no longer holds its copy, or the create names another host. A build
+ * of the template, on the named host when one is, makes one.
  */
 export class NotBuilt extends Schema.TaggedError<
   NotBuilt,

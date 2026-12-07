@@ -145,7 +145,6 @@ export const CheckpointFacts = Schema.Struct({
   failedAt: UndefinedFromNull(Schema.DateTimeUtcFromString),
   expiresAt: UndefinedFromNull(Schema.DateTimeUtcFromString),
   build: UndefinedFromNull(Schema.String),
-  published: UndefinedFromNull(Schema.String),
   tailnet: Schema.BooleanFromBit,
 });
 
@@ -157,8 +156,6 @@ export const BuildRow = Schema.Struct({
   phase: Build.fields.phase,
   error: UndefinedFromNull(Schema.fromJsonString(HostError)),
   host: Schema.String,
-  pin: UndefinedFromNull(Schema.String),
-  image: Schema.String,
   base: Schema.String,
   cpu: Schema.Int,
   ramMib: Schema.Int,

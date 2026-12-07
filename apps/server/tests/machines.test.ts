@@ -3601,11 +3601,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           client.create("big", { template: "web", cpu: 17 })
         );
 
-        expect(refused).toMatchObject({
-          _tag: "Unsizable",
-          message:
-            "no host that holds a current copy of build web@1 gives the sizes asked: smolvm gives any sizes from 64M of RAM up to 16 vCPUs and 4294967295M of RAM, not 17 vCPUs, 2G of RAM and 20G of disk",
-        });
+        expect(refused._tag).toBe("Unsizable");
+        expect(refused.message).toBe(
+          "machine big's host gives any sizes from 64M of RAM up to 16 vCPUs and 4294967295M of RAM, and it was asked 17 vCPUs, 2G of RAM and 20G of disk"
+        );
         expect(yield* rows).toStrictEqual([]);
         expect(fake.calls.filter((call) => call.includes("big"))).toStrictEqual(
           []

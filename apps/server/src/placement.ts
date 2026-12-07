@@ -4,24 +4,17 @@ import {
   formatSizes,
   givenSizes,
 } from "@clankerbox/host-contract/traits";
-import {
-  buildId,
-  NotBuilt,
-  NotOffered,
-  Unsizable,
-} from "@gjermundgaraba/clankerbox-sdk";
+import { NotOffered, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
 import type { RuntimeName, Sizes } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Array as Arr, Result } from "effect";
 
-import { phaseOf as copyPhaseOf } from "./checkpoint-chart.ts";
-import type { CheckpointRow } from "./checkpoint-chart.ts";
 import type { Reached } from "./hosts.ts";
-import type { BuildRow, Source } from "./store.ts";
+import type { Source } from "./store.ts";
 
 interface Miss {
   readonly why: string;
-  readonly cure?: "build" | "sizes";
+  readonly unsized?: true;
 }
 
 const missed = (why: string): Miss => ({ why });
@@ -31,40 +24,33 @@ const unsized = (info: HostInfo, sizes: Sizes): Miss => ({
     info.traits.sizes._tag === "classes"
       ? `has no size class of ${formatSizes(sizes)}, and gives ${givenSizes(info.traits)}`
       : `gives ${givenSizes(info.traits)}, not ${formatSizes(sizes)}`,
-  cure: "sizes",
+  unsized: true,
 });
 
-const sifted = <K, A>(
+const sifted = <A>(
   reached: readonly Reached[],
-  beforeReply: (host: Reached) => Result.Result<K, Miss>,
-  take: (info: HostInfo, known: K) => Result.Result<A, Miss>
+  take: (info: HostInfo) => Result.Result<A, Miss>
 ) => {
   const taken: A[] = [];
   const misses: string[] = [];
-  const cures = new Set<Miss["cure"]>();
+  let unsizable = false;
   let noReply = false;
 
   const passed = (host: string, miss: Miss) => {
     misses.push(`${host} ${miss.why}`);
-    cures.add(miss.cure);
+    unsizable ||= miss.unsized === true;
   };
 
-  for (const each of reached) {
-    const { member, info, problem } = each;
-
-    const known = member.draining
-      ? Result.fail(missed("is draining"))
-      : beforeReply(each);
-
-    if (Result.isFailure(known)) {
-      passed(member.id, known.failure);
+  for (const { member, info, problem } of reached) {
+    if (member.draining) {
+      passed(member.id, missed("is draining"));
     } else if (problem?._tag === "Incompatible") {
       passed(member.id, missed(`can't be used: ${problem.message}`));
     } else if (info === undefined) {
       noReply = true;
       misses.push(`${member.id} failed: ${problem.message}`);
     } else {
-      const took = take(info, known.success);
+      const took = take(info);
 
       if (Result.isSuccess(took)) {
         taken.push(took.success);
@@ -74,7 +60,7 @@ const sifted = <K, A>(
     }
   }
 
-  return { taken, reasons: misses.join("; "), noReply, cures };
+  return { taken, reasons: misses.join("; "), noReply, unsizable };
 };
 
 export interface Ask {
@@ -83,7 +69,7 @@ export interface Ask {
   readonly tailnet: boolean;
 }
 
-export const unjoined = (
+const unjoined = (
   info: HostInfo,
   { tailnet }: Pick<Ask, "tailnet">
 ): Miss | undefined =>
@@ -138,9 +124,8 @@ export const placing = (
     return Result.fail(new NotOffered({ message: named.failure, base }));
   }
 
-  const { taken, reasons, noReply, cures } = sifted(
+  const { taken, reasons, noReply, unsizable } = sifted(
     named.success,
-    () => Result.void,
     (info) => {
       if (info.traits.runtime !== runtime) {
         return Result.fail(missed(`runs ${info.traits.runtime}`));
@@ -179,147 +164,13 @@ export const placing = (
   }
 
   return Result.fail(
-    cures.has("sizes")
+    unsizable
       ? new Unsizable({
           message: `no ${runtime} host that offers base ${base}${onTailnet(ask)} gives the sizes asked: ${reasons}`,
         })
       : new NotOffered({
           message: `no ${runtime} host offers base ${base}${onTailnet(ask)}: ${reasons}`,
           base,
-        })
-  );
-};
-
-export interface BuiltUnder extends Pick<
-  BuildRow,
-  "base" | "pin" | "image" | "tailnet" | keyof Sizes
-> {
-  readonly id: string;
-}
-
-export const builtUnder = (
-  template: string,
-  { number, base, pin, image, tailnet, cpu, ramMib, diskGib }: BuildRow
-): BuiltUnder => ({
-  id: buildId(template, number),
-  base,
-  pin,
-  image,
-  tailnet,
-  cpu,
-  ramMib,
-  diskGib,
-});
-
-export const imageOf = (info: HostInfo, base: string): string =>
-  info.images[base] ?? base;
-
-export const outdated = (
-  info: HostInfo,
-  build: BuiltUnder
-): string | undefined => {
-  const image = imageOf(info, build.base);
-
-  if (info.pin !== build.pin) {
-    return `runs runtime pin ${info.pin ?? "none"}, and ${build.id} was built under ${build.pin ?? "none"}`;
-  }
-
-  return image === build.image
-    ? undefined
-    : `names image ${image} for base ${build.base}, and ${build.id} was built from ${build.image}`;
-};
-
-const unreadyCopy = (
-  made: BuiltUnder,
-  { state, error }: Pick<CheckpointRow, "state" | "error">
-): Miss =>
-  copyPhaseOf(state) === "failed"
-    ? {
-        why: `holds a copy of ${made.id} that failed: ${error?.message ?? "it ended"}`,
-        cure: "build",
-      }
-    : missed(`holds a copy of ${made.id} that isn't ready yet`);
-
-export const holding = <A>(
-  reached: readonly Reached[],
-  copies: ReadonlyMap<string, A>,
-  template: string,
-  made: BuiltUnder,
-  ask: Ask,
-  unready: ReadonlyMap<string, Pick<CheckpointRow, "state" | "error">>
-): Result.Result<
-  Arr.NonEmptyReadonlyArray<readonly [HostInfo, A]>,
-  NotBuilt | NotOffered | Unsizable | Action.Unavailable
-> => {
-  const named = among(reached, ask);
-
-  if (Result.isFailure(named)) {
-    return Result.fail(
-      new NotOffered({ message: named.failure, base: made.base })
-    );
-  }
-
-  const { taken, reasons, noReply, cures } = sifted(
-    named.success,
-    ({ member, info }) => {
-      const copy = copies.get(member.id);
-      const other = unready.get(member.id);
-      const off = info === undefined ? undefined : unjoined(info, ask);
-
-      if (off !== undefined) {
-        return Result.fail(off);
-      }
-
-      if (copy !== undefined) {
-        return Result.succeed(copy);
-      }
-
-      return Result.fail<Miss>(
-        other === undefined
-          ? { why: `holds no copy of ${made.id}`, cure: "build" }
-          : unreadyCopy(made, other)
-      );
-    },
-    (info, copy) => {
-      const why = outdated(info, made);
-
-      if (why !== undefined) {
-        return Result.fail<Miss>({
-          why: `holds an outdated copy: it ${why}`,
-          cure: "build",
-        });
-      }
-
-      return fitted(info.traits, ask.sizes)
-        ? Result.succeed([info, copy] as const)
-        : Result.fail(unsized(info, ask.sizes));
-    }
-  );
-
-  if (Arr.isReadonlyArrayNonEmpty(taken)) {
-    return Result.succeed(taken);
-  }
-
-  if (noReply) {
-    return Result.fail(
-      new Action.Unavailable({
-        message: `no host answered that can take a clone of build ${made.id}${onTailnet(ask)}: ${reasons}`,
-      })
-    );
-  }
-
-  const advice = cures.has("build")
-    ? `; run clankerbox template build on ${template}'s template file ${ask.host === undefined ? "to build it again" : `with --host ${ask.host} to build it there`}`
-    : "";
-
-  return Result.fail(
-    cures.has("sizes")
-      ? new Unsizable({
-          message: `no host that holds a current copy of build ${made.id}${onTailnet(ask)} gives the sizes asked: ${reasons}${advice}`,
-        })
-      : new NotBuilt({
-          message: `no host can take a clone of build ${made.id}${onTailnet(ask)}: ${reasons}${advice}`,
-          template,
         })
   );
 };

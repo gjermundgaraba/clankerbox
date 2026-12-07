@@ -1,6 +1,6 @@
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { Duration, Effect, Fiber, Predicate, Stream } from "effect";
-import type { FileSystem, PlatformError, Scope } from "effect";
+import type { PlatformError, Scope } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { lastLines } from "../runtime.ts";
@@ -11,27 +11,6 @@ export const searchPath =
 
 export const describe = (error: PlatformError.PlatformError): string =>
   `${error.reason._tag}: ${error.reason.method}${error.reason.description === undefined ? "" : `: ${error.reason.description}`}`;
-
-export const regularFiles = (
-  fs: FileSystem.FileSystem,
-  directory: string
-): Effect.Effect<readonly string[], Internal> =>
-  Effect.mapError(
-    Effect.flatMap(
-      fs.readDirectory(directory, { recursive: true }),
-      (entries) =>
-        Effect.filter(entries, (entry) =>
-          Effect.map(
-            fs.lstat(`${directory}/${entry}`),
-            ({ type }) => type === "File"
-          )
-        )
-    ),
-    (error) =>
-      new Internal({
-        message: `couldn't list ${directory}: ${describe(error)}`,
-      })
-  );
 
 export interface Ran {
   readonly exitCode: number;

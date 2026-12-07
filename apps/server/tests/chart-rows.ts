@@ -78,7 +78,6 @@ export const checkpointFacts = (
   labels: undefined,
   expiresAt: undefined,
   build: undefined,
-  published: undefined,
   tailnet: false,
   ...fields,
 });

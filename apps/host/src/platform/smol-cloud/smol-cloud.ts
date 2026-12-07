@@ -40,7 +40,6 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
-  unshared,
 } from "../../runtime.ts";
 import type {
   Command,
@@ -979,7 +978,6 @@ export const make = (
         dial: tunnel(api, sockets),
       },
       admission: undefined,
-      builds: unshared(traits.runtime),
       startup: Effect.void,
       find: (machine) =>
         Effect.andThen(

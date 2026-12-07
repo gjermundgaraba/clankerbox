@@ -19,7 +19,6 @@ import {
   Semaphore,
 } from "effect";
 import type { Path, Scope } from "effect";
-import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 
 import { Box } from "../../box.ts";
@@ -36,7 +35,6 @@ import {
   Runtime,
   stateReadWait,
   timeoutFail,
-  unshared,
 } from "../../runtime.ts";
 import type {
   Command,
@@ -51,17 +49,7 @@ import type {
 import { publishAddress } from "../../settings.ts";
 import type { HostSettings } from "../../settings.ts";
 import { allotted, checkRamBudget, inUse } from "../../usage.ts";
-import { throughBucket } from "../bucket/builds.ts";
-import type { CheckpointFiles, Store } from "../bucket/builds.ts";
-import * as S3 from "../bucket/s3.ts";
-import {
-  cliIn,
-  expect,
-  failure,
-  files,
-  regularFiles,
-  searchPath,
-} from "../process.ts";
+import { cliIn, expect, failure, files, searchPath } from "../process.ts";
 import { aloneOnBox, boxLock } from "./one-per-box.ts";
 import { traits } from "./traits.ts";
 
@@ -70,7 +58,6 @@ const Size = Schema.Int.check(Schema.isGreaterThan(0));
 export const SmolvmSettings = Schema.Struct({
   prefix: Schema.String,
   ramBudgetMib: Schema.optionalKey(Size),
-  builds: Schema.optionalKey(S3.BuildsSettings),
 });
 
 const mib = 1024 * 1024;
@@ -90,7 +77,6 @@ export interface Settings {
   readonly publishAddress: string;
   readonly ramBudgetMib: number;
   readonly stateDir: string;
-  readonly bucket?: Store | undefined;
 }
 
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/data/storage.rs#L14
@@ -105,25 +91,6 @@ export const pathsIn = (stateDir: string) => ({
 export const minimumVersion = "1.37.7";
 
 const supported = atLeast(minimumVersion);
-
-// https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-checkpoint/src/store.rs#L28
-const captureOwner = ".capture-owner";
-
-// https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-checkpoint/src/store.rs#L85
-const objectName = /^[0-9a-f]{64}$/u;
-
-const objectKeyPrefix = "smolvm/";
-
-const storedObject = (file: string): string | undefined => {
-  const [dir, name, ...rest] = file.split("/");
-
-  return dir === "objects" &&
-    name !== undefined &&
-    rest.length === 0 &&
-    objectName.test(name)
-    ? name
-    : undefined;
-};
 
 const instanceChars = 8;
 
@@ -1048,79 +1015,6 @@ export const make = (
       );
     };
 
-    const local: CheckpointFiles = {
-      checkpointFiles: Effect.fn("Smolvm.checkpointFiles")((checkpoint) =>
-        Effect.map(regularFiles(fs, storedAt(checkpoint.handle)), (found) =>
-          found.flatMap((file) => {
-            const object = storedObject(file);
-
-            return file === captureOwner
-              ? []
-              : [
-                  {
-                    path: file,
-                    file: path.join(storedAt(checkpoint.handle), file),
-                    ...(object === undefined
-                      ? {}
-                      : { key: `${objectKeyPrefix}${object}` }),
-                  },
-                ];
-          })
-        )
-      ),
-      held: (key) => {
-        const hash = key.slice(objectKeyPrefix.length);
-        const file = path.join(paths.store, "objects", hash);
-
-        return key.startsWith(objectKeyPrefix) && objectName.test(hash)
-          ? Effect.map(
-              Effect.orElseSucceed(fs.exists(file), () => false),
-              (exists) => (exists ? file : undefined)
-            )
-          : Effect.undefined;
-      },
-      staging: (checkpoint) =>
-        path.join(paths.store, `${nativeName(checkpoint)}.fetching`),
-      install: Effect.fn("Smolvm.install")((checkpoint, staged) =>
-        Effect.gen(function* () {
-          yield* files(
-            `couldn't create ${objects}`,
-            fs.makeDirectory(objects, { recursive: true, mode: 0o700 })
-          );
-
-          // Prune removes every store object with one link:
-          // https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-checkpoint/src/store.rs#L1701-L1702
-          for (const file of yield* regularFiles(fs, staged)) {
-            const object = storedObject(file);
-
-            if (object !== undefined) {
-              yield* files(
-                `couldn't add object ${object} to the store`,
-                fs
-                  .link(path.join(staged, file), path.join(objects, object))
-                  .pipe(
-                    Effect.catchReason(
-                      "PlatformError",
-                      "AlreadyExists",
-                      () => Effect.void
-                    )
-                  )
-              );
-            }
-          }
-
-          const handle = nativeName(checkpoint);
-
-          yield* files(
-            `couldn't install checkpoint ${checkpoint.name}`,
-            fs.rename(staged, storedAt(handle))
-          );
-
-          return handle;
-        })
-      ),
-    };
-
     return {
       version,
       pin,
@@ -1141,10 +1035,6 @@ export const make = (
           )
         ),
       },
-      builds:
-        settings.bucket === undefined
-          ? unshared(traits.runtime)
-          : yield* throughBucket(settings.bucket, local),
       traits,
       guest: "debian",
       kernel: "ownPerMachine",
@@ -1156,15 +1046,6 @@ export const make = (
             `couldn't create ${dir}`,
             fs.makeDirectory(dir, { recursive: true, mode: 0o700 })
           );
-        }
-
-        for (const entry of yield* files(
-          `couldn't list ${paths.store}`,
-          fs.readDirectory(paths.store)
-        )) {
-          if (entry.endsWith(".fetching")) {
-            yield* removeAll(path.join(paths.store, entry));
-          }
         }
 
         yield* Effect.forkIn(settle, layerScope);
@@ -1333,7 +1214,6 @@ export const layer = (
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
   | Path.Path
-  | HttpClient.HttpClient
   | Box
   | PortProbe
 > =>
@@ -1353,10 +1233,6 @@ export const layer = (
             Math.floor(totalmem() / mib)
           ),
           stateDir: config.stateDir,
-          bucket:
-            settings.builds === undefined
-              ? undefined
-              : yield* S3.make(settings.builds),
         },
         box
       );

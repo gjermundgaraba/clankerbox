@@ -21,7 +21,6 @@ import type {
   ListFilter,
   Machine,
   StopRequest,
-  Conflict,
   Internal,
 } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
@@ -68,12 +67,7 @@ export interface Interface {
   readonly copy: (
     machine: string,
     build: string
-  ) => Effect.Effect<string, HostError>;
-  readonly publish: (name: string) => Effect.Effect<void, HostError>;
-  readonly fetch: (
-    published: CheckpointRow,
-    host: string
-  ) => Effect.Effect<void, Conflict | Internal>;
+  ) => Effect.Effect<void, HostError>;
   readonly discard: (name: string) => Effect.Effect<void, Internal>;
 }
 
@@ -253,7 +247,6 @@ export const make = (settings: {
           failedAt: undefined,
           expiresAt,
           build,
-          published: undefined,
           tailnet: machine.tailnet,
         };
 
@@ -479,37 +472,13 @@ export const make = (settings: {
         Effect.andThen(row(id), remove(id))
       ),
       copy: Effect.fn("Checkpoints.copy")((machine, build) => {
-        const name = buildCopyName("built");
+        const name = buildCopyName();
 
         return capturing({ machine, name }, build).pipe(
           Effect.andThen(rested(name)),
-          Effect.as(name)
+          Effect.asVoid
         );
       }),
-      publish: Effect.fn("Checkpoints.publish")((name) =>
-        applying(name, { type: "publish" }).pipe(
-          Effect.andThen(drive(name)),
-          Effect.andThen(rested(name))
-        )
-      ),
-      fetch: Effect.fn("Checkpoints.fetch")((published, host) =>
-        Effect.gen(function* () {
-          const name = buildCopyName("fetched");
-
-          yield* store.insertCheckpoint({
-            ...published,
-            name,
-            instance: newId(),
-            createdAt: yield* DateTime.now,
-            host,
-            handle: undefined,
-            state: "fetching.due",
-            error: undefined,
-            failedAt: undefined,
-          });
-          yield* drive(name);
-        })
-      ),
       discard: Effect.fn("Checkpoints.discard")((name) =>
         remove(name).pipe(Effect.catchTag("NotFound", () => Effect.void))
       ),

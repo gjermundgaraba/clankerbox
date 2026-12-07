@@ -32,7 +32,6 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
-  unshared,
 } from "../../runtime.ts";
 import type {
   Identity,
@@ -1241,7 +1240,6 @@ export const make = (
       pin: undefined,
       baseImages: "lackLoginUser",
       admission: undefined,
-      builds: unshared(traits.runtime),
       reach: {
         _tag: "relayed",
         address: publishAddress(host),

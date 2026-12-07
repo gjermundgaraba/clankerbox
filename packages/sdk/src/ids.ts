@@ -34,19 +34,17 @@ export const Name = Schema.String.check(
   Schema.makeFilter((name: string) => isName(name) || nameRule)
 );
 
-export const copyPrefixes = { built: "built-", fetched: "fetched-" } as const;
-
-const prefixes = Object.values(copyPrefixes);
+const copyPrefix = "built-";
 
 const copyDigits = 16;
 
 const buildCopyPattern = new RegExp(
-  `^(?:${prefixes.join("|")})[0-9a-f]{${copyDigits}}$`,
+  `^${copyPrefix}[0-9a-f]{${copyDigits}}$`,
   "u"
 );
 
-export const buildCopyName = (kind: keyof typeof copyPrefixes): string =>
-  `${copyPrefixes[kind]}${Hex.encode(
+export const buildCopyName = (): string =>
+  `${copyPrefix}${Hex.encode(
     globalThis.crypto.getRandomValues(new Uint8Array(copyDigits / 2))
   )}`;
 
@@ -72,7 +70,7 @@ export const MachineName = Name.check(
 export const CheckpointName = Name.check(
   Schema.makeFilter(
     (name: string) =>
-      !prefixes.some((prefix) => name.startsWith(prefix)) ||
-      `a checkpoint's name doesn't begin ${prefixes.join(" or ")}, which name template builds' copies`
+      !name.startsWith(copyPrefix) ||
+      `a checkpoint's name doesn't begin ${copyPrefix}, which names template builds' copies`
   )
 );

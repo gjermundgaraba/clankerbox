@@ -1,13 +1,11 @@
 import { Handle } from "@clankerbox/host-contract";
 import { describe, expect, it } from "@effect/vitest";
-import { Internal, Missing, Name } from "@gjermundgaraba/clankerbox-sdk";
-import { Schema } from "effect";
+import { Internal, Missing } from "@gjermundgaraba/clankerbox-sdk";
 import { adjacencyMapToArray, getAdjacencyMap } from "xstate/graph";
 
 import { applied, leavesOf } from "../src/chart.ts";
 import {
   activityOf,
-  buildStoreLease,
   checkpoint,
   checkpointChart,
   leaves,
@@ -99,8 +97,6 @@ const cancelled: CheckpointEvent = {
 
 const gone: CheckpointEvent = { type: "lost", error };
 
-const publish: CheckpointEvent = { type: "publish" };
-
 const vanished: CheckpointEvent = {
   type: "missing",
   host: "linux",
@@ -119,7 +115,6 @@ const events = {
   failed,
   cancelled,
   gone,
-  publish,
   vanished,
 };
 
@@ -131,7 +126,6 @@ const names = [
   "failed",
   "cancelled",
   "gone",
-  "publish",
   "vanished",
 ] as const;
 
@@ -151,33 +145,9 @@ const edges: Readonly<
     cancelled: "discarding.due",
     gone: "discarding.due",
   },
-  "fetching.due": {
-    removal: "deleting.due",
-    read: "fetching.sent",
-  },
-  "fetching.sent": {
-    removal: "deleting.draining",
-    done: "ready",
-    failed: "discarding.due",
-    cancelled: "discarding.due",
-    gone: "discarding.due",
-  },
   ready: {
     removal: "deleting.due",
-    publish: "publishing.due",
     vanished: "failed",
-  },
-  "publishing.due": {
-    removal: "deleting.due",
-    read: "publishing.sent",
-    awaited: "publishing.sent",
-  },
-  "publishing.sent": {
-    removal: "deleting.draining",
-    done: "ready",
-    failed: "discarding.due",
-    cancelled: "discarding.due",
-    gone: "discarding.due",
   },
   "discarding.due": {
     removal: "deleting.due",
@@ -226,11 +196,7 @@ const edges: Readonly<
 const phases: Readonly<Record<Leaf, ShownPhase>> = {
   "capturing.due": "capturing",
   "capturing.sent": "capturing",
-  "fetching.due": "capturing",
-  "fetching.sent": "capturing",
   ready: "ready",
-  "publishing.due": "capturing",
-  "publishing.sent": "capturing",
   "discarding.due": "failed",
   "discarding.sent": "failed",
   "discarding.held": "failed",
@@ -242,15 +208,6 @@ const phases: Readonly<Record<Leaf, ShownPhase>> = {
 };
 
 const representatives = Object.values(events);
-
-const storeLease = (mode: string) => ({
-  resource: "checkpoint",
-  name: buildStoreLease,
-  mode,
-});
-
-const leasesAt = (state: Leaf, fields?: Partial<CheckpointFacts>) =>
-  applied(checkpointChart, rowAt(state, fields), read, undefined).begin?.leases;
 
 const clearing: readonly Leaf[] = [
   "discarding.due",
@@ -360,22 +317,13 @@ describe("the chart", () => {
     ).toStrictEqual([]);
   });
 
-  it("reaches every leaf, with these events from a capture or a fetch", () => {
-    const reached = [
-      undefined,
-      checkpoint.resolveState({
-        value: { fetching: "due" },
-        context: checkpointFacts(),
-      }),
-    ].flatMap((fromState) =>
-      adjacencyMapToArray(
-        getAdjacencyMap(checkpoint, {
-          input: checkpointFacts(),
-          events: [...representatives],
-          fromState,
-        })
-      ).map(({ nextState }) => nextState)
-    );
+  it("reaches every leaf, with these events from a capture", () => {
+    const reached = adjacencyMapToArray(
+      getAdjacencyMap(checkpoint, {
+        input: checkpointFacts(),
+        events: [...representatives],
+      })
+    ).map(({ nextState }) => nextState);
 
     expect(
       leaves.filter((leaf) => !reached.some((state) => state.matches(leaf)))
@@ -415,10 +363,7 @@ describe("the chart", () => {
           (state === "ready" || state === "failed") &&
           Object.entries(taken).some(
             ([edge, to]) =>
-              edge !== "removal" &&
-              edge !== "publish" &&
-              edge !== "vanished" &&
-              to !== state
+              edge !== "removal" && edge !== "vanished" && to !== state
           )
       )
     ).toStrictEqual([]);
@@ -457,29 +402,6 @@ describe("the chart", () => {
         return [begun.begin?.kind, begun.begin?.leases];
       })
     ).toStrictEqual(clearing.map(() => ["deleteCheckpoint", [self]]));
-  });
-
-  it("the build store's lease is a name no checkpoint can take", () => {
-    expect(Schema.is(Name)(buildStoreLease)).toBe(false);
-  });
-
-  it("a publish shares the build store, and only a delete of what was published owns it", () => {
-    const self = { resource: "checkpoint", name: "snap", mode: "own" };
-
-    expect(leasesAt("publishing.due", { published: "snap" })).toStrictEqual([
-      self,
-      storeLease("share"),
-    ]);
-    expect(leasesAt("deleting.due", { published: "snap" })).toStrictEqual([
-      self,
-      storeLease("own"),
-    ]);
-    expect(
-      leasesAt("deleting.due", { published: "built-other" })
-    ).toStrictEqual([self]);
-    expect(
-      leasesAt("fetching.due", { published: "built-other" })
-    ).toStrictEqual([self]);
   });
 });
 
