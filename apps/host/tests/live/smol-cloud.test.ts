@@ -97,7 +97,6 @@ const MachineInfo = Schema.Struct({
   name: Schema.optional(Schema.NullOr(Schema.String)),
   state: Schema.String,
   labels: Schema.optional(Schema.Unknown),
-  ttlSeconds: Schema.optional(Schema.NullOr(Schema.Finite)),
   autoStopSeconds: Schema.optional(Schema.NullOr(Schema.Finite)),
   network: Schema.optional(Schema.Struct({ mode: Schema.String })),
   ports: Schema.optional(Schema.Array(Schema.Struct({ port: Schema.Finite }))),
@@ -401,7 +400,6 @@ describe.runIf(live)("the smol cloud API, as the adapter relies on it", () => {
           ports: [{ port: 22 }],
           network: { mode: "open" },
           autoStopSeconds: 900,
-          ttlSeconds: 3600,
         };
 
         expectStatus(
@@ -674,9 +672,8 @@ describe.runIf(live)("the smol cloud API, as the adapter relies on it", () => {
         expect(restored.ports?.map(({ port }) => port)).toStrictEqual([22]);
         expect(restored.autoStopSeconds).toBe(900);
         expect(restored.network?.mode).toBe("open");
-        answered("a restore's labels, ttlSeconds and resources", {
+        answered("a restore's labels and resources", {
           labels: restored.labels,
-          ttlSeconds: restored.ttlSeconds,
           resources: restored.resources,
         });
 
@@ -846,7 +843,7 @@ const onHost = Effect.gen(function* () {
   const context = yield* Layer.build(
     hostLayer(
       { ...config, tailnet: true },
-      SmolCloud.layer({ apiKeyFile: file, ttlSeconds: 3600 }, config),
+      SmolCloud.layer({ apiKeyFile: file }, config),
       loopbackServer()
     ).pipe(
       Layer.provide(NodeHttpClient.layerNodeHttp),
