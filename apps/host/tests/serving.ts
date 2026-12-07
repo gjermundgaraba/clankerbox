@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { appendFileSync, openSync } from "node:fs";
 import path from "node:path";
 
-import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -255,7 +254,6 @@ export interface FakeApi<F> extends Omit<Faulted, "name" | "sweeps"> {
 export interface Provider<F = unknown> {
   readonly name: "smol-cloud" | "boat";
   readonly image: string;
-  readonly traits: RuntimeTraits;
   readonly fake: (
     dir: string,
     record: Recorder | undefined

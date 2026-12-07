@@ -48,7 +48,6 @@ export interface FakeSmolCloudOptions {
   readonly dir: string;
   readonly key: string;
   readonly onCall?: ((call: string) => void) | undefined;
-  readonly guestPath?: string | undefined;
 }
 
 export type Dropping = Dropped | "capture" | "exec" | "resize";
@@ -623,7 +622,7 @@ export const fakeSmolCloud = (
               ...process.env,
               CLANKERBOX_ROOT: machine.root,
               CLANKERBOX_USER: body.user ?? "root",
-              PATH: `${bin}:${options.guestPath ?? process.env["PATH"] ?? ""}`,
+              PATH: `${bin}:${process.env["PATH"] ?? ""}`,
             }
           );
 

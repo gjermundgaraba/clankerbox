@@ -87,6 +87,12 @@ const goneFlags = new Set(
 
 const goneFiles = changed.filter((file) => !tracked.includes(file));
 
+const namedBy = (span: string) => (file: string) =>
+  file === span || file.endsWith(`/${span}`);
+
+const stillNamed = (span: string) =>
+  tracked.some(namedBy(span)) || sources.some((text) => text.includes(span));
+
 const memberGone = (span: string) => {
   const qualified =
     /^(?<owner>[A-Z][\w$]*)\.(?<member>[a-z_$][\w$]*)(?:\(.*\))?$/u.exec(span);
@@ -128,7 +134,7 @@ for (const doc of tracked.filter((file) => file.endsWith(".md"))) {
       const cited =
         (flag !== undefined && goneFlags.has(flag) ? `--${flag}` : undefined) ??
         words(name).find((word) => gone.has(word)) ??
-        goneFiles.find((file) => file === span || file.endsWith(`/${span}`)) ??
+        (stillNamed(span) ? undefined : goneFiles.find(namedBy(span))) ??
         (memberGone(span) ? span : undefined);
 
       if (cited !== undefined) {

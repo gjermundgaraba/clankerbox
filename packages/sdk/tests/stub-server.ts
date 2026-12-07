@@ -53,7 +53,7 @@ import type {
 
 export type Step<Row, Stage> = Stage | Partial<Row> | "gone" | "down" | "cut";
 
-export type MachineStep = Step<Machine, Phase>;
+type MachineStep = Step<Machine, Phase>;
 
 export type CheckpointStep = Step<Checkpoint, Checkpoint["phase"]>;
 

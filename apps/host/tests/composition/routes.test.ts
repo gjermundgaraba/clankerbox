@@ -750,18 +750,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a rented step runs whole: a later step of its machine cuts it short only once the provider call it waits on has answered",
     () =>
       Effect.gen(function* () {
-        const host = yield* startRentedHost(yield* scratch, {
-          runtime: "smol-cloud",
-          id: "smol-cloud-1",
-        });
-
-        const { api } = host;
-
-        if (api.runtime !== "smol-cloud") {
-          return yield* Effect.die(new Error("the host isn't on smol cloud"));
-        }
-
-        const { fake } = api;
+        const host = yield* startRentedHost(yield* scratch, "smol-cloud-1");
+        const { fake } = host;
 
         yield* deliver(host.url, made("op-1"));
 
