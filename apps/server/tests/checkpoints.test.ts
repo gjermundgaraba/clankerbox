@@ -1028,8 +1028,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           request("other", { runtime: runtimes.fixed })
         );
 
-        yield* client.stopMachine({ id: "other" });
-
         yield* made.crash;
 
         const entered = yield* Deferred.make<true>();

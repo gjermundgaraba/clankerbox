@@ -577,16 +577,6 @@ export const stubServer = (options: StubServerOptions = {}) => {
   }: Parameters<Client.Interface["stopMachine"]>[0]) =>
     Effect.gen(function* () {
       if (capture !== undefined) {
-        const found = yield* findMade(id);
-
-        if (found.state !== "running") {
-          return yield* new WrongState({
-            message: `machine ${id} is ${found.state}, and a capture takes a running one`,
-            machine: id,
-            state: found.state,
-          });
-        }
-
         yield* recordCapture(id, capture.name, capture);
       }
 
