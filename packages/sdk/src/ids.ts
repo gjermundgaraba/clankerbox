@@ -53,6 +53,7 @@ export const isBuildCopy = (name: string): boolean =>
 
 // smolvm takes a VM whose name begins so for a builder of its own:
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L1607-L1627
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/machine.rs#L1359-L1363
 const builderWords = ["image-seed", "init-bake"];
 
 /** A name a client gives a new machine, which is never smolvm's builders'. */

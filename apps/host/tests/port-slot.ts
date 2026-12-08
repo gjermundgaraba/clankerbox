@@ -12,11 +12,6 @@ export const slotsTo = 32_000;
 
 export const slotSize = 250;
 
-/**
- * The port of a slot a run listens on while it holds the slot. The kernel lets one process listen
- * on a port and frees it the moment that process ends, so a claim is never stale and two runs never
- * hold one slot.
- */
 export const claimOffset = slotSize - 1;
 
 export const planeRange = 20;

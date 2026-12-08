@@ -62,11 +62,8 @@ const linuxEphemeral = (
     return fallback;
   });
 
-/**
- * The first file in a recursive GNU `ls -lRA` listing whose mode a `+` follows, as GNU ls marks a
- * file with a POSIX ACL:
- * https://www.gnu.org/software/coreutils/manual/html_node/What-information-is-listed.html
- */
+// GNU ls prints '+' after the mode for alternate access methods such as POSIX ACLs:
+// https://www.gnu.org/software/coreutils/manual/html_node/What-information-is-listed.html
 export const firstAclHolderIn = (
   directory: string,
   listing: string

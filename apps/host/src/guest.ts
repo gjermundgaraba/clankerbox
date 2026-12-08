@@ -113,9 +113,8 @@ export const prepareBase = (
     )
   );
 
-// A guest's /dev/shm may be mounted noexec. A kernel gives the rest of a `#!` line to its
-// interpreter, on Linux as one argument and on macOS split on blanks, and a script without one
-// runs under sh:
+// A guest's /dev/shm may be mounted noexec. Linux passes the rest of a `#!` line as one
+// argument; macOS splits it on blanks:
 // https://man7.org/linux/man-pages/man2/execve.2.html#DESCRIPTION
 const setupHeld = [
   "set -eu",
@@ -141,7 +140,7 @@ const setupHeld = [
 ].join("\n");
 
 const heldDir = [
-  // /dev/shm is a tmpfs, which lives in memory:
+  // Linux uses tmpfs for /dev/shm:
   // https://www.kernel.org/doc/html/latest/filesystems/tmpfs.html
   "kernel=$(uname -s)",
   `if [ "$kernel" = Linux ]; then held="$root/dev/shm"; else held="$root/var/tmp"; fi`,
@@ -268,12 +267,12 @@ const dropNode = [
 
 const resolver = `${stateDir}/resolv.conf`;
 
-// smolvm writes the guest's /etc/resolv.conf again at every exec:
-// https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-agent/src/storage.rs#L4623
+// smolvm refreshes /etc/resolv.conf when it reuses or remounts a persistent overlay:
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-agent/src/storage.rs#L4558-L4597
 // Tailscale puts its own back only while the overwrites differ and stay under 10 in 5 seconds:
 // https://github.com/tailscale/tailscale/blob/v1.104.6/net/dns/direct.go#L511
 // and writes in place a file it can't rename, as a bind mount is:
-// https://github.com/tailscale/tailscale/blob/v1.104.6/net/dns/direct.go#L270
+// https://github.com/tailscale/tailscale/blob/v1.104.6/net/dns/direct.go#L271-L277
 const ownResolver = [
   `if [ "$(uname -s)" = Linux ] && [ -f "$root/etc/resolv.conf" ] && [ ! -L "$root/etc/resolv.conf" ] && ! mountpoint -q "$root/etc/resolv.conf"; then`,
   `  cat "$root/etc/resolv.conf" >"${resolver}"`,
@@ -313,7 +312,7 @@ export const tailnetScript = [
   ...ownResolver,
   `if [ "$joining" != join ]; then`,
   ...nodeProcess.map((line) => `  ${line}`),
-  // The CLI retries a refused socket for 2 seconds, and up to 5 while any tailscaled runs:
+  // The CLI retries socket connection errors for 2 seconds, and up to 5 while tailscaled runs:
   // https://github.com/tailscale/tailscale/blob/v1.104.4/safesocket/safesocket.go#L43
   "  answering=",
   "  stuck=",

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Needs the kind release CI installs (ci.yml, "Install kind"): v0.31 writes a kubeadm config the node below refuses.
+# Kubernetes 1.37 needs the kubeadm v1beta4 config that kind switched to in v0.32.0:
+# https://github.com/kubernetes-sigs/kind/releases/tag/v0.32.0
 set -euo pipefail
 
 out=${CLANKERBOX_KIND:-${TMPDIR:-/tmp}/clankerbox-kind}

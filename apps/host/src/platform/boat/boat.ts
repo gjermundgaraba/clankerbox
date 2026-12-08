@@ -97,7 +97,7 @@ const running = new Set(["ready", "idle", "running"]);
  * `Sandbox.state` and `dataExpiredAt`, and https://docs.boat.dev/llms-full.txt's "A sandbox is in
  * error", define them: a create or fork that got no machine, read once before a 404; a machine
  * boat lost or failed to start, unbilled, which the docs say a resume recovers; and a sandbox whose
- * data boat deleted 14 days into a stop, which no resume or fork can bring back.
+ * data boat deleted after at least 14 days stopped, which no resume or fork can bring back.
  */
 type Held =
   | "running"
@@ -187,10 +187,8 @@ const restoringOf = (sandbox: Sandbox | undefined): Restoring => ({
 });
 
 /**
- * Ends where a make or start does, a running sandbox only once it is `hydrated`, as
- * https://docs.boat.dev/openapi/boat-v1.yaml's `Sandbox.hydrated` defines it: boat copies a resumed
- * or forked sandbox's files in while it runs, and moves them onto its disk under the programs
- * started before that ends.
+ * Boat copies a resumed or forked sandbox's files in the background while it runs and may remount
+ * restored Docker volumes. See `Sandbox.hydrated` in https://docs.boat.dev/openapi/boat-v1.yaml.
  */
 const restored = (
   found: Restoring
@@ -212,13 +210,9 @@ const pollEvery = Duration.millis(500);
 const listedWithin = Duration.seconds(5);
 
 /**
- * The bound on boat's save of a sandbox, a fork's or a capture's, which is longer than a step's
- * 10 minutes: boat's fresh save of a running sandbox runs minutes, and varies by more than three
- * times on the same data. Measured live on 2026-11-21, a large sandbox holding 90 GiB of random data
- * saved in 694 s, 906 s and 2807 s, and 100 GiB of sparse file in 177 s and 332 s.
- * It is a total cap, not a stall bound, because nothing boat shows moves while a save runs: the
- * saved snapshot reads `saving` throughout, and the sandbox's `updatedAt` and
- * `lastSnapshotAttemptAt` stand still, both seen live through a 15-minute save.
+ * Measured live on 2026-11-21: Boat saved a large sandbox holding 90 GiB of random data in 694 s,
+ * 906 s and 2807 s, and 100 GiB of sparse file in 177 s and 332 s. During a 15-minute save,
+ * `status` stayed `saving` and neither `updatedAt` nor `lastSnapshotAttemptAt` moved.
  * https://docs.boat.dev/openapi/boat-v1.yaml (`SavedSnapshot.status`, `Sandbox.lastSnapshotAttemptAt`)
  */
 const savingWithin = Duration.hours(2);
@@ -493,8 +487,7 @@ export const make = (
     // A save of a running sandbox is a fresh capture, which can run minutes, where a fork reads the
     // newest automatic snapshot, up to a minute old:
     // https://docs.boat.dev/snapshots/resume-and-fork
-    // A create from a saved snapshot that is still saving is answered with a sandbox, seen live on
-    // 2026-11-21, so a save is waited out to `ready` before anything is made from it.
+    // Boat accepted a create from a still-saving snapshot on 2026-11-21.
     const savedAs = (machine: Target, name: string, what: string) =>
       Effect.gen(function* () {
         const before = yield* api

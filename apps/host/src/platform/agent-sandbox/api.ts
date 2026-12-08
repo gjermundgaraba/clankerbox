@@ -172,12 +172,8 @@ class Refused extends Schema.TaggedError<
 
 export type ApiError = ProviderError<Refused>;
 
-/**
- * Reads the API server's answer of HTTP 400 or more. Its own is a `Status`, but for one whose
- * `reason` is `Timeout`, which says the request may still be processed, so a lost answer:
- * https://github.com/kubernetes/apimachinery/blob/v0.37.0/pkg/apis/meta/v1/types.go#L921
- * `ServerTimeout` and `TooManyRequests` say it took nothing and asks to be waited out.
- */
+// Kubernetes may still process a request after returning StatusReasonTimeout:
+// https://github.com/kubernetes/apimachinery/blob/v0.37.0/pkg/api/errors/errors.go#L399-L401
 const refusal = (
   response: HttpClientResponse.HttpClientResponse,
   _asked: unknown,

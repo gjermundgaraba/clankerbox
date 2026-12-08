@@ -165,8 +165,12 @@ const recordMinutes = 60;
 // https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html
 // Reading the stat of a process that exits as it is read fails, which ends mawk at a `getline`,
 // and `grep -s` passes over; `grep -H` starts each line it prints with its file's name.
-// macOS's `ps -E` prints a process's environment after its arguments, also another user's to root,
-// a newline in either as `\012`, so each process on a line of its own, and `lstart` as five words.
+// macOS's `ps -E` appends the environment to the arguments (also another user's to root),
+// escapes newlines in both, and formats `lstart` with the locale's `%c`:
+// https://github.com/apple-oss-distributions/adv_cmds/blob/adv_cmds-237/ps/ps.c#L298-L301
+// https://github.com/apple-oss-distributions/adv_cmds/blob/adv_cmds-237/ps/print.c#L255-L285
+// https://github.com/apple-oss-distributions/adv_cmds/blob/adv_cmds-237/ps/print.c#L338-L342
+// https://github.com/apple-oss-distributions/adv_cmds/blob/adv_cmds-237/ps/print.c#L680-L693
 // sudo, on a pty, stops its parent's process group once it sees its command stop, which holds
 // smolvm's agent and the end on a restored machine:
 // https://github.com/sudo-project/sudo/blob/v1.9.17p2/src/exec_pty.c#L276-L287

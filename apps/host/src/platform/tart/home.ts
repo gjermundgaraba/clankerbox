@@ -7,10 +7,6 @@ import type { FileSystem } from "effect";
 
 import { files } from "../process.ts";
 
-/**
- * Reading a VM's directory costs the same however many VMs the home holds, where `tart list` and
- * `tart get` open each VM's disk through `diskutil`.
- */
 export interface Home {
   readonly directory: (vm: string) => string;
   readonly runLock: (vm: string) => string;
@@ -43,6 +39,10 @@ export const make = (
     directory,
     // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L48
     runLock: (vm) => path.join(directory(vm), "config.json"),
+    // `tart list` and `tart get` ask `diskutil` for standalone ASIF disk capacity:
+    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/List.swift#L40-L48
+    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Get.swift#L35-L36
+    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L477-L484
     countsAsVm: (vm) =>
       files(
         `couldn't read ${directory(vm)}`,

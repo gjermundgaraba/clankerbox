@@ -6,7 +6,7 @@ import { Tailnet } from "../tailnet.ts";
 
 const Tags = Schema.NonEmptyArray(
   Schema.String.check(
-    // CheckTag in https://github.com/tailscale/tailscale/blob/main/tailcfg/tailcfg.go
+    // https://github.com/tailscale/tailscale/blob/v1.104.6/tailcfg/tailcfg.go#L766-L785
     Schema.isPattern(/^tag:[A-Za-z][A-Za-z0-9-]*$/u, {
       message: "a tag, such as tag:clankerbox-machine",
     })

@@ -90,12 +90,10 @@ export const labelledWith = (
 
 /**
  * What the control plane is doing about a machine. A client waits for a rest:
- * `settled`, at rest with what was asked; `failed`, after a step failed, or after its runtime
- * stopped a machine asked to run (`Machine.unasked`), until the next request, as nothing is retried.
- * A machine `failed` so, as a routine idle stop on boat or smol cloud leaves it, is intact, its
- * disk kept, and waits to be started: answer it with a start, never a delete and a create again,
- * which loses its disk;
- * and `lost`, one the runtime no longer has, which can only be deleted. `waiting` is no rest: the
+ * `settled`, at rest with what was asked; `failed`, after a step failed or its runtime stopped a
+ * machine asked to run (`Machine.unasked`). An idle stop on boat or smol cloud leaves the disk
+ * intact. Start the same machine to keep its disk. `lost` means the runtime no longer has the
+ * machine and it can only be deleted. `waiting` is no rest: the
  * control plane can't read the machine's host, so it tells nothing of a request, which stays saved
  * and acts when it can, and a wait reads on through it as through an outage. `creating` makes or
  * copies the machine, and a machine whose create fails is deleted, its row kept `failed` to say
@@ -295,9 +293,9 @@ export const stateLabel = ({ state, desired, phase }: Machine): string => {
 };
 
 /**
- * A copy of a machine's disk, as a fork takes one. A client waits on `phase`: a checkpoint is
- * usable only `ready`, and never changes after. A capture that failed stays `failed` to say why, holding no copy. One
- * with `expiresAt` is deleted by the control plane once that time has passed.
+ * A copy of a machine's disk that may also hold memory. A client waits on `phase`: a checkpoint
+ * is usable only when `ready`. A capture that failed stays `failed` to say why, holding no copy.
+ * The control plane deletes a checkpoint with `expiresAt` once that time has passed.
  */
 export const Checkpoint = Schema.Struct({
   id: Name,
@@ -321,10 +319,9 @@ const BuildPhase = Schema.Literals(["building", "ready", "failed"]);
  * run within `setupTimeoutSeconds`, on the tailnet with `tailnet`, copied and deleted. The copy
  * stays on `host`, and every machine cloned from the build runs there. With `tailnet`, each machine
  * cloned from it joins the tailnet too. A create clones a build only `ready`, at its sizes, or in a
- * class with at least its RAM and disk, and a ready build never changes. A failed one, also one a
- * restart of the control plane ended, keeps its `error` until a later build ends. A ready one with
- * an `error` is one whose copy its host lost, which takes no create until the template is built
- * again.
+ * class with at least its RAM and disk. A failed build, including one cut short by a control plane
+ * restart, keeps its `error` until a later build ends. If a host loses the copy, the build still
+ * reads `ready` with an `error` and can't be cloned until the template is built again.
  */
 export const Build = Schema.Struct({
   id: BuildId,
@@ -593,10 +590,7 @@ const fromBase = {
   tailnet: Schema.optionalKey(Schema.Literal(true)),
 };
 
-/**
- * A template's build, at its sizes or in the class given, with no setup run. Its clone runs on
- * the build's runtime, as only hosts of that runtime hold a copy of the build.
- */
+/** Clone a template build on its host, at its sizes or in the class given, without running setup. */
 export const TemplateSpec = Schema.Struct(fromTemplate);
 
 /**
@@ -607,10 +601,6 @@ export const TemplateSpec = Schema.Struct(fromTemplate);
  */
 export const BaseSpec = Schema.Struct(fromBase);
 
-/**
- * What a machine is made from. A spec that names a template is read as one, whatever else it
- * holds.
- */
 export const MachineSpec = Schema.Union([TemplateSpec, BaseSpec]);
 
 export type MachineSpec = typeof MachineSpec.Type;
@@ -723,10 +713,9 @@ const ArgumentText = Schema.String.check(
 /**
  * A command run in a running machine as `user`, root when it is left out, with `env` set for it,
  * `stdin`, which is text, written whole, and ended with exit code 124 after `timeoutSeconds`.
- * Nothing logs or stores `env` or `stdin`: they can carry secrets. The command runs as long as the
- * request does, and its end or its timeout ends what it started. No argument, `user` or value of
- * `env` holds a NUL byte, and each name in `env` is a variable's name; the host answers `Invalid` to
- * `CLANKERBOX_EXEC`, its mark of the command.
+ * Nothing logs or stores `env` or `stdin`: they can carry secrets. A canceled or timed-out request
+ * asks the host to end the command in the guest. Arguments, `user` and `env` values cannot hold
+ * a NUL byte. Each `env` key is a variable's name; the host reserves `CLANKERBOX_EXEC`.
  */
 export const ExecRequest = Schema.Struct({
   id: Name,
@@ -777,9 +766,9 @@ export type ResizeRequest = typeof ResizeRequest.Type;
 
 /**
  * A build of `template` from `base` on `runtime` in its size class, with `setup`, on `host` if one is
- * named. Each build gives them all, and a setup without a timeout takes the host's. Only a host of
- * that runtime takes the build, so each of its clones runs on it too. With `tailnet`, its setup
- * runs on the control plane's tailnet and each machine cloned from it joins it.
+ * named. Each build gives them all, and a setup without a timeout takes the host's. Each clone
+ * runs on the host that built it. With `tailnet`, setup runs on the control plane's tailnet and
+ * each clone joins it.
  */
 export const BuildRequest = Schema.Struct({
   template: Name,

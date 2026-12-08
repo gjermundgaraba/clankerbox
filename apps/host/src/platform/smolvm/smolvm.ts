@@ -144,8 +144,8 @@ export const observeEach = (
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/systemd_scope.rs#L469
 const scopeName = (native: string): string => `smolvm-vm-${native}.scope`;
 
-// A plain template, else its .zst, which smolvm expands beside it on first use, each machine into
-// a file of its own that it renames into place unless another got there first:
+// smolvm prefers a plain template. It expands a .zst into a staging file on first use and
+// publishes it beside the .zst unless another launch published it first:
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-pack/src/assets.rs#L578-L609
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-pack/src/assets.rs#L669-L694
 export const templates = [
@@ -252,6 +252,7 @@ const pidLimit = 2 ** 22;
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L1607-L1627
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L452-L458
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/machine.rs#L1143-L1164
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/machine.rs#L1359-L1363
 const builderPrefixes = [
   {
     prefix: "image-seed-",
@@ -301,8 +302,7 @@ const alive: ReadonlySet<RecordState> = new Set([
   "frozen",
 ]);
 
-// smolvm pauses a machine only when asked to, or from its `serve` daemon's memory guard, and a host
-// does neither, so a machine reads `paused` or `pausing` only where something else paused it:
+// smolvm's `serve` daemon can pause a machine under memory pressure:
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/api/memory_pressure.rs#L815
 export const stateOf = (state: RecordState): MachineState =>
   alive.has(state) ? "running" : "stopped";
@@ -682,8 +682,9 @@ export const make = (
     // The pack holds the container's root filesystem, the image's layers flattened under what the
     // guest wrote, and with --include-workspace its /workspace; the rest of the storage disk,
     // smolvm's layer cache and volumes, stays behind.
-    // The helper takes up to 4G of the host's RAM for the length of the pack:
-    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/pack_export.rs#L498-L527
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/pack_export.rs#L1714-L1807
+    // The helper defaults to at most 4 GiB of RAM:
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/pack_export.rs#L476-L521
     const packed = (machine: Target, directory: string) =>
       Effect.gen(function* () {
         const stub = path.join(directory, packStub);
@@ -851,7 +852,7 @@ export const make = (
     const objects = path.join(paths.store, "objects");
 
     const prune = Effect.gen(function* () {
-      // https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-checkpoint/src/store.rs#L1677
+      // https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-checkpoint/src/store.rs#L1677-L1683
       if (yield* files(`couldn't check ${objects}`, fs.exists(objects))) {
         yield* call(
           ["machine", "checkpoint-prune", "--store", paths.store],
@@ -1128,7 +1129,7 @@ export const make = (
             return yield* missing(traits.runtime, machine);
           }
 
-          // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/vm_common.rs#L1777
+          // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/vm_common.rs#L1890-L1905
           if (recorded === "frozen") {
             return yield* new WrongState({
               message: `smolvm reads machine ${machine.name} ${recorded}, and doesn't start it from there`,
