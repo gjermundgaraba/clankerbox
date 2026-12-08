@@ -111,11 +111,10 @@ export interface Options {
    * How long a mutation may take, its reply and its wait for its machine, checkpoint or build to
    * rest together, unbounded by default, as a template's build can take hours. One that outlasts it
    * fails `Unavailable`: one whose reply hadn't come may have run, and one whose wait it cut is saved
-   * and still acts on the server. A read made on its own, and an exec, which has its own, take the
-   * reply timeout alone.
+   * and still acts on the server. Reads and exec calls do not use this limit.
    */
   readonly timeout?: Duration.Duration | undefined;
-  /** How long any call waits for the control plane's reply, `replyTimeout` by default. */
+  /** Base time to wait for a reply, `replyTimeout` by default, before adding a read hold or exec budget. */
   readonly replyTimeout?: Duration.Duration | undefined;
   /** Answer a mutation as soon as the server has recorded it, instead of waiting for its rest. */
   readonly noWait?: boolean | undefined;

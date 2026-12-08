@@ -256,10 +256,8 @@ const holds = (sandbox: Sandbox, type: string) =>
 const endedReasons = new Set(["PodFailed", "PodSucceeded"]);
 
 /**
- * How a Sandbox holds its machine, by its conditions as agent-sandbox v1.0.12 sets them for the
- * generation it observed:
+ * Agent-sandbox reports conditions for the generation it observed:
  * https://github.com/kubernetes-sigs/agent-sandbox/blob/v1.0.12/api/v1beta1/sandbox_types.go#L45-L143
- * `ended` is a guest whose pod exited, which a pod that never restarts leaves until a suspend.
  */
 type Held = "running" | "stopping" | "stopped" | "ended" | "moving" | "gone";
 
@@ -1061,8 +1059,8 @@ export const make = (
         );
       }).pipe(Effect.uninterruptible);
 
-    // Kubernetes mounts a claim by its name alone, so a guest boots only once its own disk is
-    // there: https://kubernetes.io/docs/concepts/storage/persistent-volumes/#claims-as-volumes
+    // Kubernetes mounts a claim by name alone:
+    // https://kubernetes.io/docs/concepts/storage/persistent-volumes/#claims-as-volumes
     const diskHeld = (machine: Identity) =>
       claims.get(diskName(machine.instance)).pipe(
         Effect.mapError(internal(`couldn't read ${machine.name}'s disk`)),

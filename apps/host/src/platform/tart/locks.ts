@@ -1,6 +1,6 @@
 import { Result } from "effect";
 
-/** The program that reads the locks, macOS's own Perl, which can ask `fcntl` what Node can't. */
+// Why: macOS's Perl exposes fcntl(F_GETLK), which Node's fs API does not.
 export const reader = "/usr/bin/perl";
 
 // https://github.com/openai/tart/blob/2.42.0/Sources/tart/PIDLock.swift#L36

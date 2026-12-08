@@ -415,7 +415,6 @@ export const make = (
         )
       );
 
-    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L65
     const stateWith = (
       vm: string,
       holder: number
@@ -570,6 +569,7 @@ export const make = (
         }
       });
 
+    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Run.swift#L617-L622
     const started = (vm: string, since: number) => {
       const socket = path.join(home.directory(vm), "control.sock");
 
@@ -596,7 +596,6 @@ export const make = (
       );
     };
 
-    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Run.swift#L618
     const launch = (machine: Target) =>
       Effect.gen(function* () {
         const vm = machine.handle;
@@ -695,11 +694,8 @@ export const make = (
         }
       });
 
-    /**
-     * The flags without `--disk-size` where the VM's disk already reads the GiB asked: the GB that
-     * GiB rounds up to can land below the bytes an ASIF disk holds, which Tart refuses as a shrink.
-     * https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L318-L335
-     */
+    // A whole-GB --disk-size can be smaller than the current ASIF disk in bytes. Tart refuses shrinks:
+    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L318-L335
     const unchangedDisk = (
       vm: string,
       sizes: Sizes,

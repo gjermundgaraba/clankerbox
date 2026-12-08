@@ -18,7 +18,7 @@ import type { Dial, Execution } from "../../runtime.ts";
  * The Kubernetes API's channel protocols over a WebSocket, as
  * https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apimachinery/pkg/util/remotecommand/constants.go
  * names them: every frame starts with its channel's byte. `v5.channel.k8s.io` adds the frame
- * `[255, 0]`, which closes stdin; a port-forward is served only under `v4.channel.k8s.io`.
+ * `[255, 0]`, which closes stdin.
  */
 const execProtocol = "v5.channel.k8s.io";
 
@@ -156,10 +156,6 @@ export const internal =
   (error: { readonly message: string }): Internal =>
     new Internal({ message: `${what}: ${error.message}` });
 
-/**
- * Closing the scope closes the socket, which leaves the command running in the container, as
- * `guest.ts` expects of an exec cut short.
- */
 export const exec = (
   endpoint: Endpoint,
   pod: { readonly namespace: string; readonly name: string },
@@ -227,12 +223,8 @@ export const exec = (
     return { output, exitCode: Deferred.await(exit) };
   });
 
-/**
- * Carries a connection to `port` of `pod` through `pods/portforward`. Each channel's first two
- * bytes name the port; the error channel's data, once past them, fails the connection. The
- * protocol carries no half-close, so the connection ends, closing its socket, once `input` ends,
- * as a client that disconnects ends it.
- */
+// Each port-forward channel starts with the port in two bytes:
+// https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/cri-streaming/pkg/streaming/portforward/websocket.go#L130-L135
 export const forward =
   (
     endpoint: Endpoint,

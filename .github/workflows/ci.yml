@@ -118,9 +118,8 @@ jobs:
           run-install: false
       - run: vp install --frozen-lockfile
       - name: Install smolvm to a prefix that carries no POSIX ACL
-        # The runner's /opt holds a default ACL, which smolvm's guest kernel can't copy up (#116),
-        # so the prefix lies under /srv, and is checked after the install: getfacl -s lists only
-        # files that carry an ACL.
+        # The runner's /opt holds a default ACL, which smolvm's guest kernel can't copy up:
+        # https://github.com/gjermundgaraba/clankerbox/issues/116
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends acl zstd

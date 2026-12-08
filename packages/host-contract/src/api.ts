@@ -289,10 +289,9 @@ export const HostHttp = ActionHttp.make(
   { prefix: "/host" }
 );
 
-/**
- * The status, with no body, a host answers each request with while it stops: one that comes then,
- * and, as Effect's HTTP server does, one the stop cuts.
- */
+// Effect sends an empty 503 when the server interrupts a request:
+// https://github.com/Effect-TS/effect/blob/effect@4.2.0/packages/effect/src/http/HttpServerError.ts#L339-L342
+// https://github.com/Effect-TS/effect/blob/effect@4.2.0/packages/effect/src/http/HttpServerError.ts#L382
 export const stoppingStatus = 503;
 
 export const hostActionsByName = Action.byName(HostHttp.actions);
