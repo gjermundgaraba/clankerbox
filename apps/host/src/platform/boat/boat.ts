@@ -186,10 +186,8 @@ const restoringOf = (sandbox: Sandbox | undefined): Restoring => ({
   hydrated: sandbox?.hydrated !== false,
 });
 
-/**
- * Boat copies a resumed or forked sandbox's files in the background while it runs and may remount
- * restored Docker volumes. See `Sandbox.hydrated` in https://docs.boat.dev/openapi/boat-v1.yaml.
- */
+// A Boat guest joined to the tailnet before hydration can lose its Tailscale socket:
+// https://github.com/gjermundgaraba/clankerbox/commit/76595efc5f688dac1970a2549c8fbe5a99e6d5fe
 const restored = (
   found: Restoring
 ): found is Restoring & { readonly held: End<"running"> } =>
@@ -209,12 +207,8 @@ const pollEvery = Duration.millis(500);
 
 const listedWithin = Duration.seconds(5);
 
-/**
- * Measured live on 2026-11-21: Boat saved a large sandbox holding 90 GiB of random data in 694 s,
- * 906 s and 2807 s, and 100 GiB of sparse file in 177 s and 332 s. During a 15-minute save,
- * `status` stayed `saving` and neither `updatedAt` nor `lastSnapshotAttemptAt` moved.
- * https://docs.boat.dev/openapi/boat-v1.yaml (`SavedSnapshot.status`, `Sandbox.lastSnapshotAttemptAt`)
- */
+// Boat reports no progress during a save, even in updatedAt or lastSnapshotAttemptAt:
+// https://github.com/gjermundgaraba/clankerbox/commit/cfb98b89977939811607608dcfd4f10671b041b9
 const savingWithin = Duration.hours(2);
 
 const internal =

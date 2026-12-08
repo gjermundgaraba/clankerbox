@@ -116,6 +116,7 @@ export const prepareBase = (
 // A guest's /dev/shm may be mounted noexec. Linux passes the rest of a `#!` line as one
 // argument; macOS splits it on blanks:
 // https://man7.org/linux/man-pages/man2/execve.2.html#DESCRIPTION
+// https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.61.12/bsd/kern/kern_exec.c#L6594-L6622
 const setupHeld = [
   "set -eu",
   "kernel=$2",
