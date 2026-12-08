@@ -1362,15 +1362,15 @@ describe("the chart", () => {
 
         const { next, begin, finish } = go(row, {
           type: "sized",
-          sizing: { cpu: 4 },
+          sizes: { cpu: 4, ramMib: 3072, diskGib: 7 },
         });
 
         return (
           next === "removed" ||
           next.state !== state ||
           next.cpu !== 4 ||
-          next.ramMib !== row.ramMib ||
-          next.diskGib !== row.diskGib ||
+          next.ramMib !== 3072 ||
+          next.diskGib !== 7 ||
           begin !== undefined ||
           finish
         );

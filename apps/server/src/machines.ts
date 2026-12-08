@@ -487,8 +487,8 @@ export const make = (
               Effect.logWarning(
                 `couldn't read the sizes of ${found.name}, so it keeps those it has: ${message}`
               ),
-            onSuccess: (sizing) =>
-              Effect.asVoid(applying(found.name, { type: "sized", sizing })),
+            onSuccess: (sizes) =>
+              Effect.asVoid(applying(found.name, { type: "sized", sizes })),
           })
         );
 

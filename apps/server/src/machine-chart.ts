@@ -27,6 +27,8 @@ type HostError = NonNullable<Facts["error"]>;
 
 type Sizing = NonNullable<Facts["resize"]>;
 
+type Sizes = Pick<Facts, "cpu" | "ramMib" | "diskGib">;
+
 type Handle = NonNullable<Facts["handle"]>;
 
 type Endpoint = NonNullable<Facts["endpoint"]>;
@@ -82,7 +84,7 @@ const events = {
   adopted: types<Reach & { readonly instance: string }>(),
   reported: types<Done | NotDone>(),
   lost: types<{ readonly error: HostError }>(),
-  sized: types<{ readonly sizing: Sizing }>(),
+  sized: types<{ readonly sizes: Sizes }>(),
 };
 
 export type MachineEvent = InferEvents<typeof events>;
@@ -263,13 +265,7 @@ export const machine = setup({
   context: ({ input }) => input,
   initial: "making",
   on: {
-    sized: ({ context, event }) => ({
-      context: {
-        cpu: event.sizing.cpu ?? context.cpu,
-        ramMib: event.sizing.ramMib ?? context.ramMib,
-        diskGib: event.sizing.diskGib ?? context.diskGib,
-      },
-    }),
+    sized: ({ event }) => ({ context: event.sizes }),
     adopted: ({ context, event }) =>
       event.instance === context.instance
         ? { context: reached(context, event) }

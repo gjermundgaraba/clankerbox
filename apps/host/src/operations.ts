@@ -15,7 +15,6 @@ import {
   resizeRefusal,
   sizedBy,
 } from "@clankerbox/host-contract/traits";
-import type { Sizing } from "@clankerbox/host-contract/traits";
 import {
   Conflict,
   Internal,
@@ -28,6 +27,7 @@ import type {
   HostError,
   Invalid,
   Missing,
+  Sizes,
   TailnetStatus,
 } from "@gjermundgaraba/clankerbox-sdk";
 import {
@@ -96,7 +96,7 @@ export interface Interface {
   ) => Effect.Effect<Observed, Internal>;
   readonly sizes: (
     machine: MachineRef
-  ) => Effect.Effect<Sizing, Missing | Internal>;
+  ) => Effect.Effect<Sizes, Missing | Internal>;
   readonly capacity: (
     machines: readonly MachineRef[]
   ) => ReturnType<Runtime["Service"]["capacity"]>;

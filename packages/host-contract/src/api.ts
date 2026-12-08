@@ -229,7 +229,7 @@ export const HostHttp = ActionHttp.make(
       error: [Invalid, Missing, Internal] as const,
       description: "Read back the sizes the runtime holds for a machine.",
       input: Schema.Struct({ machine: MachineRef }),
-      success: Sizing,
+      success: Sizes,
     }),
     Action.make("readCapacity", {
       ...read,
