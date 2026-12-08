@@ -3,6 +3,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
 import type { Report, Step } from "@clankerbox/host-contract";
+import type { Sizing } from "@clankerbox/host-contract/traits";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import {
@@ -12,7 +13,7 @@ import {
   WrongState,
   sizeClasses,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Setup, Sizing } from "@gjermundgaraba/clankerbox-sdk";
+import type { Setup } from "@gjermundgaraba/clankerbox-sdk";
 import {
   chmod,
   exists,

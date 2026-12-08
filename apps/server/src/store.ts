@@ -1,4 +1,5 @@
 import { Handle, Step } from "@clankerbox/host-contract";
+import { Sizing } from "@clankerbox/host-contract/traits";
 import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import {
   Build,
@@ -8,7 +9,6 @@ import {
   NotFound,
   Port,
   RuntimeName,
-  Sizing,
   Unasked,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {

@@ -10,21 +10,24 @@ import type {
   Source,
   Step,
 } from "@clankerbox/host-contract";
-import { pinRefusal, resizeRefusal } from "@clankerbox/host-contract/traits";
+import {
+  pinRefusal,
+  resizeRefusal,
+  sizedBy,
+} from "@clankerbox/host-contract/traits";
+import type { Sizing } from "@clankerbox/host-contract/traits";
 import {
   Conflict,
   Internal,
   NotOffered,
   timedOutExitCode,
   WrongState,
-  sizedBy,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Executed,
   HostError,
   Invalid,
   Missing,
-  Sizing,
   TailnetStatus,
 } from "@gjermundgaraba/clankerbox-sdk";
 import {

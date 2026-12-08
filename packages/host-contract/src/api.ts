@@ -15,7 +15,6 @@ import {
   Setup,
   Size,
   Sizes,
-  Sizing,
   SshEndpoint,
   TailnetStatus,
   WrongState,
@@ -25,7 +24,7 @@ import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import { Duration, Schema } from "effect";
 
-import { RuntimeTraits } from "./traits.ts";
+import { RuntimeTraits, Sizing } from "./traits.ts";
 
 export const Handle = Schema.String.check(Schema.isMinLength(1)).pipe(
   Schema.brand("Handle")

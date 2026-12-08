@@ -10,15 +10,14 @@ import {
 import { access, cp, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
+import { sizedBy } from "@clankerbox/host-contract/traits";
+import type { RuntimeTraits, Sizing } from "@clankerbox/host-contract/traits";
 import {
   Capacity,
   Internal,
   RuntimeName,
   WrongState,
-  sizedBy,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Sizing } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Deferred,
   Duration,

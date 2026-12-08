@@ -24,7 +24,9 @@ export type SizeClass = typeof SizeClass.Type;
 /**
  * The machine sizes a caller names, the same on every runtime: boat's four machine types, as boat's
  * guest reads their disks, as boat gives only those. A runtime offers the classes it can give. A
- * class joins the list only in a minor release, as an older peer can't read a newer name.
+ * class's numbers never change, as a machine's class is read from its exact numbers, so a provider
+ * type that changes joins as a new class. A class joins the list only in a minor release, as an
+ * older peer can't read a newer name.
  */
 export const sizeClasses = {
   small: { cpu: 2, ramMib: 4 * mibPerGib, diskGib: 80 },

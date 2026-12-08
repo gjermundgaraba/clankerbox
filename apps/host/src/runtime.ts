@@ -4,7 +4,7 @@ import type {
   MachineState,
   Ref,
 } from "@clankerbox/host-contract";
-import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
+import type { RuntimeTraits, Sizing } from "@clankerbox/host-contract/traits";
 import { Internal, Missing, readTimeout } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Capacity,
@@ -12,7 +12,6 @@ import type {
   Invalid,
   Reading,
   RuntimeName,
-  Sizing,
   Unsizable,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";

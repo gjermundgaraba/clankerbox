@@ -1,6 +1,8 @@
 import { homedir } from "node:os";
 import path from "node:path";
 
+import { sizedBy } from "@clankerbox/host-contract/traits";
+import type { Sizing } from "@clankerbox/host-contract/traits";
 import {
   Capacity,
   formatGib,
@@ -8,9 +10,8 @@ import {
   formatMib,
   Internal,
   Unsizable,
-  sizedBy,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { HostError, Sizing } from "@gjermundgaraba/clankerbox-sdk";
+import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Clock,
   DateTime,

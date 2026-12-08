@@ -1,9 +1,9 @@
+import { sizedBy } from "@clankerbox/host-contract/traits";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import {
   Capacity,
   Internal,
   Invalid,
-  sizedBy,
   Unsizable,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {

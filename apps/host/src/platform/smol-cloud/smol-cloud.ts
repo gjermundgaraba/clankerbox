@@ -1,4 +1,5 @@
 import { formatSizes, idLength, isId } from "@clankerbox/host-contract/traits";
+import type { Sizing } from "@clankerbox/host-contract/traits";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import {
   Capacity,
@@ -10,7 +11,6 @@ import {
 import type {
   HostError,
   Reading,
-  Sizing,
   Missing,
 } from "@gjermundgaraba/clankerbox-sdk";
 import {
