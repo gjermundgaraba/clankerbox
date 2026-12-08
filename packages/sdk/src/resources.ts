@@ -700,8 +700,8 @@ export const CaptureRequest = Schema.Struct({
 export type CaptureRequest = typeof CaptureRequest.Type;
 
 /**
- * A stop of machine `id`. With `capture`, a checkpoint of that name is captured too, before or after
- * the stop as `stopMachine`'s description says.
+ * A stop of machine `id`. With `capture`, a checkpoint of that name is captured too, once the
+ * machine has stopped.
  */
 export const StopRequest = Schema.Struct({
   id: Name,

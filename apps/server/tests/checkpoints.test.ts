@@ -688,7 +688,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a stop with a capture where a capture takes a stopped machine stops first, then captures what the stop left",
+    "a stop with a capture stops first, then captures what the stop left",
     () =>
       Effect.gen(function* () {
         const { client, host } = yield* withClient({

@@ -3230,7 +3230,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a fork of a machine still moving toward the state its host copies is recorded, though its host reads it in the other, and copies it once it gets there",
+    "a fork of a machine still stopping is recorded, and copies it once it rests",
     () =>
       Effect.gen(function* () {
         const mac = yield* served({ hosts: [{ id: "tart", as: "tart" }] });
