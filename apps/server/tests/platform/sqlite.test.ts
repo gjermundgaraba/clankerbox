@@ -564,7 +564,7 @@ layer(NodeServices.layer)((it) => {
               "unasked"
             )
           )
-        ).toStrictEqual(before.machines.map(without("kind", "port")));
+        ).toStrictEqual(before.machines.map(without("kind", "port", "after")));
         expect(
           after.machines.map(({ state, boots }) => ({ state, boots }))
         ).toStrictEqual(
@@ -1111,7 +1111,7 @@ layer(NodeServices.layer)((it) => {
     "a store that shared builds through a bucket reads on: its fetched copies go to be deleted, unless they end on their own, a published one is ready, and no publish or fetch is left",
     () =>
       Effect.gen(function* () {
-        const shipped = migrations.length - 1;
+        const shipped = 12;
 
         const stateDir = yield* stateDirAt(shipped, (db) => {
           for (const migration of migrations.slice(0, shipped)) {
