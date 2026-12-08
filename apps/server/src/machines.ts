@@ -56,7 +56,7 @@ import {
   phaseOf as checkpointPhaseOf,
 } from "./checkpoint-chart.ts";
 import type { CheckpointRow } from "./checkpoint-chart.ts";
-import { copied, refusedBySource, uncopiable } from "./copies.ts";
+import { copied, refusedBySource } from "./copies.ts";
 import type { Spec } from "./copies.ts";
 import { driver, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
@@ -864,7 +864,6 @@ export const make = (
 
         const refusal =
           unjoinedCopy(info, from, `machine ${id}`) ??
-          uncopiable(from, seen, info.traits, "fork") ??
           (seen === "running"
             ? pinRefusal({ copyOfRunning: id }, from.pin, info.pin)
             : undefined);

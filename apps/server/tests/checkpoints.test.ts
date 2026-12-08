@@ -14,7 +14,6 @@ import {
   Internal,
   NotMade,
   PinMismatch,
-  readTimeout,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Client } from "@gjermundgaraba/clankerbox-sdk";
 import { read } from "@gjermundgaraba/clankerbox-sdk/testing/files";
@@ -23,7 +22,6 @@ import { expect } from "vite-plus/test";
 
 import * as Sqlite from "../src/platform/sqlite.ts";
 import {
-  copiesRunning,
   at,
   clientOf,
   eventually,
@@ -35,7 +33,6 @@ import {
   plane,
   request,
   services,
-  stageOf,
   withClient,
   runtimes,
 } from "./support.ts";
@@ -292,28 +289,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a fork of a source the runtime doesn't copy is refused before its host is asked, and leaves no VM and no row",
-    () =>
-      Effect.gen(function* () {
-        const { client, host, store } = yield* withSource(copiesRunning);
-
-        yield* client.stopMachine({ id: "dev" });
-
-        const error = yield* Effect.flip(
-          client.forkMachine({ machine: "dev", name: "copy" })
-        );
-
-        expect([error._tag, error.message]).toStrictEqual([
-          "WrongState",
-          "machine dev is stopped, and its host copies a machine only running: start it, then fork it",
-        ]);
-        expect(host.fake.machines.has("copy")).toBe(false);
-        expect(callsTo(host, "fork")).toStrictEqual([]);
-        expect(Option.isNone(yield* store.findMachine("copy"))).toBe(true);
-      })
-  );
-
-  it.effect(
     "a fork or restore that fails natively takes its VM away, keeps a failed row, and answers the failure",
     () =>
       Effect.gen(function* () {
@@ -436,7 +411,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a capture of a running machine has the source's spec, the runtime's pin and the handle its host's capture answered",
     () =>
       Effect.gen(function* () {
-        const { client, store } = yield* withSource(copiesRunning);
+        const { client, store } = yield* withSource();
 
         const ram = yield* client.captureCheckpoint({
           machine: "dev",
@@ -518,7 +493,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a capture waits for a step that owns its machine, then captures",
     () =>
       Effect.gen(function* () {
-        const { client, host } = yield* withSource(copiesRunning);
+        const { client, host } = yield* withSource();
         const { release, entered } = host.fake.holdNext("stop");
 
         const stopping = yield* Effect.forkChild(
@@ -528,9 +503,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* entered;
 
         const capturing = yield* Effect.forkChild(
-          client
-            .captureCheckpoint({ machine: "dev", name: "snap" })
-            .pipe(Effect.flip)
+          client.captureCheckpoint({ machine: "dev", name: "snap" })
         );
 
         yield* pause;
@@ -539,11 +512,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* release;
         yield* Fiber.join(stopping);
-
-        const refused = yield* Fiber.join(capturing);
+        yield* Fiber.join(capturing);
 
         expect(beforeRelease).not.toContain("capture snap");
-        expect(refused._tag).toBe("WrongState");
         expect(host.fake.calls.indexOf("capture snap")).toBeGreaterThan(
           host.fake.calls.indexOf("stop dev")
         );
@@ -641,39 +612,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a capture refused leaves nothing for its host or the control plane to delete",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* withSource(on("copiesRunning"));
-        const { client, host } = served;
-
-        yield* client.stopMachine({ id: "dev" });
-        host.fake.calls.length = 0;
-
-        const error = yield* Effect.flip(
-          client.captureCheckpoint({ machine: "dev", name: "snap" })
-        );
-
-        expect({
-          tag: error._tag,
-          rows: (yield* captured(served.store)).length,
-          calls: host.fake.calls.filter((call) => call !== "marked machines"),
-          freed: Option.isSome(
-            yield* Effect.timeoutOption(
-              client.deleteMachine({ id: "dev" }),
-              Duration.seconds(10)
-            )
-          ),
-        }).toStrictEqual({
-          tag: "WrongState",
-          rows: 0,
-          calls: [],
-          freed: true,
-        });
-      })
-  );
-
-  it.effect(
     "a capture carries its labels and expiry, which a restore of it doesn't take, and a list takes a filter",
     () =>
       Effect.gen(function* () {
@@ -750,112 +688,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a stop with a capture records the checkpoint first, and stops once the capture has begun, so it holds the machine as it ran",
-    () =>
-      Effect.gen(function* () {
-        const { client, host } = yield* withSource(copiesRunning);
-        const { entered, release } = host.fake.holdNext("capture");
-
-        const stopping = yield* Effect.forkChild(
-          client.stopMachine({
-            id: "dev",
-            capture: { name: "snap", labels: { app: "web" } },
-          })
-        );
-
-        yield* entered;
-
-        const during = yield* eventually(
-          client.getMachine({ id: "dev" }),
-          ({ desired }) => desired === "stopped"
-        );
-
-        yield* pause;
-
-        const still = yield* client.getMachine({ id: "dev" });
-
-        yield* release;
-
-        const stopped = yield* Fiber.join(stopping);
-        const snap = yield* client.getCheckpoint({ id: "snap" });
-
-        expect([during.phase, during.state]).toStrictEqual([
-          "observing",
-          "running",
-        ]);
-        expect([still.phase, still.state]).toStrictEqual([
-          "observing",
-          "running",
-        ]);
-        expect([stopped.state, stopped.phase]).toStrictEqual([
-          "stopped",
-          "settled",
-        ]);
-        expect(snap).toMatchObject({ phase: "ready", labels: { app: "web" } });
-        expect(host.fake.calls).toStrictEqual([
-          "exec dev",
-          "capture snap",
-          "exec dev",
-          "stop dev",
-        ]);
-      })
-  );
-
-  it.effect(
-    "a stop with a capture whose capture can't begin within a read, behind a step still running, captures once the step ends, then stops",
-    () =>
-      Effect.gen(function* () {
-        const { client, host } = yield* withClient({
-          ...copiesRunning,
-          recheck: Duration.seconds(2),
-        });
-
-        yield* client.create(
-          "dev",
-          request("dev", { runtime: runtimes.copiesRunning })
-        );
-
-        yield* client.stopMachine({ id: "dev" });
-        host.fake.calls.length = 0;
-
-        const starting = host.fake.holdNext("start", { runsOn: true });
-
-        const start = yield* Effect.forkChild(
-          Effect.exit(client.startMachine({ id: "dev" }))
-        );
-
-        yield* starting.entered;
-
-        for (const held of host.fake.machines.values()) {
-          held.state = "running";
-        }
-
-        const stopping = yield* Effect.forkChild(
-          client.stopMachine({ id: "dev", capture: { name: "snap" } })
-        );
-
-        yield* Effect.sleep(Duration.sum(readTimeout, Duration.seconds(2)));
-        yield* starting.release;
-        yield* Fiber.join(start);
-
-        const stopped = yield* Fiber.join(stopping).pipe(
-          Effect.timeout(Duration.seconds(30))
-        );
-
-        expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
-        expect(yield* client.getCheckpoint({ id: "snap" })).toMatchObject({
-          phase: "ready",
-        });
-        expect(
-          host.fake.calls.filter(
-            (call) => call === "capture snap" || call === "stop dev"
-          )
-        ).toStrictEqual(["capture snap", "stop dev"]);
-      }),
-    60_000
-  );
-
-  it.effect(
     "a stop with a capture where a capture takes a stopped machine stops first, then captures what the stop left",
     () =>
       Effect.gen(function* () {
@@ -888,36 +720,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a stop whose capture fails still stops, after the capture, and answers the capture's error",
+    "a stop with a capture of a taken name is Conflict, recording no stop",
     () =>
       Effect.gen(function* () {
-        const served = yield* withSource(copiesRunning);
-        const { client, host } = served;
-
-        host.fake.failNext("capture", new Internal({ message: "ENOTSUP" }));
-
-        const error = yield* Effect.flip(
-          client.stopMachine({ id: "dev", capture: { name: "snap" } })
-        );
-
-        const dev = yield* client.getMachine({ id: "dev" });
-        const row = yield* rested(served, "snap");
-
-        expect(error.message).toBe("ENOTSUP");
-        expect([dev.state, dev.phase]).toStrictEqual(["stopped", "settled"]);
-        expect(row.state).toBe("failed");
-        expect(callsTo(host, "capture")).toStrictEqual(["capture snap"]);
-        expect(host.fake.calls.indexOf("capture snap")).toBeLessThan(
-          host.fake.calls.indexOf("stop dev")
-        );
-      })
-  );
-
-  it.effect(
-    "a stop with a capture of a taken name is Conflict, and of a stopped machine WrongState, recording no stop",
-    () =>
-      Effect.gen(function* () {
-        const { client, host } = yield* withSource(copiesRunning);
+        const { client, host } = yield* withSource();
 
         yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
         host.fake.calls.length = 0;
@@ -926,69 +732,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           client.stopMachine({ id: "dev", capture: { name: "snap" } })
         );
 
-        yield* client.stopMachine({ id: "dev" });
-
-        const stopped = yield* Effect.flip(
-          client.stopMachine({ id: "dev", capture: { name: "late" } })
-        );
-
         const dev = yield* client.getMachine({ id: "dev" });
 
         expect(taken._tag).toBe("Conflict");
-        expect(stopped).toMatchObject({ _tag: "WrongState", state: "stopped" });
-        expect(stopped.message).toBe(
-          "machine dev is stopped, and its host captures only a running machine, so a stop captures it only running: start it, then capture it"
-        );
-        expect(dev.desired).toBe("stopped");
-        expect(host.fake.calls).toStrictEqual(["exec dev", "stop dev"]);
+        expect(dev.desired).toBe("running");
+        expect(
+          host.fake.calls.filter((call) => call !== "exec dev")
+        ).toStrictEqual([]);
         expect(yield* checkpointIds(client)).toStrictEqual(["snap"]);
-      })
-  );
-
-  it.effect(
-    "a stop with a capture stops after the capture across a restart of the control plane between them",
-    () =>
-      Effect.gen(function* () {
-        const planned = yield* plane(copiesRunning);
-        const first = yield* planned.start();
-        const host = firstHost(planned);
-        const client = yield* clientOf(first.url);
-        const asking = yield* clientOf(first.url, { noWait: true });
-
-        yield* client.create(
-          "dev",
-          request("dev", { runtime: runtimes.copiesRunning })
-        );
-        host.fake.calls.length = 0;
-
-        const { entered, release } = host.fake.holdNext("capture");
-
-        yield* asking.stopMachine({ id: "dev", capture: { name: "snap" } });
-        yield* entered;
-        yield* first.crash;
-        yield* release;
-
-        const second = yield* planned.start();
-
-        yield* Effect.addFinalizer(() => second.crash);
-
-        const again = yield* clientOf(second.url);
-
-        const stopped = yield* eventually(
-          again.getMachine({ id: "dev" }),
-          ({ state, phase }) => state === "stopped" && phase === "settled"
-        );
-
-        const snap = yield* again.getCheckpoint({ id: "snap" });
-
-        expect(stopped.desired).toBe("stopped");
-        expect(snap.phase).toBe("ready");
-        expect(host.fake.calls).toStrictEqual([
-          "exec dev",
-          "capture snap",
-          "exec dev",
-          "stop dev",
-        ]);
       })
   );
 
@@ -1188,130 +939,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a stop with a capture whose request ends while its capture waits to begin still stops, once the capture has run",
-    () =>
-      Effect.gen(function* () {
-        const { client, host, store } = yield* withClient({
-          ...copiesRunning,
-          recheck: Duration.seconds(2),
-        });
-
-        yield* client.create(
-          "dev",
-          request("dev", { runtime: runtimes.copiesRunning })
-        );
-
-        yield* client.stopMachine({ id: "dev" });
-        host.fake.calls.length = 0;
-
-        const starting = host.fake.holdNext("start", { runsOn: true });
-
-        const start = yield* Effect.forkChild(
-          Effect.exit(client.startMachine({ id: "dev" }))
-        );
-
-        yield* starting.entered;
-
-        for (const held of host.fake.machines.values()) {
-          held.state = "running";
-        }
-
-        const asking = yield* Effect.forkChild(
-          client.stopMachine({ id: "dev", capture: { name: "snap" } })
-        );
-
-        yield* eventually(store.findCheckpoint("snap"), Option.isSome);
-        yield* Fiber.interrupt(asking);
-
-        const recorded = yield* eventually(
-          desiredOf(store, "dev"),
-          (desired) => desired === "stopped"
-        );
-
-        yield* starting.release;
-        yield* Fiber.join(start);
-
-        const stopped = yield* eventually(
-          client.getMachine({ id: "dev" }),
-          ({ state, phase }) => state === "stopped" && phase === "settled"
-        ).pipe(Effect.timeout(Duration.seconds(30)));
-
-        expect(recorded).toBe("stopped");
-        expect(stopped.desired).toBe("stopped");
-        expect(yield* client.getCheckpoint({ id: "snap" })).toMatchObject({
-          phase: "ready",
-        });
-        expect(
-          host.fake.calls.filter(
-            (call) => call === "capture snap" || call === "stop dev"
-          )
-        ).toStrictEqual(["capture snap", "stop dev"]);
-      }),
-    60_000
-  );
-
-  it.effect(
-    "a stop with a capture whose machine is deleted while its capture waits to begin, where the capture comes first, answers NotFound and leaves no checkpoint",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* withClient({
-          ...copiesRunning,
-          recheck: Duration.seconds(2),
-        });
-
-        const { client, host, store } = served;
-
-        yield* client.create(
-          "dev",
-          request("dev", { runtime: runtimes.copiesRunning })
-        );
-
-        yield* client.stopMachine({ id: "dev" });
-        host.fake.calls.length = 0;
-
-        const starting = host.fake.holdNext("start", { runsOn: true });
-
-        const start = yield* Effect.forkChild(
-          Effect.exit(client.startMachine({ id: "dev" }))
-        );
-
-        yield* starting.entered;
-
-        for (const held of host.fake.machines.values()) {
-          held.state = "running";
-        }
-
-        const asking = yield* Effect.forkChild(
-          Effect.flip(
-            client.stopMachine({ id: "dev", capture: { name: "snap" } })
-          )
-        );
-
-        yield* eventually(store.findCheckpoint("snap"), Option.isSome);
-
-        const deleting = yield* Effect.forkChild(
-          client.deleteMachine({ id: "dev" })
-        );
-
-        yield* eventually(store.findMachine("dev"), (found) =>
-          Option.exists(found, (row) => stageOf(row) === "deleting")
-        );
-        yield* starting.release;
-        yield* Fiber.join(start);
-        yield* Fiber.join(deleting);
-
-        const refused = yield* Fiber.join(asking);
-
-        yield* gone(served, "snap");
-
-        expect(refused).toMatchObject({ _tag: "NotFound", id: "dev" });
-        expect(callsTo(host, "capture")).toStrictEqual([]);
-      }),
-    60_000
-  );
-
-  it.effect(
-    "a stop with a capture whose request ends between its two writes, where the stop comes first, records the stop and captures what it left",
+    "a stop with a capture whose request ends between its two writes, records the stop and captures what it left",
     () =>
       Effect.gen(function* () {
         const { planned, host } = yield* madeOn("fixed");
@@ -1356,7 +984,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a stop with a capture whose stop is refused after the capture's row, where the stop comes first, answers the refusal and leaves no checkpoint",
+    "a stop with a capture whose stop is refused after the capture's row, answers the refusal and leaves no checkpoint",
     () =>
       Effect.gen(function* () {
         const { planned, host } = yield* madeOn("fixed");
@@ -1383,83 +1011,76 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  for (const [as, first, captureFrom] of [
-    ["fixed", "the stop", "stopped"],
-    ["smolvm", "the capture", "running"],
-  ] as const) {
-    it.effect(
-      `a stop with a capture whose capture is deleted and another of its name recorded before the stop is refused, where ${first} comes first, keeps the other`,
-      () =>
-        Effect.gen(function* () {
-          const planned = yield* plane(on(as));
-          const made = yield* planned.start();
-          const client = yield* clientOf(made.url);
+  it.effect(
+    "a stop with a capture whose capture is deleted and another of its name recorded before the stop is refused keeps the other",
+    () =>
+      Effect.gen(function* () {
+        const planned = yield* plane(on("fixed"));
+        const made = yield* planned.start();
+        const client = yield* clientOf(made.url);
 
-          yield* client.create(
-            "dev",
-            request("dev", { runtime: runtimes[as] })
-          );
-          yield* client.create(
-            "other",
-            request("other", { runtime: runtimes[as] })
-          );
+        yield* client.create(
+          "dev",
+          request("dev", { runtime: runtimes.fixed })
+        );
+        yield* client.create(
+          "other",
+          request("other", { runtime: runtimes.fixed })
+        );
 
-          if (captureFrom === "stopped") {
-            yield* client.stopMachine({ id: "other" });
-          }
+        yield* client.stopMachine({ id: "other" });
 
-          yield* made.crash;
+        yield* made.crash;
 
-          const entered = yield* Deferred.make<true>();
-          const release = yield* Deferred.make<true>();
+        const entered = yield* Deferred.make<true>();
+        const release = yield* Deferred.make<true>();
 
-          const served = yield* services(planned, (machines) => ({
-            ...machines,
-            stop: () =>
-              Deferred.succeed(entered, true).pipe(
-                Effect.andThen(Deferred.await(release)),
-                Effect.andThen(
-                  Effect.fail(new Internal({ message: "the store refused it" }))
-                )
-              ),
-          }));
+        const served = yield* services(planned, (machines) => ({
+          ...machines,
+          stop: () =>
+            Deferred.succeed(entered, true).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.andThen(
+                Effect.fail(new Internal({ message: "the store refused it" }))
+              )
+            ),
+        }));
 
-          yield* Effect.addFinalizer(() => served.crash);
+        yield* Effect.addFinalizer(() => served.crash);
 
-          const asking = yield* Effect.forkChild(
-            served.checkpoints.stop({ id: "dev", capture: { name: "snap" } })
-          );
+        const asking = yield* Effect.forkChild(
+          served.checkpoints.stop({ id: "dev", capture: { name: "snap" } })
+        );
 
-          yield* Deferred.await(entered);
-          yield* served.checkpoints.delete("snap");
-          yield* gone(served, "snap");
-          yield* served.checkpoints.capture({ machine: "other", name: "snap" });
+        yield* Deferred.await(entered);
+        yield* served.checkpoints.delete("snap");
+        yield* gone(served, "snap");
+        yield* served.checkpoints.capture({ machine: "other", name: "snap" });
 
-          const other = Option.getOrThrow(
-            yield* served.store.findCheckpoint("snap")
-          );
+        const other = Option.getOrThrow(
+          yield* served.store.findCheckpoint("snap")
+        );
 
-          yield* Deferred.succeed(release, true);
+        yield* Deferred.succeed(release, true);
 
-          const refused = yield* Effect.flip(Fiber.join(asking));
-          const kept = yield* served.checkpoints.get("snap");
+        const refused = yield* Effect.flip(Fiber.join(asking));
+        const kept = yield* served.checkpoints.get("snap");
 
-          expect(refused).toStrictEqual(
-            new Internal({ message: "the store refused it" })
-          );
-          expect(kept.phase).not.toBe("deleting");
-          expect(yield* rested(served, "snap")).toMatchObject({
-            instance: other.instance,
-            machine: "other",
-            state: "ready",
-          });
-        }),
-      60_000
-    );
-  }
+        expect(refused).toStrictEqual(
+          new Internal({ message: "the store refused it" })
+        );
+        expect(kept.phase).not.toBe("deleting");
+        expect(yield* rested(served, "snap")).toMatchObject({
+          instance: other.instance,
+          machine: "other",
+          state: "ready",
+        });
+      }),
+    60_000
+  );
 
   it.effect(
-    "a stop with a capture killed between its two writes, where the stop comes first, leaves a capture its host takes of the running machine at the restart, its machine running, and a retry that stops and captures",
+    "a stop with a capture killed between its two writes, leaves a capture its host takes of the running machine at the restart, its machine running, and a retry that stops and captures",
     () =>
       Effect.gen(function* () {
         const { planned, host } = yield* madeOn("fixed");
@@ -1509,56 +1130,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ).toStrictEqual(["capture snap", "stop dev", "capture again"]);
       })
   );
-  it.effect(
-    "a stop with a capture killed before its stop's write, where the capture comes first, leaves the capture to run and its machine running, and a retry under the capture's name is Conflict",
-    () =>
-      Effect.gen(function* () {
-        const { planned, host } = yield* madeOn("copiesRunning");
-        const entered = yield* Deferred.make<true>();
-
-        const first = yield* services(planned, (machines) => ({
-          ...machines,
-          stop: () =>
-            Effect.andThen(
-              Deferred.succeed(entered, true),
-              Effect.interruptible(Effect.never)
-            ),
-        }));
-
-        const asking = yield* Effect.forkChild(
-          first.checkpoints.stop({ id: "dev", capture: { name: "snap" } })
-        );
-
-        yield* Deferred.await(entered);
-        yield* Fiber.interrupt(asking);
-        yield* first.crash;
-
-        const second = yield* planned.start();
-
-        yield* Effect.addFinalizer(() => second.crash);
-
-        const client = yield* clientOf(second.url);
-        const snap = yield* rested(second, "snap");
-        const left = yield* client.getMachine({ id: "dev" });
-
-        const retried = yield* Effect.flip(
-          client.stopMachine({ id: "dev", capture: { name: "snap" } })
-        );
-
-        const stopped = yield* client.stopMachine({ id: "dev" });
-
-        expect(snap.state).toBe("ready");
-        expect(at(left)).toStrictEqual(["running", "running", "settled"]);
-        expect(retried).toMatchObject({ _tag: "Conflict" });
-        expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
-        expect(
-          host.fake.calls.filter(
-            (call) => call === "capture snap" || call === "stop dev"
-          )
-        ).toStrictEqual(["capture snap", "stop dev"]);
-      })
-  );
-
   it.effect(
     "a restore makes a machine with the checkpoint's spec, prepared with a new identity, and may take its deleted source's name",
     () =>

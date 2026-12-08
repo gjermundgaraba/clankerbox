@@ -89,7 +89,6 @@ export const quiet = Duration.hours(1);
 
 export const runtimes = {
   smolvm: RuntimeName.make("smolvm"),
-  copiesRunning: RuntimeName.make("copies-running"),
   tart: RuntimeName.make("tart"),
   fixed: RuntimeName.make("fixed"),
 };
@@ -416,7 +415,6 @@ export const stubInfo = {
   traits: {
     runtime: "smolvm",
     checkpoint: "ram",
-    captureFrom: "running",
     sizes: ["small"],
   },
   version,
@@ -464,7 +462,3 @@ export const stubHost = (
       return `http://127.0.0.1:${port}`;
     })
   );
-
-export const copiesRunning = {
-  hosts: [{ id: "smolvm", as: "copiesRunning" as const }],
-};

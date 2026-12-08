@@ -3,6 +3,5 @@ import { RuntimeName, SizeClass } from "@gjermundgaraba/clankerbox-sdk";
 
 export const traits: RuntimeTraits = {
   runtime: RuntimeName.make("smolvm"),
-  captureFrom: "either",
   sizes: SizeClass.literals,
 };

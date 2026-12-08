@@ -21,14 +21,7 @@ import { expect } from "vite-plus/test";
 
 import { minted } from "../../src/composition/tokens.ts";
 import type { Store } from "../../src/store.ts";
-import {
-  copiesRunning,
-  clientOf,
-  eventually,
-  plane,
-  running,
-  runtimes,
-} from "../support.ts";
+import { clientOf, eventually, plane, running, runtimes } from "../support.ts";
 
 const spec: MachineSpec = {
   base: "ubuntu",
@@ -305,12 +298,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "the SDK's client forks, captures, restores and deletes checkpoints on a served control plane",
     () =>
       Effect.gen(function* () {
-        const { url, store } = yield* running(copiesRunning);
+        const { url, store } = yield* running();
         const client = yield* clientOf(url);
 
         yield* client.create("dev", {
           ...spec,
-          runtime: runtimes.copiesRunning,
+          runtime: runtimes.smolvm,
         });
 
         const copy = yield* client.forkMachine({

@@ -9,7 +9,6 @@ import { applied } from "../src/chart.ts";
 import { checkpointChart } from "../src/checkpoint-chart.ts";
 import { freshBoot } from "./chart-rows.ts";
 import {
-  copiesRunning,
   applying,
   at,
   clientOf,
@@ -478,7 +477,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { client, first, fake, planned, restart } = yield* killedPlane({
-          ...copiesRunning,
           recheck: Duration.millis(50),
         });
 
@@ -486,7 +484,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* client.create(
           "dev",
-          request("dev", { runtime: runtimes.copiesRunning, size: "medium" })
+          request("dev", { runtime: runtimes.smolvm, size: "medium" })
         );
         yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
         fake.calls.length = 0;

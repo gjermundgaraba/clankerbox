@@ -7,6 +7,5 @@ export const diskGibOf = (gb: number): number =>
 
 export const traits: RuntimeTraits = {
   runtime: RuntimeName.make("tart"),
-  captureFrom: "either",
   sizes: SizeClass.literals,
 };

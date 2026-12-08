@@ -13,6 +13,5 @@ export const within = (sizes: Sizes, most: Sizes): boolean =>
 
 export const traits = (most: Sizes): RuntimeTraits => ({
   runtime: RuntimeName.make("smol-cloud"),
-  captureFrom: "either",
   sizes: SizeClass.literals.filter((size) => within(sizeClasses[size], most)),
 });
