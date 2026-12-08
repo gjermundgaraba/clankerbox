@@ -136,7 +136,7 @@ export const stop = Command.make(
     capture: Flag.String("capture").pipe(
       Flag.withMetavar("NAME"),
       Flag.withDescription(
-        "Capture the machine as checkpoint NAME too, before or after the stop as its runtime captures a machine, where one can: the command's description says when."
+        "Capture the machine as checkpoint NAME too, once it has stopped."
       ),
       Flag.optional
     ),

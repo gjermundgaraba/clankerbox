@@ -55,7 +55,6 @@ export interface Read extends Begins {
   readonly seen: MachineState;
   readonly pin: string | undefined;
   readonly joins: boolean;
-  readonly awaiting: boolean;
   readonly at: Unasked["at"];
   readonly stoppedUnasked: HostError;
 }
@@ -74,10 +73,7 @@ export interface NotDone {
 }
 
 const events = {
-  ask: types<{
-    readonly desired: Wish;
-    readonly after?: string | undefined;
-  }>(),
+  ask: types<{ readonly desired: Wish }>(),
   resize: types<{ readonly sizing: Sizing }>(),
   delete: types<object>(),
   read: types<Read>(),
@@ -122,7 +118,6 @@ export const wants = (kind: Operation["kind"], desired: Asked): boolean => {
 
 const asked = ({ context, event }: On<"ask">) => ({
   desired: event.desired,
-  after: event.after,
   error: undefined,
   prepared: event.desired === "running" ? false : context.prepared,
 });
@@ -168,7 +163,7 @@ const ended =
 
 const decided = ({ context, event }: On<"read">) => {
   const { desired, prepared, resize } = context;
-  const { seen, joins, pin, awaiting } = event;
+  const { seen, joins, pin } = event;
 
   if (seen === "unknown") {
     return;
@@ -187,9 +182,7 @@ const decided = ({ context, event }: On<"read">) => {
       return { target: "#machine.made.settled" } as const;
     }
 
-    return awaiting
-      ? undefined
-      : ({ target: "#machine.made.stepping.stopping" } as const);
+    return { target: "#machine.made.stepping.stopping" } as const;
   }
 
   if (seen !== "running" || !prepared) {

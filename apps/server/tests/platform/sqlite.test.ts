@@ -254,7 +254,6 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   pin: undefined,
   undoneAt: undefined,
   labels: undefined,
-  after: undefined,
   boots: 0,
   booting: false,
   unasked: undefined,

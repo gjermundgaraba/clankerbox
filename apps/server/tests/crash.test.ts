@@ -80,7 +80,6 @@ const unsent = (
     pin: undefined,
     id: `unsent-${name}`,
     joins: false,
-    awaiting: false,
     at: DateTime.makeUnsafe(0),
     stoppedUnasked: new Internal({ message: "stopped unasked" }),
   });

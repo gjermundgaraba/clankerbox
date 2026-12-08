@@ -78,7 +78,7 @@ Softnet, for Tart: `sudo install -o root -g wheel -m 4755 softnet /usr/local/bin
 A smolvm host's runtime pin names the smolvm release in its `runtime.smolvm.prefix`, so moving it to another release:
 
 - Install the new release into its own prefix, as above, point `runtime.smolvm.prefix` at it and restart the host. Keep the old prefix until its last machine is deleted, since running VMs and their disks still use it.
-- A machine left running across the move can't be forked or captured until it is stopped and started again: a `fork`, `checkpoint capture` or `stop --capture` of it answers `PinMismatch` and records nothing.
+- A machine left running across the move can't be forked or captured while it runs, until it is stopped and started again under the new release: a `fork` or `checkpoint capture` of it running answers `PinMismatch` and records nothing. A stopped one copies, and `stop --capture` stops it before it captures.
 - Checkpoints of a running machine captured before hold its RAM state, and can't be restored: a `restore` of one answers `PinMismatch` and records nothing. Delete them, and capture again where needed. Those of a stopped machine that a host of this release or later captured restore under any release.
 - The first create of each base pulls its image again.
 

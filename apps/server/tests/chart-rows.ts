@@ -35,7 +35,6 @@ export const facts = (fields?: Partial<Facts>): Facts => ({
   pin: "pin",
   undoneAt: undefined,
   labels: undefined,
-  after: undefined,
   boots: 0,
   booting: false,
   unasked: undefined,

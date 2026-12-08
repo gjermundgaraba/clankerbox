@@ -414,7 +414,6 @@ export const stubInfo = {
   id: "old",
   traits: {
     runtime: "smolvm",
-    checkpoint: "ram",
     sizes: ["small"],
   },
   version,

@@ -948,10 +948,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const served = yield* services(planned, (machines) => ({
           ...machines,
-          stop: (id, after) =>
+          stop: (id) =>
             Deferred.succeed(entered, true).pipe(
               Effect.andThen(Deferred.await(release)),
-              Effect.andThen(machines.stop(id, after))
+              Effect.andThen(machines.stop(id))
             ),
         }));
 

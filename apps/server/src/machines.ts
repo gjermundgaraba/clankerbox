@@ -137,8 +137,7 @@ export interface Interface {
     id: string
   ) => Effect.Effect<Machine, Declared<"startMachine">>;
   readonly stop: (
-    id: string,
-    after?: string
+    id: string
   ) => Effect.Effect<Machine, Declared<"stopMachine">>;
   readonly resize: (
     request: ResizeRequest
@@ -570,17 +569,6 @@ export const make = (
         }
       });
 
-    const unbegun = (checkpoint: string) =>
-      Effect.gen(function* () {
-        const record = yield* store.findCheckpoint(checkpoint);
-
-        return (
-          Option.isSome(record) &&
-          record.value.state === "capturing.due" &&
-          Option.isNone(yield* store.operationOn("checkpoint", checkpoint))
-        );
-      });
-
     const sweptSince = (found: MachineRow, sweepAtRest: number | undefined) => {
       if (sweepAtRest === undefined) {
         return undefined;
@@ -628,10 +616,6 @@ export const make = (
             found.tailnet &&
             !found.ephemeral &&
             due(check),
-          awaiting:
-            found.desired === "stopped" &&
-            found.after !== undefined &&
-            (yield* unbegun(found.after)),
           at: yield* DateTime.now,
           stoppedUnasked: stoppedUnasked(name),
         });
@@ -727,7 +711,6 @@ export const make = (
           hostKey: undefined,
           pin: info.pin,
           undoneAt: undefined,
-          after: undefined,
           boots: 0,
           booting: false,
           unasked: undefined,
@@ -740,12 +723,11 @@ export const make = (
         return shown(created);
       });
 
-    const asked = (name: string, desired: Wish, after?: string) =>
+    const asked = (name: string, desired: Wish) =>
       Effect.gen(function* () {
         const { next, moved } = yield* recorded(name, {
           type: "ask",
           desired,
-          after,
         });
 
         return moved || stageOf(next.state) === "deleting"
@@ -1127,9 +1109,7 @@ export const make = (
       create: Effect.fn("Machines.create")(create),
       build: Effect.fn("Machines.build")(build),
       start: Effect.fn("Machines.start")((id) => asked(id, "running")),
-      stop: Effect.fn("Machines.stop")((id, after) =>
-        asked(id, "stopped", after)
-      ),
+      stop: Effect.fn("Machines.stop")((id) => asked(id, "stopped")),
       resize: Effect.fn("Machines.resize")(resize),
       delete: Effect.fn("Machines.delete")(remove),
       fork: Effect.fn("Machines.fork")(fork),

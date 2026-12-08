@@ -80,11 +80,8 @@ const shown = (record: CheckpointRow): Checkpoint => ({
   ...(record.error === undefined ? {} : { error: record.error }),
 });
 
-const awaits = (name: string, machine: Option.Option<MachineRow>): boolean =>
-  Option.exists(
-    machine,
-    (found) => !isResting(machinePhaseOf(found.state)) && found.after !== name
-  );
+const awaits = (machine: Option.Option<MachineRow>): boolean =>
+  Option.exists(machine, (found) => !isResting(machinePhaseOf(found.state)));
 
 const expired = (record: CheckpointRow, now: DateTime.Utc): boolean =>
   record.state === "ready" &&
@@ -179,7 +176,7 @@ export const make = (settings: {
             id: newId(),
             awaiting:
               record.state === "capturing.due" &&
-              awaits(record.name, yield* store.findMachine(record.machine)),
+              awaits(yield* store.findMachine(record.machine)),
           });
         }),
       polling: (record, op) =>
@@ -190,15 +187,13 @@ export const make = (settings: {
       following,
     });
 
-    const driveOnRest = (name: string, machine: string) => {
-      const rests = (found: Option.Option<MachineRow>) => !awaits(name, found);
-
-      return readUntil(
+    const driveOnRest = (name: string, machine: string) =>
+      readUntil(
         store,
         "machine",
         machine,
         store.findMachine(machine),
-        rests
+        (found) => !awaits(found)
       ).pipe(
         Effect.andThen(drive(name)),
         Effect.catch(({ message }) =>
@@ -210,7 +205,6 @@ export const make = (settings: {
         Effect.forkIn(scope),
         Effect.asVoid
       );
-    };
 
     const recorded = (
       { machine: source, name, labels, expiresAt }: CaptureRequest,
