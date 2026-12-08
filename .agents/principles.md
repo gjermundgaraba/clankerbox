@@ -1,6 +1,6 @@
 # Principles
 
-These are Gjermund Garaba's preferences for clankerbox. They choose between designs that all work. The `ticket-spec` and `spec-review` skills check every spec against them.
+These are Gjermund Garaba's preferences for clankerbox. They choose between designs that all work. Every spec is checked against them.
 
 Each principle quotes what Gjermund actually said, with the decision that showed what he meant where there is one. A quoted preference settles arguments that a paraphrase reopens; add his words when he says something new.
 
