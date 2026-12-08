@@ -76,6 +76,12 @@ These are the project's own hard boundaries: reasons to keep handling for a corn
 - **Nothing ambiguous is run twice.** A make or step whose answer was lost may have run, so it is found by ID, never sent as new, and a create moves to the next host only on an answer that says it didn't run.
 - **Setup scripts are never stored or logged.** They may carry secrets.
 
+## Standing rules
+
+Go-aheads and limits people set for agents in this project, such as a release that needs no go-ahead or who reviews what. Each is in the words of the person who set it, with who and when, and wins over the skills. When a person sets one, add it here in a PR.
+
+- "<their words>", <who>, <date>.
+
 ## Enforced rules
 
 Each rule below came from review findings that repeated across PRs. Add a row when a correction repeats, following the `correct` skill, enforce it with a type, a lint rule or a test where one can, and drop the row once the mistake can't happen. This repository takes no inline lint exceptions (see Lint and format), so a rule a line can't meet changes the rule instead.
