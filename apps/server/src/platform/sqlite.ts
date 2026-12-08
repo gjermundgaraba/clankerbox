@@ -254,6 +254,7 @@ export const migrations: readonly string[] = [
   ALTER TABLE checkpoints DROP COLUMN published;
   ALTER TABLE builds DROP COLUMN pin;
   ALTER TABLE builds DROP COLUMN image`,
+  "ALTER TABLE machines DROP COLUMN after",
 ];
 
 const isSqliteError = (

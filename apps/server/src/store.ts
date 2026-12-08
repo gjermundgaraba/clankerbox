@@ -128,7 +128,6 @@ export const Facts = Schema.Struct({
   template: UndefinedFromNull(Schema.String),
   hostKey: UndefinedFromNull(Schema.String),
   undoneAt: UndefinedFromNull(Schema.DateTimeUtcFromString),
-  after: UndefinedFromNull(Schema.String),
   boots: Schema.Int,
   booting: Schema.BooleanFromBit,
   unasked: UndefinedFromNull(Schema.fromJsonString(Unasked)),

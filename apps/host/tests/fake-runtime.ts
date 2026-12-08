@@ -84,28 +84,12 @@ export interface Preset {
 
 export const fixed: RuntimeTraits = {
   runtime: RuntimeName.make("fixed"),
-  captureFrom: "either",
   sizes: ["small", "medium", "large"],
 };
 
 export const presets = {
   smolvm: {
     traits: smolvm,
-    guest: "debian",
-    pin: "fake 1",
-    baseImages: "haveLoginUser",
-    admits: true,
-    owned: false,
-    relayed: false,
-    cut: "ends",
-    stopsOnItsOwn: false,
-  },
-  copiesRunning: {
-    traits: {
-      ...smolvm,
-      runtime: RuntimeName.make("copies-running"),
-      captureFrom: "running",
-    },
     guest: "debian",
     pin: "fake 1",
     baseImages: "haveLoginUser",
@@ -798,12 +782,10 @@ export const fakeRuntime = (options: FakeOptions) => {
           await access(from);
           await cp(from, root, { recursive: true });
 
-          if (traits.captureFrom === "either") {
-            const memory = path.join(root, "dev", "shm");
+          const memory = path.join(root, "dev", "shm");
 
-            await rm(memory, { recursive: true, force: true });
-            await mkdir(memory, { recursive: true });
-          }
+          await rm(memory, { recursive: true, force: true });
+          await mkdir(memory, { recursive: true });
 
           return madeOf(machine, root);
         },
@@ -817,11 +799,7 @@ export const fakeRuntime = (options: FakeOptions) => {
   const copyable = (machine: Target) => {
     const state = machineOf(machine)?.state ?? "missing";
 
-    if (
-      state === traits.captureFrom ||
-      (traits.captureFrom === "either" &&
-        (state === "running" || state === "stopped"))
-    ) {
+    if (state === "running" || state === "stopped") {
       return Effect.void;
     }
 
@@ -829,7 +807,7 @@ export const fakeRuntime = (options: FakeOptions) => {
       state === "missing"
         ? missing(traits.runtime, machine)
         : new WrongState({
-            message: `${machine.name} is ${state}: ${{ stopped: "stop", running: "start", either: "start or stop" }[traits.captureFrom]} it first`,
+            message: `${machine.name} is ${state}: start or stop it first`,
             machine: machine.name,
             state,
           })

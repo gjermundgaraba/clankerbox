@@ -35,7 +35,6 @@ const offered = {
   smolvm: ["ubuntu", ubuntu],
   tart: ["macos", "registry.example/macos@sha256:00"],
   fixed: ["ubuntu", ubuntu],
-  copiesRunning: ["ubuntu", ubuntu],
 } as const satisfies Record<FakeRuntimeName, readonly [string, string]>;
 
 const isFaked = (text: string): text is FakeRuntimeName =>

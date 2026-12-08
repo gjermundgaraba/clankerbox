@@ -31,6 +31,5 @@ export const traits = (
   offered: Arr.NonEmptyReadonlyArray<BoatType>
 ): RuntimeTraits => ({
   runtime: RuntimeName.make("boat"),
-  captureFrom: "either",
   sizes: offered.map((type) => classes[type]),
 });

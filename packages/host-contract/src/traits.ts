@@ -14,7 +14,6 @@ import { Schema } from "effect";
 
 export const RuntimeTraits = Schema.Struct({
   runtime: RuntimeName,
-  captureFrom: Schema.Literals(["running", "either"]),
   sizes: Schema.Array(SizeClass),
 }).annotate({ identifier: "RuntimeTraits" });
 
@@ -61,9 +60,6 @@ export const resizeRefusal = (
       })
     : sizeRefusal(traits, name, from, size);
 };
-
-export const stopsBeforeCapture = (traits: RuntimeTraits): boolean =>
-  traits.captureFrom !== "running";
 
 export const pinRefusal = (
   of:

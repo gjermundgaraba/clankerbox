@@ -1,17 +1,11 @@
 import type { Report } from "@clankerbox/host-contract";
-import {
-  newId,
-  stopsBeforeCapture,
-  pinRefusal,
-} from "@clankerbox/host-contract/traits";
+import { newId, pinRefusal } from "@clankerbox/host-contract/traits";
 import {
   buildCopyName,
   isResting,
   labelledWith,
-  readTimeout,
   Unavailable,
   withClass,
-  WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Answered,
@@ -24,7 +18,6 @@ import type {
   StopRequest,
   Internal,
 } from "@gjermundgaraba/clankerbox-sdk";
-import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Cause, Context, DateTime, Effect, Layer, Option } from "effect";
 import type { Scope, Duration } from "effect";
 
@@ -36,7 +29,6 @@ import {
   phaseOf,
 } from "./checkpoint-chart.ts";
 import type { CheckpointEvent, CheckpointRow } from "./checkpoint-chart.ts";
-import { uncopiable } from "./copies.ts";
 import { apart, driver, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { answering, Hosts } from "./hosts.ts";
@@ -88,11 +80,8 @@ const shown = (record: CheckpointRow): Checkpoint => ({
   ...(record.error === undefined ? {} : { error: record.error }),
 });
 
-const awaits = (name: string, machine: Option.Option<MachineRow>): boolean =>
-  Option.exists(
-    machine,
-    (found) => !isResting(machinePhaseOf(found.state)) && found.after !== name
-  );
+const awaits = (machine: Option.Option<MachineRow>): boolean =>
+  Option.exists(machine, (found) => !isResting(machinePhaseOf(found.state)));
 
 const expired = (record: CheckpointRow, now: DateTime.Utc): boolean =>
   record.state === "ready" &&
@@ -187,7 +176,7 @@ export const make = (settings: {
             id: newId(),
             awaiting:
               record.state === "capturing.due" &&
-              awaits(record.name, yield* store.findMachine(record.machine)),
+              awaits(yield* store.findMachine(record.machine)),
           });
         }),
       polling: (record, op) =>
@@ -198,15 +187,13 @@ export const make = (settings: {
       following,
     });
 
-    const driveOnRest = (name: string, machine: string) => {
-      const rests = (found: Option.Option<MachineRow>) => !awaits(name, found);
-
-      return readUntil(
+    const driveOnRest = (name: string, machine: string) =>
+      readUntil(
         store,
         "machine",
         machine,
         store.findMachine(machine),
-        rests
+        (found) => !awaits(found)
       ).pipe(
         Effect.andThen(drive(name)),
         Effect.catch(({ message }) =>
@@ -218,7 +205,6 @@ export const make = (settings: {
         Effect.forkIn(scope),
         Effect.asVoid
       );
-    };
 
     const recorded = (
       { machine: source, name, labels, expiresAt }: CaptureRequest,
@@ -322,23 +308,6 @@ export const make = (settings: {
     const rested = (name: string) =>
       untilRest(store, "checkpoint", name, settings.recheck, rests(name));
 
-    const begun = (name: string) =>
-      readUntil(
-        store,
-        "checkpoint",
-        name,
-        Effect.gen(function* () {
-          const record = yield* store.findCheckpoint(name);
-
-          return (
-            Option.isNone(record) ||
-            record.value.state !== "capturing.due" ||
-            Option.isSome(yield* store.operationOn("checkpoint", name))
-          );
-        }),
-        (has) => has
-      ).pipe(Effect.timeoutOption(readTimeout), Effect.asVoid);
-
     const asked = (request: CaptureRequest) =>
       Effect.gen(function* () {
         const present = yield* store.findMachine(request.machine);
@@ -353,11 +322,10 @@ export const make = (settings: {
 
           const refusal = Option.match(info, {
             onNone: () => undefined,
-            onSome: ({ traits, pin }) =>
-              uncopiable(found, seen, traits, "capture") ??
-              (seen === "running"
+            onSome: ({ pin }) =>
+              seen === "running"
                 ? pinRefusal({ copyOfRunning: found.name }, found.pin, pin)
-                : undefined),
+                : undefined,
           });
 
           if (refusal !== undefined) {
@@ -376,56 +344,19 @@ export const make = (settings: {
 
         const found = yield* madeMachine(store, id);
 
-        const { traits, pin } = yield* answering(hosts, found.host);
+        yield* answering(hosts, found.host);
 
-        if (stopsBeforeCapture(traits)) {
-          return yield* Effect.uninterruptible(
-            Effect.gen(function* () {
-              const record = yield* recorded({ machine: id, ...capture });
-
-              const stopped = yield* machines
-                .stop(id)
-                .pipe(Effect.tapError(() => discarded(record)));
-
-              yield* driven(record);
-
-              return stopped;
-            })
-          );
-        }
-
-        const seen = yield* stateOf(hosts, found);
-
-        if (seen === "unknown") {
-          return yield* new Action.Unavailable({
-            message: `machine ${id}'s host can't be reached, so it can't be captured before it stops`,
-          });
-        }
-
-        if (seen !== "running") {
-          return yield* new WrongState({
-            message: `machine ${id} is ${seen}, and its host captures only a running machine, so a stop captures it only running: start it, then capture it`,
-            machine: id,
-            state: seen,
-          });
-        }
-
-        const unpinned = pinRefusal({ copyOfRunning: id }, found.pin, pin);
-
-        if (unpinned !== undefined) {
-          return yield* unpinned;
-        }
-
-        return yield* Effect.uninterruptibleMask((restore) =>
+        return yield* Effect.uninterruptible(
           Effect.gen(function* () {
             const record = yield* recorded({ machine: id, ...capture });
 
-            yield* driven(record);
-            yield* Effect.exit(restore(begun(record.name)));
-
-            return yield* machines
-              .stop(id, record.name)
+            const stopped = yield* machines
+              .stop(id)
               .pipe(Effect.tapError(() => discarded(record)));
+
+            yield* driven(record);
+
+            return stopped;
           })
         );
       });

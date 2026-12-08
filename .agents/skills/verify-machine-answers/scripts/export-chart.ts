@@ -68,7 +68,6 @@ const events: ReadonlyArray<readonly [string, MachineEvent]> = [
           pin: undefined,
           id: "",
           joins: false,
-          awaiting: false,
           at: when,
           stoppedUnasked: error,
         },

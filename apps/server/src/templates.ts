@@ -1,5 +1,5 @@
 import type { HostInfo } from "@clankerbox/host-contract";
-import { newId, stopsBeforeCapture } from "@clankerbox/host-contract/traits";
+import { newId } from "@clankerbox/host-contract/traits";
 import {
   buildId,
   builtFrom,
@@ -26,7 +26,6 @@ import {
   Effect,
   Layer,
   Option,
-  Ref,
   Result,
 } from "effect";
 import type { Scope } from "effect";
@@ -267,14 +266,9 @@ export const make: Effect.Effect<
         )
       );
 
-      const lastSent = yield* Ref.make(Arr.headNonEmpty(placed));
-
       const sending = (host: HostInfo) =>
-        Effect.andThen(
-          Ref.set(lastSent, host),
-          revising(name, number, (row) =>
-            revised(row, number, { host: host.id })
-          )
+        revising(name, number, (row) =>
+          revised(row, number, { host: host.id })
         ).pipe(Effect.asVoid);
 
       yield* Effect.gen(function* () {
@@ -292,13 +286,8 @@ export const make: Effect.Effect<
         );
 
         yield* atRest;
-
-        const host = yield* Ref.get(lastSent);
-
-        if (stopsBeforeCapture(host.traits)) {
-          yield* machines.stop(builder);
-          yield* atRest;
-        }
+        yield* machines.stop(builder);
+        yield* atRest;
 
         yield* checkpoints.copy(builder, id);
       }).pipe(Effect.ensuring(deleted));

@@ -914,7 +914,7 @@ describe("machines", () => {
     );
 
     it.effect(
-      "stop --capture captures first, with --label and --expires on the checkpoint, and stops",
+      "stop --capture stops, then captures, with --label and --expires on the checkpoint",
       () =>
         Effect.gen(function* () {
           const dir = yield* scratch;

@@ -20,7 +20,6 @@ import { Duration, Effect, Exit, Fiber, Option, Result, Scope } from "effect";
 import { expect } from "vite-plus/test";
 
 import {
-  copiesRunning,
   applying,
   at,
   clientOf,
@@ -1321,11 +1320,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a machine keeps the pin it booted under through a stop and the start after",
     () =>
       Effect.gen(function* () {
-        const { client, fake, pins } = yield* served(copiesRunning);
+        const { client, fake, pins } = yield* served();
 
         yield* client.create(
           "dev",
-          request("dev", { runtime: runtimes.copiesRunning })
+          request("dev", { runtime: runtimes.smolvm })
         );
         fake.calls.length = 0;
 
@@ -1476,12 +1475,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a wish that goes stopped, running, stopped during a stop that fails reads as asked, and answers the failure",
     () =>
       Effect.gen(function* () {
-        const { client, fake, machine, machines, store } =
-          yield* served(copiesRunning);
+        const { client, fake, machine, machines, store } = yield* served();
 
         yield* client.create(
           "dev",
-          request("dev", { runtime: runtimes.copiesRunning })
+          request("dev", { runtime: runtimes.smolvm })
         );
         fake.calls.length = 0;
 
@@ -3162,7 +3160,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a copy into a class with less RAM or disk than its source's is Unsizable before a row is written",
     () =>
       Effect.gen(function* () {
-        const linux = yield* served(copiesRunning);
+        const linux = yield* served();
 
         const mac = yield* served({
           hosts: [{ id: "tart", as: "tart" }],
@@ -3170,7 +3168,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* linux.client.create(
           "dev",
-          request("dev", { runtime: runtimes.copiesRunning, size: "medium" })
+          request("dev", { runtime: runtimes.smolvm, size: "medium" })
         );
         yield* linux.client.captureCheckpoint({ machine: "dev", name: "snap" });
         yield* mac.client.create(
@@ -3232,105 +3230,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a fork or capture of a machine whose last step failed, in the state its host doesn't copy, is WrongState before a row is written",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake, machine, rows, store } =
-          yield* served(copiesRunning);
-
-        yield* client.create(
-          "dev",
-          request("dev", { runtime: runtimes.copiesRunning })
-        );
-        yield* client.stopMachine({ id: "dev" });
-        fake.failNext("start", new Internal({ message: "start refused" }));
-        yield* Effect.flip(client.startMachine({ id: "dev" }));
-
-        const failed = yield* machine("dev");
-
-        fake.calls.length = 0;
-
-        const refused = [
-          yield* Effect.flip(
-            client.forkMachine({ machine: "dev", name: "copy" })
-          ),
-          yield* Effect.flip(
-            client.captureCheckpoint({ machine: "dev", name: "snap" })
-          ),
-        ];
-
-        expect([failed.phase, failed.state]).toStrictEqual([
-          "failed",
-          "stopped",
-        ]);
-        expect(refused.map(({ _tag }) => _tag)).toStrictEqual([
-          "WrongState",
-          "WrongState",
-        ]);
-        expect((yield* rows).map(({ name }) => name)).toStrictEqual(["dev"]);
-        expect(yield* store.checkpoints).toHaveLength(0);
-        expect(
-          fake.calls.filter(
-            (call) => call.startsWith("fork") || call.startsWith("capture")
-          )
-        ).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "a fork or capture of a stopped machine on a host that copies only a running one is WrongState before a row is written, saying why",
-    () =>
-      Effect.gen(function* () {
-        const linux = yield* served(copiesRunning);
-
-        yield* linux.client.create(
-          "dev",
-          request("dev", { runtime: runtimes.copiesRunning })
-        );
-        yield* linux.client.stopMachine({ id: "dev" });
-        linux.fake.calls.length = 0;
-
-        const refused = [
-          yield* Effect.flip(
-            linux.client.forkMachine({ machine: "dev", name: "copy" })
-          ),
-          yield* Effect.flip(
-            linux.client.captureCheckpoint({ machine: "dev", name: "snap" })
-          ),
-        ];
-
-        expect(
-          refused.map((error) => [
-            error._tag,
-            error.message,
-            "made" in error ? error.made : undefined,
-          ])
-        ).toStrictEqual([
-          [
-            "WrongState",
-            "machine dev is stopped, and its host copies a machine only running: start it, then fork it",
-            undefined,
-          ],
-          [
-            "WrongState",
-            "machine dev is stopped, and its host copies a machine only running: start it, then capture it",
-            undefined,
-          ],
-        ]);
-        expect((yield* linux.rows).map(({ name }) => name)).toStrictEqual([
-          "dev",
-        ]);
-        expect(yield* linux.store.checkpoints).toHaveLength(0);
-        expect(
-          linux.fake.calls.filter(
-            (call) => call.startsWith("fork") || call.startsWith("capture")
-          )
-        ).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "a fork of a machine still moving toward the state its host copies is recorded, though its host reads it in the other, and copies it once it gets there",
+    "a fork of a machine still stopping is recorded, and copies it once it rests",
     () =>
       Effect.gen(function* () {
         const mac = yield* served({ hosts: [{ id: "tart", as: "tart" }] });

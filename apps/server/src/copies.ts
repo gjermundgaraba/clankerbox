@@ -1,12 +1,9 @@
-import type { MachineState } from "@clankerbox/host-contract";
 import { resizeRefusal, sizeRefusal } from "@clankerbox/host-contract/traits";
 import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import {
-  isResting,
   NotBuilt,
   sizeClasses,
   templateRef,
-  WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Internal,
@@ -16,7 +13,6 @@ import type {
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Option } from "effect";
 
-import { phaseOf } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { notFound } from "./store.ts";
 import type { Interface as Store } from "./store.ts";
@@ -44,37 +40,6 @@ export const copied = (
   return refusal === undefined
     ? Effect.succeed({ base, tailnet, ...sizeClasses[size] })
     : Effect.fail(refusal);
-};
-
-const restingAs = (
-  found: MachineRow,
-  seen: MachineState
-): "running" | "stopped" | undefined =>
-  isResting(phaseOf(found.state)) && (seen === "running" || seen === "stopped")
-    ? seen
-    : undefined;
-
-export const uncopiable = (
-  source: MachineRow,
-  seen: MachineState,
-  { captureFrom }: RuntimeTraits,
-  action: "fork" | "capture"
-): WrongState | undefined => {
-  const resting = restingAs(source, seen);
-
-  if (
-    resting === undefined ||
-    resting === captureFrom ||
-    captureFrom === "either"
-  ) {
-    return undefined;
-  }
-
-  return new WrongState({
-    message: `machine ${source.name} is ${seen}, and its host copies a machine only running: start it, then ${action} it`,
-    machine: source.name,
-    state: seen,
-  });
 };
 
 export const refusedBySource = (

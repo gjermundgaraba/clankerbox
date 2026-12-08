@@ -339,7 +339,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "cancel turns the report cancelled only once the step has ended, so its lease holds until the VM is where the step took it",
     () =>
       Effect.gen(function* () {
-        const host = yield* runner({ as: "copiesRunning" });
+        const host = yield* runner({ as: "smolvm" });
 
         yield* finished(host, makes("dev"));
 
@@ -1098,7 +1098,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       `a ${verb} with an exec in flight first ends its command, as a cut does, and the exec answers WrongState in the phase ${phase}, saying the ${verb} ended it`,
       () =>
         Effect.gen(function* () {
-          const host = yield* runner({ as: "copiesRunning" });
+          const host = yield* runner({ as: "smolvm" });
           const dev = ref("dev", reached(firstPort));
 
           yield* finished(host, makes("dev"));
@@ -1787,7 +1787,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       `a ${step} that asks for its hook reads the VM once, runs the guest's ${hook} hook while it runs, then ends it ${ends}`,
       () =>
         Effect.gen(function* () {
-          const host = yield* runner({ as: "copiesRunning" });
+          const host = yield* runner({ as: "smolvm" });
 
           yield* finished(host, makes("dev"));
           yield* identified(host);
@@ -1807,7 +1807,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       `a ${step} that doesn't ask for a hook runs none, and ends the VM ${ends}`,
       () =>
         Effect.gen(function* () {
-          const host = yield* runner({ as: "copiesRunning" });
+          const host = yield* runner({ as: "smolvm" });
 
           yield* finished(host, makes("dev"));
           yield* identified(host);
@@ -2048,7 +2048,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const logged: string[] = [];
 
       return Effect.gen(function* () {
-        const host = yield* runner({ as: "copiesRunning" });
+        const host = yield* runner({ as: "smolvm" });
 
         yield* finished(host, makes("dev"));
         yield* identified(host);

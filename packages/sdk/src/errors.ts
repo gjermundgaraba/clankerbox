@@ -211,7 +211,7 @@ export class Missing extends Schema.TaggedError<
 /**
  * The checkpoint `id` holds RAM state saved under another runtime pin than the one the host runs,
  * and restores only under that one; or machine `id` runs a VM booted under another one, and is
- * captured or forked only after a stop and a start.
+ * captured or forked only once stopped, or running again after a start.
  */
 export class PinMismatch extends Schema.TaggedError<
   PinMismatch,
