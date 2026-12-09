@@ -941,7 +941,12 @@ export const make = (
         const info = hosts.known(found.host);
 
         if (info !== undefined && stageOf(found.state) === "made") {
-          const refusal = sizeRefusal(info.traits, id, found, size);
+          const refusal = sizeRefusal(
+            info.traits,
+            id,
+            found,
+            sizeClasses[size]
+          );
 
           if (refusal !== undefined) {
             return yield* refusal;

@@ -12,7 +12,7 @@ import type {
 } from "@clankerbox/host-contract";
 import {
   pinRefusal,
-  resizeRefusal,
+  sizeRefusal,
   sizedBy,
 } from "@clankerbox/host-contract/traits";
 import {
@@ -688,7 +688,7 @@ export const make = (
           return yield* missing(traits.runtime, machine);
         }
 
-        const refusal = resizeRefusal(traits, name, machine, to);
+        const refusal = sizeRefusal(traits, name, machine, to);
 
         if (refusal !== undefined) {
           return yield* refusal;

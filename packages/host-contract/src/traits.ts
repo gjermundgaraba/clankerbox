@@ -7,7 +7,6 @@ import {
   RuntimeName,
   Size,
   SizeClass,
-  sizeClasses,
   Unsizable,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Sizes } from "@gjermundgaraba/clankerbox-sdk";
@@ -44,36 +43,21 @@ export const sizeRefusal = (
   traits: RuntimeTraits,
   name: string,
   from: Sizes,
-  size: SizeClass
+  to: Sizes
 ): Unsizable | undefined => {
-  if (!traits.sizes.includes(size)) {
+  const size = classOf(to);
+
+  if (size === undefined || !traits.sizes.includes(size)) {
     return new Unsizable({
-      message: `machine ${name}'s host offers ${offered(traits)}, and it was asked ${size}`,
+      message: `machine ${name}'s host offers ${offered(traits)}, and it was asked ${size ?? formatSizes(to)}`,
     });
   }
-
-  const to = sizeClasses[size];
 
   return to.ramMib >= from.ramMib && to.diskGib >= from.diskGib
     ? undefined
     : new Unsizable({
         message: `machine ${name} takes at least ${formatMib(from.ramMib)} of RAM and ${formatGib(from.diskGib)} of disk, and size class ${size} gives ${formatMib(to.ramMib)} and ${formatGib(to.diskGib)}`,
       });
-};
-
-export const resizeRefusal = (
-  traits: RuntimeTraits,
-  name: string,
-  from: Sizes,
-  to: Sizes
-): Unsizable | undefined => {
-  const size = classOf(to);
-
-  return size === undefined
-    ? new Unsizable({
-        message: `machine ${name} was asked ${formatSizes(to)}, which is no size class`,
-      })
-    : sizeRefusal(traits, name, from, size);
 };
 
 export const pinRefusal = (
