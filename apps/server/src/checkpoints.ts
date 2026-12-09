@@ -1,5 +1,5 @@
 import type { Report } from "@clankerbox/host-contract";
-import { newId, pinRefusal } from "@clankerbox/host-contract/traits";
+import { newId, runningCopyRefusal } from "@clankerbox/host-contract/traits";
 import {
   buildCopyName,
   isResting,
@@ -320,13 +320,9 @@ export const make = (settings: {
             { concurrency: "unbounded" }
           );
 
-          const refusal = Option.match(info, {
-            onNone: () => undefined,
-            onSome: ({ pin }) =>
-              seen === "running"
-                ? pinRefusal({ copyOfRunning: found.name }, found.pin, pin)
-                : undefined,
-          });
+          const refusal = Option.isSome(info)
+            ? runningCopyRefusal(found.name, seen, found.pin, info.value.pin)
+            : undefined;
 
           if (refusal !== undefined) {
             return yield* refusal;

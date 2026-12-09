@@ -1,7 +1,8 @@
 import type { HostInfo, MachineState, Report } from "@clankerbox/host-contract";
 import {
   newId,
-  pinRefusal,
+  restoreRefusal,
+  runningCopyRefusal,
   sizeRefusal,
 } from "@clankerbox/host-contract/traits";
 import {
@@ -842,13 +843,14 @@ export const make = (
         const info = yield* answering(hosts, from.host);
         const spec = yield* copied(name, from, size, info.traits);
 
-        const seen = yield* stateOf(hosts, from);
-
         const refusal =
           unjoinedCopy(info, from, `machine ${id}`) ??
-          (seen === "running"
-            ? pinRefusal({ copyOfRunning: id }, from.pin, info.pin)
-            : undefined);
+          runningCopyRefusal(
+            id,
+            yield* stateOf(hosts, from),
+            from.pin,
+            info.pin
+          );
 
         if (refusal !== undefined) {
           return yield* refusal;
@@ -870,11 +872,7 @@ export const make = (
 
         const refusal =
           unjoinedCopy(info, record, `checkpoint ${checkpoint}`) ??
-          pinRefusal(
-            { restoreOfAnyCheckpoint: checkpoint },
-            record.pin,
-            info.pin
-          );
+          restoreRefusal(checkpoint, record.pin, info.pin);
 
         if (refusal !== undefined) {
           return yield* refusal;
