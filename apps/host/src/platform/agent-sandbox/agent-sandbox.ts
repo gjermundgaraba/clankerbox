@@ -1,4 +1,3 @@
-import { sizedBy } from "@clankerbox/host-contract/traits";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import {
   Capacity,
@@ -32,6 +31,7 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
+  sizedBy,
 } from "../../runtime.ts";
 import type {
   Identity,

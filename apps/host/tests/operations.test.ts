@@ -3,7 +3,6 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
 import type { Report, Step } from "@clankerbox/host-contract";
-import type { Sizing } from "@clankerbox/host-contract/traits";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import {
@@ -13,7 +12,7 @@ import {
   WrongState,
   sizeClasses,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Setup } from "@gjermundgaraba/clankerbox-sdk";
+import type { Setup, Sizes } from "@gjermundgaraba/clankerbox-sdk";
 import {
   chmod,
   exists,
@@ -1496,7 +1495,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* finished(host, makes("dev", { machine: sizeClasses.medium }));
         host.fake.calls.length = 0;
 
-        const resizing = (to: Sizing, sequence: number, machine = dev) =>
+        const resizing = (to: Sizes, sequence: number, machine = dev) =>
           finished(host, { _tag: "resize", machine, to }, sequence);
 
         const smaller = yield* resizing(sizeClasses.small, 2);
@@ -1523,7 +1522,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         {
           _tag: "resize",
           machine: ref("dev"),
-          to: { cpu: 2 },
+          to: sizeClasses.small,
         },
         2
       );

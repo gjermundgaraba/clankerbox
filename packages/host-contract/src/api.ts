@@ -24,7 +24,7 @@ import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import { Duration, Schema } from "effect";
 
-import { RuntimeTraits, Sizing } from "./traits.ts";
+import { RuntimeTraits } from "./traits.ts";
 
 export const Handle = Schema.String.check(Schema.isMinLength(1)).pipe(
   Schema.brand("Handle")
@@ -109,7 +109,7 @@ export const Step = Schema.Union([
   }),
   Schema.TaggedStruct("resize", {
     machine: MachineRef,
-    to: Sizing,
+    to: Sizes,
     ...hooked,
   }),
   Schema.TaggedStruct("capture", {

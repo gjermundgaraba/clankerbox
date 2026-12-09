@@ -1,5 +1,4 @@
 import { formatSizes, idLength, isId } from "@clankerbox/host-contract/traits";
-import type { Sizing } from "@clankerbox/host-contract/traits";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import {
   Capacity,
@@ -45,6 +44,7 @@ import type {
   Observed,
   Origin,
   Sizes,
+  Sizing,
   Target,
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";

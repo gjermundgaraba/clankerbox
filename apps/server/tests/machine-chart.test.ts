@@ -6,7 +6,7 @@ import { Handle, MachineState } from "@clankerbox/host-contract";
 import type { Report } from "@clankerbox/host-contract";
 import { describe, expect, it } from "@effect/vitest";
 import { presets } from "@gjermundgaraba/clankerbox-host/testing";
-import { Desired, Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { Desired, Internal, sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime } from "effect";
 import { setup, types } from "xstate";
 import { adjacencyMapToArray, getAdjacencyMap } from "xstate/graph";
@@ -150,7 +150,7 @@ const ask = (desired: Wish): MachineEvent => ({ type: "ask", desired });
 
 const removal: MachineEvent = { type: "delete" };
 
-const resizing: MachineEvent = { type: "resize", sizing: { cpu: 3 } };
+const resizing: MachineEvent = { type: "resize", sizing: sizeClasses.medium };
 
 type Top = "making" | "made" | "undoing" | "undone";
 
@@ -208,7 +208,7 @@ const inputRow = (input: Input, state: Leaf) =>
   rowAt(state, {
     desired: input.desired === "deleted" ? "running" : input.desired,
     prepared: input.prepared,
-    resize: input.resizing ? { cpu: 2 } : undefined,
+    resize: input.resizing ? sizeClasses.small : undefined,
   });
 
 const decide = (input: Input): Leaf | "removed" =>
@@ -520,7 +520,7 @@ describe("a report", () => {
       after(
         rowAt("made.stepping.stopping", {
           desired: "stopped",
-          resize: { cpu: 2 },
+          resize: sizeClasses.small,
         }),
         failed
       )
@@ -529,21 +529,23 @@ describe("a report", () => {
 
   it("a delete that fails rests failed though a resize is owed, as a delete comes first", () => {
     expect(
-      after(rowAt("deleting.sent", { resize: { cpu: 2 } }), failed)
+      after(rowAt("deleting.sent", { resize: sizeClasses.small }), failed)
     ).toMatchObject({ state: "deleting.held", error });
   });
 
   it("no resize's report writes the resize owed, which a later request may have set", () => {
-    const owed = rowAt("made.stepping.resizing", { resize: { cpu: 3 } });
+    const owed = rowAt("made.stepping.resizing", {
+      resize: sizeClasses.medium,
+    });
 
     expect([
       after(owed, report("done", { sizes })),
       after(owed, report("failed", { sizes })),
       after(owed, gone),
     ]).toMatchObject([
-      { state: "made.observing", resize: { cpu: 3 }, ...sizes },
-      { state: "made.failed", resize: { cpu: 3 }, error, ...sizes },
-      { state: "made.observing", resize: { cpu: 3 }, cpu: 1 },
+      { state: "made.observing", resize: sizeClasses.medium, ...sizes },
+      { state: "made.failed", resize: sizeClasses.medium, error, ...sizes },
+      { state: "made.observing", resize: sizeClasses.medium, cpu: 1 },
     ]);
   });
 
@@ -608,14 +610,14 @@ describe("what a write begins and finishes", () => {
   });
 
   it("a resize moves what's owed to its operation, so a later one is owed anew", () => {
-    const row = rowAt("made.observing", { resize: { cpu: 2 } });
+    const row = rowAt("made.observing", { resize: sizeClasses.small });
     const { next: moved, begin } = go(row, read("running"));
 
-    expect(begin?.to).toStrictEqual({ cpu: 2 });
+    expect(begin?.to).toStrictEqual(sizeClasses.small);
     expect(moved).toMatchObject({ resize: undefined });
     expect(after(after(row, read("running")), resizing)).toMatchObject({
       state: "made.stepping.resizing",
-      resize: { cpu: 3 },
+      resize: sizeClasses.medium,
     });
   });
 
@@ -901,7 +903,7 @@ const fixtures = machineChart.leaves.flatMap((state) =>
               desired,
               prepared,
               error: erred ? earlier : undefined,
-              resize: owing ? { cpu: 3 } : undefined,
+              resize: owing ? sizeClasses.medium : undefined,
               ...reach,
             }),
             op: kind === undefined ? undefined : flight(kind),
@@ -1047,7 +1049,7 @@ const factsWritten: readonly Write[] = [
   ],
   [
     "a resize leaves the machine unprepared, as its host stops one that runs",
-    rowAt("made.observing", { ...prepared, resize: { cpu: 2 } }),
+    rowAt("made.observing", { ...prepared, resize: sizeClasses.small }),
     read("running"),
     { state: "made.stepping.resizing", prepared: false, resize: undefined },
   ],
@@ -1155,7 +1157,7 @@ const factsWritten: readonly Write[] = [
     "a resize is owed, and clears what failed",
     rowAt("made.failed", { error: earlier, ...prepared }),
     resizing,
-    { state: "made.observing", resize: { cpu: 3 }, error: undefined },
+    { state: "made.observing", resize: sizeClasses.medium, error: undefined },
   ],
   [
     "a request during a step keeps reading the step",

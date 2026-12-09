@@ -1,8 +1,6 @@
 import { homedir } from "node:os";
 import path from "node:path";
 
-import { sizedBy } from "@clankerbox/host-contract/traits";
-import type { Sizing } from "@clankerbox/host-contract/traits";
 import {
   Capacity,
   formatGib,
@@ -35,6 +33,7 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
+  sizedBy,
   timeoutFail,
 } from "../../runtime.ts";
 import type {
@@ -45,6 +44,7 @@ import type {
   MachineState,
   Observed,
   Sizes,
+  Sizing,
   StateError,
   Target,
 } from "../../runtime.ts";

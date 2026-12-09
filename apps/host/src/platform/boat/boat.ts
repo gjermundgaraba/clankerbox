@@ -1,4 +1,4 @@
-import { formatSizes, isId, sizedBy } from "@clankerbox/host-contract/traits";
+import { formatSizes, isId } from "@clankerbox/host-contract/traits";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import {
   Capacity,
@@ -28,6 +28,7 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
+  sizedBy,
   timeoutFail,
 } from "../../runtime.ts";
 import type {

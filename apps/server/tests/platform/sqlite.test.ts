@@ -8,7 +8,12 @@ import { Handle } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { presets } from "@gjermundgaraba/clankerbox-host/testing";
-import { Conflict, Internal, NotFound } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  Conflict,
+  Internal,
+  NotFound,
+  sizeClasses,
+} from "@gjermundgaraba/clankerbox-sdk";
 import {
   mkdir,
   readDirectory,
@@ -394,7 +399,7 @@ layer(NodeServices.layer)((it) => {
             prepared: true,
             desired: "stopped",
             error: new Internal({ message: "sshd didn't start" }),
-            resize: { cpu: 2, diskGib: 20 },
+            resize: { cpu: 2, ramMib: 1024, diskGib: 20 },
             source: {
               kind: "checkpoint",
               name: "built-0123456789abcdef",
@@ -822,7 +827,7 @@ layer(NodeServices.layer)((it) => {
           state: "made.failed",
           prepared: true,
           error: new Internal({ message: "sshd didn't start" }),
-          resize: { cpu: 4, diskGib: 40 },
+          resize: { cpu: 4, ramMib: 2048, diskGib: 40 },
           source: { kind: "build" },
           hostKey: "ssh-ed25519 AAAA",
           pin: "smolvm 0.0.0-test linux-x64",
@@ -881,7 +886,7 @@ layer(NodeServices.layer)((it) => {
             boot: "boot-1",
             sequence: 7,
             leases: [{ resource: "machine", name: "dev", mode: "own" }],
-            to: { cpu: 4, diskGib: 40 },
+            to: { cpu: 4, ramMib: 2048, diskGib: 40 },
           })
         );
         expect(boot).toStrictEqual(Option.none());
@@ -1395,7 +1400,7 @@ layer(NodeServices.layer)((it) => {
         state: "undoing.held",
         prepared: true,
         error: new NotFound({ message: "no checkpoint snap", id: "snap" }),
-        resize: { cpu: 8 },
+        resize: sizeClasses.large,
         source: { kind: "checkpoint", name: "snap", template: "web@2" },
         hostKey: "key",
         pin: "fake 1",
@@ -1715,10 +1720,15 @@ layer(NodeServices.layer)((it) => {
 
         const left = yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
-            yield* store.insertMachine(row("dev", { resize: { cpu: 2 } }));
+            yield* store.insertMachine(
+              row("dev", { resize: sizeClasses.small })
+            );
             yield* store.advance("machine", "dev", (given) => ({
               next: { ...given, resize: undefined },
-              begin: operation("dev", { kind: "resize", to: { cpu: 2 } }),
+              begin: operation("dev", {
+                kind: "resize",
+                to: sizeClasses.small,
+              }),
               finish: false,
             }));
 
@@ -1732,7 +1742,7 @@ layer(NodeServices.layer)((it) => {
 
         expect(left.resize).toBeUndefined();
         expect(Option.map(resizing, ({ to }) => to)).toStrictEqual(
-          Option.some({ cpu: 2 })
+          Option.some(sizeClasses.small)
         );
       })
   );
