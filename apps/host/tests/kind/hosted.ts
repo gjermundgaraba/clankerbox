@@ -314,10 +314,10 @@ export const sshed = (
       bound = yield* relays.bind("127.0.0.1", port);
     }
 
-    const listener = bound.value;
+    const relay = bound.value;
     const known = path.join(path.dirname(identity), "known_hosts");
 
-    yield* listener.relay(dial);
+    yield* relay(dial);
     writeFileSync(known, `[127.0.0.1]:${port} ${hostKey}\n`);
 
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;

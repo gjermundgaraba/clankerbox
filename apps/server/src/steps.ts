@@ -12,7 +12,7 @@ import type { CheckpointRow } from "./checkpoint-chart.ts";
 import { stageOf } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { Unsendable } from "./operations.ts";
-import type { Endpoint, Operation, Interface as Store } from "./store.ts";
+import type { Endpoint, OperationOn, Interface as Store } from "./store.ts";
 
 export const identityOf = ({
   name,
@@ -121,7 +121,7 @@ export interface Joining {
 export const machineStep = (
   store: Store,
   found: MachineRow,
-  op: Operation,
+  op: OperationOn<"machine">,
   held: Setup | undefined,
   authorizedKeys: string,
   joining: Joining,
@@ -137,33 +137,33 @@ export const machineStep = (
       ? {}
       : { hook: { timeoutSeconds: hookTimeoutSeconds } };
 
-    if (op.kind === "remove") {
-      return {
-        _tag: "remove",
-        machine: identityOf(found),
-        keep: yield* keptOn(store, found.host),
-        ...hook,
-      };
-    }
-
-    if (op.kind === "make") {
-      return {
-        _tag: "make",
-        machine: ref,
-        source: yield* sourceStep(store, found, held),
-        ...(found.ephemeral || found.template !== undefined
-          ? { authorizedKeys }
-          : {}),
-        ...(found.tailnet ? { tailnet: true } : {}),
-        ...(found.ephemeral && found.tailnet
-          ? { join: { hostname, key: yield* joining.mintBuild } }
-          : {}),
-        taken,
-        machines,
-      };
-    }
-
     switch (op.kind) {
+      case "remove": {
+        return {
+          _tag: "remove",
+          machine: identityOf(found),
+          keep: yield* keptOn(store, found.host),
+          ...hook,
+        };
+      }
+
+      case "make": {
+        return {
+          _tag: "make",
+          machine: ref,
+          source: yield* sourceStep(store, found, held),
+          ...(found.ephemeral || found.template !== undefined
+            ? { authorizedKeys }
+            : {}),
+          ...(found.tailnet ? { tailnet: true } : {}),
+          ...(found.ephemeral && found.tailnet
+            ? { join: { hostname, key: yield* joining.mintBuild } }
+            : {}),
+          taken,
+          machines,
+        };
+      }
+
       case "start": {
         return {
           _tag: "start",
@@ -198,29 +198,26 @@ export const machineStep = (
           ...(joining.keyed ? { key: yield* joining.mint } : {}),
         };
       }
-
-      case "capture":
-      case "deleteCheckpoint": {
-        return yield* new Unsendable({
-          why: `a machine takes no ${op.kind} step`,
-        });
-      }
     }
   });
 
 export const checkpointStep = (
   store: Store,
   record: CheckpointRow,
-  op: Operation
+  op: OperationOn<"checkpoint">
 ): Effect.Effect<Step, Internal | Unsendable> =>
   Effect.gen(function* () {
-    if (op.kind === "deleteCheckpoint") {
-      return { _tag: "deleteCheckpoint", checkpoint: identityOf(record) };
+    switch (op.kind) {
+      case "deleteCheckpoint": {
+        return { _tag: "deleteCheckpoint", checkpoint: identityOf(record) };
+      }
+
+      case "capture": {
+        const from = copyOf(yield* store.findMachine(record.machine));
+
+        return from === undefined
+          ? yield* new Unsendable({ why: `its machine ${record.machine} went` })
+          : { _tag: "capture", checkpoint: checkpointRefOf(record), ...from };
+      }
     }
-
-    const from = copyOf(yield* store.findMachine(record.machine));
-
-    return from === undefined
-      ? yield* new Unsendable({ why: `its machine ${record.machine} went` })
-      : { _tag: "capture", checkpoint: checkpointRefOf(record), ...from };
   });

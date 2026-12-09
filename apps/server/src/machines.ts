@@ -1,7 +1,8 @@
 import type { HostInfo, MachineState, Report } from "@clankerbox/host-contract";
 import {
   newId,
-  pinRefusal,
+  restoreRefusal,
+  runningCopyRefusal,
   sizeRefusal,
 } from "@clankerbox/host-contract/traits";
 import {
@@ -94,7 +95,7 @@ import { notFound, readUntil, Store } from "./store.ts";
 import type {
   BuildRow,
   Interface as StoreInterface,
-  Operation,
+  OperationOn,
   TemplateRow,
 } from "./store.ts";
 import {
@@ -413,7 +414,7 @@ export const make = (
 
     const reportedBy = (
       found: MachineRow,
-      op: Operation,
+      op: OperationOn<"machine">,
       { status, outcome, error }: Report,
       at: DateTime.Utc
     ): MachineEvent => {
@@ -492,7 +493,11 @@ export const make = (
           })
         );
 
-    const following = (found: MachineRow, op: Operation, heard: Heard) =>
+    const following = (
+      found: MachineRow,
+      op: OperationOn<"machine">,
+      heard: Heard
+    ) =>
       Effect.gen(function* () {
         const { name } = found;
 
@@ -586,17 +591,18 @@ export const make = (
     const looking = (found: MachineRow, sweepAtRest: number | undefined) =>
       Effect.gen(function* () {
         const { name } = found;
-        const swept = sweptSince(found, sweepAtRest);
-        const info = swept?.info ?? (yield* hosts.read(found.host));
 
         const refused =
           found.state === "making.due"
-            ? yield* refusedBySource(store, found, info.traits)
+            ? yield* refusedBySource(store, found)
             : undefined;
 
         if (refused !== undefined) {
           return yield* applying(name, { type: "refused", error: refused });
         }
+
+        const swept = sweptSince(found, sweepAtRest);
+        const info = swept?.info ?? (yield* hosts.read(found.host));
 
         const seen: MachineState =
           stageOf(found.state) === "made"
@@ -842,13 +848,14 @@ export const make = (
         const info = yield* answering(hosts, from.host);
         const spec = yield* copied(name, from, size, info.traits);
 
-        const seen = yield* stateOf(hosts, from);
-
         const refusal =
           unjoinedCopy(info, from, `machine ${id}`) ??
-          (seen === "running"
-            ? pinRefusal({ copyOfRunning: id }, from.pin, info.pin)
-            : undefined);
+          runningCopyRefusal(
+            id,
+            yield* stateOf(hosts, from),
+            from.pin,
+            info.pin
+          );
 
         if (refusal !== undefined) {
           return yield* refusal;
@@ -870,11 +877,7 @@ export const make = (
 
         const refusal =
           unjoinedCopy(info, record, `checkpoint ${checkpoint}`) ??
-          pinRefusal(
-            { restoreOfAnyCheckpoint: checkpoint },
-            record.pin,
-            info.pin
-          );
+          restoreRefusal(checkpoint, record.pin, info.pin);
 
         if (refusal !== undefined) {
           return yield* refusal;

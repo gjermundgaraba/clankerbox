@@ -9,11 +9,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Effect, Fiber, Option } from "effect";
+import { Effect, Exit, Fiber, Option, Scope } from "effect";
 import { expect } from "vite-plus/test";
 
 import { cliIn } from "../../src/platform/process.ts";
 import { make as relaying } from "../../src/platform/relay.ts";
+import type { RelaysInterface } from "../../src/reach.ts";
 import type { Dial } from "../../src/runtime.ts";
 import { freePort } from "../support.ts";
 
@@ -28,18 +29,16 @@ const echo = (marker: string) =>
     ])
   );
 
-const relayingOn = (port: number, dial: Dial) =>
+const relayingOn = (port: number, dial: Dial, relays?: RelaysInterface) =>
   Effect.gen(function* () {
-    const bound = yield* (yield* relaying).bind(address, port);
+    const bound = yield* (relays ?? (yield* relaying)).bind(address, port);
 
-    const listener = yield* Option.match(bound, {
+    const relay = yield* Option.match(bound, {
       onNone: () => Effect.die(`port ${port} was taken`),
       onSome: Effect.succeed,
     });
 
-    yield* listener.relay(dial);
-
-    return listener;
+    yield* relay(dial);
   });
 
 const connected = async (port: number): Promise<Socket> => {
@@ -173,8 +172,13 @@ layer(NodeServices.layer)((it) => {
       Effect.gen(function* () {
         const marker = path.join(yield* scratch, "marker");
         const port = yield* freePort;
-        const listener = yield* relayingOn(port, yield* echo(marker));
-        const again = yield* (yield* relaying).bind(address, port);
+        const dial = yield* echo(marker);
+        const relays = yield* relaying;
+        const listening = yield* Scope.make();
+
+        yield* Scope.provide(relayingOn(port, dial, relays), listening);
+
+        const again = yield* relays.bind(address, port);
 
         const open = yield* Effect.promise(async () => await connected(port));
         const chunks: Buffer[] = [];
@@ -191,7 +195,7 @@ layer(NodeServices.layer)((it) => {
         yield* Effect.promise(async () => {
           await echoed;
         });
-        yield* listener.close;
+        yield* Scope.close(listening, Exit.void);
         expect(yield* refusal(port)).toHaveProperty("code", "ECONNREFUSED");
 
         open.end("still here");
@@ -213,7 +217,7 @@ layer(NodeServices.layer)((it) => {
         const port = yield* freePort;
         const bound = yield* (yield* relaying).bind(address, port);
 
-        const listener = yield* Option.match(bound, {
+        const relay = yield* Option.match(bound, {
           onNone: () => Effect.die(`port ${port} was taken`),
           onSome: Effect.succeed,
         });
@@ -233,7 +237,7 @@ layer(NodeServices.layer)((it) => {
           return Buffer.concat(chunks);
         });
 
-        yield* listener.relay(yield* echo(marker));
+        yield* relay(yield* echo(marker));
 
         const relayed = yield* Effect.promise(
           async () => await roundTrip(port, Buffer.from("now"))
@@ -247,16 +251,19 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a bind interrupted before it listens leaves the port free, and a later bind takes it",
+    "an interrupted bind leaves the port free, and a later bind takes it",
     () =>
       Effect.gen(function* () {
         const marker = path.join(yield* scratch, "marker");
         const port = yield* freePort;
         const relays = yield* relaying;
 
-        const fiber = yield* Effect.forkChild(relays.bind(address, port), {
-          startImmediately: true,
-        });
+        const fiber = yield* Effect.forkChild(
+          Effect.scoped(relays.bind(address, port)),
+          {
+            startImmediately: true,
+          }
+        );
 
         yield* Fiber.interrupt(fiber);
 

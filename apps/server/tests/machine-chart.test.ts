@@ -31,7 +31,7 @@ import type {
   MachineRow,
   Wish,
 } from "../src/machine-chart.ts";
-import type { Facts, MachinePhase, Operation } from "../src/store.ts";
+import type { Facts, MachinePhase, OperationOn } from "../src/store.ts";
 import {
   facts,
   failure as error,
@@ -70,7 +70,7 @@ const rowAt = (state: Leaf, fields?: Partial<Facts>): MachineRow => ({
   state,
 });
 
-const onHost = (state: Leaf, kind?: Operation["kind"]) => {
+const onHost = (state: Leaf, kind?: OperationOn<"machine">["kind"]) => {
   const { step } = metaOf(state);
 
   if (step === undefined) {
@@ -80,13 +80,16 @@ const onHost = (state: Leaf, kind?: Operation["kind"]) => {
   return flight(step === "any" ? (kind ?? "stop") : step);
 };
 
-const go = (row: MachineRow, event: MachineEvent, kind?: Operation["kind"]) =>
-  applied(machineChart, row, event, onHost(row.state, kind));
+const go = (
+  row: MachineRow,
+  event: MachineEvent,
+  kind?: OperationOn<"machine">["kind"]
+) => applied(machineChart, row, event, onHost(row.state, kind));
 
 const leafOf = (
   row: MachineRow,
   event: MachineEvent,
-  kind?: Operation["kind"]
+  kind?: OperationOn<"machine">["kind"]
 ) => {
   const { next: after } = go(row, event, kind);
 
@@ -96,7 +99,7 @@ const leafOf = (
 const after = (
   row: MachineRow,
   event: MachineEvent,
-  kind?: Operation["kind"]
+  kind?: OperationOn<"machine">["kind"]
 ): MachineRow => {
   const { next: moved } = go(row, event, kind);
 
@@ -920,7 +923,7 @@ type Write = [
   row: MachineRow,
   event: MachineEvent,
   writes: Partial<MachineRow>,
-  kind?: Operation["kind"],
+  kind?: OperationOn<"machine">["kind"],
 ];
 
 const prepared = { prepared: true };
@@ -1483,9 +1486,9 @@ describe("the chart", () => {
     const chart: Chart<
       SnapshotFrom<typeof thrown>,
       "here",
-      { readonly type: "boom" }
+      { readonly type: "boom" },
+      "machine"
     > = {
-      resource: "machine",
       resolve: (value, context) => thrown.resolveState({ value, context }),
       transition: (snapshot, event) => transition(thrown, snapshot, event),
       leaves: ["here"],

@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 
-import type { MachineRef, Step } from "@clankerbox/host-contract";
+import type { MachineRef } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
@@ -22,12 +22,8 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
-import type { Facts } from "../../../src/box.ts";
 import { runCommand } from "../../../src/exec.ts";
-import { PortProbe } from "../../../src/machine-ports.ts";
-import type { Probe } from "../../../src/machine-ports.ts";
 import * as Operations from "../../../src/operations.ts";
-import * as Relay from "../../../src/platform/relay.ts";
 import {
   controlSocket,
   environment,
@@ -39,7 +35,7 @@ import {
   stateOf,
   ramBudget,
 } from "../../../src/platform/smolvm/smolvm.ts";
-import type { Settings } from "../../../src/platform/smolvm/smolvm.ts";
+import type { Probes, Settings } from "../../../src/platform/smolvm/smolvm.ts";
 import * as Reach from "../../../src/reach.ts";
 import { Runtime } from "../../../src/runtime.ts";
 import type {
@@ -101,19 +97,20 @@ const inGuest = (as: string, ...argv: readonly string[]) => [
 
 const listing = ["machine", "ls", "--json"];
 
-const callsEnded: Pick<Facts, "uid" | "ended" | "firstAclHolder"> = {
+const callsEnded: Probes = {
   uid: 0,
   ended: () => Effect.succeed(true),
   firstAclHolder: () => Effect.undefined,
 };
 
-const everyPortFree: Probe = { free: () => Effect.succeed(true) };
+const everyPortFree: Reach.RelaysInterface = {
+  bind: () => Effect.succeedSome(() => Effect.void),
+};
 
 const runtimeOf = (
   settings: Settings,
   spawner: ReturnType<typeof scripted>,
-  box = callsEnded,
-  probe = everyPortFree
+  box = callsEnded
 ) =>
   make(settings, box).pipe(
     Effect.tap(() =>
@@ -127,13 +124,7 @@ const runtimeOf = (
         { until: Boolean, times: 10_000 }
       )
     ),
-    Effect.provide(
-      Layer.mergeAll(
-        NodeServices.layer,
-        spawner.layer,
-        Layer.succeed(PortProbe, probe)
-      )
-    )
+    Effect.provide(Layer.merge(NodeServices.layer, spawner.layer))
   );
 
 const startupError = (
@@ -143,13 +134,7 @@ const startupError = (
 ) =>
   make(settings, { ...callsEnded, ...box }).pipe(
     Effect.flip,
-    Effect.provide(
-      Layer.mergeAll(
-        NodeServices.layer,
-        spawner.layer,
-        Layer.succeed(PortProbe, everyPortFree)
-      )
-    )
+    Effect.provide(Layer.merge(NodeServices.layer, spawner.layer))
   );
 
 const sized = (ref: Identity & Sizes): Sized => ({
@@ -1437,8 +1422,7 @@ layer(NodeServices.layer)((it) => {
           Effect.provide(
             Layer.mergeAll(
               NodeServices.layer,
-              Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, failing),
-              Layer.succeed(PortProbe, everyPortFree)
+              Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, failing)
             )
           )
         );
@@ -2338,9 +2322,7 @@ const operationsOver = (runtime: Interface) =>
     }).pipe(
       Layer.provide(Reach.layer("127.0.0.1", { first: 10_100, last: 10_109 })),
       Layer.provideMerge(Layer.succeed(Runtime, runtime)),
-      Layer.provide(
-        Layer.merge(Layer.succeed(PortProbe, everyPortFree), Relay.layer)
-      )
+      Layer.provide(Layer.succeed(Reach.Relays, everyPortFree))
     )
   ).pipe(Effect.map(Context.get(Operations.Operations)));
 
@@ -2415,94 +2397,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             nativeName({ name: "web", instance: "web".padEnd(32, "0") })
           )
         ).toBe(true);
-      })
-  );
-
-  it.effect(
-    "a start of a machine whose port another program holds fails Capacity naming the port and the cure, with nothing sent to boot it, while a running machine's start, whose VM holds its port, goes on",
-    () =>
-      Effect.gen(function* () {
-        const model = smolvmModel();
-
-        const runtime = yield* runtimeOf(
-          yield* prepared(),
-          model.spawner,
-          model.box(),
-          model.probe
-        );
-
-        const stopped = migrated("stopped", 10_000);
-        const again = migrated("again", 10_004);
-
-        const states = new Map([
-          [stopped, "stopped"],
-          [again, "running"],
-        ] as const);
-
-        for (const [each, state] of states) {
-          model.vms.set(nativeName(each), {
-            state,
-            forwards: [`${each.port}:22`],
-          });
-
-          if (state !== "running") {
-            model.elsewhere.add(each.port ?? 0);
-          }
-        }
-
-        const operations = yield* operationsOver(runtime);
-        const onHost = [...states.keys()];
-        const before = model.spawner.calls.length;
-
-        const steps: ReadonlyArray<readonly [string, Step]> = [
-          [
-            stopped.name,
-            { _tag: "start", machine: stopped, keep: [], machines: onHost },
-          ],
-          [
-            again.name,
-            { _tag: "start", machine: again, keep: [], machines: onHost },
-          ],
-        ];
-
-        const reports = yield* Effect.forEach(steps, ([name, step]) =>
-          Effect.andThen(
-            operations.run({
-              id: `step-${name}`,
-              boot: operations.boot,
-              scope: { resource: "machine", name },
-              sequence: 1,
-              step,
-            }),
-            eventually(
-              operations.wait(`step-${name}`),
-              (report) => report.status !== "running"
-            )
-          )
-        );
-
-        expect(
-          reports.map((report) => [
-            report.status,
-            report.error?._tag,
-            report.error?.message,
-          ])
-        ).toStrictEqual([
-          [
-            "failed",
-            "Capacity",
-            "startMachine stopped needs port 10000 on 100.64.0.10, which another program on this host holds: free it, then ask again",
-          ],
-          ["done", undefined, undefined],
-        ]);
-        expect(
-          smolvmArgs(model.spawner.calls.slice(before)).filter(
-            ([, command]) => command === "start"
-          )
-        ).toStrictEqual([]);
-        expect(
-          onHost.map((each) => model.vms.get(nativeName(each))?.state)
-        ).toStrictEqual(["stopped", "running"]);
       })
   );
 });

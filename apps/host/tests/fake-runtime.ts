@@ -18,6 +18,7 @@ import {
   RuntimeName,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
+import type { Reading } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Deferred,
   Duration,
@@ -29,9 +30,7 @@ import {
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { checkPort, PortProbe } from "../src/machine-ports.ts";
-import type { Probe } from "../src/machine-ports.ts";
-import * as BindProbe from "../src/platform/bind-probe.ts";
+import { budgeted, checkRamBudget } from "../src/platform/smolvm/admission.ts";
 import { traits as smolvm } from "../src/platform/smolvm/traits.ts";
 import { traits as tart } from "../src/platform/tart/traits.ts";
 import { rented, SweepEvery } from "../src/platform/tombstones.ts";
@@ -46,11 +45,12 @@ import type {
   Made,
   Observed,
   Interface,
+  RoomError,
   RuntimeError,
   Sizes,
   Target,
 } from "../src/runtime.ts";
-import { allotted, checkRamBudget, inUse } from "../src/usage.ts";
+import { allotted, inUse } from "../src/usage.ts";
 import { lateLandings } from "./late-landing.ts";
 import type { Dropped, Faults } from "./runtime-contract.ts";
 
@@ -74,7 +74,18 @@ export interface Preset {
   readonly uname: "Linux" | "Darwin";
   readonly pin: string | undefined;
   readonly baseImages: Interface["baseImages"];
-  readonly admits: boolean;
+  readonly admit:
+    | ((
+        activation: Activation,
+        observe: (machines: readonly Target[]) => Effect.Effect<Observed>,
+        ramBudgetMib: number | undefined
+      ) => Effect.Effect<void, RoomError>)
+    | undefined;
+  readonly capacity: (
+    running: Parameters<typeof allotted>[0],
+    unread: Parameters<typeof allotted>[1],
+    ramBudgetMib: number | undefined
+  ) => readonly Reading[];
   readonly owned: boolean;
   readonly relayed: boolean;
   readonly cut: "ends" | "leaves";
@@ -92,7 +103,14 @@ export const presets = {
     uname: "Linux",
     pin: "fake 1",
     baseImages: "haveLoginUser",
-    admits: true,
+    admit: (activation, observe, ramBudgetMib) =>
+      ramBudgetMib === undefined
+        ? Effect.void
+        : checkRamBudget(ramBudgetMib, activation, observe, 0),
+    capacity: (running, unread, ramBudgetMib) =>
+      ramBudgetMib === undefined
+        ? allotted(running, unread)
+        : budgeted(running, unread, ramBudgetMib),
     owned: false,
     relayed: false,
     cut: "ends",
@@ -103,7 +121,8 @@ export const presets = {
     uname: "Darwin",
     pin: undefined,
     baseImages: "haveLoginUser",
-    admits: true,
+    admit: () => Effect.void,
+    capacity: allotted,
     owned: false,
     relayed: true,
     cut: "leaves",
@@ -114,7 +133,8 @@ export const presets = {
     uname: "Linux",
     pin: undefined,
     baseImages: "lackLoginUser",
-    admits: false,
+    admit: undefined,
+    capacity: allotted,
     owned: true,
     relayed: false,
     cut: "leaves",
@@ -132,8 +152,6 @@ export interface FakeOptions {
   readonly ramBudgetMib?: number | undefined;
   readonly pin?: string | undefined;
   readonly relayed?: boolean | undefined;
-  readonly probesPorts?: boolean | undefined;
-  readonly publishAddress?: string | undefined;
   readonly onCall?: ((call: string) => void) | undefined;
 }
 
@@ -509,6 +527,7 @@ export const fakeRuntime = (options: FakeOptions) => {
   let quotaOn = false;
   let pin = options.pin ?? preset.pin;
   const relayed = options.relayed ?? preset.relayed;
+  const { admit } = preset;
 
   const record = (entry: string) => {
     calls.push(entry);
@@ -768,7 +787,7 @@ export const fakeRuntime = (options: FakeOptions) => {
       "capacity",
       { name: "host" },
       Effect.map(inUse(held, states), ({ running, unread }) =>
-        allotted(running, unread, options.ramBudgetMib)
+        preset.capacity(running, unread, options.ramBudgetMib)
       )
     );
 
@@ -858,13 +877,6 @@ export const fakeRuntime = (options: FakeOptions) => {
         writeStubs(options.dir, preset.uname)
       );
 
-      const probe: Probe =
-        options.probesPorts === true
-          ? yield* Effect.provide(PortProbe, BindProbe.layer)
-          : { free: () => Effect.succeed(true) };
-
-      const address = options.publishAddress ?? "127.0.0.1";
-
       stubs = bin;
 
       const room = Effect.suspend(() =>
@@ -925,31 +937,20 @@ export const fakeRuntime = (options: FakeOptions) => {
               },
             }
           : { _tag: "published" },
-        admission: preset.admits
-          ? {
-              admit: (activation: Activation) =>
-                Effect.andThen(
-                  Effect.sync(() => activations.push(activation)),
-                  call(
-                    "admit",
-                    activation.machine,
-                    Effect.andThen(
-                      relayed
-                        ? Effect.void
-                        : checkPort(probe, address, activation),
-                      options.ramBudgetMib === undefined
-                        ? Effect.void
-                        : checkRamBudget(
-                            options.ramBudgetMib,
-                            activation,
-                            states,
-                            0
-                          )
+        admission:
+          admit === undefined
+            ? undefined
+            : {
+                admit: (activation: Activation) =>
+                  Effect.andThen(
+                    Effect.sync(() => activations.push(activation)),
+                    call(
+                      "admit",
+                      activation.machine,
+                      admit(activation, states, options.ramBudgetMib)
                     )
-                  )
-                ),
-            }
-          : undefined,
+                  ),
+              },
         traits,
         kernel: "ownPerMachine",
         find: (machine) =>

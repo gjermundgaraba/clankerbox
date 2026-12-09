@@ -1,22 +1,25 @@
 import { Capacity } from "@gjermundgaraba/clankerbox-sdk";
 import type { SshEndpoint, Internal } from "@gjermundgaraba/clankerbox-sdk";
-import { Context, Effect, Layer, Option, Semaphore } from "effect";
+import { Context, Effect, Exit, Layer, Option, Scope, Semaphore } from "effect";
 
-import { PortProbe } from "./machine-ports.ts";
 import { Runtime } from "./runtime.ts";
-import type { Dial, Identity, Reach, Target } from "./runtime.ts";
+import type {
+  Booting,
+  Dial,
+  Identity,
+  MachineRef,
+  Reach,
+  Target,
+} from "./runtime.ts";
 import type { PortRange } from "./settings.ts";
 
-export interface Listener {
-  readonly relay: (dial: Dial) => Effect.Effect<void>;
-  readonly close: Effect.Effect<void>;
-}
+export type Relay = (dial: Dial) => Effect.Effect<void>;
 
 export interface RelaysInterface {
   readonly bind: (
     address: string,
     port: number
-  ) => Effect.Effect<Option.Option<Listener>, Internal>;
+  ) => Effect.Effect<Option.Option<Relay>, Internal, Scope.Scope>;
 }
 
 export class Relays extends Context.Service<Relays, RelaysInterface>()(
@@ -39,6 +42,10 @@ export interface Interface {
     taken: ReadonlySet<number>
   ) => Effect.Effect<Claim, Capacity | Internal>;
   readonly endpoint: (port: number) => SshEndpoint;
+  readonly checkPort: (
+    action: Booting,
+    machine: MachineRef
+  ) => Effect.Effect<void, Capacity | Internal>;
   readonly open: (
     machine: Target,
     port: number,
@@ -57,7 +64,8 @@ export class Reaches extends Context.Service<Reaches, Interface>()(
 interface Hold {
   readonly instance: string;
   readonly port: number;
-  readonly listener: Listener;
+  readonly relay: Relay;
+  readonly scope: Scope.Closeable;
   relaying: boolean;
 }
 
@@ -65,10 +73,10 @@ export const make = (
   reach: Reach,
   address: string,
   ports: PortRange
-): Effect.Effect<Interface, never, PortProbe | Relays> =>
+): Effect.Effect<Interface, never, Relays | Scope.Scope> =>
   Effect.gen(function* () {
-    const probe = yield* PortProbe;
     const relays = yield* Relays;
+    const scope = yield* Effect.scope;
 
     const noneFree = new Capacity({
       message: `no free port in ${ports.first}-${ports.last} on ${address}`,
@@ -76,19 +84,44 @@ export const make = (
 
     const endpoint = (port: number): SshEndpoint => ({ host: address, port });
 
+    const firstFree = (taken: ReadonlySet<number>) =>
+      Effect.gen(function* () {
+        for (let port = ports.first; port <= ports.last; port += 1) {
+          if (!taken.has(port)) {
+            const bound = yield* relays.bind(address, port);
+
+            if (Option.isSome(bound)) {
+              return { port, relay: bound.value };
+            }
+          }
+        }
+
+        return yield* noneFree;
+      });
+
     if (reach._tag === "published") {
       return {
         claim: (_machine, taken) =>
-          Effect.gen(function* () {
-            for (let port = ports.first; port <= ports.last; port += 1) {
-              if (!taken.has(port) && (yield* probe.free(address, port))) {
-                return { port, release: Effect.void };
-              }
-            }
-
-            return yield* noneFree;
-          }),
+          Effect.map(Effect.scoped(firstFree(taken)), ({ port }) => ({
+            port,
+            release: Effect.void,
+          })),
         endpoint,
+        checkPort: (action, { name, port }) =>
+          port === undefined
+            ? Effect.void
+            : Effect.flatMap(
+                Effect.scoped(relays.bind(address, port)),
+                Option.match({
+                  onNone: () =>
+                    Effect.fail(
+                      new Capacity({
+                        message: `${action} ${name} needs port ${port} on ${address}, which another program on this host holds: free it, then ask again`,
+                      })
+                    ),
+                  onSome: () => Effect.void,
+                })
+              ),
         open: (_machine, port) => Effect.succeedSome(port),
         close: () => Effect.void,
         adopt: (machines) =>
@@ -101,11 +134,15 @@ export const make = (
     const holds = new Map<string, Hold>();
     const holding = yield* Semaphore.make(1);
 
-    const held = (machine: Identity, hold: Hold) =>
+    const stored = (machine: Identity, hold: Hold) =>
       Effect.andThen(
-        Effect.suspend(
-          () => holds.get(machine.name)?.listener.close ?? Effect.void
-        ),
+        Effect.suspend(() => {
+          const before = holds.get(machine.name);
+
+          return before === undefined
+            ? Effect.void
+            : Scope.close(before.scope, Exit.void);
+        }),
         Effect.sync(() => {
           holds.set(machine.name, hold);
         })
@@ -118,101 +155,90 @@ export const make = (
             holds.delete(machine.name);
           }
         }),
-        hold.listener.close
+        Scope.close(hold.scope, Exit.void)
       );
 
-    const firstFree = (taken: ReadonlySet<number>) =>
-      Effect.gen(function* () {
-        for (let port = ports.first; port <= ports.last; port += 1) {
-          if (!taken.has(port)) {
-            const bound = yield* relays.bind(address, port);
-
-            if (Option.isSome(bound)) {
-              return { port, listener: bound.value };
-            }
-          }
-        }
-
-        return yield* noneFree;
-      });
+    const kept = (
+      machine: Identity,
+      bound: Effect.Effect<
+        { readonly port: number; readonly relay: Relay },
+        Capacity | Internal,
+        Scope.Scope
+      >
+    ) =>
+      Effect.flatMap(Scope.fork(scope), (own) =>
+        bound.pipe(
+          Scope.provide(own),
+          Effect.map(({ port, relay }): Hold => ({
+            instance: machine.instance,
+            port,
+            relay,
+            scope: own,
+            relaying: false,
+          })),
+          Effect.onExit((exit) =>
+            Exit.isSuccess(exit)
+              ? stored(machine, exit.value)
+              : Scope.close(own, exit)
+          )
+        )
+      );
 
     const relayed = (machine: Target, hold: Hold) =>
       hold.relaying
         ? Effect.void
         : Effect.andThen(
-            hold.listener.relay(reach.dial(machine)),
+            hold.relay(reach.dial(machine)),
             Effect.sync(() => {
               hold.relaying = true;
             })
           );
 
-    const taking = (machine: Target, port: number, listener: Listener) =>
-      Effect.gen(function* () {
-        const hold: Hold = {
-          instance: machine.instance,
-          port,
-          listener,
-          relaying: false,
-        };
-
-        yield* held(machine, hold);
-        yield* relayed(machine, hold);
-
-        return port;
-      });
-
     const open: Interface["open"] = (machine, port, taken) =>
       Effect.gen(function* () {
-        const hold = holds.get(machine.name);
+        const before = holds.get(machine.name);
 
-        if (hold !== undefined) {
-          if (hold.instance !== machine.instance) {
+        if (before !== undefined) {
+          if (before.instance !== machine.instance) {
             return Option.none<number>();
           }
 
-          yield* relayed(machine, hold);
+          yield* relayed(machine, before);
 
-          return Option.some(hold.port);
+          return Option.some(before.port);
         }
 
-        const bound = yield* relays.bind(address, port);
-
-        if (Option.isSome(bound)) {
-          return Option.some(yield* taking(machine, port, bound.value));
-        }
-
-        const free = yield* firstFree(taken);
-        const moved = yield* taking(machine, free.port, free.listener);
-
-        yield* Effect.logInfo(
-          `${machine.name}: another program holds port ${port}, so it is reached at ${moved}`
+        const hold = yield* kept(
+          machine,
+          Effect.flatMap(
+            relays.bind(address, port),
+            Option.match({
+              onSome: (relay) => Effect.succeed({ port, relay }),
+              onNone: () =>
+                Effect.tap(firstFree(taken), (free) =>
+                  Effect.logInfo(
+                    `${machine.name}: another program holds port ${port}, so it is reached at ${free.port}`
+                  )
+                ),
+            })
+          )
         );
 
-        return Option.some(moved);
+        yield* relayed(machine, hold);
+
+        return Option.some(hold.port);
       }).pipe(holding.withPermits(1));
 
     return {
       claim: (machine, taken) =>
         holding.withPermits(1)(
-          Effect.gen(function* () {
-            const { port, listener } = yield* firstFree(taken);
-
-            const hold: Hold = {
-              instance: machine.instance,
-              port,
-              listener,
-              relaying: false,
-            };
-
-            yield* held(machine, hold);
-
-            return {
-              port,
-              release: holding.withPermits(1)(released(machine, hold)),
-            };
-          })
+          Effect.map(kept(machine, firstFree(taken)), (hold) => ({
+            port: hold.port,
+            release: holding.withPermits(1)(released(machine, hold)),
+          }))
         ),
       endpoint,
+      checkPort: () => Effect.void,
       open,
       close: (machine) =>
         holding.withPermits(1)(
@@ -255,7 +281,7 @@ export const make = (
 export const layer = (
   address: string,
   ports: PortRange
-): Layer.Layer<Reaches, never, Runtime | PortProbe | Relays> =>
+): Layer.Layer<Reaches, never, Runtime | Relays> =>
   Layer.effect(
     Reaches,
     Effect.flatMap(Runtime, ({ reach }) => make(reach, address, ports))

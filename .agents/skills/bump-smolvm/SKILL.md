@@ -289,7 +289,7 @@ as it is.
   is gone, and otherwise fails with smolvm's output, adding a failed read's.
   After one that succeeds, stop reads `machine status` once, and while it
   reads `stopped` with a `pid` waits every 500 ms for that process to end
-  (`released`, over `Facts.ended`), for at most `exitWait`, failing with
+  (`released`, over `Probes.ended`), for at most `exitWait`, failing with
   smolvm's warning past it, so a stop still returns after the VMM is gone.
 - `machine stop` takes `--name` and `-t/--timeout`, the workload's stop
   timeout, 0 to 300 (`parse_stop_timeout_arg`), and `-f/--force`, which
@@ -603,9 +603,9 @@ as it is.
   `--remove-port`) but refuses a paused one (`InvalidState`, `UpdateCmd`'s
   `run`, src/cli/machine.rs). Ours: `SMOLVM_PUBLISH_ADDR` is the host's
   `listen.address`; a make's claim probes the IPv4 address before the port
-  is given, and `admit` probes a machine's port before every boot of it but
-  a running resize's (`checkPort`, `machine-ports.ts`), answering
-  `Capacity` with no smolvm call where another program holds it.
+  is given, and the host's published reach probes a machine's port before
+  every boot of it but a running resize's (`checkPort`, `reach.ts`),
+  answering `Capacity` with no smolvm call where another program holds it.
 - Setting `SMOLVM_PUBLISH_ADDR` makes the egress floor strict by default; the
   values are `strict`, `metadata` and `off` (`floor_mode`,
   crates/smolvm-network/src/egress.rs), and no per-machine flag weakens strict
@@ -657,7 +657,7 @@ as it is.
   no `--auto-ports`, so smolvm picks no port of its own, and a smolvm host's `machinePorts` (10000–19999 by default,
   `defaultMachinePorts` in `settings.ts`) may lie in that range; only
   its box's ephemeral ports are refused (`ephemeralPorts`, which
-  `platform/box.ts` reads and `composition/config.ts` checks;
+  `platform/ephemeral-ports.ts` reads and `composition/config.ts` checks;
   `config.test.ts`). A bump
   that has smolvm pick a port another way brings the refusal back.
 
@@ -711,8 +711,8 @@ as it is.
   `/bin/true` in the guest before it returns (`probe_restored_guest`,
   src/agent/fork.rs). Ours: `pin`, so a checkpoint of a running machine is
   restored only under the release that saved it, and a running machine is captured or forked only
-  when its VM booted under the host's (`pinned` and `copiedPinned` in
-  `apps/host/src/operations.ts`, over the host contract's `pinRefusal`); under it a
+  when its VM booted under the host's (the host contract's `restoreRefusal`
+  and `runningCopyRefusal`, which `apps/host/src/operations.ts` calls); under it a
   restore's digest is the installed rootfs's, so the store stays empty. If
   smolvm starts enforcing the engine build itself, the pin could go.
 - Store mode: `--store` with `--history 0` (the default keeps 32 generations, so

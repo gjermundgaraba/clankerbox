@@ -9,7 +9,7 @@ import {
   SizeClass,
   Unsizable,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Sizes } from "@gjermundgaraba/clankerbox-sdk";
+import type { Machine, Sizes } from "@gjermundgaraba/clankerbox-sdk";
 import { Schema } from "effect";
 
 export const RuntimeTraits = Schema.Struct({
@@ -60,32 +60,28 @@ export const sizeRefusal = (
       });
 };
 
-export const pinRefusal = (
-  of:
-    | { readonly copyOfRunning: string }
-    | { readonly restoreOfAnyCheckpoint: string },
+export const runningCopyRefusal = (
+  machine: string,
+  state: Machine["state"],
   savedStatePin: string | undefined,
   hostPin: string | undefined
-): PinMismatch | undefined => {
-  if (
-    savedStatePin === hostPin ||
-    ("restoreOfAnyCheckpoint" in of && savedStatePin === undefined)
-  ) {
-    return undefined;
-  }
+): PinMismatch | undefined =>
+  state === "running" && savedStatePin !== hostPin
+    ? new PinMismatch({
+        message: `machine ${machine}'s VM booted under ${savedStatePin ?? "an older host"}, and this host runs ${hostPin ?? "no pin"}, so a copy of it running would restore its saved state under the wrong one: stop it, then copy it stopped, or start it again first`,
+      })
+    : undefined;
 
-  const host = hostPin ?? "no pin";
-
-  if ("copyOfRunning" in of) {
-    return new PinMismatch({
-      message: `machine ${of.copyOfRunning}'s VM booted under ${savedStatePin ?? "an older host"}, and this host runs ${host}, so a copy of it running would restore its saved state under the wrong one: stop it, then copy it stopped, or start it again first`,
-    });
-  }
-
-  return new PinMismatch({
-    message: `checkpoint ${of.restoreOfAnyCheckpoint} holds RAM state saved under ${savedStatePin}, and this host runs ${host}; it restores only under the same one`,
-  });
-};
+export const restoreRefusal = (
+  checkpoint: string,
+  savedStatePin: string | undefined,
+  hostPin: string | undefined
+): PinMismatch | undefined =>
+  savedStatePin === undefined || savedStatePin === hostPin
+    ? undefined
+    : new PinMismatch({
+        message: `checkpoint ${checkpoint} holds RAM state saved under ${savedStatePin}, and this host runs ${hostPin ?? "no pin"}; it restores only under the same one`,
+      });
 
 export const idLength = 32;
 

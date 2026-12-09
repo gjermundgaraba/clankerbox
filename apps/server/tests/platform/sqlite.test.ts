@@ -44,9 +44,11 @@ import {
   transaction,
 } from "../../src/platform/sqlite.ts";
 import type {
+  Begin,
   Interface,
   Lease,
   Operation,
+  OperationOn,
   BuildRow,
   TemplateRow,
 } from "../../src/store.ts";
@@ -290,8 +292,8 @@ let nextOperation = 0;
 
 const operation = (
   name: string,
-  fields?: Partial<Omit<Operation, "sequence">>
-): Omit<Operation, "sequence"> => {
+  fields?: Partial<Begin<OperationOn<"machine">>>
+): Begin<OperationOn<"machine">> => {
   nextOperation += 1;
 
   return {
@@ -307,7 +309,7 @@ const operation = (
   };
 };
 
-const beginning = (store: Interface, wanted: Omit<Operation, "sequence">) =>
+const beginning = (store: Interface, wanted: Begin<OperationOn<"machine">>) =>
   store.advance("machine", wanted.name, (current) => ({
     next: current,
     begin: wanted,
@@ -318,7 +320,7 @@ const resting = checkpointLeaves.filter((state) => state !== "failed");
 
 const beginningCheckpoint = (
   store: Interface,
-  wanted: Omit<Operation, "sequence">
+  wanted: Begin<OperationOn<"checkpoint">>
 ) =>
   store.advance("checkpoint", wanted.name, (current) => ({
     next: current,
@@ -339,7 +341,7 @@ const starting = (pin: string) => (given: MachineRow) =>
     finish: false,
   }) as const;
 
-const begun = (store: Interface, wanted: Omit<Operation, "sequence">) =>
+const begun = (store: Interface, wanted: Begin<OperationOn<"machine">>) =>
   Effect.gen(function* () {
     yield* beginning(store, wanted);
 
@@ -1469,8 +1471,7 @@ layer(NodeServices.layer)((it) => {
               held = rest;
             }
           } else {
-            const wanted = operation("subject", {
-              resource: step.subject,
+            const onMachine = operation("subject", {
               leases: step.leases.map(({ resource, name, mode }) => ({
                 resource,
                 name,
@@ -1478,13 +1479,18 @@ layer(NodeServices.layer)((it) => {
               })),
             });
 
+            const wanted: Begin =
+              step.subject === "machine"
+                ? onMachine
+                : { ...onMachine, resource: "checkpoint", kind: "capture" };
+
             const by = held.find(
               ({ leases }) =>
                 !step.leases.every((lease) => holds(lease, leases))
             );
 
             const answered =
-              step.subject === "machine"
+              wanted.resource === "machine"
                 ? yield* store.advance("machine", "subject", (given) => ({
                     next: { ...given, cpu: given.cpu + 1 },
                     begin: wanted,
@@ -1738,16 +1744,15 @@ layer(NodeServices.layer)((it) => {
 
               const keeping = yield* begun(store, operation("kept"));
 
-              yield* beginningCheckpoint(
-                store,
-                operation("snap", {
-                  resource: "checkpoint",
-                  kind: "deleteCheckpoint",
+              yield* beginningCheckpoint(store, {
+                ...operation("snap", {
                   leases: [
                     { resource: "checkpoint", name: "snap", mode: "own" },
                   ],
-                })
-              );
+                }),
+                resource: "checkpoint",
+                kind: "deleteCheckpoint",
+              });
 
               yield* store.advance("machine", "dev", () => ({
                 next: "removed",

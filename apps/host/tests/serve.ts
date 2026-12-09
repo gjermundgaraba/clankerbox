@@ -8,8 +8,7 @@ import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Effect, Logger } from "effect";
 
 import { loadConfig } from "../src/composition/config.ts";
-import * as NodeBox from "../src/platform/box.ts";
-import { publishAddress } from "../src/settings.ts";
+import { ephemeralPorts } from "../src/platform/ephemeral-ports.ts";
 import { fakeRuntime } from "./fake-runtime.ts";
 import type { FakeRuntimeName } from "./fake-runtime.ts";
 import {
@@ -67,7 +66,6 @@ const failingFinds = (process.env["CLANKERBOX_FAKE_FAIL_FIND"] ?? "")
 interface Configured {
   readonly address?: string;
   readonly port?: number;
-  readonly publishAddress?: string;
   readonly callers?: readonly Caller[];
   readonly tls?: Tls;
 }
@@ -81,15 +79,14 @@ const configured = Effect.gen(function* () {
     return none;
   }
 
-  const config = yield* loadConfig(file).pipe(
-    Effect.provide(NodeBox.layer),
-    Effect.orDie
-  );
+  const config = yield* loadConfig(
+    file,
+    yield* ephemeralPorts(process.platform)
+  ).pipe(Effect.orDie);
 
   const read: Configured = {
     address: config.listen.address,
     port: config.listen.port,
-    publishAddress: publishAddress(config),
     ...(config.callers === undefined ? {} : { callers: config.callers }),
     ...(config.tls === undefined ? {} : { tls: config.tls }),
   };
@@ -112,7 +109,7 @@ runServe(
           writeTailscaleStubs(path.join(kept, "bin"), tailscaleRefuses);
         }
 
-        const { publishAddress: published, ...listening } = yield* configured;
+        const listening = yield* configured;
 
         const host = yield* startHost(dir, {
           id,
@@ -128,8 +125,6 @@ runServe(
             as: runtime,
             ramBudgetMib,
             pin: process.env["CLANKERBOX_FAKE_PIN"],
-            probesPorts: true,
-            publishAddress: published,
             onCall: (call) => {
               appendFileSync(
                 path.join(evidence, "runtime-calls.txt"),

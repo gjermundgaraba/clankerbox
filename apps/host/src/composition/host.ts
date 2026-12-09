@@ -13,9 +13,7 @@ import type {
   HttpServerError,
 } from "effect/http";
 
-import type { PortProbe } from "../machine-ports.ts";
 import * as Operations from "../operations.ts";
-import * as BindProbe from "../platform/bind-probe.ts";
 import * as Relay from "../platform/relay.ts";
 import * as Reach from "../reach.ts";
 import type { CannotStart, Runtime } from "../runtime.ts";
@@ -75,7 +73,7 @@ export const hostLayer = <E, R>(
 ): Layer.Layer<
   HttpServer.HttpServer | Operations.Operations | Reach.Reaches | Runtime,
   HostError | CannotStart | E,
-  Exclude<R, PortProbe> | FileSystem.FileSystem | Path.Path
+  R | FileSystem.FileSystem | Path.Path
 > =>
   serving(config).pipe(
     Layer.provideMerge(listening(server, config.listen)),
@@ -83,6 +81,6 @@ export const hostLayer = <E, R>(
     Layer.provideMerge(
       Reach.layer(publishAddress(config), config.machinePorts)
     ),
-    Layer.provide(Layer.mergeAll(BindProbe.layer, Relay.layer)),
-    Layer.provideMerge(Layer.provide(runtime, BindProbe.layer))
+    Layer.provide(Relay.layer),
+    Layer.provideMerge(runtime)
   );

@@ -7,7 +7,6 @@ import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Context, Effect, Layer } from "effect";
 import { expect } from "vite-plus/test";
 
-import { PortProbe } from "../src/machine-ports.ts";
 import { make as smolvm } from "../src/platform/smolvm/smolvm.ts";
 import { make as tart } from "../src/platform/tart/tart.ts";
 import { Runtime } from "../src/runtime.ts";
@@ -24,9 +23,7 @@ const smolvmAdapter = Effect.gen(function* () {
   const model = smolvmModel();
 
   const runtime = yield* smolvm(yield* prepared(), model.box()).pipe(
-    Effect.provide(
-      Layer.merge(model.spawner.layer, Layer.succeed(PortProbe, model.probe))
-    )
+    Effect.provide(model.spawner.layer)
   );
 
   return { model, runtime };
@@ -55,7 +52,7 @@ const presetFacets = (preset: Preset) => ({
   baseImages: preset.baseImages,
   pinned: preset.pin !== undefined,
   reach: preset.relayed ? "relayed" : "published",
-  admits: preset.admits,
+  admits: preset.admit !== undefined,
 });
 
 describe("the fake runtime's presets", () => {

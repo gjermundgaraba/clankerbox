@@ -24,13 +24,16 @@ import {
   CheckpointFacts,
   Facts,
   Operation,
+  Operations,
   Store,
   TemplateFacts,
 } from "../store.ts";
 import type {
   Advanced,
+  Begin,
   Decision,
   Interface,
+  OperationOn,
   Rows,
   TemplateRow,
   TokenRow,
@@ -434,6 +437,10 @@ const checkpointOf = Schema.decodeUnknownSync(StoredCheckpoint);
 
 const operationOf = Schema.decodeUnknownSync(Operation);
 
+const machineOperationOf = Schema.decodeUnknownSync(Operations.machine);
+
+const checkpointOperationOf = Schema.decodeUnknownSync(Operations.checkpoint);
+
 const machineColumns = Schema.encodeSync(StoredMachine);
 
 const checkpointColumns = Schema.encodeSync(StoredCheckpoint);
@@ -474,15 +481,18 @@ const templateColumns = Schema.encodeSync(StoredTemplate);
 
 const buildColumns = Schema.encodeSync(StoredBuild);
 
-interface Table<R> {
+interface Table<R, O> {
   readonly select: StatementSync;
   readonly update: StatementSync;
   readonly remove: StatementSync;
   readonly decoded: (raw: unknown) => R;
   readonly columns: (row: R) => Readonly<Record<string, Bound>>;
+  readonly operation: (raw: unknown) => O;
 }
 
-type Tables = { readonly [K in Lease["resource"]]: Table<Rows[K]> };
+type Tables = {
+  readonly [K in Lease["resource"]]: Table<Rows[K], OperationOn<K>>;
+};
 
 const taken = (resource: Lease["resource"], name: string) =>
   new Conflict({ message: `${resource} ${name} exists`, id: name });
@@ -599,7 +609,9 @@ export const open = (
       "SELECT * FROM operations WHERE resource = ? AND name = ? ORDER BY sequence LIMIT 1"
     );
 
-    const insertOperation = yield* prepare(insertInto("operations", Operation));
+    const insertOperation = yield* prepare(
+      insertInto("operations", Operations.machine)
+    );
 
     const deleteOperation = yield* prepare(
       "DELETE FROM operations WHERE id = ?"
@@ -674,7 +686,7 @@ export const open = (
           )
         );
 
-    const begun = (operation: Omit<Operation, "sequence">) => {
+    const begun = (operation: Begin) => {
       const { last } = Schema.decodeUnknownSync(
         Schema.Struct({ last: Schema.Int })
       )(raiseSequence.get());
@@ -689,6 +701,7 @@ export const open = (
         remove: deleteMachine,
         decoded: rowOf,
         columns: machineColumns,
+        operation: machineOperationOf,
       },
       checkpoint: {
         select: selectCheckpoint,
@@ -696,6 +709,7 @@ export const open = (
         remove: deleteCheckpoint,
         decoded: checkpointOf,
         columns: checkpointColumns,
+        operation: checkpointOperationOf,
       },
     };
 
@@ -734,11 +748,11 @@ export const open = (
       readonly wrote: boolean;
     }
 
-    const advanced = <R>(
+    const advanced = <R, O extends Operation>(
       resource: Lease["resource"],
-      table: Table<R>,
+      table: Table<R, O>,
       name: string,
-      decide: (row: R, op: Operation | undefined) => Decision<R>
+      decide: (row: R, op: O | undefined) => Decision<R, O>
     ) =>
       transaction(db, `advance ${resource} ${name}`, (): Wrote<R> => {
         const raw = table.select.get(name);
@@ -749,7 +763,7 @@ export const open = (
 
         const row = table.decoded(raw);
         const stored = selectOperation.get(resource, name);
-        const op = stored === undefined ? undefined : operationOf(stored);
+        const op = stored === undefined ? undefined : table.operation(stored);
         const { next, begin, finish } = decide(row, op);
 
         if (begin !== undefined) {
@@ -899,15 +913,14 @@ export const open = (
           Effect.flatMap(Effect.fromResult),
           Effect.withSpan("Store.advanceTemplate")
         ),
-      operationOn: Effect.fn("Store.operationOn")((resource, name) =>
+      operationOn: (resource, name) =>
         sql(`read the operation on ${name}`, () => {
           const row = selectOperation.get(resource, name);
 
           return row === undefined
             ? Option.none()
-            : Option.some(operationOf(row));
-        })
-      ),
+            : Option.some(tables[resource].operation(row));
+        }).pipe(Effect.withSpan("Store.operationOn")),
       hostBoot: Effect.fn("Store.hostBoot")((host) =>
         sql(`read host ${host}'s boot`, () => {
           const row = selectBoot.get(host);

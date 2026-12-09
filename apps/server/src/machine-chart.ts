@@ -15,7 +15,7 @@ import type {
   Lease,
   MachinePhase,
   MachineState,
-  Operation,
+  OperationOn,
 } from "./store.ts";
 
 export type Wish = Facts["desired"];
@@ -96,7 +96,10 @@ interface On<T extends MachineEvent["type"]> {
   readonly event: Extract<MachineEvent, { readonly type: T }>;
 }
 
-export const wants = (kind: Operation["kind"], desired: Asked): boolean => {
+export const wants = (
+  kind: OperationOn<"machine">["kind"],
+  desired: Asked
+): boolean => {
   switch (kind) {
     case "make": {
       return desired !== "deleted";
@@ -112,9 +115,7 @@ export const wants = (kind: Operation["kind"], desired: Asked): boolean => {
     }
 
     case "remove":
-    case "resize":
-    case "capture":
-    case "deleteCheckpoint": {
+    case "resize": {
       return true;
     }
   }
@@ -143,7 +144,7 @@ const told = (context: Facts, { outcome }: On<"reported">["event"]) => ({
 });
 
 const ended =
-  (kind: Operation["kind"], done: Pick<Facts, "prepared">) =>
+  (kind: OperationOn<"machine">["kind"], done: Pick<Facts, "prepared">) =>
   ({ context, event }: On<"reported">) => {
     if (
       event.status === "failed" &&
@@ -259,7 +260,7 @@ export const machine = setup({
   schemas: {
     context: types<Facts>(),
     input: types<Facts>(),
-    meta: types<LeafMeta<MachinePhase>>(),
+    meta: types<LeafMeta<MachinePhase, "machine">>(),
     events,
   },
 }).createMachine({
@@ -477,7 +478,8 @@ export type MachineRow = Stated<Facts, Leaf>;
 
 export const { leaves, metaOf, phaseOf, activityOf, stageOf } = rowLeavesOf<
   Leaf,
-  MachinePhase
+  MachinePhase,
+  "machine"
 >(machine);
 
 export type Stage = TopOf<Leaf>;
@@ -490,7 +492,7 @@ export const desiredOf = ({
 
 const leasesOf = (
   row: MachineRow,
-  kind: Operation["kind"]
+  kind: OperationOn<"machine">["kind"]
 ): readonly Lease[] => {
   const self: Lease = {
     resource: "machine",
@@ -509,15 +511,19 @@ const leasesOf = (
 export const machineChart: Chart<
   SnapshotFrom<typeof machine>,
   Leaf,
-  MachineEvent
+  MachineEvent,
+  "machine"
 > = {
-  resource: "machine",
   resolve: (value, context) => machine.resolveState({ value, context }),
   transition: (snapshot, event) => transition(machine, snapshot, event),
   leaves,
   metaOf,
   begins: (row, kind, { id, boot }) => ({
     id,
+    kind,
+    resource: "machine",
+    name: row.name,
+    host: row.host,
     boot,
     leases: leasesOf(row, kind),
     to: kind === "resize" ? row.resize : undefined,

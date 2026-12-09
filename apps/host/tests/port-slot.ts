@@ -74,6 +74,9 @@ export const suitePorts = {
   get rented() {
     return inSlot(180);
   },
+  get published() {
+    return inSlot(190);
+  },
 } as const satisfies Readonly<Record<string, PortRange>>;
 
 const listening = async (port: number): Promise<Server | undefined> => {

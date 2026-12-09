@@ -18,7 +18,7 @@ import type {
 } from "../../../../apps/server/src/machine-chart.ts";
 import type {
   MachinePhase,
-  Operation,
+  OperationOn,
 } from "../../../../apps/server/src/store.ts";
 import {
   facts,
@@ -35,7 +35,7 @@ const kinds = [
   "start",
   "stop",
   "remove",
-] as const satisfies ReadonlyArray<Operation["kind"]>;
+] as const satisfies ReadonlyArray<OperationOn<"machine">["kind"]>;
 
 const error = failure;
 
@@ -168,7 +168,7 @@ const set = (values: readonly string[]) => `{${values.map(string).join(", ")}}`;
 const table = (rows: ReadonlyArray<readonly [string, string]>) =>
   rows.map(([key, value]) => `${string(key)} :> ${value}`).join(" @@\n  ");
 
-const wanted = (kind: Operation["kind"]) =>
+const wanted = (kind: OperationOn<"machine">["kind"]) =>
   set(
     [...wishes, "deleted" as const].filter((desired) => wants(kind, desired))
   );

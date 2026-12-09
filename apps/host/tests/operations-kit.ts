@@ -10,10 +10,8 @@ import type {
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import type { Setup } from "@gjermundgaraba/clankerbox-sdk";
 import { exists, scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Cause, Context, Effect, Fiber, Layer, Logger } from "effect";
+import { Cause, Context, Effect, Fiber, Layer, Logger, Option } from "effect";
 
-import { PortProbe } from "../src/machine-ports.ts";
-import type { Probe } from "../src/machine-ports.ts";
 import * as Operations from "../src/operations.ts";
 import * as Relay from "../src/platform/relay.ts";
 import * as Reach from "../src/reach.ts";
@@ -22,11 +20,9 @@ import { fakeRuntime, writeTailscaleStubs } from "./fake-runtime.ts";
 import type { FakeRuntime, FakeRuntimeName } from "./fake-runtime.ts";
 import { image, pause, suitePorts } from "./support.ts";
 
-export const firstPort = 10_000;
+export const firstPort = suitePorts.published.first;
 
 export const relayPorts = suitePorts.operations.first;
-
-export const allFree: Probe = { free: () => Effect.succeed(true) };
 
 export const freePorts: ReadonlyMap<FakeRuntimeName, string> = new Map([
   ["smolvm", "ubuntu"],
@@ -39,7 +35,7 @@ export interface RunnerOptions {
   readonly pin?: string;
   readonly ramBudgetMib?: number;
   readonly ports?: number;
-  readonly probe?: Probe;
+  readonly binds?: (port: number) => Effect.Effect<boolean, Internal>;
   readonly relayed?: boolean;
   readonly runtime?: (fake: Runtime["Service"]) => Runtime["Service"];
   readonly tailscale?: boolean | "refuses";
@@ -61,6 +57,7 @@ export const runner = (options?: RunnerOptions) =>
       });
 
     const first = options?.relayed === true ? relayPorts : firstPort;
+    const binds = options?.binds;
 
     if (options?.tailscale !== undefined && options.tailscale !== false) {
       writeTailscaleStubs(
@@ -88,10 +85,14 @@ export const runner = (options?: RunnerOptions) =>
               )
         ),
         Layer.provide(
-          Layer.merge(
-            Layer.succeed(PortProbe, options?.probe ?? allFree),
-            Relay.layer
-          )
+          binds === undefined
+            ? Relay.layer
+            : Layer.succeed(Reach.Relays, {
+                bind: (_, port) =>
+                  Effect.map(binds(port), (bound) =>
+                    bound ? Option.some(() => Effect.void) : Option.none()
+                  ),
+              })
         )
       )
     ).pipe(Effect.map(Context.get(Operations.Operations)));
