@@ -22,7 +22,6 @@ import {
 import type { Path, Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
-import { Box } from "../../box.ts";
 import {
   atLeast,
   CannotStart,
@@ -1214,16 +1213,11 @@ export const layer = (
 ): Layer.Layer<
   Runtime,
   HostError | CannotStart,
-  | ChildProcessSpawner.ChildProcessSpawner
-  | FileSystem.FileSystem
-  | Path.Path
-  | Box
+  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 > =>
   Layer.effect(
     Runtime,
     Effect.gen(function* () {
-      const { uid } = yield* Box;
-
       yield* aloneOnBox(lock);
 
       return yield* make(
@@ -1233,7 +1227,11 @@ export const layer = (
           ramBudgetMib: ramBudget(Math.floor(totalmem() / mib)),
           stateDir: config.stateDir,
         },
-        { uid, ended: processEnded, firstAclHolder: yield* Acl.firstAclHolder }
+        {
+          uid: process.getuid?.(),
+          ended: processEnded,
+          firstAclHolder: yield* Acl.firstAclHolder,
+        }
       );
     })
   );

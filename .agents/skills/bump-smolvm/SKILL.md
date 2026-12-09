@@ -657,7 +657,7 @@ as it is.
   no `--auto-ports`, so smolvm picks no port of its own, and a smolvm host's `machinePorts` (10000–19999 by default,
   `defaultMachinePorts` in `settings.ts`) may lie in that range; only
   its box's ephemeral ports are refused (`ephemeralPorts`, which
-  `platform/box.ts` reads and `composition/config.ts` checks;
+  `platform/ephemeral-ports.ts` reads and `composition/config.ts` checks;
   `config.test.ts`). A bump
   that has smolvm pick a port another way brings the refusal back.
 

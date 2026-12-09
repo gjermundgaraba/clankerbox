@@ -3,7 +3,6 @@ import type { FileSystem, Layer, Path, Schema } from "effect";
 import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 
-import type { Box } from "../box.ts";
 import * as AgentSandbox from "../platform/agent-sandbox/agent-sandbox.ts";
 import * as Boat from "../platform/boat/boat.ts";
 import * as SmolCloud from "../platform/smol-cloud/smol-cloud.ts";
@@ -19,7 +18,6 @@ type RuntimeLayer = Layer.Layer<
   | FileSystem.FileSystem
   | Path.Path
   | HttpClient.HttpClient
-  | Box
 >;
 
 export const runtimes = {
