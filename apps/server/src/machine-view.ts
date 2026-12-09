@@ -8,6 +8,8 @@ import { desiredOf, phaseOf } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { identityOf } from "./steps.ts";
 
+const readBatch = 100;
+
 export const readStates = (
   hosts: Hosts,
   rows: readonly MachineRow[]
@@ -20,19 +22,22 @@ export const readStates = (
     const answers = yield* Effect.forEach(
       Map.groupBy(kept, ({ host }) => host),
       ([host, onHost]) =>
-        hosts
-          .call(host, (api) =>
-            api.readMachines({
-              machines: onHost.map(identityOf),
-            })
-          )
-          .pipe(Effect.orElseSucceed(() => [])),
+        Effect.forEach(Arr.chunksOf(onHost, readBatch), (batch) =>
+          hosts
+            .call(host, (api) =>
+              api.readMachines({ machines: batch.map(identityOf) })
+            )
+            .pipe(Effect.orElseSucceed(() => []))
+        ),
       { concurrency: "unbounded" }
     );
 
     return new Map<string, MachineState>([
       ...undone.map((name) => [name, "missing"] as const),
-      ...answers.flat().map(({ name, state }) => [name, state] as const),
+      ...answers
+        .flat()
+        .flat()
+        .map(({ name, state }) => [name, state] as const),
     ]);
   });
 
