@@ -86,7 +86,10 @@ const harness = (start: Row | undefined, swept = false) =>
     const { drive, beginSweep, rechecking } = yield* driver<Row, "machine">(
       recheck,
       {
-        kind: "machine",
+        chart: {
+          resource: "machine",
+          activityOf: (state) => activities[state],
+        },
         find: () =>
           Effect.gen(function* () {
             const seen = held.row;
@@ -115,7 +118,6 @@ const harness = (start: Row | undefined, swept = false) =>
               Effect.asVoid(PubSub.take(subscription))
             ),
         },
-        activityOf: (state) => activities[state],
         looking: (row, rested) =>
           Effect.suspend(() => {
             counts.looks += 1;

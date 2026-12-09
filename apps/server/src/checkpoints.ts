@@ -29,7 +29,7 @@ import {
   phaseOf,
 } from "./checkpoint-chart.ts";
 import type { CheckpointEvent, CheckpointRow } from "./checkpoint-chart.ts";
-import { apart, driver, removing, untilRest } from "./driver.ts";
+import { apart, driver, recording, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { answering, Hosts } from "./hosts.ts";
 import { phaseOf as machinePhaseOf, stageOf } from "./machine-chart.ts";
@@ -167,10 +167,9 @@ export const make = (settings: {
       });
 
     const { drive } = yield* driver(settings.recheck, {
-      kind: "checkpoint",
+      chart: checkpointChart,
       find: store.findCheckpoint,
       store,
-      activityOf,
       looking: (record) =>
         Effect.gen(function* () {
           const { boot } = yield* hosts.read(record.host);
@@ -192,7 +191,10 @@ export const make = (settings: {
       following,
     });
 
-    const remove = removing("checkpoint", applying, drive);
+    const remove = (name: string) =>
+      Effect.asVoid(
+        recording("checkpoint", applying, drive)(name, { type: "delete" })
+      );
 
     const driveOnRest = (name: string, machine: string) =>
       readUntil(

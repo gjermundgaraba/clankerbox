@@ -59,7 +59,7 @@ import {
 import type { CheckpointRow } from "./checkpoint-chart.ts";
 import { copied, refusedBySource } from "./copies.ts";
 import type { Spec } from "./copies.ts";
-import { driver, removing, untilRest } from "./driver.ts";
+import { driver, recording, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
@@ -639,10 +639,9 @@ export const make = (
     const { drive, beginSweep, rechecking } = yield* driver(
       settings.recheck,
       {
-        kind: "machine",
+        chart: machineChart,
         find: store.findMachine,
         store,
-        activityOf,
         looking,
         polling: (found, op) =>
           poll(hosts, op, {
@@ -666,19 +665,20 @@ export const make = (
       true
     );
 
-    const remove = removing("machine", applying, drive);
+    const requested = recording("machine", applying, drive);
+
+    const remove = (name: string) =>
+      Effect.asVoid(requested(name, { type: "delete" }));
 
     const recorded = (name: string, event: MachineEvent) =>
       Effect.gen(function* () {
-        const answer = yield* applying(name, event);
+        const { next, moved } = yield* requested(name, event);
 
-        if (answer.at !== "written" || answer.next === "removed") {
+        if (next === "removed") {
           return yield* notFound("machine", name);
         }
 
-        yield* drive(name);
-
-        return { next: answer.next, moved: answer.moved };
+        return { next, moved };
       });
 
     const born = (
