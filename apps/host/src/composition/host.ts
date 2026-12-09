@@ -4,7 +4,7 @@ import { stoppingStatus } from "@clankerbox/host-contract";
 import { closingServer, listening } from "@clankerbox/host-contract/serving";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect, Layer } from "effect";
+import { Layer } from "effect";
 import type { FileSystem, Path } from "effect";
 import type {
   Etag,
