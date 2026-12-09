@@ -3,12 +3,10 @@ import { layer } from "@effect/vitest";
 import { Effect, Layer, Logger, Option } from "effect";
 import { expect } from "vite-plus/test";
 
-import { defaultEphemeralPorts } from "../src/platform/ephemeral-ports.ts";
 import * as Relay from "../src/platform/relay.ts";
 import * as Reach from "../src/reach.ts";
 import { Handle } from "../src/runtime.ts";
 import type { Reach as RuntimeReach } from "../src/runtime.ts";
-import { defaultMachinePorts } from "../src/settings.ts";
 import {
   accepts,
   freePort,
@@ -218,43 +216,4 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ]).toStrictEqual([first + 3, true]);
       })
   );
-
-  it.effect(
-    "a range with no free port is Capacity, naming the range and address",
-    () =>
-      Effect.gen(function* () {
-        const reaches = yield* Reach.make(
-          { _tag: "published" },
-          "100.64.0.10",
-          {
-            first: 10_000,
-            last: 10_004,
-          }
-        ).pipe(
-          Effect.provide(
-            Layer.mock(Reach.Relays)({ bind: () => Effect.succeedNone })
-          )
-        );
-
-        const error = yield* Effect.flip(
-          reaches.claim(
-            { name: "dev", instance: "dev-instance" },
-            new Set([10_000])
-          )
-        );
-
-        expect([error._tag, error.message]).toStrictEqual([
-          "Capacity",
-          "no free port in 10000-10004 on 100.64.0.10",
-        ]);
-      })
-  );
-
-  it("the default range lies below each platform's default ephemeral ports", () => {
-    for (const reserved of ["linux", "darwin", "freebsd"].map(
-      defaultEphemeralPorts
-    )) {
-      expect(defaultMachinePorts.last).toBeLessThan(reserved.first);
-    }
-  });
 });

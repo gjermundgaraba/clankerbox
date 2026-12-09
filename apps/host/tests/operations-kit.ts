@@ -20,7 +20,7 @@ import { fakeRuntime, writeTailscaleStubs } from "./fake-runtime.ts";
 import type { FakeRuntime, FakeRuntimeName } from "./fake-runtime.ts";
 import { image, pause, suitePorts } from "./support.ts";
 
-export const firstPort = 10_000;
+export const firstPort = suitePorts.published.first;
 
 export const relayPorts = suitePorts.operations.first;
 
@@ -57,6 +57,7 @@ export const runner = (options?: RunnerOptions) =>
       });
 
     const first = options?.relayed === true ? relayPorts : firstPort;
+    const binds = options?.binds;
 
     if (options?.tailscale !== undefined && options.tailscale !== false) {
       writeTailscaleStubs(
@@ -84,19 +85,17 @@ export const runner = (options?: RunnerOptions) =>
               )
         ),
         Layer.provide(
-          options?.relayed === true
+          binds === undefined
             ? Relay.layer
             : Layer.succeed(Reach.Relays, {
                 bind: (_, port) =>
-                  Effect.map(
-                    options?.binds?.(port) ?? Effect.succeed(true),
-                    (bound) =>
-                      bound
-                        ? Option.some({
-                            relay: () => Effect.void,
-                            close: Effect.void,
-                          })
-                        : Option.none()
+                  Effect.map(binds(port), (bound) =>
+                    bound
+                      ? Option.some({
+                          relay: () => Effect.void,
+                          close: Effect.void,
+                        })
+                      : Option.none()
                   ),
               })
         )

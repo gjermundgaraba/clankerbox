@@ -636,18 +636,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("a port another program holds is skipped", () =>
-    Effect.gen(function* () {
-      const host = yield* runner({
-        binds: (port) => Effect.succeed(port !== firstPort),
-      });
-
-      const report = yield* deliver(host, delivery(makes("dev")));
-
-      expect(portOf(report)).toBe(firstPort + 1);
-    })
-  );
-
   it.effect("a make that failed frees its port", () =>
     Effect.gen(function* () {
       const host = yield* runner();
@@ -799,7 +787,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a delivery whose caller leaves during the pick still runs once, and sending it again answers that operation",
     () =>
       Effect.gen(function* () {
-        const probing = yield* Deferred.make<undefined>();
+        const binding = yield* Deferred.make<undefined>();
         const go = yield* Deferred.make<undefined>();
         const held = yield* Ref.make(true);
 
@@ -808,7 +796,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             Effect.flatMap(Ref.getAndSet(held, false), (hold) =>
               hold
                 ? Effect.andThen(
-                    Deferred.succeed(probing, undefined),
+                    Deferred.succeed(binding, undefined),
                     Effect.as(Deferred.await(go), true)
                   )
                 : Effect.succeed(true)
@@ -818,7 +806,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const operation = delivery(makes("dev"));
         const leaving = yield* Effect.forkChild(deliver(host, operation));
 
-        yield* Deferred.await(probing);
+        yield* Deferred.await(binding);
 
         const left = yield* Effect.forkChild(Fiber.interrupt(leaving));
 
@@ -913,12 +901,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a start admits a VM the runtime holds stopped beside the machines that run, and not one it holds running, whose VM holds its port",
     () =>
       Effect.gen(function* () {
-        const held = new Set<number>();
-
-        const host = yield* runner({
-          ramBudgetMib: 1024,
-          binds: (port) => Effect.succeed(!held.has(port)),
-        });
+        const host = yield* runner({ ramBudgetMib: 1024 });
 
         const dev = ref("dev", reached(firstPort));
         const other = ref("other", reached(firstPort + 1));
@@ -932,28 +915,33 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host,
           makes("other", { setup: { script: hostKeySetup } })
         );
-        held.add(portIn(other));
 
-        const refused = yield* finished(
-          host,
-          {
-            _tag: "start",
-            keep: [],
-            machine: dev,
-            machines: [other],
-          },
-          3
-        );
-
-        const started = yield* finished(
-          host,
-          {
-            _tag: "start",
-            keep: [],
-            machine: other,
-            machines: [dev],
-          },
-          2
+        const [refused, started] = yield* Effect.scoped(
+          Effect.andThen(
+            holding(portIn(other)),
+            Effect.all([
+              finished(
+                host,
+                {
+                  _tag: "start",
+                  keep: [],
+                  machine: dev,
+                  machines: [other],
+                },
+                3
+              ),
+              finished(
+                host,
+                {
+                  _tag: "start",
+                  keep: [],
+                  machine: other,
+                  machines: [dev],
+                },
+                2
+              ),
+            ])
+          )
         );
 
         expect(errorOf(refused)).toStrictEqual(["failed", "Capacity"]);

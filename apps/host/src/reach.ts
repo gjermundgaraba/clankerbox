@@ -103,9 +103,9 @@ export const make = (
     if (reach._tag === "published") {
       return {
         claim: (_machine, taken) =>
-          Effect.map(
-            Effect.tap(firstFree(taken), ({ listener }) => listener.close),
-            ({ port }) => ({ port, release: Effect.void })
+          firstFree(taken).pipe(
+            Effect.tap(({ listener }) => listener.close),
+            Effect.map(({ port }) => ({ port, release: Effect.void }))
           ),
         endpoint,
         checkPort: (action, { name, port }) =>
