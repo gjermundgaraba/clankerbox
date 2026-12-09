@@ -150,7 +150,7 @@ const ask = (desired: Wish): MachineEvent => ({ type: "ask", desired });
 
 const removal: MachineEvent = { type: "delete" };
 
-const resizing: MachineEvent = { type: "resize", sizing: sizeClasses.medium };
+const resizing: MachineEvent = { type: "resize", sizes: sizeClasses.medium };
 
 type Top = "making" | "made" | "undoing" | "undone";
 

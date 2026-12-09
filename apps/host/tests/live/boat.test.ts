@@ -672,7 +672,7 @@ describe.runIf(live)("boat, against the real account", () => {
 
         yield* runtime.resize(
           { ...ci, ...sizeClasses.small },
-          { cpu: sizeClasses.medium.cpu, ramMib: sizeClasses.medium.ramMib }
+          sizeClasses.medium
         );
 
         const resized = yield* runtime.sizes(ci);

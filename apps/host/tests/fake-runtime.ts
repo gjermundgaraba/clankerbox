@@ -1093,19 +1093,13 @@ export const fakeRuntime = (options: FakeOptions) => {
 
               const partial = partialResizes.shift();
 
-              const given = {
-                cpu: to.cpu ?? had.cpu,
-                ramMib: to.ramMib ?? had.ramMib,
-                diskGib: to.diskGib ?? had.diskGib,
-              };
-
               if (partial !== undefined) {
-                found.sizes = { ...had, ramMib: given.ramMib };
+                found.sizes = { ...had, ramMib: to.ramMib };
 
                 return Effect.fail(partial);
               }
 
-              found.sizes = given;
+              found.sizes = to;
 
               return Effect.void;
             })

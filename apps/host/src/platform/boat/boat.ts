@@ -28,7 +28,6 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
-  sizedBy,
   timeoutFail,
 } from "../../runtime.ts";
 import type {
@@ -973,7 +972,7 @@ export const make = (
         }),
       resize: (machine, to) =>
         Effect.gen(function* () {
-          const type = yield* typeFor(sizedBy(machine, to), machine.name);
+          const type = yield* typeFor(to, machine.name);
 
           yield* retyped(machine, type);
         }).pipe(bounded("boat", `resize ${machine.name}`)),

@@ -33,7 +33,6 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
-  sizedBy,
   timeoutFail,
 } from "../../runtime.ts";
 import type {
@@ -922,13 +921,7 @@ export const make = (
         return Effect.as(copied(machine, handle), { handle });
       }),
       resize: Effect.fn("Tart.resize")((machine, to) =>
-        Effect.gen(function* () {
-          const flags = sizeFlags(to);
-
-          if (flags.length > 0) {
-            yield* set(machine, sizedBy(machine, to), flags);
-          }
-        })
+        set(machine, to, sizeFlags(to))
       ),
       sizes: Effect.fn("Tart.sizes")((machine) => {
         const vm = machine.handle;

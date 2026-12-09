@@ -929,7 +929,7 @@ export const make = (
 
         const { next, moved } = yield* recorded(id, {
           type: "resize",
-          sizing: sizeClasses[size],
+          sizes: sizeClasses[size],
         });
 
         return moved || machineChart.stageOf(next.state) === "deleting"

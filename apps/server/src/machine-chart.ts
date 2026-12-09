@@ -72,7 +72,7 @@ export interface NotDone {
 
 const events = {
   ask: types<{ readonly desired: Wish }>(),
-  resize: types<{ readonly sizing: Sizes }>(),
+  resize: types<{ readonly sizes: Sizes }>(),
   delete: types<object>(),
   read: types<Read>(),
   refused: types<{ readonly error: HostError }>(),
@@ -122,7 +122,7 @@ const asked = ({ context, event }: On<"ask">) => ({
 });
 
 const owed = ({ event }: On<"resize">) => ({
-  resize: event.sizing,
+  resize: event.sizes,
   error: undefined,
 });
 

@@ -226,7 +226,7 @@ export interface Interface {
   ) => Effect.Effect<Captured, RoomError | StateError>;
   readonly resize: (
     machine: Sized,
-    to: Sizing
+    to: Sizes
   ) => Effect.Effect<void, RuntimeError | Unsizable>;
   readonly sizes: (machine: Target) => Effect.Effect<Sizing, RuntimeError>;
   readonly deleteCheckpoint: (

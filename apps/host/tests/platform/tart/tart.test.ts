@@ -977,21 +977,22 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         mac.vms.set(vm, "stopped");
 
-        yield* runtime.resize(machine, { cpu: 2, ramMib: 4096 });
-        yield* runtime.resize(machine, { diskGib: 60 });
-        yield* runtime.resize(machine, { diskGib: 100 });
-        yield* runtime.resize(machine, { diskGib: 100 });
-        yield* runtime.resize(machine, {});
+        const to = { cpu: 2, ramMib: 4096, diskGib: 60 };
 
-        const least = yield* Effect.flip(runtime.resize(machine, { cpu: 1 }));
+        yield* runtime.resize(machine, to);
+        yield* runtime.resize(machine, { ...to, diskGib: 100 });
+
+        const least = yield* Effect.flip(
+          runtime.resize(machine, { cpu: 1, ramMib: 8192, diskGib: 100 })
+        );
 
         expect(calls(mac)).toStrictEqual([
+          `tart get ${vm} --format json`,
           `tart set ${vm} --cpu 2 --memory 4096`,
           `tart get ${vm} --format json`,
+          `tart set ${vm} --cpu 2 --memory 4096 --disk-size 108`,
           `tart get ${vm} --format json`,
-          `tart set ${vm} --disk-size 108`,
-          `tart get ${vm} --format json`,
-          `tart set ${vm} --cpu 1`,
+          `tart set ${vm} --cpu 1 --memory 8192`,
         ]);
         expect(failure(least)).toStrictEqual([
           "Unsizable",
