@@ -3,7 +3,11 @@ import {
   refuseBrowsers,
   versionCheck,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { requireToken } from "@gjermundgaraba/clankerbox-sdk/node";
+import {
+  CurrentCaller,
+  mintToken,
+  requireToken,
+} from "@gjermundgaraba/clankerbox-sdk/node";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import { Effect, Layer } from "effect";
@@ -13,13 +17,18 @@ import { Hosts, listed } from "../hosts.ts";
 import { Machines } from "../machines.ts";
 import { Store } from "../store.ts";
 import { Templates } from "../templates.ts";
-import { tokenActions, unrevoked } from "./tokens.ts";
+import { tokenActions, tokens, unrevoked } from "../tokens.ts";
 
-const app = (tokens: boolean) =>
+const app = (tokensOn: boolean) =>
   Action.implement(
     Http.actions,
     Effect.gen(function* () {
-      const managing = yield* tokenActions(tokens);
+      const managing = tokenActions(
+        tokensOn,
+        tokens(yield* Store, (name) => mintToken("caller", name)),
+        Effect.map(CurrentCaller, (caller) => caller?.name)
+      );
+
       const machines = yield* Machines;
       const checkpoints = yield* Checkpoints;
       const templates = yield* Templates;
@@ -52,11 +61,11 @@ const app = (tokens: boolean) =>
     })
   );
 
-export const routes = (tokens: boolean) =>
-  ActionHttp.layer(Http, [app(tokens)]).pipe(
+export const routes = (tokensOn: boolean) =>
+  ActionHttp.layer(Http, [app(tokensOn)]).pipe(
     Layer.provide(versionCheck("control plane").layer),
     Layer.provide(
-      tokens
+      tokensOn
         ? Layer.unwrap(
             Effect.gen(function* () {
               const store = yield* Store;

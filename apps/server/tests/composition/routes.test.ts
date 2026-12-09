@@ -19,8 +19,8 @@ import { Effect, Exit, Fiber, Layer, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { expect } from "vite-plus/test";
 
-import { minted } from "../../src/composition/tokens.ts";
 import type { Store } from "../../src/store.ts";
+import { tokens } from "../../src/tokens.ts";
 import { clientOf, eventually, plane, running, runtimes } from "../support.ts";
 
 const spec: MachineSpec = {
@@ -69,9 +69,9 @@ const bearing = (token: Redacted.Redacted) => ({
 
 const seeded = (store: Store["Service"], name: string) =>
   Effect.gen(function* () {
-    const { row, token } = yield* minted(name, undefined);
-
-    yield* store.insertToken(row);
+    const { token } = yield* tokens(store, (minted) =>
+      mintToken("caller", minted)
+    ).add(name, undefined);
 
     return token;
   });

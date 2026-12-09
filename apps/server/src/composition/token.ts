@@ -2,25 +2,18 @@ import {
   callerNameRefusal,
   describeFileError,
   Invalid,
-  NotFound,
   tokenRows,
 } from "@gjermundgaraba/clankerbox-sdk";
+import type { Token } from "@gjermundgaraba/clankerbox-sdk";
 import { mintToken, parseCallers } from "@gjermundgaraba/clankerbox-sdk/node";
-import {
-  Console,
-  DateTime,
-  Effect,
-  FileSystem,
-  Option,
-  Redacted,
-} from "effect";
+import { Console, Effect, FileSystem, Option, Redacted } from "effect";
 import type { PlatformError } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 
 import * as Sqlite from "../platform/sqlite.ts";
-import type { TokenRow } from "../store.ts";
+import type { Store } from "../store.ts";
+import { tokens } from "../tokens.ts";
 import { loadConfig } from "./config.ts";
-import { minted, tokenOf } from "./tokens.ts";
 
 export const addCaller = (
   callers: string,
@@ -101,7 +94,10 @@ const stoppedStore = (config: string, made: "made if absent" | "must exist") =>
     );
   });
 
-export const addToken = (config: string, name: string) =>
+const offline = (store: Store["Service"]) =>
+  tokens(store, (name) => mintToken("caller", name));
+
+export const addTokenOffline = (config: string, name: string) =>
   Effect.scoped(
     Effect.gen(function* () {
       const misnamed = callerNameRefusal(name);
@@ -111,31 +107,24 @@ export const addToken = (config: string, name: string) =>
       }
 
       const store = yield* stoppedStore(config, "made if absent");
-      const { row, token } = yield* minted(name, undefined);
 
-      yield* store.insertToken(row);
-
-      return token;
+      return (yield* offline(store).add(name, undefined)).token;
     })
   );
 
 export const listTokensOffline = (config: string) =>
   Effect.scoped(
-    Effect.flatMap(stoppedStore(config, "must exist"), (store) => store.tokens)
+    Effect.flatMap(
+      stoppedStore(config, "must exist"),
+      (store) => offline(store).list
+    )
   );
 
 export const revokeTokenOffline = (config: string, name: string) =>
   Effect.scoped(
-    Effect.gen(function* () {
-      const store = yield* stoppedStore(config, "must exist");
-      const revoked = yield* store.revokeToken(name, yield* DateTime.now);
-
-      return yield* Effect.fromOption(revoked).pipe(
-        Effect.mapError(
-          () => new NotFound({ message: `no token ${name}`, id: name })
-        )
-      );
-    })
+    Effect.flatMap(stoppedStore(config, "must exist"), (store) =>
+      offline(store).revoke(name)
+    )
   );
 
 const configFlag = Flag.String("config").pipe(
@@ -144,12 +133,10 @@ const configFlag = Flag.String("config").pipe(
   )
 );
 
-const printTokens = (rows: readonly TokenRow[]) =>
-  Effect.forEach(
-    tokenRows(rows.map(tokenOf)),
-    (cells) => Console.log(cells.join("\t")),
-    { discard: true }
-  );
+const printTokens = (listed: readonly Token[]) =>
+  Effect.forEach(tokenRows(listed), (cells) => Console.log(cells.join("\t")), {
+    discard: true,
+  });
 
 const list = Command.make("list", { config: configFlag }, ({ config }) =>
   Effect.gen(function* () {
@@ -210,7 +197,7 @@ const add = Command.make(
       }
 
       if (Option.isSome(config)) {
-        const token = yield* addToken(config.value, name);
+        const token = yield* addTokenOffline(config.value, name);
 
         yield* Console.log(Redacted.value(token));
 
