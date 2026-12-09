@@ -15,13 +15,16 @@ export const elapsing = <A, E>(
     return yield* Fiber.join(fiber);
   });
 
-export const ticking = <A, E>(effect: Effect.Effect<A, E>) =>
+export const ticking = <A, E>(
+  effect: Effect.Effect<A, E>,
+  step: Duration.Input = Duration.seconds(10)
+) =>
   Effect.gen(function* () {
     const fiber = yield* Effect.forkChild(effect);
 
     while (fiber.pollUnsafe() === undefined) {
       yield* TestClock.withLive(Effect.sleep(Duration.millis(1)));
-      yield* TestClock.adjust(Duration.seconds(10));
+      yield* TestClock.adjust(step);
     }
 
     return yield* Fiber.join(fiber);

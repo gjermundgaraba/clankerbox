@@ -63,8 +63,6 @@ const withClient = <A, E>(
     Effect.provide(transport(new Map([[new URL(url).origin, endpoint]])))
   );
 
-const everyMinute = { pollEvery: Duration.minutes(1) };
-
 const stoppedDev = machine("dev", { state: "stopped", desired: "stopped" });
 
 const clocked = <A, E>(wait: Effect.Effect<A, E>) =>
@@ -932,7 +930,7 @@ describe("client", () => {
                 Effect.flip(
                   client.captureCheckpoint({ machine: "dev", name: "snap" })
                 ),
-              { timeout: Duration.seconds(20), ...everyMinute }
+              { timeout: Duration.seconds(20) }
             )
           );
 
@@ -1000,7 +998,7 @@ describe("client", () => {
                 Effect.flip(
                   client.stopMachine({ id: "dev", capture: { name: "snap" } })
                 ),
-              { timeout: Duration.seconds(5), ...everyMinute }
+              { timeout: Duration.seconds(5) }
             )
           );
 
@@ -1054,11 +1052,7 @@ describe("client", () => {
           stub.script("dev", [phase, "settled"]);
 
           const answer = yield* ticking(
-            withClient(
-              stub,
-              (client) => client.startMachine({ id: "dev" }),
-              everyMinute
-            )
+            withClient(stub, (client) => client.startMachine({ id: "dev" }))
           );
 
           expect(answer.state, phase).toBe("running");
@@ -1072,28 +1066,25 @@ describe("client", () => {
     );
 
     it.effect(
-      "a wait on a machine holds each of its reads on the server, and reads again as soon as one answers",
+      "a wait on a machine, a checkpoint or a build holds each of its reads on the server, and reads again as soon as one answers, sleeping for nothing",
       () =>
         Effect.gen(function* () {
           const stub = server({ machines: [stoppedDev] });
 
-          stub.script("dev", ["observing", "starting", "settled"]);
+          stub.script("dev", ["starting", "settled"]);
 
-          const { answer, elapsed } = yield* clocked(
-            withClient(
-              stub,
-              (client) => client.startMachine({ id: "dev" }),
-              everyMinute
-            )
+          const answers = yield* withClient(stub, (client) =>
+            Effect.all([
+              client.startMachine({ id: "dev" }),
+              client.captureCheckpoint({ machine: "dev", name: "snap" }),
+              client.buildTemplate(webBuild),
+            ])
           );
 
-          expect([answer.phase, stub.holds]).toStrictEqual([
-            "settled",
-            [5, 5, 5],
+          expect([answers.map(({ id }) => id), stub.holds]).toStrictEqual([
+            ["dev", "snap", "web@1"],
+            [5, 5, 5, 5],
           ]);
-          expect(Duration.isLessThan(elapsed, everyMinute.pollEvery)).toBe(
-            true
-          );
         })
     );
 
@@ -1110,10 +1101,8 @@ describe("client", () => {
           stub.script("dev", ["resizing", "settled"]);
 
           const resized = yield* ticking(
-            withClient(
-              stub,
-              (client) => client.resizeMachine({ id: "dev", size: "medium" }),
-              everyMinute
+            withClient(stub, (client) =>
+              client.resizeMachine({ id: "dev", size: "medium" })
             )
           );
 
@@ -1133,10 +1122,8 @@ describe("client", () => {
           ]);
 
           const resized = yield* ticking(
-            withClient(
-              stub,
-              (client) => client.resizeMachine({ id: "dev", size: "medium" }),
-              everyMinute
+            withClient(stub, (client) =>
+              client.resizeMachine({ id: "dev", size: "medium" })
             )
           );
 
@@ -1229,11 +1216,7 @@ describe("client", () => {
           stub.script("dev", ["waiting", "waiting", "settled"]);
 
           const made = yield* ticking(
-            withClient(
-              stub,
-              (client) => client.create("dev", spec),
-              everyMinute
-            )
+            withClient(stub, (client) => client.create("dev", spec))
           );
 
           expect(made.phase).toBe("settled");
@@ -1249,10 +1232,8 @@ describe("client", () => {
           stub.script("dev", ["down", "waiting"]);
 
           const { answer: error, elapsed } = yield* clocked(
-            withClient(
-              stub,
-              (client) => Effect.flip(client.create("dev", spec)),
-              everyMinute
+            withClient(stub, (client) =>
+              Effect.flip(client.create("dev", spec))
             )
           );
 
@@ -1346,10 +1327,8 @@ describe("client", () => {
         stub.script("dev", ["starting", "gone"]);
 
         const error = yield* ticking(
-          withClient(
-            stub,
-            (client) => Effect.flip(client.startMachine({ id: "dev" })),
-            everyMinute
+          withClient(stub, (client) =>
+            Effect.flip(client.startMachine({ id: "dev" }))
           )
         );
 
@@ -1394,11 +1373,7 @@ describe("client", () => {
         stub.script("dev", ["deleting", "deleting", "gone"]);
 
         const deleted = yield* ticking(
-          withClient(
-            stub,
-            (client) => client.deleteMachine({ id: "dev" }),
-            everyMinute
-          )
+          withClient(stub, (client) => client.deleteMachine({ id: "dev" }))
         );
 
         expect(deleted).toBe("deleted");
@@ -1487,11 +1462,7 @@ describe("client", () => {
           ]);
 
           const deleted = yield* ticking(
-            withClient(
-              stub,
-              (client) => client.deleteMachine({ id: "dev" }),
-              everyMinute
-            )
+            withClient(stub, (client) => client.deleteMachine({ id: "dev" }))
           );
 
           expect(deleted).toBe("deleted");
@@ -1507,10 +1478,8 @@ describe("client", () => {
           stub.script("dev", ["waiting"]);
 
           const error = yield* ticking(
-            withClient(
-              stub,
-              (client) => Effect.flip(client.deleteMachine({ id: "dev" })),
-              everyMinute
+            withClient(stub, (client) =>
+              Effect.flip(client.deleteMachine({ id: "dev" }))
             )
           );
 
@@ -1549,11 +1518,7 @@ describe("client", () => {
         stub.scriptCheckpoint("snap", ["deleting", "gone"]);
 
         const deleted = yield* ticking(
-          withClient(
-            stub,
-            (client) => client.deleteCheckpoint({ id: "snap" }),
-            everyMinute
-          )
+          withClient(stub, (client) => client.deleteCheckpoint({ id: "snap" }))
         );
 
         expect(deleted).toBe("deleted");
@@ -1594,11 +1559,8 @@ describe("client", () => {
         stub.scriptCheckpoint("snap", ["capturing", "ready"]);
 
         const captured = yield* ticking(
-          withClient(
-            stub,
-            (client) =>
-              client.captureCheckpoint({ machine: "dev", name: "snap" }),
-            everyMinute
+          withClient(stub, (client) =>
+            client.captureCheckpoint({ machine: "dev", name: "snap" })
           )
         );
 
@@ -1615,21 +1577,27 @@ describe("client", () => {
       })
     );
 
-    it.effect("a capture that fails answers its error", () =>
-      Effect.gen(function* () {
-        const stub = server({ machines: [machine("dev")] });
+    it.effect(
+      "a capture that fails, or whose checkpoint a delete leaves holding an error, answers its error",
+      () =>
+        Effect.gen(function* () {
+          const stub = server({ machines: [machine("dev")] });
 
-        stub.scriptCheckpoint("snap", ["failed"]);
+          stub.scriptCheckpoint("snap", ["failed"]);
+          stub.scriptCheckpoint("held", [
+            { phase: "deleting", error: new Internal({ message: "EBUSY" }) },
+          ]);
 
-        const silent = yield* withClient(stub, (client) =>
-          Effect.flip(
-            client.captureCheckpoint({ machine: "dev", name: "snap" })
-          )
-        );
+          const [silent, held] = yield* withClient(stub, (client) =>
+            Effect.forEach(["snap", "held"], (name) =>
+              Effect.flip(client.captureCheckpoint({ machine: "dev", name }))
+            )
+          );
 
-        expect(silent._tag).toBe("Internal");
-        expect(silent.message).toContain("checkpoint snap failed");
-      })
+          expect(silent?._tag).toBe("Internal");
+          expect(silent?.message).toContain("checkpoint snap failed");
+          expect(held?.message).toBe("EBUSY");
+        })
     );
 
     it.effect(
@@ -1663,11 +1631,7 @@ describe("client", () => {
         stub.scriptBuild("web@1", ["building", "ready"]);
 
         const built = yield* ticking(
-          withClient(
-            stub,
-            (client) => client.buildTemplate(webBuild),
-            everyMinute
-          )
+          withClient(stub, (client) => client.buildTemplate(webBuild))
         );
 
         expect(built).toMatchObject({ id: "web@1", phase: "ready" });
@@ -1721,11 +1685,7 @@ describe("client", () => {
           stub.script("dev", ["cut", "down", "settled"]);
 
           const started = yield* ticking(
-            withClient(
-              stub,
-              (client) => client.startMachine({ id: "dev" }),
-              everyMinute
-            )
+            withClient(stub, (client) => client.startMachine({ id: "dev" }))
           );
 
           expect(started).toMatchObject({ state: "running", phase: "settled" });
@@ -1741,10 +1701,8 @@ describe("client", () => {
           stub.script("dev", ["down"]);
 
           const { answer: error, elapsed } = yield* clocked(
-            withClient(
-              stub,
-              (client) => Effect.flip(client.create("dev", spec)),
-              everyMinute
+            withClient(stub, (client) =>
+              Effect.flip(client.create("dev", spec))
             )
           );
 
@@ -1766,21 +1724,24 @@ describe("client", () => {
 
     it.effect("a read between outages starts the outage over", () =>
       Effect.gen(function* () {
-        const stub = server();
+        const slowRead = Duration.seconds(10);
+        const stub = server({ answerAfter: { getMachine: slowRead } });
 
-        stub.script("dev", [
-          "down",
-          "down",
-          "creating",
-          "down",
-          "down",
-          "settled",
-        ]);
+        const downs = Array.from(
+          {
+            length:
+              Duration.toMillis(Client.outageLimit) /
+              Duration.toMillis(slowRead) /
+              2,
+          },
+          () => "down" as const
+        );
+
+        stub.script("dev", [...downs, "creating", ...downs, "settled"]);
 
         const made = yield* ticking(
-          withClient(stub, (client) => client.create("dev", spec), {
-            pollEvery: Duration.seconds(90),
-          })
+          withClient(stub, (client) => client.create("dev", spec)),
+          Duration.seconds(1)
         );
 
         expect(made.phase).toBe("settled");
@@ -1799,9 +1760,7 @@ describe("client", () => {
 
           const { answer: error, elapsed } = yield* clocked(
             Effect.gen(function* () {
-              const client = yield* Client.make(url, {
-                pollEvery: Duration.seconds(1),
-              });
+              const client = yield* Client.make(url);
 
               const waited = yield* Effect.forkChild(
                 Effect.flip(client.startMachine({ id: "dev" }))
@@ -1837,7 +1796,7 @@ describe("client", () => {
             withClient(
               stub,
               (client) => Effect.flip(client.create("dev", spec)),
-              { timeout: Duration.minutes(5), ...everyMinute }
+              { timeout: Duration.minutes(5) }
             )
           );
 

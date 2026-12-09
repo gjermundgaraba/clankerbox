@@ -67,12 +67,12 @@ export const execWait = (
         Duration.sum(endTimeout, readTimeout)
       );
 
-/** The longest a read of a machine may be held for it to rest. */
+/** The longest a read of a machine, checkpoint or template may be held for it to rest. */
 export const longestHold = Duration.seconds(5);
 
 const ById = Schema.Struct({ id: Name });
 
-const MachineRead = Schema.Struct({
+const HeldRead = Schema.Struct({
   id: Name,
   holdSeconds: Schema.optionalKey(
     Schema.Int.check(
@@ -80,7 +80,10 @@ const MachineRead = Schema.Struct({
         minimum: 1,
         maximum: Duration.toSeconds(longestHold),
       })
-    )
+    ).annotate({
+      description:
+        "Hold the read until the resource rests or is deleted, or that many seconds pass, and answer then.",
+    })
   ),
 });
 
@@ -115,9 +118,8 @@ export const Http = ActionHttp.make(
     Action.make("getMachine", {
       ...read,
       error: reading,
-      description:
-        "Read one machine. With `holdSeconds`, the read is held until the machine rests, is deleted or is made again, or that many seconds pass, and answers then.",
-      input: MachineRead,
+      description: "Read one machine.",
+      input: HeldRead,
       success: Machine,
     }),
     Action.make("createMachine", {
@@ -211,7 +213,7 @@ export const Http = ActionHttp.make(
       ...read,
       error: reading,
       description: "Read one checkpoint.",
-      input: ById,
+      input: HeldRead,
       success: Checkpoint,
     }),
     Action.make("captureCheckpoint", {
@@ -255,7 +257,7 @@ export const Http = ActionHttp.make(
       ...read,
       error: reading,
       description: "Read one template, with its builds.",
-      input: ById,
+      input: HeldRead,
       success: Template,
     }),
     Action.make("deleteTemplate", {

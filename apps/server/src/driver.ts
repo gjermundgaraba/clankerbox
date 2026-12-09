@@ -20,6 +20,7 @@ import type {
   Lease,
   Operation,
   OperationOn,
+  Watched,
 } from "./store.ts";
 
 const unreachableWait = Duration.seconds(1);
@@ -248,6 +249,29 @@ export const untilRest = <E extends { readonly _tag: string }>(
     (rested) => rested,
     unreachableWait
   ).pipe(Effect.asVoid);
+
+export const hold = <A, E>(
+  store: Pick<Store, "watch">,
+  resource: Watched,
+  name: string,
+  find: Effect.Effect<Option.Option<A>, E>,
+  rests: (found: A) => boolean,
+  holdSeconds: number | undefined
+): Effect.Effect<void, E> =>
+  holdSeconds === undefined
+    ? Effect.void
+    : Effect.asVoid(
+        Effect.timeoutOption(
+          readUntil(
+            store,
+            resource,
+            name,
+            find,
+            Option.match({ onNone: () => true, onSome: rests })
+          ),
+          Duration.seconds(holdSeconds)
+        )
+      );
 
 export interface Driven {
   readonly drive: (name: string) => Effect.Effect<void>;

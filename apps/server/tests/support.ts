@@ -335,9 +335,7 @@ export const running = (options?: Parameters<typeof plane>[0]) =>
   });
 
 export const clientOf = (url: string, options?: Client.Options) =>
-  Client.make(url, { pollEvery: Duration.millis(20), ...options }).pipe(
-    Effect.provide(NodeHttpClient.layerNodeHttp)
-  );
+  Client.make(url, options).pipe(Effect.provide(NodeHttpClient.layerNodeHttp));
 
 export const firstHost = (served: Pick<Plane, "hosts">): TestHost => {
   const [host] = served.hosts;

@@ -39,6 +39,7 @@ import {
   eventually,
   firstHost,
   machineNames,
+  pause,
   plane,
   restartedHost,
   running,
@@ -111,7 +112,7 @@ const twoBases = {
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "a build moves the current build only once its setup succeeds",
+    "a build moves the current build only once its setup succeeds, and a held read answers at the write that ends it",
     () =>
       Effect.gen(function* () {
         const served = yield* withClient();
@@ -126,10 +127,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const during = yield* templates.get("web");
 
+        const holding = yield* Effect.forkChild(
+          Effect.timed(client.getTemplate({ id: "web", holdSeconds: 5 }))
+        );
+
+        yield* pause;
         yield* held.release;
 
         const built = yield* Fiber.join(second);
         const after = yield* templates.get("web");
+        const [woken, ended] = yield* Fiber.join(holding);
 
         expect(during).toMatchObject({ current: "web@1", state: "building" });
         expect(during.builds.map(({ id, phase }) => [id, phase])).toStrictEqual(
@@ -140,6 +147,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
         expect(built).toMatchObject({ id: "web@2", phase: "ready" });
         expect(after).toMatchObject({ current: "web@2", state: "ready" });
+        expect(ended).toMatchObject({ current: "web@2", state: "ready" });
+        expect(Duration.toMillis(woken)).toBeLessThan(4000);
       })
   );
 

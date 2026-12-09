@@ -308,6 +308,13 @@ export const Checkpoint = Schema.Struct({
 
 export type Checkpoint = typeof Checkpoint.Type;
 
+/** Where a held read of a checkpoint answers and a capture's wait ends: ready, failed, or holding an error, as a failed delete does until it is tried again. */
+export const checkpointRests = ({
+  phase,
+  error,
+}: Pick<Checkpoint, "phase" | "error">): boolean =>
+  error !== undefined || phase === "ready" || phase === "failed";
+
 const BuildPhase = Schema.Literals(["building", "ready", "failed"]);
 
 /**
@@ -333,6 +340,10 @@ export const Build = Schema.Struct({
 }).annotate({ identifier: "Build" });
 
 export type Build = typeof Build.Type;
+
+/** Where a held read of a template answers, once each of its builds does, and a build's wait ends. */
+export const buildRests = ({ phase }: Pick<Build, "phase">): boolean =>
+  phase !== "building";
 
 /** How many ready builds a template keeps: one more deletes the oldest. */
 export const keptBuilds = 2;

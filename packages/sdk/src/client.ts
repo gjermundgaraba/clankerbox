@@ -35,7 +35,7 @@ import {
 import type { ClankerboxError, HostError } from "./errors.ts";
 import { isTailnetOrLoopback } from "./reach.ts";
 import { version, versionHeader } from "./release.ts";
-import { isResting } from "./resources.ts";
+import { buildRests, checkpointRests, isResting } from "./resources.ts";
 import type {
   Build,
   BuildRequest,
@@ -117,11 +117,6 @@ export interface Options {
   readonly replyTimeout?: Duration.Duration | undefined;
   /** Answer a mutation as soon as the server has recorded it, instead of waiting for its rest. */
   readonly noWait?: boolean | undefined;
-  /**
-   * How long a wait sleeps between reads, 250 ms by default, but for a wait on a machine, whose reads
-   * the control plane holds, which reads again as soon as one answers.
-   */
-  readonly pollEvery?: Duration.Duration | undefined;
   /** The bearer token this caller presents, for a control plane whose config names callers. */
   readonly token?: Redacted.Redacted | undefined;
 }
@@ -402,7 +397,7 @@ const following = <R extends { readonly createdAt: DateTime.Utc }>(
 
 const decodeUrl = Schema.decodeUnknownEffect(ServerUrl);
 
-const defaultPoll = Duration.millis(250);
+const outageRetry = Duration.millis(250);
 
 /** How long a wait rides out a control plane that doesn't answer before it ends `Unavailable`. */
 export const outageLimit = Duration.minutes(2);
@@ -483,6 +478,21 @@ const heard = (machine: Machine): Effect.Effect<Machine, Unavailable> =>
       )
     : Effect.succeed(machine);
 
+const ended = <R extends Checkpoint | Build>(
+  row: R,
+  what: string
+): Verdict<R> =>
+  Option.some(
+    row.phase === "ready"
+      ? Effect.succeed(row)
+      : Effect.fail(
+          row.error ??
+            new Internal({
+              message: `${what} ${row.id} failed, saying nothing`,
+            })
+        )
+  );
+
 const checkpointAnswer = <R>(
   found: Option.Option<Checkpoint>,
   recorded: R,
@@ -493,22 +503,8 @@ const checkpointAnswer = <R>(
     return Option.some(gone(recorded, `checkpoint ${id}`, asked));
   }
 
-  const { phase, error } = found.value;
-
-  if (error !== undefined) {
-    return Option.some(Effect.fail(error));
-  }
-
-  if (phase === "failed") {
-    return Option.some(
-      Effect.fail(
-        new Internal({ message: `checkpoint ${id} failed, saying nothing` })
-      )
-    );
-  }
-
-  return phase === "ready"
-    ? Option.some(Effect.succeed(found.value))
+  return checkpointRests(found.value)
+    ? ended(found.value, "checkpoint")
     : Option.none();
 };
 
@@ -527,18 +523,7 @@ const builtAt =
       );
     }
 
-    if (build.phase === "ready") {
-      return Option.some(Effect.succeed(build));
-    }
-
-    return build.phase === "failed"
-      ? Option.some(
-          Effect.fail(
-            build.error ??
-              new Internal({ message: `build ${id} failed, saying nothing` })
-          )
-        )
-      : Option.none();
+    return buildRests(build) ? ended(build, "build") : Option.none();
   };
 
 interface Deadline {
@@ -583,6 +568,33 @@ const bounded = <A, E>(
         })
   );
 
+const rested = <A, B>(
+  read: Effect.Effect<A, ClankerboxError>,
+  verdict: (value: A) => Verdict<B>,
+  action: ServerAction,
+  subject: string,
+  deadline: Deadline | undefined
+): Effect.Effect<B, ClankerboxError> => {
+  const looked: Effect.Effect<B, ClankerboxError> = read.pipe(
+    Effect.retry({
+      while: ({ _tag }) => _tag === "Unavailable",
+      schedule: Schedule.spaced(outageRetry).pipe(
+        Schedule.while(
+          ({ elapsed }) => elapsed < Duration.toMillis(outageLimit)
+        )
+      ),
+    }),
+    Effect.catchTag("Unavailable", ({ message }) =>
+      Effect.fail(saved(subject, message))
+    ),
+    Effect.flatMap((value) => Option.getOrElse(verdict(value), () => looked))
+  );
+
+  return bounded(looked, subject, deadline).pipe(
+    Effect.mapError((error) => error.located({ action, id: subject }))
+  );
+};
+
 /** A client of the control plane at `url`. It sends nothing until called. */
 export const make = (
   url: string,
@@ -605,7 +617,6 @@ export const make = (
 
     const api: ServerApi = yield* serverApi(url, options?.token);
     const methods: Methods = api;
-    const pollEvery = options?.pollEvery ?? defaultPoll;
     const noWait = options?.noWait === true;
 
     const reply = options?.replyTimeout ?? replyTimeout;
@@ -661,51 +672,16 @@ export const make = (
       (...args: Args): Effect.Effect<A, E> =>
         Effect.flatMap(started, (deadline) => mutation(deadline)(...args));
 
-    const polled = <A, B>(
-      read: Effect.Effect<A, ClankerboxError>,
-      verdict: (value: A) => Verdict<B>,
-      action: ServerAction,
-      subject: string,
-      deadline: Deadline | undefined,
-      between: Effect.Effect<void> = Effect.sleep(pollEvery)
-    ): Effect.Effect<B, ClankerboxError> => {
-      const looked: Effect.Effect<B, ClankerboxError> = read.pipe(
-        Effect.retry({
-          while: ({ _tag }) => _tag === "Unavailable",
-          schedule: Schedule.spaced(pollEvery).pipe(
-            Schedule.while(
-              ({ elapsed }) => elapsed < Duration.toMillis(outageLimit)
-            )
-          ),
-        }),
-        Effect.catchTag("Unavailable", ({ message }) =>
-          Effect.fail(saved(subject, message))
-        ),
-        Effect.flatMap((value) =>
-          Option.getOrElse(verdict(value), () =>
-            Effect.andThen(between, looked)
-          )
-        )
-      );
-
-      return bounded(looked, subject, deadline).pipe(
-        Effect.mapError((error) => error.located({ action, id: subject }))
-      );
-    };
-
     const unlessNoWait = <A>(
       recorded: A,
       wait: Effect.Effect<A, ClankerboxError>
     ): Effect.Effect<A, ClankerboxError> =>
       noWait ? Effect.succeed(recorded) : wait;
 
-    const machineRead = (id: string) =>
-      call(
-        "getMachine",
-        { id, holdSeconds: Duration.toSeconds(longestHold) },
-        id,
-        { timeout: Duration.sum(longestHold, reply) }
-      );
+    const heldRead = <N extends Reads>(name: N, id: string) =>
+      call(name, { id, holdSeconds: Duration.toSeconds(longestHold) }, id, {
+        timeout: Duration.sum(longestHold, reply),
+      });
 
     const machineRest = (
       recorded: Machine,
@@ -721,8 +697,8 @@ export const make = (
 
       return unlessNoWait(
         recorded,
-        polled(
-          following(machineRead(id), recorded).pipe(
+        rested(
+          following(heldRead("getMachine", id), recorded).pipe(
             Effect.flatMap((found) =>
               Effect.transposeOption(Option.map(found, heard))
             )
@@ -736,8 +712,7 @@ export const make = (
           }),
           action,
           id,
-          deadline,
-          Effect.void
+          deadline
         )
       );
     };
@@ -751,8 +726,8 @@ export const make = (
     ): Effect.Effect<Checkpoint | R, ClankerboxError> =>
       unlessNoWait<Checkpoint | R>(
         recorded,
-        polled(
-          call("getCheckpoint", { id }, id).pipe(
+        rested(
+          heldRead("getCheckpoint", id).pipe(
             Effect.asSome,
             Effect.catchTag("NotFound", () => Effect.succeedNone)
           ),
@@ -895,8 +870,8 @@ export const make = (
             (recorded) =>
               unlessNoWait(
                 recorded,
-                polled(
-                  call("getTemplate", { id: input.template }, input.template),
+                rested(
+                  heldRead("getTemplate", input.template),
                   builtAt(recorded.id),
                   "buildTemplate",
                   recorded.id,
