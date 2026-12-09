@@ -1,7 +1,7 @@
-import { closingServer } from "@clankerbox/host-contract/serving";
+import { closingServer, listening } from "@clankerbox/host-contract/serving";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import { Internal } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect, Layer } from "effect";
+import type { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { Layer } from "effect";
 import type { FileSystem, Path } from "effect";
 import type {
   Etag,
@@ -58,17 +58,7 @@ export const serverLayer = (
   HttpClient.HttpClient | FileSystem.FileSystem
 > =>
   serving(config.tokens === true).pipe(
-    Layer.provideMerge(
-      Layer.catchTag(server, "ServeError", (error) =>
-        Layer.effectContext(
-          Effect.fail(
-            new Internal({
-              message: `couldn't listen on ${config.listen.address}:${config.listen.port}: ${String(error.cause)}`,
-            })
-          )
-        )
-      )
-    ),
+    Layer.provideMerge(listening(server, config.listen)),
     Layer.provideMerge(Templates.layer),
     Layer.provideMerge(Checkpoints.layer(config)),
     Layer.provideMerge(Machines.layer(config)),

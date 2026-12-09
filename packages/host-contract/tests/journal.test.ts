@@ -4,7 +4,7 @@ import { Cause, Effect, Logger, References } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { expect } from "vite-plus/test";
 
-import { journal } from "../src/journal.ts";
+import { journal } from "../src/serving.ts";
 
 interface Said {
   readonly level: string;

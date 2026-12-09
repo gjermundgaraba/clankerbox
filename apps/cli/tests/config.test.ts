@@ -3,6 +3,7 @@ import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
+import { tokenPrefix } from "@gjermundgaraba/clankerbox-sdk";
 import {
   mkdir,
   write,
@@ -137,7 +138,7 @@ layer(NodeServices.layer)((it) => {
         const dir = yield* scratch;
         const config = path.join(dir, "config.json");
         const digits = "5e".repeat(32);
-        const token = `cbx_${digits}`;
+        const token = `${tokenPrefix.caller}${digits}`;
         const stub = server();
 
         yield* write(path.join(dir, "laptop.token"), `${token}\n`);
@@ -166,7 +167,7 @@ layer(NodeServices.layer)((it) => {
             `${createHash("sha256").update(token).digest("hex")}\n`,
             "a SHA-256, which a callers file or store keeps, not the token",
           ],
-          ["host.token", `cbxh_${digits}\n`, "a host's token"],
+          ["host.token", `${tokenPrefix.host}${digits}\n`, "a host's token"],
           [
             "bare.token",
             `${digits}\n`,

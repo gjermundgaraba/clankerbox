@@ -1,4 +1,4 @@
-import { journal } from "@clankerbox/host-contract/journal";
+import { journal } from "@clankerbox/host-contract/serving";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { version, versionHeader } from "@gjermundgaraba/clankerbox-sdk";

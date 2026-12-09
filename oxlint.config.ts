@@ -183,10 +183,7 @@ export default config({
       },
     },
     {
-      excludeFiles: [
-        "packages/host-contract/src/journal.ts",
-        "packages/host-contract/src/serving.ts",
-      ],
+      excludeFiles: ["packages/host-contract/src/serving.ts"],
       files: ["packages/host-contract/src/*.ts"],
       rules: {
         "fence/allowed-imports": [
@@ -199,20 +196,7 @@ export default config({
               "^@gjermundgaraba/effect-actions/",
             ],
             because:
-              "the host contract is schemas and actions, shared by the server and the host alone; the journal and serving.ts alone serve HTTP",
-          },
-        ],
-      },
-    },
-    {
-      files: ["packages/host-contract/src/journal.ts"],
-      rules: {
-        "fence/allowed-imports": [
-          "error",
-          {
-            allow: ["^effect$", "^effect/http$"],
-            because:
-              "the journal is a middleware over Effect's HTTP server, of the requests the server and a host each serve",
+              "the host contract is schemas and actions, shared by the server and the host alone; serving.ts alone serves HTTP",
           },
         ],
       },
@@ -224,7 +208,6 @@ export default config({
           "error",
           {
             allow: [
-              "^\\./journal\\.ts$",
               "^node:(crypto|http|https|net)$",
               "^effect$",
               "^effect/http$",
@@ -324,6 +307,25 @@ export default config({
             ],
             because:
               "the SDK's . entry runs anywhere; what needs Node goes in node.ts",
+          },
+        ],
+        "no-restricted-imports": [
+          "error",
+          {
+            paths: [
+              {
+                name: "effect/http",
+                importNames: [
+                  "HttpMiddleware",
+                  "HttpRouter",
+                  "HttpServer",
+                  "HttpServerRequest",
+                  "HttpServerResponse",
+                ],
+                message:
+                  "The SDK publishes no server code: serving goes in @clankerbox/host-contract/serving.",
+              },
+            ],
           },
         ],
         "no-restricted-globals": [

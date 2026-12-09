@@ -6,6 +6,7 @@ import type { Socket } from "node:net";
 import {
   callerNameRefusal,
   describeFileError,
+  Internal,
   Invalid,
   isBareIPAddress,
   isTailnetOrLoopback,
@@ -19,8 +20,10 @@ import {
 import type { TokenKind } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import {
+  Cause,
   Context,
   Effect,
+  Exit,
   FileSystem,
   Layer,
   Option,
@@ -29,12 +32,73 @@ import {
 } from "effect";
 import {
   Headers,
+  HttpMiddleware,
   HttpRouter,
+  HttpServerError,
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
 
-import { journal } from "./journal.ts";
+const internalStatus = 500;
+
+const pathOf = (url: string) => url.replace(/[?#].*$/su, "");
+
+const answer = (response: HttpServerResponse.HttpServerResponse) =>
+  response.body._tag === "Uint8Array"
+    ? [new TextDecoder().decode(response.body.body)]
+    : [];
+
+export const journal = HttpMiddleware.make(
+  <E, R>(
+    app: Effect.Effect<
+      HttpServerResponse.HttpServerResponse,
+      E,
+      R | HttpServerRequest.HttpServerRequest
+    >
+  ) =>
+    Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>
+      Effect.onExit(app, (exit) => {
+        const fields = {
+          "http.method": request.method,
+          "http.url": pathOf(request.url),
+        };
+
+        if (Exit.isSuccess(exit)) {
+          const status = { ...fields, "http.status": exit.value.status };
+
+          return exit.value.status === internalStatus
+            ? Effect.annotateLogs(
+                Effect.logError(
+                  "a request answered Internal",
+                  ...answer(exit.value)
+                ),
+                status
+              )
+            : Effect.annotateLogs(
+                Effect.logDebug("Sent HTTP response"),
+                status
+              );
+        }
+
+        const [response, cause] = HttpServerError.causeResponseStripped(
+          exit.cause
+        );
+
+        const status = { ...fields, "http.status": response.status };
+
+        if (Option.isNone(cause) || Cause.hasInterruptsOnly(cause.value)) {
+          return Effect.void;
+        }
+
+        return response.status === internalStatus
+          ? Effect.annotateLogs(
+              Effect.logError("a request failed", cause.value),
+              status
+            )
+          : Effect.annotateLogs(Effect.logDebug("Sent HTTP response"), status);
+      })
+    )
+);
 
 const encodeInvalid = Schema.encodeSync(Invalid);
 
@@ -59,12 +123,12 @@ const versionRefusal = (
         : `this ${server} runs clankerbox ${own} and the caller is ${caller}; their major.minor must match`,
   });
 
-export const versionCheck = (server: string, own: string = version) =>
+const versionCheck = (server: string) =>
   HttpRouter.middleware((handle) =>
     Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
       const refused = versionRefusal(
         server,
-        own,
+        version,
         Headers.get(request.headers, versionHeader)
       );
 
@@ -72,7 +136,7 @@ export const versionCheck = (server: string, own: string = version) =>
     })
   );
 
-export const refuseBrowsers = (server: string) =>
+const refuseBrowsers = (server: string) =>
   HttpRouter.middleware((handle) =>
     Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>
       Option.match(Headers.get(request.headers, "origin"), {
@@ -314,7 +378,7 @@ export const callerInConstantTime = (
 
 const bearer = /^Bearer[ \t]+(?<token>\S+)[ \t]*$/iu;
 
-export const bearerToken = (headers: Headers.Headers): Option.Option<string> =>
+const bearerToken = (headers: Headers.Headers): Option.Option<string> =>
   Option.flatMap(Headers.get(headers, "authorization"), (value) =>
     Option.fromNullishOr(bearer.exec(value)?.groups?.["token"])
   );
@@ -371,4 +435,18 @@ export const serve = <E, R>(
       Layer.provide(refuseBrowsers(server).layer)
     ),
     { disableLogger: true, middleware: journal }
+  );
+
+export const listening = <A, R>(
+  server: Layer.Layer<A, HttpServerError.ServeError, R>,
+  listen: { readonly address: string; readonly port: number }
+) =>
+  Layer.catchTag(server, "ServeError", (error) =>
+    Layer.effectContext(
+      Effect.fail(
+        new Internal({
+          message: `couldn't listen on ${listen.address}:${listen.port}: ${String(error.cause)}`,
+        })
+      )
+    )
   );

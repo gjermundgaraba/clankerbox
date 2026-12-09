@@ -10,7 +10,6 @@ import {
   Effect,
   Layer,
   Predicate,
-  Schema,
 } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
 import type { HttpClient } from "effect/http";
@@ -28,7 +27,6 @@ import {
   NotFound,
   NotOffered,
   RuntimeName,
-  release,
   templateRef,
   version,
   versionHeader,
@@ -53,8 +51,6 @@ import type {
   Template,
 } from "../src/index.ts";
 
-const encodeInvalid = Schema.encodeSync(Invalid);
-
 export type Step<Row, Stage> = Stage | Partial<Row> | "gone" | "down" | "cut";
 
 type MachineStep = Step<Machine, Phase>;
@@ -70,7 +66,6 @@ export type Refusals = {
 export interface StubServerOptions {
   readonly bases?: readonly string[];
   readonly runtimeVersion?: string;
-  readonly version?: string;
   readonly hosts?: readonly Host[];
   readonly capacity?: CapacityReport;
   readonly machines?: readonly Machine[];
@@ -781,7 +776,6 @@ export const stubServer = (options: StubServerOptions = {}) => {
   });
 
   const routes = ActionHttp.layer(Http, [app]);
-  const own = options.version ?? version;
 
   const web = HttpRouter.toWebHandler(
     routes.pipe(Layer.provide(HttpServer.layerServices)),
@@ -823,22 +817,10 @@ export const stubServer = (options: StubServerOptions = {}) => {
       request: Request,
       context?: Context.Context<never>
     ): Promise<Response> => {
-      const caller = request.headers.get(versionHeader);
-
-      versions.push(caller);
+      versions.push(request.headers.get(versionHeader));
       authorizations.push(request.headers.get("authorization"));
 
-      const response =
-        caller !== null && release(caller) === release(own)
-          ? await web.handler(request, context)
-          : Response.json(
-              encodeInvalid(
-                new Invalid({
-                  message: `this control plane runs clankerbox ${own} and the caller is ${caller}; their major.minor must match`,
-                })
-              ),
-              { status: 400 }
-            );
+      const response = await web.handler(request, context);
 
       const lost = replyLost;
 

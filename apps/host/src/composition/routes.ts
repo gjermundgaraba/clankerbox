@@ -10,7 +10,9 @@ import { Operations } from "../operations.ts";
 import { Runtime, stateIn } from "../runtime.ts";
 import type { HostSettings } from "../settings.ts";
 
-type Served = Pick<HostSettings, "id" | "bases" | "tailnet">;
+type Served = Pick<HostSettings, "id" | "bases" | "tailnet"> & {
+  readonly callers?: readonly Caller[] | undefined;
+};
 
 const app = (config: Served) =>
   Action.implement(
@@ -50,12 +52,9 @@ const app = (config: Served) =>
     })
   );
 
-export const serving = (
-  config: Served,
-  callers: readonly Caller[] | undefined
-) =>
+export const serving = (config: Served) =>
   serve(
     "host",
-    callers === undefined ? undefined : Effect.succeed(callers),
+    config.callers === undefined ? undefined : Effect.succeed(config.callers),
     ActionHttp.layer(HostHttp, [app(config)])
   );

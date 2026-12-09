@@ -6,7 +6,6 @@
   "type": "module",
   "exports": {
     ".": "./src/api.ts",
-    "./journal": "./src/journal.ts",
     "./serving": "./src/serving.ts",
     "./traits": "./src/traits.ts"
   },

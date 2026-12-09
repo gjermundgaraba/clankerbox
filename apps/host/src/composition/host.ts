@@ -1,9 +1,8 @@
 import type { Server } from "node:http";
 
 import { stoppingStatus } from "@clankerbox/host-contract";
-import { closingServer } from "@clankerbox/host-contract/serving";
+import { closingServer, listening } from "@clankerbox/host-contract/serving";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Layer } from "effect";
 import type { FileSystem, Path } from "effect";
@@ -82,18 +81,8 @@ export const hostLayer = <E, R>(
   HostError | CannotStart | E,
   Exclude<R, PortProbe> | FileSystem.FileSystem | Path.Path
 > =>
-  serving(config, config.callers).pipe(
-    Layer.provideMerge(
-      Layer.catchTag(server, "ServeError", (error) =>
-        Layer.effectContext(
-          Effect.fail(
-            new Internal({
-              message: `couldn't listen on ${config.listen.address}:${config.listen.port}: ${String(error.cause)}`,
-            })
-          )
-        )
-      )
-    ),
+  serving(config).pipe(
+    Layer.provideMerge(listening(server, config.listen)),
     Layer.provideMerge(Operations.layer(config)),
     Layer.provideMerge(Reach.layer(config.machinePorts)),
     Layer.provide(Layer.mergeAll(BindProbe.layer, Relay.layer, startedUp)),
