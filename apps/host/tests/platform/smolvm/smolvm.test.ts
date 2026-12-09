@@ -30,6 +30,7 @@ import {
   make,
   minimumVersion,
   nativeName,
+  vmName,
   observeEach,
   pathsIn,
   stateOf,
@@ -87,7 +88,7 @@ const inGuest = (as: string, ...argv: readonly string[]) => [
   "machine",
   "exec",
   "--name",
-  "dev-01234567",
+  "cbx-dev-01234567",
   "--user",
   as,
   "-i",
@@ -139,6 +140,11 @@ const startupError = (
 
 const sized = (ref: Identity & Sizes): Sized => ({
   ...ref,
+  handle: vmName(ref),
+});
+
+const checkpointRef = (ref: Identity & Sizes): Sized => ({
+  ...ref,
   handle: nativeName(ref),
 });
 
@@ -176,7 +182,7 @@ const smolvmArgs = (calls: readonly Call[]) =>
 
 const status = (state: string): Reply => ({
   stdout: JSON.stringify({
-    name: "dev-01234567",
+    name: "cbx-dev-01234567",
     state,
     cpus: 2,
     ports: 1,
@@ -190,7 +196,7 @@ const status = (state: string): Reply => ({
 
 const unknown: Reply = {
   exitCode: 1,
-  stderr: "Error: vm not found: dev-01234567\n",
+  stderr: "Error: vm not found: cbx-dev-01234567\n",
 };
 
 const stillAlive: Reply = {
@@ -201,7 +207,7 @@ const stillAlive: Reply = {
 
 const heldBy = (pid: number): Reply => ({
   stdout: JSON.stringify({
-    name: "dev-01234567",
+    name: "cbx-dev-01234567",
     state: "stopped",
     pid,
     cpus: 2,
@@ -211,7 +217,7 @@ const heldBy = (pid: number): Reply => ({
 
 const stillHeld: Reply = {
   stderr:
-    "2026-11-29T16:05:48.510123Z  WARN machine 'dev-01234567' is stopped, but process 4242 is still present after SIGKILL: its thread 4243 (state D) is blocked inside the kernel and cannot be killed. The kernel is holding it; it goes away when that kernel call returns or when the host is rebooted\n",
+    "2026-11-29T16:05:48.510123Z  WARN machine 'cbx-dev-01234567' is stopped, but process 4242 is still present after SIGKILL: its thread 4243 (state D) is blocked inside the kernel and cannot be killed. The kernel is holding it; it goes away when that kernel call returns or when the host is rebooted\n",
 };
 
 const readStopped = (call: Call): Reply | undefined =>
@@ -236,7 +242,7 @@ const timed = <A, E>(effect: Effect.Effect<A, E>) =>
     return { value: yield* Fiber.join(fiber), waited };
   });
 
-const buildRef = sized({
+const buildRef = checkpointRef({
   name: "built-0123456789abcdef",
   instance: "fedcba9876543210fedcba9876543210",
   cpu: 2,
@@ -264,7 +270,7 @@ const parkedByOlderHost = (
   const base = baseOf(buildRef);
 
   model.vms.set(base, { state: "frozen", forwards: [] });
-  model.vms.set(nativeName(child), {
+  model.vms.set(vmName(child), {
     state: "running",
     parent: base,
     forwards: ["10001:22"],
@@ -478,14 +484,14 @@ layer(NodeServices.layer)((it) => {
   it.effect("observe reads each machine's status", () =>
     Effect.gen(function* () {
       const replies = new Map([
-        ["dev-01234567", status("running")],
-        ["two-01234567", status("created")],
-        ["far-01234567", status("unreachable")],
+        ["cbx-dev-01234567", status("running")],
+        ["cbx-two-01234567", status("created")],
+        ["cbx-far-01234567", status("unreachable")],
         [
-          "gone-01234567",
+          "cbx-gone-01234567",
           {
             exitCode: 1,
-            stderr: "Error: vm not found: gone-01234567\n",
+            stderr: "Error: vm not found: cbx-gone-01234567\n",
           },
         ],
       ]);
@@ -513,10 +519,10 @@ layer(NodeServices.layer)((it) => {
       );
       expect(smolvmArgs(spawner.calls).map((args) => args[3])).toStrictEqual(
         expect.arrayContaining([
-          "dev-01234567",
-          "two-01234567",
-          "far-01234567",
-          "gone-01234567",
+          "cbx-dev-01234567",
+          "cbx-two-01234567",
+          "cbx-far-01234567",
+          "cbx-gone-01234567",
         ])
       );
       expect(spawner.calls).toHaveLength(6);
@@ -532,7 +538,7 @@ layer(NodeServices.layer)((it) => {
             return undefined;
           }
 
-          return call.args[3] === "dev-01234567"
+          return call.args[3] === "cbx-dev-01234567"
             ? { exitCode: 1, stderr: "Error: database is locked\n" }
             : status("stopped");
         });
@@ -556,7 +562,7 @@ layer(NodeServices.layer)((it) => {
         );
         expect(logged).toStrictEqual([
           [
-            "couldn't read dev's state: smolvm machine status dev-01234567 exited 1: Error: database is locked",
+            "couldn't read dev's state: smolvm machine status cbx-dev-01234567 exited 1: Error: database is locked",
           ],
         ]);
       })
@@ -571,7 +577,7 @@ layer(NodeServices.layer)((it) => {
             return undefined;
           }
 
-          return call.args[3] === "two-01234567"
+          return call.args[3] === "cbx-two-01234567"
             ? status("stopped")
             : { hangs: true };
         });
@@ -612,7 +618,7 @@ layer(NodeServices.layer)((it) => {
             "machine",
             "create",
             "--name",
-            "dev-01234567",
+            "cbx-dev-01234567",
             "--image",
             image,
             "--cpus",
@@ -627,7 +633,7 @@ layer(NodeServices.layer)((it) => {
             "--storage",
             "20",
           ],
-          ["machine", "start", "--name", "dev-01234567", "--branchable"],
+          ["machine", "start", "--name", "cbx-dev-01234567", "--branchable"],
         ]);
       })
   );
@@ -654,7 +660,7 @@ layer(NodeServices.layer)((it) => {
 
         expect(error._tag).toBe("Internal");
         expect(error.message).toBe(
-          "smolvm machine create dev-01234567 exited 1: Error: image not found"
+          "smolvm machine create cbx-dev-01234567 exited 1: Error: image not found"
         );
         expect(smolvmArgs(spawner.calls)).toHaveLength(1);
       })
@@ -690,14 +696,14 @@ layer(NodeServices.layer)((it) => {
         const error = yield* Effect.flip(runtime.stop(machine));
 
         expect(error.message).toBe(
-          "smolvm machine stop dev-01234567 exited 1: Error: guest did not confirm the flush; left the VM alive for retry"
+          "smolvm machine stop cbx-dev-01234567 exited 1: Error: guest did not confirm the flush; left the VM alive for retry"
         );
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          ["machine", "status", "--name", "dev-01234567", "--json"],
-          ["machine", "start", "--name", "dev-01234567", "--branchable"],
-          ["machine", "status", "--name", "dev-01234567", "--json"],
-          ["machine", "stop", "--name", "dev-01234567"],
-          ["machine", "status", "--name", "dev-01234567", "--json"],
+          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
+          ["machine", "start", "--name", "cbx-dev-01234567", "--branchable"],
+          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
+          ["machine", "stop", "--name", "cbx-dev-01234567"],
+          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
         ]);
       })
   );
@@ -730,11 +736,11 @@ layer(NodeServices.layer)((it) => {
           expect(
             smolvmArgs(spawner.calls).map((args) => args.slice(1, 4).join(" "))
           ).toStrictEqual([
-            "status --name dev-01234567",
-            "stop --name dev-01234567",
-            "status --name dev-01234567",
-            "status --name dev-01234567",
-            "status --name dev-01234567",
+            "status --name cbx-dev-01234567",
+            "stop --name cbx-dev-01234567",
+            "status --name cbx-dev-01234567",
+            "status --name cbx-dev-01234567",
+            "status --name cbx-dev-01234567",
           ]);
         }
       })
@@ -772,12 +778,12 @@ layer(NodeServices.layer)((it) => {
         expect(
           smolvmArgs(spawner.calls).map((args) => args.slice(1, 4).join(" "))
         ).toStrictEqual([
-          "status --name dev-01234567",
-          "stop --name dev-01234567",
-          "status --name dev-01234567",
-          "status --name dev-01234567",
-          "status --name dev-01234567",
-          "status --name dev-01234567",
+          "status --name cbx-dev-01234567",
+          "stop --name cbx-dev-01234567",
+          "status --name cbx-dev-01234567",
+          "status --name cbx-dev-01234567",
+          "status --name cbx-dev-01234567",
+          "status --name cbx-dev-01234567",
         ]);
       })
   );
@@ -802,14 +808,14 @@ layer(NodeServices.layer)((it) => {
           const error = yield* Effect.flip(runtime.stop(machine));
 
           expect(error.message).toBe(
-            "smolvm machine stop dev-01234567 exited 1: Error: agent operation failed: stop agent: process 4242 still alive after stop attempts"
+            "smolvm machine stop cbx-dev-01234567 exited 1: Error: agent operation failed: stop agent: process 4242 still alive after stop attempts"
           );
           expect(
             smolvmArgs(spawner.calls).map((args) => args.slice(1, 4).join(" "))
           ).toStrictEqual([
-            "status --name dev-01234567",
-            "stop --name dev-01234567",
-            "status --name dev-01234567",
+            "status --name cbx-dev-01234567",
+            "stop --name cbx-dev-01234567",
+            "status --name cbx-dev-01234567",
           ]);
         }
       })
@@ -839,7 +845,7 @@ layer(NodeServices.layer)((it) => {
         );
 
         expect(error.message).toBe(
-          "smolvm machine stop dev-01234567 exited 1: Error: agent operation failed: stop agent: process 4242 still alive after stop attempts; then smolvm machine status dev-01234567 exited 1: Error: database is locked"
+          "smolvm machine stop cbx-dev-01234567 exited 1: Error: agent operation failed: stop agent: process 4242 still alive after stop attempts; then smolvm machine status cbx-dev-01234567 exited 1: Error: database is locked"
         );
       })
   );
@@ -866,7 +872,7 @@ layer(NodeServices.layer)((it) => {
 
         expect(Duration.format(waited)).toBe("30s");
         expect(error.message).toBe(
-          "smolvm machine stop dev-01234567 exited 1: Error: agent operation failed: stop agent: process 4242 still alive after stop attempts; smolvm still read it unreachable 30s later"
+          "smolvm machine stop cbx-dev-01234567 exited 1: Error: agent operation failed: stop agent: process 4242 still alive after stop attempts; smolvm still read it unreachable 30s later"
         );
       })
   );
@@ -904,9 +910,9 @@ layer(NodeServices.layer)((it) => {
         expect(
           smolvmArgs(spawner.calls).map((args) => args.slice(1, 4).join(" "))
         ).toStrictEqual([
-          "status --name dev-01234567",
-          "stop --name dev-01234567",
-          "status --name dev-01234567",
+          "status --name cbx-dev-01234567",
+          "stop --name cbx-dev-01234567",
+          "status --name cbx-dev-01234567",
         ]);
       })
   );
@@ -936,7 +942,7 @@ layer(NodeServices.layer)((it) => {
 
         expect(Duration.format(waited)).toBe("30s");
         expect(error.message).toBe(
-          "smolvm stopped dev-01234567, but its process 4242 still ran 30s later: 2026-11-29T16:05:48.510123Z  WARN machine 'dev-01234567' is stopped, but process 4242 is still present after SIGKILL: its thread 4243 (state D) is blocked inside the kernel and cannot be killed. The kernel is holding it; it goes away when that kernel call returns or when the host is rebooted"
+          "smolvm stopped cbx-dev-01234567, but its process 4242 still ran 30s later: 2026-11-29T16:05:48.510123Z  WARN machine 'cbx-dev-01234567' is stopped, but process 4242 is still present after SIGKILL: its thread 4243 (state D) is blocked inside the kernel and cannot be killed. The kernel is holding it; it goes away when that kernel call returns or when the host is rebooted"
         );
       })
   );
@@ -955,7 +961,7 @@ layer(NodeServices.layer)((it) => {
           yield* runtime.stop(machine);
 
           expect(smolvmArgs(spawner.calls)).toStrictEqual([
-            ["machine", "status", "--name", "dev-01234567", "--json"],
+            ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
           ]);
         }
       })
@@ -998,11 +1004,11 @@ layer(NodeServices.layer)((it) => {
         expect(
           smolvmArgs(spawner.calls).map((args) => args.slice(1, 4).join(" "))
         ).toStrictEqual([
-          "status --name dev-01234567",
-          "status --name dev-01234567",
-          "start --name dev-01234567",
-          "status --name dev-01234567",
-          "status --name dev-01234567",
+          "status --name cbx-dev-01234567",
+          "status --name cbx-dev-01234567",
+          "start --name cbx-dev-01234567",
+          "status --name cbx-dev-01234567",
+          "status --name cbx-dev-01234567",
         ]);
       })
   );
@@ -1022,7 +1028,7 @@ layer(NodeServices.layer)((it) => {
             "machine",
             "update",
             "--name",
-            "dev-01234567",
+            "cbx-dev-01234567",
             "--cpus",
             "4",
             "--mem",
@@ -1082,7 +1088,7 @@ layer(NodeServices.layer)((it) => {
 
         expect(failure(error)).toStrictEqual([
           "Internal",
-          "smolvm machine status dev-01234567 exited 1: Error: database is locked",
+          "smolvm machine status cbx-dev-01234567 exited 1: Error: database is locked",
         ]);
         expect(smolvmArgs(spawner.calls).map((args) => args[1])).toStrictEqual([
           "status",
@@ -1103,7 +1109,7 @@ layer(NodeServices.layer)((it) => {
         yield* runtime.delete(machine, new Set());
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          ["machine", "status", "--name", "dev-01234567", "--json"],
+          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
           ["machine", "ls", "--json"],
         ]);
       })
@@ -1126,16 +1132,16 @@ layer(NodeServices.layer)((it) => {
         yield* runtime.delete(machine, new Set());
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          ["machine", "status", "--name", "dev-01234567", "--json"],
-          ["machine", "stop", "--name", "dev-01234567", "--timeout", "0"],
+          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
+          ["machine", "stop", "--name", "cbx-dev-01234567", "--timeout", "0"],
           [
             "systemctl",
             "show",
             "--property=LoadState",
             "--value",
-            "smolvm-vm-dev-01234567.scope",
+            "smolvm-vm-cbx-dev-01234567.scope",
           ],
-          ["machine", "delete", "--name", "dev-01234567", "--force"],
+          ["machine", "delete", "--name", "cbx-dev-01234567", "--force"],
         ]);
       })
   );
@@ -1151,15 +1157,15 @@ layer(NodeServices.layer)((it) => {
       yield* runtime.delete(machine, new Set());
 
       expect(smolvmArgs(spawner.calls)).toStrictEqual([
-        ["machine", "status", "--name", "dev-01234567", "--json"],
+        ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
         [
           "systemctl",
           "show",
           "--property=LoadState",
           "--value",
-          "smolvm-vm-dev-01234567.scope",
+          "smolvm-vm-cbx-dev-01234567.scope",
         ],
-        ["machine", "delete", "--name", "dev-01234567", "--force"],
+        ["machine", "delete", "--name", "cbx-dev-01234567", "--force"],
       ]);
     })
   );
@@ -1181,22 +1187,22 @@ layer(NodeServices.layer)((it) => {
         yield* runtime.delete(machine, new Set());
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          ["machine", "status", "--name", "dev-01234567", "--json"],
+          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
           [
             "systemctl",
             "show",
             "--property=LoadState",
             "--value",
-            "smolvm-vm-dev-01234567.scope",
+            "smolvm-vm-cbx-dev-01234567.scope",
           ],
           [
             "systemctl",
             "kill",
             "--signal=SIGKILL",
-            "smolvm-vm-dev-01234567.scope",
+            "smolvm-vm-cbx-dev-01234567.scope",
           ],
-          ["machine", "delete", "--name", "dev-01234567", "--force"],
-          ["systemctl", "reset-failed", "smolvm-vm-dev-01234567.scope"],
+          ["machine", "delete", "--name", "cbx-dev-01234567", "--force"],
+          ["systemctl", "reset-failed", "smolvm-vm-cbx-dev-01234567.scope"],
         ]);
       })
   );
@@ -1224,23 +1230,23 @@ layer(NodeServices.layer)((it) => {
         yield* runtime.delete(machine, new Set());
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          ["machine", "status", "--name", "dev-01234567", "--json"],
-          ["machine", "stop", "--name", "dev-01234567", "--timeout", "0"],
+          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
+          ["machine", "stop", "--name", "cbx-dev-01234567", "--timeout", "0"],
           [
             "systemctl",
             "show",
             "--property=LoadState",
             "--value",
-            "smolvm-vm-dev-01234567.scope",
+            "smolvm-vm-cbx-dev-01234567.scope",
           ],
           [
             "systemctl",
             "kill",
             "--signal=SIGKILL",
-            "smolvm-vm-dev-01234567.scope",
+            "smolvm-vm-cbx-dev-01234567.scope",
           ],
-          ["machine", "delete", "--name", "dev-01234567", "--force"],
-          ["systemctl", "reset-failed", "smolvm-vm-dev-01234567.scope"],
+          ["machine", "delete", "--name", "cbx-dev-01234567", "--force"],
+          ["systemctl", "reset-failed", "smolvm-vm-cbx-dev-01234567.scope"],
         ]);
       })
   );
@@ -1267,13 +1273,13 @@ layer(NodeServices.layer)((it) => {
         const error = yield* Effect.flip(runtime.delete(machine, new Set()));
 
         expect(error.message).toBe(
-          "systemctl kill smolvm-vm-dev-01234567.scope exited 1: Failed"
+          "systemctl kill smolvm-vm-cbx-dev-01234567.scope exited 1: Failed"
         );
         expect(smolvmArgs(spawner.calls).at(-1)).toStrictEqual([
           "systemctl",
           "kill",
           "--signal=SIGKILL",
-          "smolvm-vm-dev-01234567.scope",
+          "smolvm-vm-cbx-dev-01234567.scope",
         ]);
       })
   );
@@ -1310,7 +1316,7 @@ layer(NodeServices.layer)((it) => {
             "machine",
             "exec",
             "--name",
-            "dev-01234567",
+            "cbx-dev-01234567",
             "--user",
             "root",
             "-i",
@@ -1436,7 +1442,7 @@ layer(NodeServices.layer)((it) => {
         );
 
         expect(error.message).toBe(
-          "smolvm machine exec dev-01234567: NotFound: spawn"
+          "smolvm machine exec cbx-dev-01234567: NotFound: spawn"
         );
       })
   );
@@ -1446,8 +1452,8 @@ layer(NodeServices.layer)((it) => {
     () =>
       Effect.gen(function* () {
         const replies = new Map<string, Reply>([
-          ["dev-01234567", status("running")],
-          ["two-01234567", status("created")],
+          ["cbx-dev-01234567", status("running")],
+          ["cbx-two-01234567", status("created")],
         ]);
 
         const spawner = scripted((call) =>
@@ -1490,7 +1496,7 @@ layer(NodeServices.layer)((it) => {
 
         const refused = yield* Effect.flip(admitNext(4096 - 2560 + 1));
 
-        replies.set("two-01234567", {
+        replies.set("cbx-two-01234567", {
           exitCode: 1,
           stderr: "Error: database is locked\n",
         });
@@ -1541,7 +1547,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  const ramCheckpoint = sized({
+  const ramCheckpoint = checkpointRef({
     name: "snap",
     instance: "fedcba9876543210fedcba9876543210",
     cpu: 2,
@@ -1551,7 +1557,7 @@ layer(NodeServices.layer)((it) => {
 
   const unknownCopy: Reply = {
     exitCode: 1,
-    stderr: "Error: vm not found: copy-abcdefab\n",
+    stderr: "Error: vm not found: cbx-copy-abcdefab\n",
   };
 
   const copy = sized({
@@ -1670,12 +1676,12 @@ layer(NodeServices.layer)((it) => {
         yield* runtime.capture(machine, ramCheckpoint);
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          ["machine", "status", "--name", "dev-01234567", "--json"],
+          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
           [
             "machine",
             "checkpoint",
             "--name",
-            "dev-01234567",
+            "cbx-dev-01234567",
             "--store",
             store,
             "--output",
@@ -1720,7 +1726,7 @@ layer(NodeServices.layer)((it) => {
             "machine",
             "create",
             "--name",
-            "copy-abcdefab",
+            "cbx-copy-abcdefab",
             "--from",
             path.join(
               settings.stateDir,
@@ -1732,50 +1738,29 @@ layer(NodeServices.layer)((it) => {
             "--restore-cache-entries",
             "0",
           ],
-          ["machine", "start", "--name", "copy-abcdefab", "--branchable"],
-          ["machine", "stop", "--name", "copy-abcdefab"],
-          ["machine", "status", "--name", "copy-abcdefab", "--json"],
-          ["machine", "start", "--name", "copy-abcdefab", "--branchable"],
+          ["machine", "start", "--name", "cbx-copy-abcdefab", "--branchable"],
+          ["machine", "stop", "--name", "cbx-copy-abcdefab"],
+          ["machine", "status", "--name", "cbx-copy-abcdefab", "--json"],
+          ["machine", "start", "--name", "cbx-copy-abcdefab", "--branchable"],
         ]);
       })
   );
 
   it.effect(
-    "a machine whose VM smolvm would take for a builder of its own and delete is refused, and nothing is made",
+    "a machine named as smolvm's builders are is made under a VM name smolvm never takes for a builder",
     () =>
       Effect.gen(function* () {
         const model = smolvmModel();
         const runtime = yield* runtimeOf(yield* prepared(), model.spawner);
-        const before = model.spawner.calls.length;
 
-        const refused = yield* Effect.forEach(
-          ["image-seed", "image-seed-x", "init-bake-x"],
-          (name) =>
-            Effect.flip(
-              runtime.make(sized({ ...machine, name }), fromImage, 10_022)
-            )
+        const made = yield* runtime.make(
+          sized({ ...machine, name: "image-seed-x" }),
+          fromImage,
+          10_022
         );
 
-        expect(refused.map(({ _tag }) => _tag)).toStrictEqual([
-          "Invalid",
-          "Invalid",
-          "Invalid",
-        ]);
-        expect(refused.map(({ message }) => message)).toStrictEqual([
-          "a smolvm host makes no machine named image-seed: smolvm takes a VM whose name begins image-seed- for the builder of its image seeds, and deletes it once it is 30 minutes old or the process its name ends with has gone",
-          "a smolvm host makes no machine named image-seed-x: smolvm takes a VM whose name begins image-seed- for the builder of its image seeds, and deletes it once it is 30 minutes old or the process its name ends with has gone",
-          "a smolvm host makes no machine named init-bake-x: smolvm takes a VM whose name begins init-bake- for the builder of its init layers, and deletes it once it is 30 minutes old",
-        ]);
-        expect(model.spawner.calls.slice(before)).toStrictEqual([]);
-        expect(
-          yield* Effect.exit(
-            runtime.make(
-              sized({ ...machine, name: "image" }),
-              fromImage,
-              10_022
-            )
-          )
-        ).toMatchObject({ _tag: "Success" });
+        expect(made.handle).toBe("cbx-image-seed-x-01234567");
+        expect(model.vms.has("cbx-image-seed-x-01234567")).toBe(true);
       })
   );
 
@@ -1937,7 +1922,7 @@ layer(NodeServices.layer)((it) => {
           "machine",
           "update",
           "--name",
-          nativeName(copy),
+          vmName(copy),
           ...flags,
         ];
 
@@ -1987,7 +1972,7 @@ layer(NodeServices.layer)((it) => {
           const steps = ["create", "start", "stop", "status", "update"];
 
           expect(error.message).toBe(
-            `smolvm machine ${failing} copy-abcdefab exited 1: Error: database is locked`
+            `smolvm machine ${failing} cbx-copy-abcdefab exited 1: Error: database is locked`
           );
           expect(
             smolvmArgs(spawner.calls).map((args) => args[1])
@@ -2007,7 +1992,7 @@ layer(NodeServices.layer)((it) => {
       }
 
       if (call.args[1] === "status") {
-        return call.args[3] === "dev-01234567"
+        return call.args[3] === "cbx-dev-01234567"
           ? status("running")
           : unknownCopy;
       }
@@ -2022,21 +2007,26 @@ layer(NodeServices.layer)((it) => {
         const settings = yield* prepared();
         const spawner = forking({});
         const runtime = yield* runtimeOf(settings, spawner);
-        const store = path.join(settings.stateDir, "forks", "copy-abcdefab");
+
+        const store = path.join(
+          settings.stateDir,
+          "forks",
+          "cbx-copy-abcdefab"
+        );
 
         yield* runtime.make(copy, fromMachine(machine), copyPort);
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          ["machine", "status", "--name", "dev-01234567", "--json"],
+          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
           [
             "machine",
             "checkpoint",
             "--name",
-            "dev-01234567",
+            "cbx-dev-01234567",
             "--store",
             store,
             "--output",
-            path.join(store, "copy-abcdefab.checkpoint"),
+            path.join(store, "cbx-copy-abcdefab.checkpoint"),
             "--history",
             "0",
           ],
@@ -2044,18 +2034,18 @@ layer(NodeServices.layer)((it) => {
             "machine",
             "create",
             "--name",
-            "copy-abcdefab",
+            "cbx-copy-abcdefab",
             "--from",
-            path.join(store, "copy-abcdefab.checkpoint"),
+            path.join(store, "cbx-copy-abcdefab.checkpoint"),
             "-p",
             "10001:22",
             "--restore-cache-entries",
             "0",
           ],
-          ["machine", "start", "--name", "copy-abcdefab", "--branchable"],
-          ["machine", "stop", "--name", "copy-abcdefab"],
-          ["machine", "status", "--name", "copy-abcdefab", "--json"],
-          ["machine", "start", "--name", "copy-abcdefab", "--branchable"],
+          ["machine", "start", "--name", "cbx-copy-abcdefab", "--branchable"],
+          ["machine", "stop", "--name", "cbx-copy-abcdefab"],
+          ["machine", "status", "--name", "cbx-copy-abcdefab", "--json"],
+          ["machine", "start", "--name", "cbx-copy-abcdefab", "--branchable"],
         ]);
         expect(
           yield* readDirectory(path.join(settings.stateDir, "forks"))
@@ -2070,10 +2060,16 @@ layer(NodeServices.layer)((it) => {
         const model = smolvmModel();
         const settings = yield* prepared();
         const runtime = yield* runtimeOf(settings, model.spawner);
-        const store = path.join(settings.stateDir, "forks", "copy-abcdefab");
+
+        const store = path.join(
+          settings.stateDir,
+          "forks",
+          "cbx-copy-abcdefab"
+        );
+
         const smaller = { ...copy, cpu: 1, ramMib: 1024, diskGib: 30 };
 
-        model.vms.set(nativeName(machine), {
+        model.vms.set(vmName(machine), {
           state: "stopped",
           forwards: ["10000:22"],
         });
@@ -2098,17 +2094,17 @@ layer(NodeServices.layer)((it) => {
           "pack",
           "create",
           "--from-vm",
-          "dev-01234567",
+          "cbx-dev-01234567",
           "--include-workspace",
           "-o",
           path.join(store, "machine"),
         ]);
-        expect(model.vms.get(nativeName(machine))?.state).toBe("stopped");
-        expect(model.vms.get(nativeName(copy))).toStrictEqual({
+        expect(model.vms.get(vmName(machine))?.state).toBe("stopped");
+        expect(model.vms.get(vmName(copy))).toStrictEqual({
           state: "running",
           forwards: ["10001:22"],
           sizes: { "--cpus": 1, "--mem": 1024, "--storage": 30 },
-          unpacked: "dev-01234567",
+          unpacked: "cbx-dev-01234567",
         });
         expect(
           yield* readDirectory(path.join(settings.stateDir, "forks"))
@@ -2130,7 +2126,7 @@ layer(NodeServices.layer)((it) => {
       );
 
       expect(error.message).toBe(
-        "smolvm machine create copy-abcdefab exited 1: Error: no space"
+        "smolvm machine create cbx-copy-abcdefab exited 1: Error: no space"
       );
       expect(
         yield* readDirectory(path.join(settings.stateDir, "forks"))
@@ -2152,7 +2148,7 @@ layer(NodeServices.layer)((it) => {
           "snap-fedcba98.checkpoint"
         );
 
-        model.vms.set(nativeName(machine), {
+        model.vms.set(vmName(machine), {
           state: "stopped",
           forwards: ["10000:22"],
         });
@@ -2169,18 +2165,18 @@ layer(NodeServices.layer)((it) => {
 
         expect(handle).toBe("snap-fedcba98");
         expect(captured).toStrictEqual(["machine.smolmachine"]);
-        expect(model.packs).toStrictEqual(["dev-01234567"]);
-        expect(model.vms.get(nativeName(machine))?.state).toBe("stopped");
+        expect(model.packs).toStrictEqual(["cbx-dev-01234567"]);
+        expect(model.vms.get(vmName(machine))?.state).toBe("stopped");
         expect(
           model.spawner.calls
             .slice(before)
             .map(({ args }) => args.slice(0, 2).join(" "))
         ).toStrictEqual(["machine create", "machine start"]);
-        expect(model.vms.get(nativeName(copy))).toStrictEqual({
+        expect(model.vms.get(vmName(copy))).toStrictEqual({
           state: "running",
           forwards: ["10001:22"],
           sizes: { "--cpus": 2, "--mem": 1024, "--storage": 20 },
-          unpacked: "dev-01234567",
+          unpacked: "cbx-dev-01234567",
         });
       })
   );
@@ -2193,7 +2189,7 @@ layer(NodeServices.layer)((it) => {
         const settings = yield* prepared();
         const runtime = yield* runtimeOf(settings, model.spawner);
 
-        model.vms.set(nativeName(machine), { state: "stopped", forwards: [] });
+        model.vms.set(vmName(machine), { state: "stopped", forwards: [] });
         model.faults.reply = ({ args }) =>
           args[0] === "pack" ? locked : undefined;
 
@@ -2202,7 +2198,7 @@ layer(NodeServices.layer)((it) => {
         );
 
         expect(error.message).toBe(
-          "smolvm pack create dev-01234567 exited 1: Error: database is locked"
+          "smolvm pack create cbx-dev-01234567 exited 1: Error: database is locked"
         );
         expect(
           yield* readDirectory(path.join(settings.stateDir, "checkpoints"))
@@ -2337,14 +2333,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const two = migrated("two", 10_001);
 
         for (const each of [dev, two]) {
-          model.vms.set(nativeName(each), {
+          model.vms.set(vmName(each), {
             state: "running",
             forwards: [`${each.port}:22`],
           });
         }
 
         model.faults.reply = ({ args }) =>
-          args[1] === "status" && args.includes(nativeName(two))
+          args[1] === "status" && args.includes(vmName(two))
             ? locked
             : undefined;
 
@@ -2390,11 +2386,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect([
           adopted.adopted.map(({ name, handle }) => [name, handle]),
           adopted.unresolved,
-        ]).toStrictEqual([[["dev", nativeName(dev)]], ["two"]]);
+        ]).toStrictEqual([[["dev", vmName(dev)]], ["two"]]);
         expect([made.status, made.error]).toStrictEqual(["done", undefined]);
         expect(
           model.vms.has(
-            nativeName({ name: "web", instance: "web".padEnd(32, "0") })
+            vmName({ name: "web", instance: "web".padEnd(32, "0") })
           )
         ).toBe(true);
       })

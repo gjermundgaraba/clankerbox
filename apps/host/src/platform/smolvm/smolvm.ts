@@ -2,7 +2,7 @@ import { totalmem } from "node:os";
 import path from "node:path";
 
 import type { Sizing } from "@clankerbox/host-contract/traits";
-import { Internal, Invalid, WrongState } from "@gjermundgaraba/clankerbox-sdk";
+import { Internal, WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   HostError,
   Missing,
@@ -95,6 +95,12 @@ const instanceChars = 8;
 
 export const nativeName = (resource: Identity): Handle =>
   Handle.make(`${resource.name}-${resource.instance.slice(0, instanceChars)}`);
+
+// smolvm takes a VM whose name begins image-seed- or init-bake- for a builder of its own, and deletes it:
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L1607-L1627
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/machine.rs#L1143-L1164
+export const vmName = (machine: Identity): Handle =>
+  Handle.make(`cbx-${nativeName(machine)}`);
 
 const forwarded = (port: number) => `${port}:22`;
 
@@ -246,37 +252,6 @@ const baseOf = (name: string): string | undefined =>
 const seedBuilder = /^image-seed-[0-9a-f]{16}-(?<pid>[1-9]\d{0,6})$/u;
 
 const pidLimit = 2 ** 22;
-
-// smolvm deletes a VM whose name begins so once it is 30 minutes old, at its next seed build or init
-// bake, and a seed builder also once the process its name ends with has gone:
-// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L1607-L1627
-// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L452-L458
-// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/machine.rs#L1143-L1164
-// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/machine.rs#L1359-L1363
-const builderPrefixes = [
-  {
-    prefix: "image-seed-",
-    builder: "the builder of its image seeds",
-    deleted:
-      "once it is 30 minutes old or the process its name ends with has gone",
-  },
-  {
-    prefix: "init-bake-",
-    builder: "the builder of its init layers",
-    deleted: "once it is 30 minutes old",
-  },
-] as const;
-
-const takenForBuilder = (machine: Identity): Invalid | undefined => {
-  const native = nativeName(machine);
-  const taken = builderPrefixes.find(({ prefix }) => native.startsWith(prefix));
-
-  return taken === undefined
-    ? undefined
-    : new Invalid({
-        message: `a smolvm host makes no machine named ${machine.name}: smolvm takes a VM whose name begins ${taken.prefix} for ${taken.builder}, and deletes it ${taken.deleted}`,
-      });
-};
 
 const seedCaller = (name: string): number | undefined => {
   const pid = Number(seedBuilder.exec(name)?.groups?.["pid"]);
@@ -802,7 +777,7 @@ export const make = (
       port: number
     ) =>
       Effect.gen(function* () {
-        const native = nativeName(machine);
+        const native = vmName(machine);
 
         yield* createdFrom(native, from, [forwarded(port)]);
         yield* boot(native);
@@ -944,7 +919,7 @@ export const make = (
 
     const created = (machine: Identity & Sizes, image: string, port: number) =>
       Effect.gen(function* () {
-        const native = nativeName(machine);
+        const native = vmName(machine);
 
         yield* call(
           [
@@ -978,7 +953,7 @@ export const make = (
       port: number
     ) =>
       Effect.gen(function* () {
-        const native = nativeName(machine);
+        const native = vmName(machine);
 
         const pack = path.join(
           storedAt(checkpoint.handle),
@@ -1000,7 +975,7 @@ export const make = (
       machine: Identity & Sizes,
       port: number
     ) => {
-      const native = nativeName(machine);
+      const native = vmName(machine);
       const store = path.join(paths.forks, native);
 
       return Effect.flatMap(copyable(source), (held) => {
@@ -1053,7 +1028,7 @@ export const make = (
       traits,
       kernel: "ownPerMachine",
       find: Effect.fn("Smolvm.find")((machine) => {
-        const handle = nativeName(machine);
+        const handle = vmName(machine);
 
         return Effect.map(status(handle), (recorded) =>
           recorded === "missing" ? undefined : handle
@@ -1087,12 +1062,6 @@ export const make = (
         return { handle };
       }),
       make: Effect.fn("Smolvm.make")(function* (machine, origin, port) {
-        const taken = takenForBuilder(machine);
-
-        if (taken !== undefined) {
-          return yield* taken;
-        }
-
         yield* Match.valueTags(origin, {
           image: ({ image }) => created(machine, image, port),
           checkpoint: ({ checkpoint }) =>
@@ -1107,7 +1076,7 @@ export const make = (
         });
 
         return {
-          handle: nativeName(machine),
+          handle: vmName(machine),
           sizes: {
             cpu: machine.cpu,
             ramMib: machine.ramMib,

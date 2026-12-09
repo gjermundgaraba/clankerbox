@@ -2,13 +2,7 @@ import { it } from "@effect/vitest";
 import { Schema } from "effect";
 import { describe, expect } from "vite-plus/test";
 
-import {
-  CheckpointName,
-  HostId,
-  isBuildCopy,
-  MachineName,
-  Name,
-} from "../src/index.ts";
+import { CheckpointName, HostId, isBuildCopy, Name } from "../src/index.ts";
 
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/data/mod.rs#L58
 const smolvmAccepts = (name: string): boolean =>
@@ -84,42 +78,18 @@ describe("ids", () => {
     expect(isBuildCopy("built-0123456789abcdef-0f3a9c1e")).toBe(false);
   });
 
-  it("a new machine's name is never smolvm's builders', bare or as a prefix, and only a whole word counts", () => {
-    const isMachineName = Schema.is(MachineName);
-
-    for (const name of [
-      "dev",
-      "image",
-      "image-seeds",
-      "init-baker-1",
-      "my-image-seed",
-    ]) {
-      expect(isMachineName(name), name).toBe(true);
-    }
-
-    for (const name of [
-      "image-seed",
-      "image-seed-x",
-      "init-bake",
-      "init-bake-0f3a",
-    ]) {
-      expect(isMachineName(name), name).toBe(false);
-      expect(Schema.is(Name)(name), name).toBe(true);
-    }
-  });
-
-  it("smolvm accepts <name>-<inst> for valid names, and would refuse the names Name rules out", () => {
+  it("smolvm accepts cbx-<name>-<inst> for valid names, and would refuse the names Name rules out", () => {
     const instance = "0f3a9c1e";
     const isName = Schema.is(Name);
 
     for (const name of ["dev", "a-b", "Dev-2", "a".repeat(62)]) {
       expect(isName(name), name).toBe(true);
-      expect(smolvmAccepts(`${name}-${instance}`), name).toBe(true);
+      expect(smolvmAccepts(`cbx-${name}-${instance}`), name).toBe(true);
     }
 
     for (const name of ["a--b", "box-"]) {
       expect(isName(name), name).toBe(false);
-      expect(smolvmAccepts(`${name}-${instance}`), name).toBe(false);
+      expect(smolvmAccepts(`cbx-${name}-${instance}`), name).toBe(false);
     }
   });
 });
