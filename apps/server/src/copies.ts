@@ -35,15 +35,11 @@ export const copied = (
     return Effect.succeed({ base, tailnet, cpu, ramMib, diskGib });
   }
 
-  const refusal = sizeRefusal(
-    traits,
-    name,
-    { cpu, ramMib, diskGib },
-    sizeClasses[size]
-  );
+  const to = sizeClasses[size];
+  const refusal = sizeRefusal(traits, name, { cpu, ramMib, diskGib }, to);
 
   return refusal === undefined
-    ? Effect.succeed({ base, tailnet, ...sizeClasses[size] })
+    ? Effect.succeed({ base, tailnet, ...to })
     : Effect.fail(refusal);
 };
 

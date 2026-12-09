@@ -11,10 +11,21 @@ const Sizes = Schema.Struct({
   diskGib: Schema.Literals([10, 80, 149, 251]),
 });
 
+const Asked = Schema.Union([
+  Sizes,
+  ...Object.values(sizeClasses).map(({ cpu, ramMib, diskGib }) =>
+    Schema.Struct({
+      cpu: Schema.Literal(cpu),
+      ramMib: Schema.Literal(ramMib),
+      diskGib: Schema.Literal(diskGib),
+    })
+  ),
+]);
+
 describe("sizeRefusal", () => {
   it.effect.prop(
     "a size is taken only when it is a size class its host offers, with at least the machine's RAM and disk and any vCPUs",
-    { traits: RuntimeTraits, from: Sizes, to: Sizes },
+    { traits: RuntimeTraits, from: Sizes, to: Asked },
     ({ traits, from, to }) =>
       Effect.sync(() => {
         const refusal = sizeRefusal(traits, "dev", from, to);
