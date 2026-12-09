@@ -74,18 +74,19 @@ const macosBase = [
   "fi",
 ];
 
-const baseScripts = { debian: debianBase, macos: macosBase } as const;
-
-const baseScript = (guest: Runtime["guest"]) =>
-  [
-    "set -eu",
-    "login=$1",
-    "joins=$2",
-    "root=${CLANKERBOX_ROOT-}",
-    brewedPath,
-    ...baseScripts[guest],
-    "",
-  ].join("\n");
+const baseScript = [
+  "set -eu",
+  "login=$1",
+  "joins=$2",
+  "root=${CLANKERBOX_ROOT-}",
+  brewedPath,
+  `if [ "$(uname -s)" = Linux ]; then`,
+  ...debianBase.map((line) => `  ${line}`),
+  "else",
+  ...macosBase.map((line) => `  ${line}`),
+  "fi",
+  "",
+].join("\n");
 
 const baseTimeout = Duration.minutes(10);
 
@@ -103,7 +104,7 @@ export const prepareBase = (
         argv: [
           "/bin/sh",
           "-c",
-          baseScript(runtime.guest),
+          baseScript,
           "clankerbox-base",
           loginUser,
           joins ? "joins" : "nojoin",

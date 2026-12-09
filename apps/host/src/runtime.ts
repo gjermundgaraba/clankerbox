@@ -166,12 +166,8 @@ export type Dial = (
 ) => Stream.Stream<Uint8Array, RuntimeError>;
 
 export type Reach =
-  | { readonly _tag: "published"; readonly address: string }
-  | {
-      readonly _tag: "relayed";
-      readonly address: string;
-      readonly dial: (machine: Target) => Dial;
-    };
+  | { readonly _tag: "published" }
+  | { readonly _tag: "relayed"; readonly dial: (machine: Target) => Dial };
 
 export interface Admission {
   readonly admit: (activation: Activation) => Effect.Effect<void, RoomError>;
@@ -184,14 +180,12 @@ export interface Captured {
 
 export interface Interface {
   readonly traits: RuntimeTraits;
-  readonly guest: "debian" | "macos";
   readonly kernel: "ownPerMachine" | "sharedWithNode";
   readonly version: string;
   readonly pin: string | undefined;
   readonly reach: Reach;
   readonly baseImages: "haveLoginUser" | "lackLoginUser";
   readonly admission: Admission | undefined;
-  readonly startup: Effect.Effect<void, RuntimeError>;
   readonly find: (
     machine: Identity
   ) => Effect.Effect<Handle | undefined, RuntimeError>;

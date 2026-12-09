@@ -1015,11 +1015,22 @@ export const make = (
       );
     };
 
+    yield* removeAll(paths.forks);
+
+    for (const dir of [paths.store, paths.forks]) {
+      yield* files(
+        `couldn't create ${dir}`,
+        fs.makeDirectory(dir, { recursive: true, mode: 0o700 })
+      );
+    }
+
+    yield* Effect.forkIn(settle, layerScope);
+
     return {
       version,
       pin,
       baseImages: "haveLoginUser",
-      reach: { _tag: "published", address: settings.publishAddress },
+      reach: { _tag: "published" },
       admission: {
         admit: Effect.fn("Smolvm.admit")((activation) =>
           Effect.andThen(
@@ -1036,20 +1047,7 @@ export const make = (
         ),
       },
       traits,
-      guest: "debian",
       kernel: "ownPerMachine",
-      startup: Effect.gen(function* () {
-        yield* removeAll(paths.forks);
-
-        for (const dir of [paths.store, paths.forks]) {
-          yield* files(
-            `couldn't create ${dir}`,
-            fs.makeDirectory(dir, { recursive: true, mode: 0o700 })
-          );
-        }
-
-        yield* Effect.forkIn(settle, layerScope);
-      }),
       find: Effect.fn("Smolvm.find")((machine) => {
         const handle = nativeName(machine);
 

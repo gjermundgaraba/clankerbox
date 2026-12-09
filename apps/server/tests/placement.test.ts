@@ -481,9 +481,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "Capacity",
           "still none",
         ]);
-        expect(
-          mac?.fake.calls.filter((call) => call !== "startup")
-        ).toStrictEqual([]);
+        expect(mac?.fake.calls).toStrictEqual([]);
       })
   );
 

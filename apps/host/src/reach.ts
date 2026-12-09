@@ -63,12 +63,12 @@ interface Hold {
 
 export const make = (
   reach: Reach,
+  address: string,
   ports: PortRange
 ): Effect.Effect<Interface, never, PortProbe | Relays> =>
   Effect.gen(function* () {
     const probe = yield* PortProbe;
     const relays = yield* Relays;
-    const { address } = reach;
 
     const noneFree = new Capacity({
       message: `no free port in ${ports.first}-${ports.last} on ${address}`,
@@ -253,9 +253,10 @@ export const make = (
   });
 
 export const layer = (
+  address: string,
   ports: PortRange
 ): Layer.Layer<Reaches, never, Runtime | PortProbe | Relays> =>
   Layer.effect(
     Reaches,
-    Effect.flatMap(Runtime, ({ reach }) => make(reach, ports))
+    Effect.flatMap(Runtime, ({ reach }) => make(reach, address, ports))
   );
