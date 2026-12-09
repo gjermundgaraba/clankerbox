@@ -148,7 +148,7 @@ jobs:
         run: bash .github/smolvm-stop-capture.sh "$SMOLVM_PREFIX"
 
   kind-shard:
-    name: kind (${{ matrix.shard }}/4)
+    name: kind (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -174,7 +174,7 @@ jobs:
       - name: Run this shard of the agent-sandbox runtime's files against a kind cluster
         working-directory: apps/host
         run: >-
-          vp run test:kind --shard=${{ matrix.shard }}/4 --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/kind-${{ matrix.shard }}.json"
+          vp run test:kind --shard=${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/kind-${{ matrix.shard }}.json"
       - name: Check that the shard ran tests and skipped none
         run: jq -e '[.testResults[].assertionResults[]] | length > 0 and all(.status == "passed")' "$RUNNER_TEMP/kind-${{ matrix.shard }}.json"
 

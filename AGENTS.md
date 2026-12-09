@@ -118,7 +118,7 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
 - Each runtime passes `apps/host/tests/runtime-contract.ts` over its own fake
   provider. agent-sandbox's runs over a real kind cluster instead:
   `vp run test:kind` in `apps/host` makes the cluster with the agent-sandbox
-  controller through `tests/kind/cluster.sh`, and CI runs it as four shards of
+  controller through `tests/kind/cluster.sh`, and CI runs it as shards of
   `tests/kind` by file, each on its own cluster.
 - `vp run test:live` in `apps/host`, with `SMOL_MACHINES_API_KEY` or
   `BOAT_API_KEY` (and `BOAT_ENVIRONMENT` for a key limited to one environment), and `TAILSCALE_AUTHKEY`, set, checks the real accounts. It

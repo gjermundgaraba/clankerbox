@@ -254,7 +254,7 @@ export const fixture = Effect.map(
 );
 
 const contractParts = readdirSync(import.meta.dirname)
-  .filter((file) => file.startsWith("contract-"))
+  .filter((file) => /^contract-\d+\.test\.ts$/u.test(file))
   .toSorted();
 
 export const contractPart = (file: string) =>
