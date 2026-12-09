@@ -228,8 +228,8 @@ const weakenings: readonly Weakening[] = [
     file: serving,
     edits: [
       [
-        "HttpRouter.middleware((handle) =>",
-        "HttpRouter.middleware((handle, memo: { read?: readonly Caller[] } = {}) =>",
+        "HttpRouter.middleware((handle) =>\n    callers === undefined",
+        "HttpRouter.middleware((handle, memo: { read?: readonly Caller[] } = {}) =>\n    callers === undefined",
       ],
       [
         "Effect.flatMap(callers, (taken) => {",
