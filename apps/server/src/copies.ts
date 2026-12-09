@@ -45,9 +45,8 @@ export const copied = (
 
 export const refusedBySource = (
   store: Store,
-  found: MachineRow,
-  traits: RuntimeTraits
-): Effect.Effect<NotFound | NotBuilt | Unsizable | undefined, Internal> =>
+  found: MachineRow
+): Effect.Effect<NotFound | NotBuilt | undefined, Internal> =>
   Effect.gen(function* () {
     const { source } = found;
 
@@ -55,25 +54,19 @@ export const refusedBySource = (
       return undefined;
     }
 
-    const from: Option.Option<Spec> =
+    const exists =
       source.kind === "machine"
-        ? yield* store.findMachine(source.name)
-        : yield* store.findCheckpoint(source.name);
+        ? Option.isSome(yield* store.findMachine(source.name))
+        : Option.isSome(yield* store.findCheckpoint(source.name));
 
-    if (Option.isNone(from)) {
-      return found.template === undefined
-        ? notFound(source.kind, source.name)
-        : new NotBuilt({
-            message: `build ${found.template} went before machine ${found.name} could clone it`,
-            template: templateRef(found.template).template,
-          });
+    if (exists) {
+      return undefined;
     }
 
-    const was = from.value;
-
-    return found.cpu === was.cpu &&
-      found.ramMib === was.ramMib &&
-      found.diskGib === was.diskGib
-      ? undefined
-      : sizeRefusal(traits, found.name, was, found);
+    return found.template === undefined
+      ? notFound(source.kind, source.name)
+      : new NotBuilt({
+          message: `build ${found.template} went before machine ${found.name} could clone it`,
+          template: templateRef(found.template).template,
+        });
   });
