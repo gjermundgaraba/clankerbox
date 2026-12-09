@@ -8,7 +8,6 @@ import {
   describeFileError,
   Internal,
   Invalid,
-  isBareIPAddress,
   isTailnetOrLoopback,
   release,
   secretKind,
@@ -148,12 +147,6 @@ const refuseBrowsers = (server: string) =>
       })
     )
   );
-
-export const AnyAddress = Schema.String.check(
-  Schema.makeFilter(
-    (address: string) => isBareIPAddress(address) || "an IP address"
-  )
-);
 
 export const listenRefusal = (
   field: string,

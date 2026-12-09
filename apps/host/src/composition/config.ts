@@ -1,7 +1,6 @@
 import { isIP } from "node:net";
 
 import {
-  AnyAddress,
   listenRefusal,
   readCallers,
   readTls,
@@ -13,6 +12,7 @@ import {
   describeIssues,
   HostId,
   Invalid,
+  IpAddress,
   Port,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, FileSystem, Option, Path, Schema } from "effect";
@@ -29,8 +29,8 @@ const MachinePorts = Schema.Struct({ first: Port, last: Port }).check(
 
 const common = {
   id: HostId,
-  listen: Schema.Struct({ address: AnyAddress, port: Port }),
-  publish: Schema.optionalKey(Schema.Struct({ address: AnyAddress })),
+  listen: Schema.Struct({ address: IpAddress, port: Port }),
+  publish: Schema.optionalKey(Schema.Struct({ address: IpAddress })),
   stateDir: Schema.String,
   bases: Schema.Record(Schema.String, Schema.String),
   machinePorts: Schema.optionalKey(MachinePorts),

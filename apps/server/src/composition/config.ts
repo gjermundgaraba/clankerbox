@@ -1,5 +1,4 @@
 import {
-  AnyAddress,
   listenRefusal,
   readTls,
   TlsFiles,
@@ -10,6 +9,7 @@ import {
   describeIssues,
   HostId,
   Invalid,
+  IpAddress,
   Port,
   readAuthorizedKeys,
   readToken,
@@ -26,7 +26,7 @@ import {
 import type { ServerSettings } from "../settings.ts";
 
 const ServerConfigFile = Schema.Struct({
-  listen: Schema.Struct({ address: AnyAddress, port: Port }),
+  listen: Schema.Struct({ address: IpAddress, port: Port }),
   stateDir: Schema.String,
   authorizedKeys: Schema.String,
   tokens: Schema.optionalKey(Schema.Boolean),
