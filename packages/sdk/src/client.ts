@@ -243,8 +243,7 @@ export interface Interface extends Calls {
  * to see what happened. Only a wait's reads go on through an outage, of the server or of a
  * machine's host, for two minutes, and then end `Unavailable`, the request saved. A wait follows
  * the machine it asked, by `createdAt`: one deleted and made again under its name is `Superseded`
- * by the delete. A delete, which answers nothing to compare, takes a row that doesn't want deleted
- * for one made again.
+ * by the delete, and so is a checkpoint's. A delete's wait ends when its row goes.
  */
 export class Client extends Context.Service<Client, Interface>()(
   "@gjermundgaraba/clankerbox-sdk/Client"
@@ -381,8 +380,15 @@ const settle = <A, E>(
     })
   );
 
-const deleting = (removal: Effect.Effect<void, ClankerboxError>) =>
-  removal.pipe(
+const deleting = <R>(
+  sent: Effect.Effect<R | null, ClankerboxError>,
+  waited: (recorded: R) => Effect.Effect<unknown, ClankerboxError> = () =>
+    Effect.void
+) =>
+  sent.pipe(
+    Effect.flatMap((recorded) =>
+      recorded === null ? Effect.void : waited(recorded)
+    ),
     Effect.as<Deleted>("deleted"),
     Effect.catchTag("NotFound", () => Effect.succeed<Deleted>("absent"))
   );
@@ -412,10 +418,17 @@ const namingWhatMayExist = <
     (recorded) => Effect.mapError(waited(recorded), making(made))
   );
 
-const unlessGone = <A>(read: Effect.Effect<A, ClankerboxError>) =>
+const following = <R extends { readonly createdAt: DateTime.Utc }>(
+  read: Effect.Effect<R, ClankerboxError>,
+  { createdAt }: R
+): Effect.Effect<Option.Option<R>, ClankerboxError> =>
   read.pipe(
-    Effect.asSome,
-    Effect.catchTag("NotFound", () => Effect.succeed(Option.none<A>()))
+    Effect.map((found) =>
+      DateTime.Equivalence(found.createdAt, createdAt)
+        ? Option.some(found)
+        : Option.none()
+    ),
+    Effect.catchTag("NotFound", () => Effect.succeedNone)
   );
 
 const decodeUrl = Schema.decodeUnknownEffect(ServerUrl);
@@ -436,17 +449,35 @@ type Verdict<A> = Option.Option<Effect.Effect<A, ClankerboxError>>;
 /** What a wait on a machine waits for: a wish, or a resize, which any wish but a delete lets run first. */
 export type Asked = Machine["desired"] | "resize";
 
-const awaited = (asked: Asked): string =>
+type CheckpointAsked = "ready" | "deleted";
+
+const awaited = (asked: Asked | CheckpointAsked): string =>
   asked === "resize" ? "its resize rested" : `it got to ${asked}`;
+
+const gone = <R>(
+  recorded: R,
+  what: string,
+  asked: Asked | CheckpointAsked
+): Effect.Effect<R, Superseded> =>
+  asked === "deleted"
+    ? Effect.succeed(recorded)
+    : Effect.fail(
+        new Superseded({
+          message: `${what} was deleted before ${awaited(asked)}`,
+          by: "deleted",
+        })
+      );
+
+const kept = (desired: Machine["desired"], asked: Asked): boolean =>
+  asked === "resize" ? desired !== "deleted" : desired === asked;
 
 export const answerOf = (
   machine: Machine,
   asked: Asked
 ): Effect.Effect<Machine, ClankerboxError> => {
   const { id, desired, phase, error } = machine;
-  const kept = asked === "resize" ? desired !== "deleted" : desired === asked;
 
-  if (!kept) {
+  if (!kept(desired, asked)) {
     return Effect.fail(
       new Superseded({
         message: `a later request asked machine ${id} to be ${desired} before ${awaited(asked)}`,
@@ -483,68 +514,62 @@ const heard = (machine: Machine): Effect.Effect<Machine, Unavailable> =>
       )
     : Effect.succeed(machine);
 
-const machineGone = (machine: Machine): Verdict<void> => {
-  if (machine.desired !== "deleted") {
-    return Option.some(Effect.void);
+const checkpointAnswer = <R>(
+  found: Option.Option<Checkpoint>,
+  recorded: R,
+  id: string,
+  asked: CheckpointAsked
+): Verdict<Checkpoint | R> => {
+  if (Option.isNone(found)) {
+    return Option.some(gone(recorded, `checkpoint ${id}`, asked));
   }
 
-  return machine.phase === "failed"
-    ? Option.some(
-        Effect.fail(
-          machine.error ??
-            new Internal({
-              message: `machine ${machine.id}'s delete failed, saying nothing`,
-            })
-        )
+  const { phase, error } = found.value;
+
+  if (error !== undefined) {
+    return Option.some(Effect.fail(error));
+  }
+
+  if (phase === "failed") {
+    return Option.some(
+      Effect.fail(
+        new Internal({ message: `checkpoint ${id} failed, saying nothing` })
       )
+    );
+  }
+
+  return phase === "ready"
+    ? Option.some(Effect.succeed(found.value))
     : Option.none();
 };
-
-const checkpointGone = (checkpoint: Checkpoint): Verdict<void> => {
-  const capturedAgain = checkpoint.phase !== "deleting";
-
-  if (capturedAgain) {
-    return Option.some(Effect.void);
-  }
-
-  return checkpoint.error === undefined
-    ? Option.none()
-    : Option.some(Effect.fail(checkpoint.error));
-};
-
-const endedAt =
-  <R extends Checkpoint | Build>(end: R["phase"], what: string) =>
-  (row: R): Verdict<R> => {
-    if (row.phase === end) {
-      return Option.some(Effect.succeed(row));
-    }
-
-    return row.phase === "failed"
-      ? Option.some(
-          Effect.fail(
-            row.error ??
-              new Internal({
-                message: `${what} ${row.id} failed, saying nothing`,
-              })
-          )
-        )
-      : Option.none();
-  };
 
 const builtAt =
   (id: string) =>
   (template: Template): Verdict<Build> => {
     const build = template.builds.find((each) => each.id === id);
 
-    return build === undefined
+    if (build === undefined) {
+      return Option.some(
+        Effect.fail(
+          new Internal({
+            message: `build ${id} is gone from template ${template.id}`,
+          })
+        )
+      );
+    }
+
+    if (build.phase === "ready") {
+      return Option.some(Effect.succeed(build));
+    }
+
+    return build.phase === "failed"
       ? Option.some(
           Effect.fail(
-            new Internal({
-              message: `build ${id} is gone from template ${template.id}`,
-            })
+            build.error ??
+              new Internal({ message: `build ${id} failed, saying nothing` })
           )
         )
-      : endedAt<Build>("ready", "build")(build);
+      : Option.none();
   };
 
 interface MutationDeadline {
@@ -729,44 +754,52 @@ export const make = (
       asked: Asked,
       action: ServerAction
     ): Effect.Effect<Machine, ClankerboxError> => {
-      const { id, createdAt } = recorded;
+      const { id } = recorded;
 
-      if (recorded.desired === "deleted") {
+      if (!kept(recorded.desired, asked)) {
         return answerOf(recorded, asked);
       }
 
       return unlessNoWait(
         recorded,
         polled(
-          machineRead(id).pipe(
-            Effect.catchTag("NotFound", () =>
-              Effect.fail(
-                new Superseded({
-                  message: `machine ${id} was deleted before ${awaited(asked)}`,
-                  by: "deleted",
-                })
-              )
-            ),
-            Effect.filterOrFail(
-              (machine) => DateTime.Equivalence(machine.createdAt, createdAt),
-              () =>
-                new Superseded({
-                  message: `machine ${id} was deleted and made again before ${awaited(asked)}`,
-                  by: "deleted",
-                })
-            ),
-            Effect.flatMap(heard)
+          following(machineRead(id), recorded).pipe(
+            Effect.flatMap((found) =>
+              Effect.transposeOption(Option.map(found, heard))
+            )
           ),
-          (machine) =>
-            isResting(machine.phase)
-              ? Option.some(answerOf(machine, asked))
-              : Option.none(),
+          Option.match({
+            onNone: () => Option.some(gone(recorded, `machine ${id}`, asked)),
+            onSome: (machine) =>
+              isResting(machine.phase)
+                ? Option.some(answerOf(machine, asked))
+                : Option.none(),
+          }),
           action,
           id,
           Effect.void
         )
       );
     };
+
+    const checkpointRest = <R>(
+      id: string,
+      asked: CheckpointAsked,
+      action: ServerAction,
+      recorded: R
+    ): Effect.Effect<Checkpoint | R, ClankerboxError> =>
+      unlessNoWait<Checkpoint | R>(
+        recorded,
+        polled(
+          call("getCheckpoint", { id }, id).pipe(
+            Effect.asSome,
+            Effect.catchTag("NotFound", () => Effect.succeedNone)
+          ),
+          (found) => checkpointAnswer(found, recorded, id, asked),
+          action,
+          id
+        )
+      );
 
     const asking =
       <N extends "startMachine" | "stopMachine">(
@@ -808,30 +841,8 @@ export const make = (
       );
 
     const deleteMachine: Interface["deleteMachine"] = ({ id }) =>
-      deleting(
-        Effect.andThen(
-          send("deleteMachine", { id }, id),
-          unlessNoWait(
-            undefined,
-            polled(
-              unlessGone(
-                machineRead(id).pipe(
-                  Effect.filterOrElse(
-                    (machine) => machine.desired !== "deleted",
-                    heard
-                  )
-                )
-              ),
-              Option.match({
-                onNone: () => Option.some(Effect.void),
-                onSome: machineGone,
-              }),
-              "deleteMachine",
-              id,
-              Effect.void
-            )
-          )
-        )
+      deleting(send("deleteMachine", { id }, id), (recorded) =>
+        machineRest(recorded, "deleted", "deleteMachine")
       );
 
     const madeFrom = (
@@ -904,25 +915,8 @@ export const make = (
             capture.name,
             send("stopMachine", input, input.id),
             (recorded) =>
-              Effect.flatMap(
-                machineRest(recorded, "stopped", "stopMachine"),
-                (machine) =>
-                  unlessNoWait(
-                    machine,
-                    Effect.as(
-                      polled(
-                        call(
-                          "getCheckpoint",
-                          { id: capture.name },
-                          capture.name
-                        ),
-                        endedAt<Checkpoint>("ready", "checkpoint"),
-                        "stopMachine",
-                        capture.name
-                      ),
-                      machine
-                    )
-                  )
+              Effect.tap(machineRest(recorded, "stopped", "stopMachine"), () =>
+                checkpointRest(capture.name, "ready", "stopMachine", undefined)
               )
           );
     };
@@ -971,15 +965,7 @@ export const make = (
           input.name,
           send("captureCheckpoint", input, input.machine, input.name),
           (recorded) =>
-            unlessNoWait(
-              recorded,
-              polled(
-                call("getCheckpoint", { id: recorded.id }, recorded.id),
-                endedAt<Checkpoint>("ready", "checkpoint"),
-                "captureCheckpoint",
-                recorded.id
-              )
-            )
+            checkpointRest(recorded.id, "ready", "captureCheckpoint", recorded)
         )
       ),
       buildTemplate: bounding((input) =>
@@ -1002,22 +988,8 @@ export const make = (
       ),
       deleteMachine: bounding(deleteMachine),
       deleteCheckpoint: bounding(({ id }) =>
-        deleting(
-          Effect.andThen(
-            send("deleteCheckpoint", { id }, id),
-            unlessNoWait(
-              undefined,
-              polled(
-                unlessGone(call("getCheckpoint", { id }, id)),
-                Option.match({
-                  onNone: () => Option.some(Effect.void),
-                  onSome: checkpointGone,
-                }),
-                "deleteCheckpoint",
-                id
-              )
-            )
-          )
+        deleting(send("deleteCheckpoint", { id }, id), (recorded) =>
+          checkpointRest(id, "deleted", "deleteCheckpoint", recorded)
         )
       ),
     } satisfies Interface;

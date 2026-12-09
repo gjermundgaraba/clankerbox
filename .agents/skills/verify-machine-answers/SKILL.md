@@ -213,7 +213,7 @@ Each model part stands for this code:
 | `LandLate`                       | a provider making a machine whose answer was lost; the fake's `landLate` hook |
 | `hostKeepsTombstone`, `AdapterTombstoneSweep` | a rented runtime's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/tombstones.ts` `bury`, `refuse` and its sweep |
 | `Shown`                          | `machine-view.ts` `phaseShown`, in `Machines.get` and `list`               |
-| `Answer`                         | `packages/sdk/src/client.ts` `machineRest`, `machineGone`, `answerOf`      |
+| `Answer`                         | `packages/sdk/src/client.ts` `machineRest`, `following`, `gone`, `kept`, `answerOf` |
 
 A change to the chart needs no change here: rerun `check.sh`, which exports it.
 When any other covered function changes, update the matching action so the model
