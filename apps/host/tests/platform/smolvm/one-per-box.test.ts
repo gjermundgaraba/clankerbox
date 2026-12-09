@@ -6,7 +6,6 @@ import { layer } from "@effect/vitest";
 import { Duration, Effect, Exit, Layer, Option, Scope } from "effect";
 import { describe, expect, vi } from "vite-plus/test";
 
-import * as BindProbe from "../../../src/platform/bind-probe.ts";
 import { aloneOnBox } from "../../../src/platform/smolvm/one-per-box.ts";
 import { layer as smolvmLayer } from "../../../src/platform/smolvm/smolvm.ts";
 import { noHttp } from "../../support.ts";
@@ -23,7 +22,7 @@ const started = (lock: string) =>
         lock
       )
     )
-  ).pipe(Effect.provide(Layer.mergeAll(BindProbe.layer, noHttp)));
+  ).pipe(Effect.provide(noHttp));
 
 const connected = (lock: string) =>
   Effect.acquireRelease(

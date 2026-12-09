@@ -8,7 +8,6 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Effect, FileSystem, Schema } from "effect";
 
-import type { Probe } from "../src/machine-ports.ts";
 import type { Probes, Settings } from "../src/platform/smolvm/smolvm.ts";
 import { minimumVersion, templates } from "../src/platform/smolvm/smolvm.ts";
 import { scripted } from "./scripted.ts";
@@ -81,16 +80,10 @@ const inUse = (forward: string): Reply => ({
   stderr: `Error: port ${hostPort(forward)} is already in use\n`,
 });
 
-const heldElsewhereOn1341 = (forward: string): Reply => ({
-  exitCode: 1,
-  stderr: `Error: agent operation failed: start machine: agent operation failed: monitor agent: Error: agent operation failed: configure virtio-net: failed to start virtio network runtime: cannot publish host TCP 127.0.0.1:${hostPort(forward)} to guest TCP 22: Address already in use (os error 98) (boot process exited (code 1) before the agent was ready); guest console: {"level":"INFO","fields":{"message":"accepted connection"}}\n`,
-});
-
 export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
   const vms = new Map<string, Vm>();
   const packs: string[] = [];
   const unrecorded = new Set<string>();
-  const elsewhere = new Set<number>();
 
   const record = (name: string, vm: Vm) => ({
     name,
@@ -200,14 +193,6 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
   };
 
   const booted = (vm: Vm): Reply => {
-    const held = vm.forwards.find((forward) =>
-      elsewhere.has(hostPort(forward))
-    );
-
-    if (held !== undefined) {
-      return heldElsewhereOn1341(held);
-    }
-
     vm.state = "running";
 
     return {};
@@ -414,19 +399,6 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     firstAclHolder: () => Effect.undefined,
   });
 
-  const probe: Probe = {
-    free: (_address, port) =>
-      Effect.sync(
-        () =>
-          !elsewhere.has(port) &&
-          ![...vms.values()].some(
-            (vm) =>
-              live.has(vm.state) &&
-              vm.forwards.some((forward) => hostPort(forward) === port)
-          )
-      ),
-  };
-
   return {
     vms,
     packs,
@@ -436,8 +408,6 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     vmmsLeft,
     running,
     box,
-    elsewhere,
-    probe,
   };
 };
 

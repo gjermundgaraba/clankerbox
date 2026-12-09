@@ -1,32 +1,9 @@
 import { Capacity, formatMib } from "@gjermundgaraba/clankerbox-sdk";
-import type { Internal, Reading } from "@gjermundgaraba/clankerbox-sdk";
+import type { Reading } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect } from "effect";
 
-import type { Probe } from "../../machine-ports.ts";
 import type { Activation, Observed, Target } from "../../runtime.ts";
 import { allotted, inUse } from "../../usage.ts";
-
-export const checkPort = (
-  probe: Probe,
-  address: string,
-  { action, machine }: Activation
-): Effect.Effect<void, Capacity | Internal> => {
-  const { name, port } = machine;
-
-  if (port === undefined) {
-    return Effect.void;
-  }
-
-  return Effect.flatMap(probe.free(address, port), (free) =>
-    free
-      ? Effect.void
-      : Effect.fail(
-          new Capacity({
-            message: `${action} ${name} needs port ${port} on ${address}, which another program on this host holds: free it, then ask again`,
-          })
-        )
-  );
-};
 
 export const checkRamBudget = (
   budgetMib: number,

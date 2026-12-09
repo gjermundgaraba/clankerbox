@@ -4,7 +4,14 @@ import { Context, Effect, Layer, Option, Semaphore } from "effect";
 
 import { PortProbe } from "./machine-ports.ts";
 import { Runtime } from "./runtime.ts";
-import type { Dial, Identity, Reach, Target } from "./runtime.ts";
+import type {
+  Booting,
+  Dial,
+  Identity,
+  MachineRef,
+  Reach,
+  Target,
+} from "./runtime.ts";
 import type { PortRange } from "./settings.ts";
 
 export interface Listener {
@@ -39,6 +46,10 @@ export interface Interface {
     taken: ReadonlySet<number>
   ) => Effect.Effect<Claim, Capacity | Internal>;
   readonly endpoint: (port: number) => SshEndpoint;
+  readonly checkPort: (
+    action: Booting,
+    machine: MachineRef
+  ) => Effect.Effect<void, Capacity | Internal>;
   readonly open: (
     machine: Target,
     port: number,
@@ -89,6 +100,18 @@ export const make = (
             return yield* noneFree;
           }),
         endpoint,
+        checkPort: (action, { name, port }) =>
+          port === undefined
+            ? Effect.void
+            : Effect.flatMap(probe.free(address, port), (free) =>
+                free
+                  ? Effect.void
+                  : Effect.fail(
+                      new Capacity({
+                        message: `${action} ${name} needs port ${port} on ${address}, which another program on this host holds: free it, then ask again`,
+                      })
+                    )
+              ),
         open: (_machine, port) => Effect.succeedSome(port),
         close: () => Effect.void,
         adopt: (machines) =>
@@ -213,6 +236,7 @@ export const make = (
           })
         ),
       endpoint,
+      checkPort: () => Effect.void,
       open,
       close: (machine) =>
         holding.withPermits(1)(
