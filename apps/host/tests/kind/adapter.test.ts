@@ -128,7 +128,7 @@ describe.runIf(dir !== "")("agent-sandbox, on kind", () => {
         ]);
 
         yield* runtime.stop(dev);
-        yield* runtime.start(dev, new Set());
+        yield* runtime.start(dev);
 
         expect(
           yield* sshed(
@@ -184,7 +184,7 @@ describe.runIf(dir !== "")("agent-sandbox, on kind", () => {
 
         yield* runtime.stop(joiner);
         yield* runtime.resize(joiner, { ...joiner, cpu: 2 });
-        yield* runtime.start(joiner, new Set());
+        yield* runtime.start(joiner);
 
         const resized = yield* checkTailnet(runtime, joiner, "joiner");
 
@@ -228,7 +228,7 @@ describe.runIf(dir !== "")("agent-sandbox, on kind", () => {
           Effect.ignore(cluster.claims.remove(disk))
         );
 
-        const started = yield* Effect.exit(runtime.start(target, new Set()));
+        const started = yield* Effect.exit(runtime.start(target));
 
         const mode = (yield* cluster.sandboxes.get(handle))?.spec.operatingMode;
 
@@ -298,7 +298,7 @@ describe.runIf(dir !== "")("agent-sandbox, on kind", () => {
         const target = { ...machine, handle };
 
         const tried = yield* Effect.all([
-          Effect.exit(runtime.start(target, new Set())),
+          Effect.exit(runtime.start(target)),
           Effect.exit(
             runtime.resize(target, { ...target, diskGib: 2, cpu: 2 })
           ),
@@ -314,7 +314,7 @@ describe.runIf(dir !== "")("agent-sandbox, on kind", () => {
           ),
         ]);
 
-        yield* runtime.delete(target, new Set());
+        yield* runtime.delete(target);
         yield* runtime.deleteCheckpoint({
           ...checkpoint,
           handle: checkpointHandle,
@@ -366,13 +366,10 @@ describe.runIf(dir !== "")("agent-sandbox, on kind", () => {
           `cbx-${id}-${machine.instance}-fill`
         );
 
-        yield* runtime.delete(
-          {
-            ...machine,
-            handle: Handle.make(`cbx-${id}-${machine.instance}`),
-          },
-          new Set()
-        );
+        yield* runtime.delete({
+          ...machine,
+          handle: Handle.make(`cbx-${id}-${machine.instance}`),
+        });
 
         expect({
           tag: refused?._tag,

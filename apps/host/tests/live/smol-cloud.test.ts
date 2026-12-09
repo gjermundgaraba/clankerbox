@@ -1146,11 +1146,9 @@ describe.runIf(live)("the smol cloud runtime on a host, live", () => {
 
         const target: Target = { ...source, handle: made.handle };
 
-        yield* Effect.addFinalizer(() =>
-          Effect.ignore(runtime.delete(target, new Set()))
-        );
+        yield* Effect.addFinalizer(() => Effect.ignore(runtime.delete(target)));
 
-        yield* runtime.start(target, new Set());
+        yield* runtime.start(target);
         expect(
           yield* endsACutCommand(runtime, target, (line) =>
             Effect.sync(() => {
@@ -1179,9 +1177,7 @@ describe.runIf(live)("the smol cloud adapter's copies, live", () => {
         const { runtime } = yield* onHost;
 
         const kept = (target: Target) =>
-          Effect.addFinalizer(() =>
-            Effect.ignore(runtime.delete(target, new Set()))
-          );
+          Effect.addFinalizer(() => Effect.ignore(runtime.delete(target)));
 
         const source = refOf("lender");
 

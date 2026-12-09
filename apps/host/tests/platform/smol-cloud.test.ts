@@ -27,7 +27,6 @@ import { expect } from "vite-plus/test";
 
 import { hostLayer } from "../../src/composition/host.ts";
 import { Operations } from "../../src/operations.ts";
-import { Unanswered } from "../../src/platform/provider-http.ts";
 import * as Api from "../../src/platform/smol-cloud/api.ts";
 import * as SmolCloud from "../../src/platform/smol-cloud/smol-cloud.ts";
 import { SweepEvery } from "../../src/platform/tombstones.ts";
@@ -191,33 +190,10 @@ const capturing = (lines: string[]) =>
     lines.push(String(message));
   });
 
-const flaky = Effect.gen(function* () {
-  const { dir, fake } = yield* provider;
-  const api = yield* Api.make(fake.url, Redacted.make(key));
-  const failing = { deletes: 0 };
-
-  const runtime = yield* SmolCloud.make(
-    hostConfig(path.join(dir, "state"), undefined, hostId),
-    {
-      ...api,
-      deleteCheckpoint: (id) =>
-        Effect.suspend(() => {
-          if (failing.deletes > 0) {
-            failing.deletes -= 1;
-
-            return Effect.fail(new Unanswered({ message: "connection reset" }));
-          }
-
-          return api.deleteCheckpoint(id);
-        }),
-    },
-    () => {
-      throw new Error("no tunnel in this test");
-    }
+const lostCheckpoint = (runtime: Interface, machine: Target) =>
+  Effect.flatMap(runtime.checkpointsOf(machine), ([lost]) =>
+    Effect.orDie(Effect.fromNullishOr(lost))
   );
-
-  return { fake, runtime, failing };
-}).pipe(Effect.provide(NodeHttpClient.layerNodeHttp), provided);
 
 const answered = (
   runtime: Interface,
@@ -330,7 +306,7 @@ describe("the smol cloud runtime on its host", () => {
   );
 
   it.live(
-    "a capture whose answer is dropped leaves a checkpoint the machine's next start prunes",
+    "a capture whose answer is dropped leaves a checkpoint the machine's checkpoints list, after its delete too",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -343,14 +319,14 @@ describe("the smol cloud runtime on its host", () => {
             runtime.capture(dev, { name: "snap", instance: "snap-1" })
           );
 
+          const [lost = ""] = fake.checkpoints.keys();
+          const listed = yield* runtime.checkpointsOf(dev);
+
+          yield* runtime.delete(dev);
+
           expect(Exit.isFailure(exit)).toBe(true);
-          expect(fake.checkpoints.size).toBe(1);
-
-          yield* runtime.stop(dev);
-          yield* runtime.start(dev, new Set());
-
-          expect(fake.checkpoints.size).toBe(0);
-          expect(fake.machines.get(dev.handle)?.state).toBe("started");
+          expect(listed.map(({ handle }) => handle)).toStrictEqual([lost]);
+          expect(yield* runtime.checkpointsOf(dev)).toStrictEqual(listed);
         })
       )
   );
@@ -381,7 +357,7 @@ describe("the smol cloud runtime on its host", () => {
 
           const found = yield* runtime.find(fast);
 
-          yield* runtime.delete({ ...fast, handle: undefined }, new Set());
+          yield* runtime.delete({ ...fast, handle: undefined });
 
           const left = yield* Effect.sync(() => [...fake.machines.keys()]).pipe(
             Effect.repeat({
@@ -429,10 +405,11 @@ describe("the smol cloud runtime on its host", () => {
           expect(refused._tag).toBe("Conflict");
           expect(fake.checkpoints.has(snap)).toBe(true);
 
-          yield* runtime.delete(
-            { name: "copy", instance: copy.instance, handle },
-            new Set([snap])
-          );
+          yield* runtime.delete({
+            name: "copy",
+            instance: copy.instance,
+            handle,
+          });
           yield* runtime.deleteCheckpoint(checkpointOf(snap));
 
           expect(fake.checkpoints.has(snap)).toBe(false);
@@ -456,139 +433,43 @@ describe("the smol cloud runtime on its host", () => {
   );
 
   it.live(
-    "a remove cut short after the machine's delete finishes the checkpoints when sent again",
+    "a delete of a checkpoint whose capture smol cloud still runs waits for the capture to end, then deletes it",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
           const { runtime, fake } = yield* onHost();
           const dev = yield* made(runtime, "dev");
-
-          const { handle: kept } = yield* runtime.capture(dev, {
-            name: "kept",
-            instance: "kept-1",
-          });
+          const release = yield* fake.faults.holdCaptures;
 
           yield* fake.capturedUnanswered(dev.handle);
-          yield* runtime.start(dev, new Set([kept]));
 
-          expect(
-            [...fake.checkpoints.keys()],
-            "the unanswered capture's pruned"
-          ).toStrictEqual([kept]);
+          const own = yield* lostCheckpoint(runtime, dev);
+          const id = own.handle;
 
-          yield* runtime.capture(dev, { name: "lost", instance: "lost-1" });
+          const deleted = yield* Effect.forkChild(
+            runtime.deleteCheckpoint(own)
+          );
 
-          yield* fake.faults.dropAnswer("delete");
-          yield* runtime.delete(dev, new Set([kept]));
-          yield* runtime.delete(dev, new Set([kept]));
+          yield* Effect.repeat(
+            Effect.sync(() => fake.calls),
+            {
+              until: (calls) =>
+                calls.includes(`DELETE /v1/checkpoints/${id} 409`),
+              schedule: Schedule.spaced("10 millis"),
+            }
+          );
 
-          expect(fake.machines.has(dev.handle)).toBe(false);
-          expect([...fake.checkpoints.keys()]).toStrictEqual([kept]);
+          expect(deleted.pollUnsafe(), "the delete waits").toBeUndefined();
+
+          yield* release;
+          yield* Fiber.join(deleted);
+
+          expect(fake.checkpoints.has(id)).toBe(false);
         })
       )
   );
-
   it.live(
-    "logs a start's prune that fails and leaves the start done, and fails a remove's, which finishes when sent again",
-    () => {
-      const logged: string[] = [];
-
-      return Effect.scoped(
-        Effect.gen(function* () {
-          const { fake, runtime, failing } = yield* flaky;
-          const dev = yield* made(runtime, "dev");
-
-          yield* fake.capturedUnanswered(dev.handle);
-
-          const [own = ""] = fake.checkpoints.keys();
-
-          failing.deletes = 1;
-          yield* runtime.start(dev, new Set());
-
-          expect(fake.machines.get(dev.handle)?.state).toBe("started");
-          expect(fake.checkpoints.has(own)).toBe(true);
-          expect(logged.join("\n")).toContain(own);
-
-          yield* runtime.start(dev, new Set());
-          expect(fake.checkpoints.has(own), "the next start prunes it").toBe(
-            false
-          );
-
-          const { handle: snap } = yield* runtime.capture(dev, {
-            name: "snap",
-            instance: "snap-1",
-          });
-
-          failing.deletes = 1;
-
-          const removed = yield* Effect.exit(runtime.delete(dev, new Set()));
-
-          expect(Exit.isFailure(removed), "the remove fails").toBe(true);
-          expect(fake.machines.has(dev.handle)).toBe(false);
-          expect(fake.checkpoints.has(snap)).toBe(true);
-
-          yield* runtime.delete(dev, new Set());
-          expect(fake.checkpoints.has(snap), "sent again, it finishes").toBe(
-            false
-          );
-        })
-      ).pipe(Effect.provide(Logger.layer([capturing(logged)])));
-    }
-  );
-
-  it.live(
-    "a start or remove that meets an unanswered capture smol cloud still captures waits for the capture to end, then deletes it",
-    () => {
-      const logged: string[] = [];
-
-      return Effect.scoped(
-        Effect.gen(function* () {
-          const { runtime, fake } = yield* onHost();
-
-          for (const ending of ["start", "remove"] as const) {
-            const dev = yield* made(runtime, `dev-${ending}`);
-            const release = yield* fake.faults.holdCaptures;
-
-            yield* fake.capturedUnanswered(dev.handle);
-
-            const own =
-              [...fake.checkpoints.values()].find(
-                ({ machineId }) => machineId === dev.handle
-              )?.id ?? "";
-
-            const ended = yield* Effect.forkChild(
-              ending === "start"
-                ? runtime.start(dev, new Set())
-                : runtime.delete(dev, new Set())
-            );
-
-            yield* Effect.repeat(
-              Effect.sync(() => fake.calls),
-              {
-                until: (calls) =>
-                  calls.includes(`DELETE /v1/checkpoints/${own} 409`),
-                schedule: Schedule.spaced("10 millis"),
-              }
-            );
-
-            expect(ended.pollUnsafe(), `the ${ending} waits`).toBeUndefined();
-
-            yield* release;
-            yield* Fiber.join(ended);
-
-            expect(
-              fake.checkpoints.has(own),
-              `the ${ending} deletes the checkpoint`
-            ).toBe(false);
-            expect(logged.join("\n")).not.toContain(own);
-          }
-        })
-      ).pipe(Effect.provide(Logger.layer([capturing(logged)])));
-    }
-  );
-
-  it.live(
-    "a remove whose unanswered capture smol cloud refuses as still captured once more after it rests deletes it",
+    "a checkpoint delete smol cloud refuses as still captured once more after the capture rests deletes it",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -599,13 +480,11 @@ describe("the smol cloud runtime on its host", () => {
           yield* fake.faults.lagCaptures(true);
           yield* fake.capturedUnanswered(dev.handle);
 
-          const own =
-            [...fake.checkpoints.values()].find(
-              ({ machineId }) => machineId === dev.handle
-            )?.id ?? "";
+          const checkpoint = yield* lostCheckpoint(runtime, dev);
+          const own = checkpoint.handle;
 
           const removed = yield* Effect.forkChild(
-            Effect.exit(runtime.delete(dev, new Set()))
+            Effect.exit(runtime.deleteCheckpoint(checkpoint))
           );
 
           yield* Effect.repeat(
@@ -906,10 +785,7 @@ describe("the smol cloud runtime over an account without a card", () => {
 
   for (const [ending, end] of [
     ["stop", (runtime: Interface, dev: Target) => runtime.stop(dev)],
-    [
-      "delete",
-      (runtime: Interface, dev: Target) => runtime.delete(dev, new Set()),
-    ],
+    ["delete", (runtime: Interface, dev: Target) => runtime.delete(dev)],
   ] as const) {
     it.live(
       `a ${ending} ends what an exec left running in the background once it ended`,
@@ -941,7 +817,7 @@ describe("the smol cloud runtime over an account without a card", () => {
           const { fake, runtime } = yield* onCloud;
           const dev = yield* made(runtime, "dev");
 
-          yield* runtime.start(dev, new Set());
+          yield* runtime.start(dev);
 
           const twin = machineOf("twin");
 
@@ -956,7 +832,7 @@ describe("the smol cloud runtime over an account without a card", () => {
               call.startsWith(`DELETE /v1/machines/${dev.handle} `)
             ).length;
 
-          const refused = yield* Effect.flip(runtime.delete(dev, new Set()));
+          const refused = yield* Effect.flip(runtime.delete(dev));
 
           expect(refused.message).toContain("while a fork of it lives: twin.");
           expect(refused.message).not.toContain(`cbx-${hostId}-`);
@@ -964,18 +840,19 @@ describe("the smol cloud runtime over an account without a card", () => {
           expect(fake.machines.get(handle)?.state).toBe("started");
           expect(deletes()).toBe(1);
 
-          yield* Effect.flip(runtime.delete(dev, new Set()));
+          yield* Effect.flip(runtime.delete(dev));
 
           expect(deletes()).toBe(2);
           expect(
             logged.filter((line) => line.includes("a fork of it lives: twin."))
           ).toHaveLength(1);
 
-          yield* runtime.delete(
-            { name: "twin", instance: twin.instance, handle },
-            new Set()
-          );
-          yield* runtime.delete(dev, new Set());
+          yield* runtime.delete({
+            name: "twin",
+            instance: twin.instance,
+            handle,
+          });
+          yield* runtime.delete(dev);
 
           expect([...fake.machines.keys()]).toStrictEqual([]);
         })
@@ -991,58 +868,6 @@ describe("the smol cloud runtime over an account without a card", () => {
         )
       );
     }
-  );
-
-  it.live(
-    "a delete whose machine went but whose unkept checkpoint smol cloud keeps fails, and is done once nothing holds it",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const { fake, runtime } = yield* onCloud;
-          const dev = yield* made(runtime, "dev");
-
-          yield* runtime.start(dev, new Set());
-
-          const { id } = yield* Effect.promise(
-            async () =>
-              await posted(
-                `${fake.url}/v1/machines/${dev.handle}/checkpoints?wait=true`
-              )
-          );
-
-          yield* Effect.repeat(
-            Effect.sync(() => fake.checkpoints.get(id)?.status),
-            {
-              until: (status) => status === "available",
-              schedule: Schedule.spaced("20 millis"),
-            }
-          );
-
-          const restored = yield* Effect.promise(
-            async () =>
-              await posted(`${fake.url}/v1/checkpoints/${id}/restore`, {
-                name: "someone-elses-restore",
-              })
-          );
-
-          const refused = yield* Effect.flip(runtime.delete(dev, new Set()));
-
-          expect(fake.machines.has(dev.handle)).toBe(false);
-          expect(fake.checkpoints.has(id)).toBe(true);
-          expect(refused.message).toContain(id);
-
-          yield* Effect.promise(
-            async () =>
-              await fetch(`${fake.url}/v1/machines/${restored.id}`, {
-                method: "DELETE",
-                headers: { authorization: `Bearer ${key}` },
-              })
-          );
-          yield* runtime.delete(dev, new Set());
-
-          expect(fake.checkpoints.has(id)).toBe(false);
-        })
-      )
   );
 
   it.live(
@@ -1121,7 +946,7 @@ describe("the smol cloud runtime over an account without a card", () => {
 
           yield* Effect.all(
             [
-              runtime.start(dev, new Set()),
+              runtime.start(dev),
               Effect.andThen(
                 creating,
                 Effect.all(
@@ -1565,14 +1390,11 @@ describe("a smol cloud delete", () => {
       const runtime = yield* scriptedRuntime(scripted({ busy: 0 }, "deleted"));
 
       const ended = yield* endedWithin(
-        runtime.delete(
-          {
-            name: "dev",
-            instance: machineOf("dev").instance,
-            handle: Handle.make("mach-1"),
-          },
-          new Set()
-        ),
+        runtime.delete({
+          name: "dev",
+          instance: machineOf("dev").instance,
+          handle: Handle.make("mach-1"),
+        }),
         "1 minute"
       );
 
@@ -1647,14 +1469,11 @@ const started = (machine: { state: string | undefined; refusals: number }) =>
     const runtime = yield* scriptedRuntime(acting(machine));
 
     const starting = yield* Effect.forkChild(
-      runtime.start(
-        {
-          name: "dev",
-          instance: machineOf("dev").instance,
-          handle: Handle.make("mach-1"),
-        },
-        new Set()
-      )
+      runtime.start({
+        name: "dev",
+        instance: machineOf("dev").instance,
+        handle: Handle.make("mach-1"),
+      })
     );
 
     yield* TestClock.adjust("1 minute");
@@ -1865,10 +1684,7 @@ describe("a smol cloud delete of a machine on its way", () => {
 
       const runtime = yield* scriptedRuntime(client);
 
-      const ended = yield* endedWithin(
-        runtime.delete(dev1, new Set()),
-        "1 minute"
-      );
+      const ended = yield* endedWithin(runtime.delete(dev1), "1 minute");
 
       expect(
         ended !== undefined && Exit.isSuccess(ended),
@@ -2070,10 +1886,7 @@ describe("a smol cloud refusal while the machine moves between states", () => {
 
         const runtime = yield* scriptedRuntime(client);
 
-        const ended = yield* endedWithin(
-          runtime.start(dev1, new Set()),
-          "5 minutes"
-        );
+        const ended = yield* endedWithin(runtime.start(dev1), "5 minutes");
 
         expect(
           ended !== undefined && Exit.isSuccess(ended),
@@ -2121,9 +1934,7 @@ describe("a smol cloud 429", () => {
 
         const runtime = yield* scriptedRuntime(client);
 
-        const starting = yield* Effect.forkChild(
-          runtime.start(dev1, new Set())
-        );
+        const starting = yield* Effect.forkChild(runtime.start(dev1));
 
         const starts = () =>
           asked.filter((route) => route === "POST /v1/machines/mach-1/start");
@@ -2330,17 +2141,9 @@ describe("a smol cloud act or delete whose every answer is lost", () => {
     () =>
       Effect.gen(function* () {
         const steps = [
-          [
-            "start",
-            "stopped",
-            (runtime: Interface) => runtime.start(dev1, new Set()),
-          ],
+          ["start", "stopped", (runtime: Interface) => runtime.start(dev1)],
           ["stop", "started", (runtime: Interface) => runtime.stop(dev1)],
-          [
-            "delete",
-            "stopped",
-            (runtime: Interface) => runtime.delete(dev1, new Set()),
-          ],
+          ["delete", "stopped", (runtime: Interface) => runtime.delete(dev1)],
         ] as const;
 
         for (const [verb, state, step] of steps) {
@@ -2422,10 +2225,7 @@ describe("a smol cloud delete a live fork holds", () => {
 
           const runtime = yield* scriptedRuntime(client);
 
-          const ended = yield* endedWithin(
-            runtime.delete(dev1, new Set()),
-            "1 minute"
-          );
+          const ended = yield* endedWithin(runtime.delete(dev1), "1 minute");
 
           expect(
             failureOf(ended),
@@ -2441,7 +2241,7 @@ describe("a smol cloud delete a live fork holds", () => {
 
           const checked = asked.length;
 
-          yield* endedWithin(runtime.delete(dev1, new Set()), "1 minute");
+          yield* endedWithin(runtime.delete(dev1), "1 minute");
 
           expect(asked.slice(checked)).toStrictEqual([
             "GET /v1/machines/mach-1",
@@ -2491,7 +2291,7 @@ describe("a smol cloud delete a live fork holds", () => {
         const runtime = yield* scriptedRuntime(client);
 
         const refusal = Effect.map(
-          endedWithin(runtime.delete(dev1, new Set()), "1 minute"),
+          endedWithin(runtime.delete(dev1), "1 minute"),
           (ended) => String(failureOf(ended))
         );
 
@@ -2549,10 +2349,7 @@ describe("a smol cloud delete a live fork holds, whose stop's answer is lost", (
 
         const runtime = yield* scriptedRuntime(client);
 
-        const ended = yield* endedWithin(
-          runtime.delete(dev1, new Set()),
-          "1 minute"
-        );
+        const ended = yield* endedWithin(runtime.delete(dev1), "1 minute");
 
         expect(String(failureOf(ended))).toContain("it is stopped meanwhile");
         expect(asks(asked, "POST /v1/machines/mach-1/stop")).toBe(1);
@@ -2599,10 +2396,7 @@ describe("a smol cloud delete refused while a fork it lists is deleted", () => {
 
         const runtime = yield* scriptedRuntime(client);
 
-        const ended = yield* endedWithin(
-          runtime.delete(dev1, new Set()),
-          "1 minute"
-        );
+        const ended = yield* endedWithin(runtime.delete(dev1), "1 minute");
 
         expect(
           ended !== undefined && Exit.isSuccess(ended),
@@ -2652,7 +2446,7 @@ const startsBy = (
 ) =>
   Effect.gen(function* () {
     const runtime = yield* scriptedRuntime(client);
-    const starting = yield* Effect.forkChild(runtime.start(dev1, new Set()));
+    const starting = yield* Effect.forkChild(runtime.start(dev1));
     const counts: number[] = [];
 
     for (const step of at) {

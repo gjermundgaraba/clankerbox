@@ -17,7 +17,6 @@ import {
   running,
   runtimes,
 } from "./support.ts";
-import type { Started } from "./support.ts";
 
 const fixed = { id: "fixed", as: "fixed" as const };
 
@@ -45,12 +44,6 @@ const onPlane = () =>
     return { ...planned, host: firstHost(planned) };
   });
 
-const handleOf = (served: Pick<Started, "store">, name: string) =>
-  Effect.map(
-    served.store.checkpoints,
-    (rows) => rows.find((row) => row.name === name)?.handle
-  );
-
 const web: BuildRequest = {
   template: "web",
   base: "ubuntu",
@@ -60,68 +53,32 @@ const web: BuildRequest = {
 };
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-  it.effect("a remove carries every checkpoint handle of its host", () =>
-    Effect.gen(function* () {
-      const served = yield* onFixed();
+  it.effect(
+    "a start and a remove spare each checkpoint a row of their host keeps",
+    () =>
+      Effect.gen(function* () {
+        const served = yield* onFixed();
 
-      for (const name of ["one", "two"]) {
         yield* served.client.create(
-          name,
-          request(name, { runtime: runtimes.fixed })
+          "one",
+          request("one", { runtime: runtimes.fixed })
         );
-        yield* served.client.stopMachine({ id: name });
+        yield* served.client.stopMachine({ id: "one" });
         yield* served.client.captureCheckpoint({
-          machine: name,
-          name: `${name}-snap`,
+          machine: "one",
+          name: "one-snap",
         });
-      }
+        yield* served.client.startMachine({ id: "one" });
+        yield* served.client.deleteMachine({ id: "one" });
 
-      const handles = [
-        yield* handleOf(served, "one-snap"),
-        yield* handleOf(served, "two-snap"),
-      ];
-
-      yield* served.client.deleteMachine({ id: "one" });
-
-      const restored = yield* served.client.restoreMachine({
-        checkpoint: "one-snap",
-        name: "copy",
-      });
-
-      expect(
-        served.host.fake.removals.map(([name, keep]) => [name, new Set(keep)])
-      ).toStrictEqual([["one", new Set(handles)]]);
-      expect(restored.phase).toBe("settled");
-    })
-  );
-
-  it.effect("a start carries every checkpoint handle of its host", () =>
-    Effect.gen(function* () {
-      const served = yield* onFixed();
-
-      for (const name of ["one", "two"]) {
-        yield* served.client.create(
-          name,
-          request(name, { runtime: runtimes.fixed })
-        );
-        yield* served.client.stopMachine({ id: name });
-        yield* served.client.captureCheckpoint({
-          machine: name,
-          name: `${name}-snap`,
+        const restored = yield* served.client.restoreMachine({
+          checkpoint: "one-snap",
+          name: "copy",
         });
-      }
 
-      const handles = [
-        yield* handleOf(served, "one-snap"),
-        yield* handleOf(served, "two-snap"),
-      ];
-
-      yield* served.client.startMachine({ id: "one" });
-
-      const [name, keep] = served.host.fake.starts.at(-1) ?? [];
-
-      expect([name, new Set(keep)]).toStrictEqual(["one", new Set(handles)]);
-    })
+        expect(served.host.fake.removals).toStrictEqual(["one"]);
+        expect(restored.phase).toBe("settled");
+      })
   );
 
   it.effect("a build's copy outlives the delete of its builder", () =>
@@ -130,7 +87,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const built = yield* served.client.buildTemplate(web);
 
       const builder = yield* eventually(
-        Effect.sync(() => served.host.fake.removals.map(([name]) => name)),
+        Effect.sync(() => served.host.fake.removals),
         (removed) => removed.length > 0
       );
 
@@ -254,17 +211,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* served.client.deleteMachine({ id: "dev" });
         }
 
-        const snap = yield* handleOf(served, "snap");
-
         const restored = yield* served.client.restoreMachine({
           checkpoint: "snap",
           name: "copy",
         });
 
         expect(whileHeld).toBe(0);
-        expect(
-          served.host.fake.removals.map(([name, keep]) => [name, [...keep]])
-        ).toStrictEqual([["dev", [snap]]]);
+        expect(served.host.fake.removals).toStrictEqual(["dev"]);
         expect(restored.phase).toBe("settled");
       })
   );

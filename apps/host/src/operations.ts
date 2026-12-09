@@ -355,6 +355,23 @@ export const make = (
         : runtime.deleteCheckpoint(targetOf(checkpoint, handle));
     };
 
+    const pruned = (machine: Target, keep: ReadonlySet<Handle>) =>
+      runtime.checkpointsOf(machine).pipe(
+        Effect.flatMap((held) =>
+          Effect.forEach(
+            held.filter(({ handle }) => !keep.has(handle)),
+            (checkpoint) => runtime.deleteCheckpoint(checkpoint),
+            { discard: true }
+          )
+        ),
+        Effect.mapError(
+          (error) =>
+            new Internal({
+              message: `couldn't prune ${machine.name}'s checkpoints that no row keeps: ${error.message}`,
+            })
+        )
+      );
+
     const heldOf = (machine: MachineRef) =>
       found(machine).pipe(
         Effect.map((handle): Held[] =>
@@ -808,7 +825,7 @@ export const make = (
               port === undefined
                 ? Effect.void
                 : relayed(progress, machine, port, taken),
-              runtime.start(machine, keep)
+              runtime.start(machine)
             );
 
             yield* seen === "running"
@@ -820,6 +837,13 @@ export const make = (
                   started
                 );
 
+            yield* pruned(machine, keep).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning(
+                  `${error.message}, so the machine's next start or delete prunes them`
+                )
+              )
+            );
             yield* readied(progress, machine);
           });
         }
@@ -847,7 +871,7 @@ export const make = (
           return Effect.andThen(
             Effect.flatMap(found(step.machine), (handle) => {
               const { name, instance } = step.machine;
-              const deleted = runtime.delete({ name, instance, handle }, keep);
+              const deleted = runtime.delete({ name, instance, handle });
 
               if (handle === undefined) {
                 return deleted;
@@ -862,7 +886,7 @@ export const make = (
                   hook,
                   stateNow(machine, "given its delete hook")
                 ),
-                deleted
+                Effect.andThen(deleted, pruned(machine, keep))
               );
             }),
             reaches.close(step.machine)

@@ -309,11 +309,6 @@ export const make = (
 
     const listed = api.machines(markedMachine);
 
-    const checkpointsOf = (handles: ReadonlySet<string>) =>
-      api.checkpoints(
-        ({ machineId }) => machineId !== undefined && handles.has(machineId)
-      );
-
     const record = (handle: Handle) =>
       api.machine(handle).pipe(Effect.catchIf(isGone, () => Effect.undefined));
 
@@ -719,32 +714,19 @@ export const make = (
         Effect.catchIf(isGone, () => Effect.void)
       );
 
-    const pruned = (machine: Target, checkpoint: Handle) =>
-      checkpointDeleted(checkpoint).pipe(
-        Effect.mapError(
-          internal(
-            `delete checkpoint ${checkpoint} of ${machine.name}, which no row keeps`
-          )
-        )
-      );
-
-    const unkept = (machine: Target, keep: ReadonlySet<Handle>) =>
-      Effect.flatMap(
-        Effect.mapError(
-          checkpointsOf(new Set([machine.handle])),
-          internal(`the checkpoints of ${machine.name}`)
-        ),
-        (all) =>
-          Effect.forEach(
-            all.filter(
-              (checkpoint) =>
-                checkpoint.machineId === machine.handle &&
-                !keep.has(checkpoint.id)
-            ),
-            (checkpoint) => pruned(machine, checkpoint.id),
-            { discard: true }
-          )
-      );
+    const checkpointsOf = (machine: Target) =>
+      api
+        .checkpoints(({ machineId }) => machineId === machine.handle)
+        .pipe(
+          Effect.map((all) =>
+            all.flatMap(({ id, machineId }): Target[] =>
+              machineId === machine.handle
+                ? [{ name: id, instance: id, handle: id }]
+                : []
+            )
+          ),
+          Effect.mapError(internal(`the checkpoints of ${machine.name}`))
+        );
 
     const available = (machine: Target, checkpoint: Handle) =>
       Effect.map(
@@ -896,29 +878,13 @@ export const make = (
       return readings;
     });
 
-    const marked = Effect.gen(function* () {
-      const ours = (yield* listed).filter((found) => markedMachine(found));
-
-      const checkpoints = yield* checkpointsOf(
-        new Set(ours.map(({ id }) => id))
-      );
-
-      return ours.flatMap((found): MarkedMachine[] => {
+    const marked = Effect.map(listed, (all) =>
+      all.flatMap((found): MarkedMachine[] => {
         const instance = instanceOf(found.name);
 
-        return instance === undefined
-          ? []
-          : [
-              {
-                instance,
-                handle: found.id,
-                checkpoints: checkpoints
-                  .filter(({ machineId }) => machineId === found.id)
-                  .map(({ id }) => id),
-              },
-            ];
-      });
-    });
+        return instance === undefined ? [] : [{ instance, handle: found.id }];
+      })
+    );
 
     const observe = (machines: readonly Target[]) => {
       const [only] = machines;
@@ -1041,23 +1007,16 @@ export const make = (
 
           return { handle, sizes: sizesOf(found, machine) };
         }).pipe(bounded("smol cloud", `make ${machine.name}`)),
-      start: (machine, keep) =>
-        Effect.andThen(
-          toward(machine, "running"),
-          unkept(machine, keep).pipe(
-            Effect.catch((error) =>
-              Effect.logWarning(
-                `${error.message}, so the machine's next start or remove prunes it`
-              )
-            )
-          )
-        ).pipe(bounded("smol cloud", `start ${machine.name}`)),
+      start: (machine) =>
+        toward(machine, "running").pipe(
+          bounded("smol cloud", `start ${machine.name}`)
+        ),
       stop: (machine) =>
         Effect.mapError(
           settled(machine, "stopped"),
           (error) => new Internal({ message: error.message })
         ),
-      delete: (machine, keep) =>
+      delete: (machine) =>
         toward(machine, "gone", heldByFork(machine)).pipe(
           Effect.andThen(
             Effect.sync(() => {
@@ -1066,7 +1025,6 @@ export const make = (
               names.delete(machine.instance);
             })
           ),
-          Effect.andThen(unkept(machine, keep)),
           Effect.catchTag("HeldByFork", (held) => heldUp(machine, held)),
           bounded("smol cloud", `delete ${machine.name}`),
           Effect.mapError((error) => new Internal({ message: error.message }))
@@ -1122,6 +1080,7 @@ export const make = (
             diskGib: found.resources.diskGb ?? undefined,
           })
         ),
+      checkpointsOf,
       deleteCheckpoint: (checkpoint) =>
         checkpointDeleted(checkpoint.handle).pipe(
           Effect.mapError((error) =>

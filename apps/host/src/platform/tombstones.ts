@@ -17,14 +17,10 @@ import type { Handle, Interface, RuntimeError, Target } from "../runtime.ts";
 export interface MarkedMachine {
   readonly instance: string;
   readonly handle: Handle;
-  readonly checkpoints: readonly Handle[];
 }
 
 export type Found = Omit<Interface, "delete"> & {
-  readonly delete: (
-    machine: Target,
-    keep: ReadonlySet<Handle>
-  ) => Effect.Effect<void, RuntimeError>;
+  readonly delete: (machine: Target) => Effect.Effect<void, RuntimeError>;
 };
 
 export const SweepEvery = Context.Reference<Duration.Duration>(
@@ -120,33 +116,28 @@ export const tombstoned = <
         const what = `machine ${instance} (${handle})`;
         const again = undeleted.has(instance);
 
-        return runtime
-          .delete(
-            { name: instance, instance, handle },
-            new Set(machine.checkpoints)
-          )
-          .pipe(
-            Effect.tap(() =>
-              Effect.andThen(
-                Effect.sync(() => undeleted.delete(instance)),
-                Effect.logInfo(
-                  `sweep: deleted ${what}, which landed at ${provider} after its delete`
-                )
-              )
-            ),
-            Effect.catch((error) =>
-              Effect.andThen(
-                Effect.sync(() => undeleted.add(instance)),
-                again
-                  ? Effect.logDebug(
-                      `sweep: still couldn't delete ${what}: ${error.message}`
-                    )
-                  : Effect.logWarning(
-                      `sweep: couldn't delete ${what}, which landed at ${provider} after its delete, so each sweep tries again: ${error.message}`
-                    )
+        return runtime.delete({ name: instance, instance, handle }).pipe(
+          Effect.tap(() =>
+            Effect.andThen(
+              Effect.sync(() => undeleted.delete(instance)),
+              Effect.logInfo(
+                `sweep: deleted ${what}, which landed at ${provider} after its delete`
               )
             )
-          );
+          ),
+          Effect.catch((error) =>
+            Effect.andThen(
+              Effect.sync(() => undeleted.add(instance)),
+              again
+                ? Effect.logDebug(
+                    `sweep: still couldn't delete ${what}: ${error.message}`
+                  )
+                : Effect.logWarning(
+                    `sweep: couldn't delete ${what}, which landed at ${provider} after its delete, so each sweep tries again: ${error.message}`
+                  )
+            )
+          )
+        );
       });
 
     const sweep = Effect.gen(function* () {
@@ -230,11 +221,11 @@ export const tombstoned = <
         runtime.make(machine, origin, port, tailnet)
       );
 
-    const remove: Interface["delete"] = ({ handle, ...machine }, keep) =>
+    const remove: Interface["delete"] = ({ handle, ...machine }) =>
       Effect.andThen(
         handle === undefined
           ? Effect.void
-          : runtime.delete({ ...machine, handle }, keep),
+          : runtime.delete({ ...machine, handle }),
         bury(machine.instance)
       );
 

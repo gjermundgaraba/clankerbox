@@ -461,7 +461,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const before = calls(mac).length;
 
-        yield* runtime.start(machine, new Set());
+        yield* runtime.start(machine);
 
         expect(calls(mac).slice(before)).toStrictEqual([
           `launchctl kickstart gui/501/${vm}`,
@@ -484,7 +484,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const before = calls(mac).length;
 
-        yield* runtime.start(machine, new Set());
+        yield* runtime.start(machine);
 
         expect(calls(mac).slice(before)).toStrictEqual([
           `tart exec ${vm} sudo -n settle <now>`,
@@ -501,7 +501,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const vm = vmOf(machine);
         const dir = jobsDir(mac.settings.stateDir);
 
-        const error = yield* Effect.flip(runtime.start(machine, new Set()));
+        const error = yield* Effect.flip(runtime.start(machine));
 
         expect(failure(error)).toStrictEqual([
           "Missing",
@@ -529,7 +529,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const before = calls(mac).length;
 
-        yield* runtime.start(machine, new Set());
+        yield* runtime.start(machine);
 
         expect(calls(mac).slice(before)).toStrictEqual([
           `launchctl bootstrap gui/501 ${path.join(jobsDir(mac.settings.stateDir), `${vm}.plist`)}`,
@@ -592,7 +592,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           return undefined;
         };
 
-        yield* runtime.start(machine, new Set());
+        yield* runtime.start(machine);
 
         expect({
           run: mac.runs.get(vm)?.job,
@@ -724,7 +724,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         for (const machine of [gone, stale]) {
           mac.vms.set(vmOf(machine), "stopped");
-          yield* runtime.start(machine, new Set());
+          yield* runtime.start(machine);
 
           expect(yield* read(file(machine))).toBe(
             plist({
@@ -778,7 +778,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         for (const machine of [current, older]) {
           const before = calls(mac).length;
 
-          yield* runtime.start(machine, new Set());
+          yield* runtime.start(machine);
           ran.push(calls(mac).slice(before));
         }
 
@@ -1288,7 +1288,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const before = calls(mac).length;
 
-        yield* runtime.delete(machine, new Set());
+        yield* runtime.delete(machine);
 
         expect(calls(mac).slice(before)).toStrictEqual([
           `tart delete ${vm}`,
@@ -1315,7 +1315,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const machine = machineOn("dev");
         const vm = vmOf(machine);
 
-        yield* runtime.delete(machine, new Set());
+        yield* runtime.delete(machine);
 
         expect(calls(mac)).toStrictEqual([
           `tart delete ${vm}`,
@@ -1340,7 +1340,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         const before = calls(mac).length;
-        const error = yield* Effect.flip(runtime.delete(machine, new Set()));
+        const error = yield* Effect.flip(runtime.delete(machine));
 
         expect(error._tag).toBe("Internal");
         expect(error.message).toBe(
@@ -1511,10 +1511,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* runtime.make(machine, fromImage("base"), sshPort);
         const made = set();
         yield* runtime.stop(machine);
-        yield* runtime.start(machine, new Set());
+        yield* runtime.start(machine);
         const started = set();
         yield* runtime.stop(machine);
-        yield* runtime.start(machine, new Set());
+        yield* runtime.start(machine);
         const resumed = set();
 
         const now = DateTime.toEpochMillis(yield* DateTime.now);
@@ -1547,12 +1547,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           stderr: "sudo: a password is required\n",
         });
 
-        const refused = yield* Effect.flip(runtime.start(machine, new Set()));
+        const refused = yield* Effect.flip(runtime.start(machine));
 
         mac.hooks.clock = () => undefined;
         const before = mac.clockSets.length;
 
-        yield* runtime.start(machine, new Set());
+        yield* runtime.start(machine);
 
         expect({
           refused: refused._tag,
@@ -1582,7 +1582,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const used = yield* runtime.capacity([{ _tag: "found", machine }]);
         const before = calls(mac).length;
 
-        yield* runtime.start(machine, new Set());
+        yield* runtime.start(machine);
 
         expect({
           observed,
@@ -1801,7 +1801,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           const before = calls(mac).length;
           const observed = yield* runtime.observe([machine]);
 
-          yield* runtime.start(machine, new Set());
+          yield* runtime.start(machine);
 
           const used = yield* runtime.capacity([{ _tag: "found", machine }]);
 
@@ -1869,7 +1869,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           expect(
             [
               yield* Effect.flip(runtime.observe([machine])),
-              yield* Effect.flip(runtime.start(machine, new Set())),
+              yield* Effect.flip(runtime.start(machine)),
               yield* Effect.flip(runtime.stop(machine)),
               yield* Effect.flip(runtime.stop(machine)),
               yield* Effect.flip(runtime.capture(machine, snapOf())),
@@ -1989,7 +1989,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const before = calls(mac).length;
 
-        yield* runtime.delete(machine, new Set());
+        yield* runtime.delete(machine);
 
         expect(calls(mac).slice(before)).toStrictEqual([
           `tart delete ${vm}`,
@@ -2020,7 +2020,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             const before = calls(mac).length;
 
             const fiber = yield* Effect.forkChild(
-              Effect.exit(runtime.delete(machine, new Set()))
+              Effect.exit(runtime.delete(machine))
             );
 
             yield* TestClock.adjust(Duration.seconds(5));
@@ -2163,7 +2163,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const logLeft = yield* found;
 
-        yield* runtime.delete(machine, new Set());
+        yield* runtime.delete(machine);
 
         expect([listed, jobLeft, logLeft]).toStrictEqual([vm, vm, vm]);
         expect(yield* found).toBeUndefined();

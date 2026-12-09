@@ -516,8 +516,7 @@ export const fakeRuntime = (options: FakeOptions) => {
   const findFailures = new Map<string, RuntimeError>();
   const searches: string[] = [];
   const partialResizes: RuntimeError[] = [];
-  const removals: Array<readonly [string, ReadonlySet<Handle>]> = [];
-  const starts: Array<readonly [string, ReadonlySet<Handle>]> = [];
+  const removals: string[] = [];
 
   const observeHolds: Array<{
     readonly entered: Deferred.Deferred<undefined>;
@@ -646,16 +645,6 @@ export const fakeRuntime = (options: FakeOptions) => {
 
   const heldBy = (machine: Handle) =>
     owned ? [...checkpoints].filter(([, held]) => held.of === machine) : [];
-
-  const pruned = async (machine: Handle, keep: ReadonlySet<Handle>) => {
-    for (const [handle, held] of heldBy(machine)) {
-      if (!keep.has(handle)) {
-        checkpoints.delete(handle);
-        remembered();
-        await rm(checkpointRoot(held), { recursive: true, force: true });
-      }
-    }
-  };
 
   const heldCheckpoint = (checkpoint: Target) => {
     const held = checkpoints.get(checkpoint.handle);
@@ -1040,26 +1029,21 @@ export const fakeRuntime = (options: FakeOptions) => {
             }
           }
         },
-        start: (machine, keep) =>
-          Effect.andThen(
-            Effect.sync(() => starts.push([machine.name, keep])),
-            call(
-              "start",
-              machine,
-              Effect.suspend(() => {
-                const found = machineOf(machine);
+        start: (machine) =>
+          call(
+            "start",
+            machine,
+            Effect.suspend(() => {
+              const found = machineOf(machine);
 
-                if (found === undefined) {
-                  return Effect.fail(missing(traits.runtime, machine));
-                }
+              if (found === undefined) {
+                return Effect.fail(missing(traits.runtime, machine));
+              }
 
-                found.state = "running";
+              found.state = "running";
 
-                return uninterruptibleWrite(async () => {
-                  await pruned(found.handle, keep);
-                });
-              })
-            )
+              return Effect.void;
+            })
           ),
         stop: (machine) =>
           call(
@@ -1118,7 +1102,7 @@ export const fakeRuntime = (options: FakeOptions) => {
                 : Effect.succeed(found.sizes);
             })
           ),
-        delete: ({ handle, ...identity }, keep) => {
+        delete: ({ handle, ...identity }) => {
           if (handle === undefined) {
             return Effect.void;
           }
@@ -1126,7 +1110,7 @@ export const fakeRuntime = (options: FakeOptions) => {
           const machine = { ...identity, handle };
 
           return Effect.andThen(
-            Effect.sync(() => removals.push([machine.name, keep])),
+            Effect.sync(() => removals.push(machine.name)),
             call(
               "delete",
               machine,
@@ -1142,7 +1126,6 @@ export const fakeRuntime = (options: FakeOptions) => {
                     }
 
                     machines.delete(found.handle);
-                    await pruned(found.handle, keep);
                   })
                 ),
                 Effect.void
@@ -1177,6 +1160,16 @@ export const fakeRuntime = (options: FakeOptions) => {
             () => {
               keptCheckpoint(checkpoint, machine.handle);
             }
+          ),
+        checkpointsOf: (machine) =>
+          Effect.sync(() =>
+            heldBy(machine.handle).map(
+              ([handle, { name, instance }]): Target => ({
+                name,
+                instance,
+                handle,
+              })
+            )
           ),
         deleteCheckpoint: (checkpoint) =>
           call(
@@ -1270,7 +1263,6 @@ export const fakeRuntime = (options: FakeOptions) => {
             .map((machine): MarkedMachine => ({
               instance: machine.instance,
               handle: machine.handle,
-              checkpoints: heldBy(machine.handle).map(([handle]) => handle),
             }))
             .toArray();
         }),
@@ -1361,7 +1353,6 @@ export const fakeRuntime = (options: FakeOptions) => {
     },
     searches,
     removals,
-    starts,
     stubs: () => stubs,
     failNext: <O extends Operation>(operation: O, error: FailureOf<O>) => {
       inject(operation, { kind: "fail", error });

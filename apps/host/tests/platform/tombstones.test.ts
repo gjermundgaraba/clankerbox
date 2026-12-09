@@ -23,7 +23,6 @@ const instance = (n: number) => `${n}`.repeat(32);
 const machine = (n: number): MarkedMachine => ({
   instance: instance(n),
   handle: Handle.make(`m-${n}`),
-  checkpoints: [Handle.make(`c-${n}`)],
 });
 
 const sizes = { cpu: 1, ramMib: 1024, diskGib: 8 };
@@ -32,7 +31,7 @@ const identity = (n: number) => ({ name: `m${n}`, instance: instance(n) });
 
 const account = (held: MarkedMachine[]) => {
   const state = { lists: 0, failing: 0, made: 0 };
-  const deleted: Array<{ handle: Handle; kept: Handle[] }> = [];
+  const deleted: Handle[] = [];
 
   return {
     state,
@@ -51,10 +50,7 @@ const account = (held: MarkedMachine[]) => {
 
           return { handle: Handle.make("made"), sizes };
         }),
-      delete: (
-        target: Target & { handle: Handle },
-        keep: ReadonlySet<Handle>
-      ) =>
+      delete: (target: Target & { handle: Handle }) =>
         Effect.suspend(() => {
           if (state.failing > 0) {
             state.failing -= 1;
@@ -62,7 +58,7 @@ const account = (held: MarkedMachine[]) => {
             return Effect.fail(new Internal({ message: "EBUSY" }));
           }
 
-          deleted.push({ handle: target.handle, kept: [...keep] });
+          deleted.push(target.handle);
 
           const at = held.findIndex(({ handle }) => handle === target.handle);
 
@@ -80,7 +76,7 @@ const origin = { _tag: "image", image: "debian" } as const;
 
 layer(NodeServices.layer)((it) => {
   it.effect(
-    "lists nothing while it keeps no tombstone, and then deletes only a buried instance, keeping every checkpoint it holds",
+    "lists nothing while it keeps no tombstone, and then deletes only a buried instance",
     () =>
       Effect.gen(function* () {
         const kept = machine(1);
@@ -96,13 +92,11 @@ layer(NodeServices.layer)((it) => {
 
         const unburied = provider.state.lists;
 
-        yield* runtime.delete({ ...identity(2), handle: undefined }, new Set());
+        yield* runtime.delete({ ...identity(2), handle: undefined });
         yield* sweep;
 
         expect(unburied).toBe(0);
-        expect(provider.deleted).toStrictEqual([
-          { handle: late.handle, kept: late.checkpoints },
-        ]);
+        expect(provider.deleted).toStrictEqual([late.handle]);
         expect(provider.held).toStrictEqual([kept]);
       })
   );
@@ -122,16 +116,16 @@ layer(NodeServices.layer)((it) => {
         provider.state.failing = 1;
 
         const failed = yield* Effect.exit(
-          runtime.delete({ ...identity(2), handle: late.handle }, new Set())
+          runtime.delete({ ...identity(2), handle: late.handle })
         );
 
         const unburied = yield* Effect.exit(
           runtime.make({ ...identity(2), ...sizes }, origin, 22)
         );
 
-        yield* runtime.delete({ ...identity(2), handle: undefined }, new Set());
+        yield* runtime.delete({ ...identity(2), handle: undefined });
         yield* TestClock.adjust("23 hours");
-        yield* runtime.delete({ ...identity(2), handle: undefined }, new Set());
+        yield* runtime.delete({ ...identity(2), handle: undefined });
         yield* TestClock.adjust("1 hour");
         yield* sweep;
 
@@ -163,7 +157,7 @@ layer(NodeServices.layer)((it) => {
         const made = (n: number) =>
           Effect.exit(runtime.make({ ...identity(n), ...sizes }, origin, 22));
 
-        yield* runtime.delete({ ...identity(2), handle: undefined }, new Set());
+        yield* runtime.delete({ ...identity(2), handle: undefined });
         yield* TestClock.adjust("25 hours");
 
         provider.held.push(late);
@@ -205,10 +199,7 @@ layer(NodeServices.layer)((it) => {
 
         const deleted = () =>
           Effect.exit(
-            before.runtime.delete(
-              { ...identity(2), handle: undefined },
-              new Set()
-            )
+            before.runtime.delete({ ...identity(2), handle: undefined })
           );
 
         yield* fs.makeDirectory(`${dir}/tombstones.json.next`);
@@ -311,7 +302,7 @@ layer(NodeServices.layer)((it) => {
         const { runtime } = yield* kept();
 
         const deleted = () =>
-          runtime.delete({ ...identity(2), handle: undefined }, new Set());
+          runtime.delete({ ...identity(2), handle: undefined });
 
         const deleting = yield* Effect.forkChild(deleted());
 
@@ -356,7 +347,7 @@ layer(NodeServices.layer)((it) => {
         }),
       });
 
-      yield* runtime.delete({ ...identity(2), handle: undefined }, new Set());
+      yield* runtime.delete({ ...identity(2), handle: undefined });
 
       const died = yield* Effect.exit(sweep);
 
@@ -380,10 +371,7 @@ layer(NodeServices.layer)((it) => {
           marked: provider.marked,
         });
 
-        yield* before.runtime.delete(
-          { ...identity(2), handle: undefined },
-          new Set()
-        );
+        yield* before.runtime.delete({ ...identity(2), handle: undefined });
 
         const after = yield* tombstoned(provider.runtime, {
           dir,

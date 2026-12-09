@@ -93,10 +93,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
 
             for (const [name, handle] of held) {
               yield* Effect.ignore(
-                runtime.delete(
-                  { name, instance: instanceOf(name), handle },
-                  new Set()
-                )
+                runtime.delete({ name, instance: instanceOf(name), handle })
               );
             }
           })

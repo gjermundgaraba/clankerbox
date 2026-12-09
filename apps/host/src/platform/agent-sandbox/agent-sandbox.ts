@@ -82,8 +82,6 @@ const instanceLabel = "cbx-instance";
 
 const kindLabel = "cbx-kind";
 
-const sourceLabel = "cbx-source";
-
 const tailnetLabel = "cbx-tailnet";
 
 const filledAnnotation = "clankerbox.dev/filled";
@@ -1092,33 +1090,6 @@ export const make = (
         { discard: true }
       );
 
-    const prune = (machine: Target, keep: ReadonlySet<Handle>) =>
-      Effect.gen(function* () {
-        const selector = {
-          ...mark,
-          [kindLabel]: "checkpoint",
-          [sourceLabel]: machine.instance,
-        };
-
-        const held = yield* snapshots.list(selector);
-
-        yield* Effect.forEach(
-          new Set(
-            held.flatMap(({ metadata }) =>
-              keep.has(Handle.make(metadata.name))
-                ? []
-                : (metadata.labels?.[instanceLabel] ?? [])
-            )
-          ),
-          dropped,
-          { discard: true }
-        );
-      }).pipe(
-        Effect.mapError(
-          internal(`couldn't prune ${machine.name}'s checkpoints`)
-        )
-      );
-
     const markedMachines = Effect.gen(function* () {
       const [machines, held, fills, taken] = yield* Effect.all([
         sandboxes.list(mark),
@@ -1135,8 +1106,6 @@ export const make = (
         };
       }) => metadata.labels?.[kindLabel];
 
-      const checkpoints = taken.filter((each) => kindOf(each) === "checkpoint");
-
       const instances = new Set(
         [
           ...machines,
@@ -1149,15 +1118,6 @@ export const make = (
       return [...instances].map((instance): MarkedMachine => ({
         instance,
         handle: Handle.make(machineName(instance)),
-        checkpoints: [
-          ...new Set(
-            checkpoints.flatMap(({ metadata }) =>
-              metadata.labels?.[sourceLabel] === instance
-                ? [Handle.make(metadata.name)]
-                : []
-            )
-          ),
-        ],
       }));
     }).pipe(Effect.mapError(internal("couldn't list what this host marked")));
 
@@ -1376,7 +1336,7 @@ export const make = (
             },
           };
         }),
-      start: (machine, keep) =>
+      start: (machine) =>
         Effect.gen(function* () {
           const held = heldOf(yield* read(machine));
 
@@ -1394,35 +1354,21 @@ export const make = (
           }
 
           yield* ready(machine, `start ${machine.name}`);
-          yield* prune(machine, keep).pipe(
-            Effect.catch((error) =>
-              Effect.logWarning(
-                `${error.message}, so the machine's next start or delete prunes it`
-              )
-            )
-          );
         }),
       stop: stopped,
-      delete: (machine, keep) =>
-        Effect.gen(function* () {
-          yield* prune(machine, keep);
-          yield* Effect.mapError(
-            Effect.all(
-              [
-                removed(sandboxes, machine.handle, machine.instance),
-                removed(pods, fillName(machine.instance), machine.instance),
-                removed(
-                  snapshots,
-                  copyName(machine.instance),
-                  machine.instance
-                ),
-                removed(claims, diskName(machine.instance), machine.instance),
-              ],
-              { discard: true }
-            ),
-            internal(`couldn't delete ${machine.name}`)
-          );
-        }),
+      delete: (machine) =>
+        Effect.mapError(
+          Effect.all(
+            [
+              removed(sandboxes, machine.handle, machine.instance),
+              removed(pods, fillName(machine.instance), machine.instance),
+              removed(snapshots, copyName(machine.instance), machine.instance),
+              removed(claims, diskName(machine.instance), machine.instance),
+            ],
+            { discard: true }
+          ),
+          internal(`couldn't delete ${machine.name}`)
+        ),
       capture: (machine, checkpoint) =>
         Effect.gen(function* () {
           const name = checkpointName(checkpoint.instance);
@@ -1431,9 +1377,7 @@ export const make = (
           yield* snapshotted(
             name,
             checkpoint.instance,
-            labelsOf(checkpoint.instance, "checkpoint", {
-              [sourceLabel]: machine.instance,
-            }),
+            labelsOf(checkpoint.instance, "checkpoint"),
             claim,
             diskGib
           );
@@ -1543,6 +1487,7 @@ export const make = (
         }).pipe(
           Effect.mapError(internal(`couldn't read ${machine.name}'s sizes`))
         ),
+      checkpointsOf: () => Effect.succeed([]),
       deleteCheckpoint: (checkpoint) =>
         dropped(checkpoint.instance).pipe(
           Effect.mapError(

@@ -1,4 +1,3 @@
-import type { Handle } from "@clankerbox/host-contract";
 import { describe, it } from "@effect/vitest";
 import {
   Capacity,
@@ -236,8 +235,8 @@ export const runtimeContract = (subject: Subject): void => {
             expect(yield* stateOf(runtime, target)).toBe("running");
 
             yield* runtime.stop(target);
-            yield* runtime.delete(target, new Set());
-            yield* runtime.delete(target, new Set());
+            yield* runtime.delete(target);
+            yield* runtime.delete(target);
 
             expect(yield* runtime.find(machine)).toBeUndefined();
           })
@@ -255,7 +254,7 @@ export const runtimeContract = (subject: Subject): void => {
 
           expect(newer.handle).not.toBe(older.handle);
 
-          yield* runtime.delete(older, new Set());
+          yield* runtime.delete(older);
 
           expect({
             older: yield* runtime.find(older),
@@ -275,7 +274,7 @@ export const runtimeContract = (subject: Subject): void => {
 
           const stopped = yield* stateOf(runtime, machine);
 
-          yield* runtime.start(machine, new Set());
+          yield* runtime.start(machine);
 
           expect([stopped, yield* stateOf(runtime, machine)]).toStrictEqual([
             "stopped",
@@ -312,10 +311,7 @@ export const runtimeContract = (subject: Subject): void => {
             expect(yield* runtime.find(copy)).toBe(restored.handle);
 
             yield* runtime.stop({ ...copy, handle: restored.handle });
-            yield* runtime.delete(
-              { ...copy, handle: restored.handle },
-              new Set()
-            );
+            yield* runtime.delete({ ...copy, handle: restored.handle });
             yield* runtime.deleteCheckpoint({ ...snap, handle });
             yield* runtime.deleteCheckpoint({ ...snap, handle });
           })
@@ -435,7 +431,7 @@ export const runtimeContract = (subject: Subject): void => {
 
             for (const copy of copies) {
               yield* runtime.stop(copy);
-              yield* runtime.delete(copy, new Set());
+              yield* runtime.delete(copy);
             }
 
             yield* runtime.deleteCheckpoint({ ...snap, handle });
@@ -627,106 +623,52 @@ export const runtimeContract = (subject: Subject): void => {
       )
     );
 
-    const restoredFrom = (
-      runtime: Runtime,
-      handle: Handle,
-      instance: string,
-      into: string
-    ) =>
-      Effect.exit(
-        runtime.make(
-          sized("copy", into),
-          {
-            _tag: "checkpoint",
-            checkpoint: { name: "snap", instance, ...subject.sizes, handle },
-          },
-          nextFree()
-        )
-      );
-
-    live.skipIf(!rented)(
-      ifRented(
-        "deletes with a machine each checkpoint it holds that keep lacks"
-      ),
+    live(
+      "finds each checkpoint captured from a machine by its row's name or among the machine's checkpoints, which list only its own, after its delete too",
       () =>
         withFixture(({ runtime }) =>
           Effect.gen(function* () {
             const machine = yield* made(runtime, "dev");
-
-            const { handle: kept } = yield* runtime.capture(machine, {
-              name: "kept",
-              instance: first,
-            });
-
-            const { handle: other } = yield* runtime.capture(machine, {
-              name: "other",
-              instance: second,
-            });
-
-            yield* runtime.delete(machine, new Set<Handle>([kept]));
-
-            const keptRestored = yield* restoredFrom(
-              runtime,
-              kept,
-              first,
-              third
-            );
-
-            const otherRestored = yield* restoredFrom(
-              runtime,
-              other,
-              second,
-              fourth
-            );
-
-            expect(yield* runtime.find(machine)).toBeUndefined();
-            expect(keptRestored._tag).toBe("Success");
-            expect(otherRestored._tag).toBe("Failure");
-          })
-        )
-    );
-
-    live.skipIf(!rented)(
-      ifRented(
-        "deletes once a start runs the machine each checkpoint it holds that keep lacks"
-      ),
-      () =>
-        withFixture(({ runtime }) =>
-          Effect.gen(function* () {
-            const machine = yield* made(runtime, "dev");
-
-            const { handle: kept } = yield* runtime.capture(machine, {
-              name: "kept",
-              instance: first,
-            });
-
-            const { handle: other } = yield* runtime.capture(machine, {
-              name: "other",
-              instance: second,
-            });
+            const other = yield* made(runtime, "other", second);
 
             yield* runtime.stop(machine);
-            yield* runtime.start(machine, new Set<Handle>([kept]));
+            yield* runtime.stop(other);
 
-            const running = yield* stateOf(runtime, machine);
-
-            const keptRestored = yield* restoredFrom(
-              runtime,
-              kept,
-              first,
-              third
+            const captured = yield* Effect.forEach(
+              [
+                { name: "kept", instance: third },
+                { name: "snap", instance: fourth },
+              ],
+              (checkpoint) =>
+                Effect.map(
+                  runtime.capture(machine, checkpoint),
+                  ({ handle }) => ({ checkpoint, handle })
+                )
             );
 
-            const otherRestored = yield* restoredFrom(
-              runtime,
-              other,
-              second,
-              fourth
+            yield* runtime.capture(other, { name: "theirs", instance: fifth });
+
+            const listed = Effect.map(runtime.checkpointsOf(machine), (held) =>
+              held.map(({ handle }) => handle).toSorted()
             );
 
-            expect(running).toBe("running");
-            expect(keptRestored._tag).toBe("Success");
-            expect(otherRestored._tag).toBe("Failure");
+            const before = yield* listed;
+
+            yield* runtime.delete(machine);
+
+            const unfound = captured.filter(
+              ({ checkpoint, handle }) =>
+                runtime.derivedCheckpointHandle(checkpoint) !== handle &&
+                !before.includes(handle)
+            );
+
+            expect(unfound).toStrictEqual([]);
+            expect(
+              before.filter(
+                (handle) => !captured.some((each) => each.handle === handle)
+              )
+            ).toStrictEqual([]);
+            expect(yield* listed).toStrictEqual(before);
           })
         )
     );
@@ -743,10 +685,10 @@ export const runtimeContract = (subject: Subject): void => {
             const late = sized("late");
 
             yield* Effect.flip(made(runtime, "late"));
-            yield* runtime.delete(
-              { ...late, handle: yield* runtime.find(late) },
-              new Set()
-            );
+            yield* runtime.delete({
+              ...late,
+              handle: yield* runtime.find(late),
+            });
             yield* land;
 
             const swept = yield* runtime.find(late).pipe(
@@ -780,7 +722,7 @@ export const runtimeContract = (subject: Subject): void => {
             const machine = yield* made(runtime, "dev");
 
             expect(yield* runtime.find(machine)).toBe(machine.handle);
-            yield* runtime.delete(machine, new Set());
+            yield* runtime.delete(machine);
             expect(yield* runtime.find(machine)).toBeUndefined();
           })
         )
@@ -805,10 +747,7 @@ export const runtimeContract = (subject: Subject): void => {
             const left = yield* runtime.find(sized("dev"));
 
             if (left !== undefined) {
-              yield* runtime.delete(
-                { ...sized("dev"), handle: left },
-                new Set()
-              );
+              yield* runtime.delete({ ...sized("dev"), handle: left });
             }
 
             expect(refused).toBeInstanceOf(Capacity);
@@ -863,7 +802,7 @@ export const runtimeContract = (subject: Subject): void => {
 
             yield* (yield* given(faults.dropAnswer))("delete");
             yield* runtime.stop(machine);
-            yield* runtime.delete(machine, new Set());
+            yield* runtime.delete(machine);
 
             expect(yield* runtime.find(machine)).toBeUndefined();
           })
@@ -901,7 +840,7 @@ export const runtimeContract = (subject: Subject): void => {
                   (yield* runtime.find(machine)) ??
                   (yield* runtime.make(machine, fromImage, nextFree())).handle;
 
-                yield* runtime.delete({ ...machine, handle }, new Set());
+                yield* runtime.delete({ ...machine, handle });
 
                 expect(
                   yield* runtime.find(machine),
@@ -938,7 +877,7 @@ export const runtimeContract = (subject: Subject): void => {
                   `a stop cut at the ${at} of its call ${after}`
                 ).toBe("stopped");
 
-                yield* runtime.start(machine, new Set());
+                yield* runtime.start(machine);
 
                 if (!cut) {
                   expect(after, "the calls it cut").toBeGreaterThan(0);
@@ -972,12 +911,9 @@ export const runtimeContract = (subject: Subject): void => {
 
                 const reached = yield* stall(after, at);
 
-                const cut = yield* cutAt(
-                  reached,
-                  runtime.delete(machine, new Set())
-                );
+                const cut = yield* cutAt(reached, runtime.delete(machine));
 
-                yield* runtime.delete(machine, new Set());
+                yield* runtime.delete(machine);
 
                 expect(
                   yield* runtime.find(machine),

@@ -702,7 +702,7 @@ layer(NodeServices.layer)((it) => {
 
         const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-        yield* runtime.start(machine, new Set());
+        yield* runtime.start(machine);
         const error = yield* Effect.flip(runtime.stop(machine));
 
         expect(error.message).toBe(
@@ -991,14 +991,14 @@ layer(NodeServices.layer)((it) => {
 
         for (const next of ["running", "unreachable"] as const) {
           reply = status(next);
-          yield* runtime.start(machine, new Set());
+          yield* runtime.start(machine);
         }
 
         const refusals = [];
 
         for (const next of [status("frozen"), unknown]) {
           reply = next;
-          refusals.push(yield* Effect.flip(runtime.start(machine, new Set())));
+          refusals.push(yield* Effect.flip(runtime.start(machine)));
         }
 
         expect(refusals.map(failure)).toStrictEqual([
@@ -1091,7 +1091,7 @@ layer(NodeServices.layer)((it) => {
 
         const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-        const error = yield* Effect.flip(runtime.start(machine, new Set()));
+        const error = yield* Effect.flip(runtime.start(machine));
 
         expect(failure(error)).toStrictEqual([
           "Internal",
@@ -1113,7 +1113,7 @@ layer(NodeServices.layer)((it) => {
 
         const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-        yield* runtime.delete(machine, new Set());
+        yield* runtime.delete(machine);
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
           ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
@@ -1136,7 +1136,7 @@ layer(NodeServices.layer)((it) => {
 
         const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-        yield* runtime.delete(machine, new Set());
+        yield* runtime.delete(machine);
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
           ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
@@ -1161,7 +1161,7 @@ layer(NodeServices.layer)((it) => {
 
       const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-      yield* runtime.delete(machine, new Set());
+      yield* runtime.delete(machine);
 
       expect(smolvmArgs(spawner.calls)).toStrictEqual([
         ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
@@ -1191,7 +1191,7 @@ layer(NodeServices.layer)((it) => {
 
         const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-        yield* runtime.delete(machine, new Set());
+        yield* runtime.delete(machine);
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
           ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
@@ -1234,7 +1234,7 @@ layer(NodeServices.layer)((it) => {
 
         const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-        yield* runtime.delete(machine, new Set());
+        yield* runtime.delete(machine);
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
           ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
@@ -1277,7 +1277,7 @@ layer(NodeServices.layer)((it) => {
         });
 
         const runtime = yield* runtimeOf(yield* prepared(), spawner);
-        const error = yield* Effect.flip(runtime.delete(machine, new Set()));
+        const error = yield* Effect.flip(runtime.delete(machine));
 
         expect(error.message).toBe(
           "systemctl kill smolvm-vm-cbx-dev-01234567.scope exited 1: Failed"
@@ -1773,7 +1773,7 @@ layer(NodeServices.layer)((it) => {
 
         const kept = model.vms.get(base)?.state;
 
-        yield* runtime.delete(child, new Set());
+        yield* runtime.delete(child);
 
         expect(kept).toBe("frozen");
         expect([...model.vms.keys()]).toStrictEqual([]);
@@ -1792,13 +1792,13 @@ layer(NodeServices.layer)((it) => {
         model.faults.reply = ({ args }) =>
           args[1] === "delete" && args.includes(base) ? locked : undefined;
 
-        yield* runtime.delete(child, new Set());
+        yield* runtime.delete(child);
 
         const kept = model.vms.has(base);
 
         model.faults.reply = undefined;
 
-        yield* runtime.delete(child, new Set());
+        yield* runtime.delete(child);
 
         expect(kept).toBe(true);
         expect([...model.vms.keys()]).toStrictEqual([]);
@@ -1818,7 +1818,7 @@ layer(NodeServices.layer)((it) => {
         model.faults.reply = ({ args }) =>
           args[1] === "delete" && args.includes(base) ? locked : undefined;
 
-        yield* runtime.delete(child, new Set());
+        yield* runtime.delete(child);
 
         const kept = model.vms.has(base);
 
