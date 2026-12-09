@@ -209,6 +209,7 @@ export default config({
           {
             allow: [
               "^node:(crypto|http|https|net)$",
+              "^@effect/platform-node/NodeHttpServer$",
               "^effect$",
               "^effect/http$",
               "^@gjermundgaraba/clankerbox-sdk$",
@@ -292,6 +293,23 @@ export default config({
       },
     },
     {
+      files: ["packages/sdk/src/node.ts"],
+      rules: {
+        "fence/allowed-imports": [
+          "error",
+          {
+            allow: [
+              "^\\./(client|errors)\\.ts$",
+              "^effect$",
+              "^@effect/platform-node/NodeHttpClient$",
+            ],
+            because:
+              "./node is the client over Node's HTTP alone; serving goes in @clankerbox/host-contract/serving",
+          },
+        ],
+      },
+    },
+    {
       excludeFiles: ["packages/sdk/src/node.ts"],
       files: ["packages/sdk/src/**/*.ts"],
       rules: {
@@ -315,12 +333,10 @@ export default config({
             paths: [
               {
                 name: "effect/http",
-                importNames: [
-                  "HttpMiddleware",
-                  "HttpRouter",
-                  "HttpServer",
-                  "HttpServerRequest",
-                  "HttpServerResponse",
+                allowImportNames: [
+                  "HttpClient",
+                  "HttpClientError",
+                  "HttpClientRequest",
                 ],
                 message:
                   "The SDK publishes no server code: serving goes in @clankerbox/host-contract/serving.",

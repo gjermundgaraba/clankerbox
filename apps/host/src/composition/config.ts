@@ -113,7 +113,7 @@ const resolveConfig = (
     const machinePorts = decoded.machinePorts ?? defaultMachinePorts;
     const { port } = decoded.listen;
 
-    const refused = listenRefusal("listen.address", decoded.listen.address, {
+    const refused = listenRefusal(decoded.listen.address, {
       callers: decoded.callers !== undefined,
       tls: decoded.tls !== undefined,
     });

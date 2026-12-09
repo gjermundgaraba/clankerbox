@@ -3,6 +3,7 @@ import { Server as HttpServer } from "node:http";
 import { Server as HttpsServer } from "node:https";
 import type { Socket } from "node:net";
 
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import {
   callerNameRefusal,
   describeFileError,
@@ -11,7 +12,6 @@ import {
   isTailnetOrLoopback,
   release,
   secretKind,
-  tailnetOrLoopbackRule,
   tokenPrefix,
   version,
   versionHeader,
@@ -110,16 +110,15 @@ const invalid = (message: string) =>
 
 const versionRefusal = (
   server: string,
-  own: string,
   sent: Option.Option<string>
 ): string | undefined =>
   Option.match(sent, {
     onNone: () =>
-      `the request carries no ${versionHeader} header; this ${server} runs clankerbox ${own} and serves only callers of release ${release(own)}`,
+      `the request carries no ${versionHeader} header; this ${server} runs clankerbox ${version} and serves only callers of release ${release(version)}`,
     onSome: (caller) =>
-      release(caller) === release(own)
+      release(caller) === release(version)
         ? undefined
-        : `this ${server} runs clankerbox ${own} and the caller is ${caller}; their major.minor must match`,
+        : `this ${server} runs clankerbox ${version} and the caller is ${caller}; their major.minor must match`,
   });
 
 const versionCheck = (server: string) =>
@@ -127,7 +126,6 @@ const versionCheck = (server: string) =>
     Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
       const refused = versionRefusal(
         server,
-        version,
         Headers.get(request.headers, versionHeader)
       );
 
@@ -148,8 +146,10 @@ const refuseBrowsers = (server: string) =>
     )
   );
 
+const tailnetOrLoopbackRule =
+  "a tailnet address (100.64.0.0/10, fd7a:115c:a1e0::/48) or a loopback address";
+
 export const listenRefusal = (
-  field: string,
   address: string,
   guarded: Readonly<Record<string, boolean>>
 ): string | undefined => {
@@ -163,7 +163,7 @@ export const listenRefusal = (
 
   return lacking.length === 0
     ? undefined
-    : `${field} ${address} is not ${tailnetOrLoopbackRule}, so it needs ${lacking.join(" and ")} set too: without them anyone who reaches it can act on every machine, and tokens would cross the network in the clear`;
+    : `listen.address ${address} is not ${tailnetOrLoopbackRule}, so it needs ${lacking.join(" and ")} set too: without them anyone who reaches it can act on every machine, and tokens would cross the network in the clear`;
 };
 
 export interface Tls {
@@ -234,12 +234,7 @@ class ClosingHttps extends HttpsServer {
 }
 
 export const closingServer = (tls: Tls | undefined): HttpServer =>
-  tls === undefined
-    ? new ClosingHttp()
-    : new ClosingHttps({
-        cert: tls.cert,
-        key: tls.key,
-      });
+  tls === undefined ? new ClosingHttp() : new ClosingHttps(tls);
 
 export interface Caller {
   readonly name: string;
@@ -430,16 +425,39 @@ export const serve = <E, R>(
     { disableLogger: true, middleware: journal }
   );
 
-export const listening = <A, R>(
-  server: Layer.Layer<A, HttpServerError.ServeError, R>,
-  listen: { readonly address: string; readonly port: number }
+export const nodeServer = (
+  {
+    listen,
+    tls,
+  }: {
+    readonly listen: { readonly address: string; readonly port: number };
+    readonly tls?: Tls | undefined;
+  },
+  prepare: (server: HttpServer) => void = () => undefined
 ) =>
-  Layer.catchTag(server, "ServeError", (error) =>
-    Layer.effectContext(
-      Effect.fail(
-        new Internal({
-          message: `couldn't listen on ${listen.address}:${listen.port}: ${String(error.cause)}`,
-        })
+  Layer.catchTag(
+    NodeHttpServer.layer(
+      () => {
+        const server = closingServer(tls);
+        prepare(server);
+
+        return server;
+      },
+      {
+        host: listen.address,
+        port: listen.port,
+        disablePreemptiveShutdown: true,
+      }
+    ),
+    "ServeError",
+    (error) =>
+      Layer.effectContext(
+        Effect.fail(
+          new Internal({
+            message: `couldn't listen on ${listen.address}:${listen.port}: ${String(error.cause)}`,
+          })
+        )
       )
-    )
   );
+
+export type ServerLayer = ReturnType<typeof nodeServer>;

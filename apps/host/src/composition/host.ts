@@ -1,17 +1,12 @@
 import type { Server } from "node:http";
 
 import { stoppingStatus } from "@clankerbox/host-contract";
-import { closingServer, listening } from "@clankerbox/host-contract/serving";
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import { nodeServer } from "@clankerbox/host-contract/serving";
+import type { ServerLayer } from "@clankerbox/host-contract/serving";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
 import { Layer } from "effect";
 import type { FileSystem, Path } from "effect";
-import type {
-  Etag,
-  HttpPlatform,
-  HttpServer,
-  HttpServerError,
-} from "effect/http";
+import type { HttpServer } from "effect/http";
 
 import * as Operations from "../operations.ts";
 import * as Relay from "../platform/relay.ts";
@@ -21,15 +16,6 @@ import { publishAddress } from "../settings.ts";
 import type { HostSettings } from "../settings.ts";
 import type { HostConfig } from "./config.ts";
 import { serving } from "./routes.ts";
-
-export type ServerLayer = Layer.Layer<
-  | HttpServer.HttpServer
-  | HttpPlatform.HttpPlatform
-  | Etag.Generator
-  | FileSystem.FileSystem
-  | Path.Path,
-  HttpServerError.ServeError
->;
 
 const refuseUnrouted = (server: Server) => {
   let listenersBeforeRoutes = Infinity;
@@ -48,23 +34,8 @@ const refuseUnrouted = (server: Server) => {
   });
 };
 
-export const hostServer = ({
-  listen,
-  tls,
-}: Pick<HostConfig, "listen" | "tls">) =>
-  NodeHttpServer.layer(
-    () => {
-      const server = closingServer(tls);
-      refuseUnrouted(server);
-
-      return server;
-    },
-    {
-      host: listen.address,
-      port: listen.port,
-      disablePreemptiveShutdown: true,
-    }
-  );
+export const hostServer = (config: Pick<HostConfig, "listen" | "tls">) =>
+  nodeServer(config, refuseUnrouted);
 
 export const hostLayer = <E, R>(
   config: HostSettings & Pick<HostConfig, "callers">,
@@ -76,7 +47,7 @@ export const hostLayer = <E, R>(
   R | FileSystem.FileSystem | Path.Path
 > =>
   serving(config).pipe(
-    Layer.provideMerge(listening(server, config.listen)),
+    Layer.provideMerge(server),
     Layer.provideMerge(Operations.layer(config)),
     Layer.provideMerge(
       Reach.layer(publishAddress(config), config.machinePorts)

@@ -8,7 +8,7 @@ export * from "./resources.ts";
 
 export * as Client from "./client.ts";
 
-export * from "./reach.ts";
+export { isTailnetOrLoopback } from "./reach.ts";
 
 export * from "./release.ts";
 

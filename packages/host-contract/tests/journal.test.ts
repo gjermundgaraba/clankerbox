@@ -90,6 +90,27 @@ it.effect(
     })
 );
 
+it.effect(
+  "a failed request's line carries its method, its path without the query, its status and the cause",
+  () =>
+    Effect.gen(function* () {
+      const [line, ...rest] = yield* heard(
+        Effect.die("no answer for this"),
+        new Request("http://plane/host/execMachine?wait=1", { method: "POST" })
+      );
+
+      expect(rest).toStrictEqual([]);
+      expect(line?.whole).toContain(
+        JSON.stringify({
+          "http.method": "POST",
+          "http.url": "/host/execMachine",
+          "http.status": 500,
+        })
+      );
+      expect(line?.whole).toContain("no answer for this");
+    })
+);
+
 const secret = "hunter2-a5f1";
 
 const planted = {

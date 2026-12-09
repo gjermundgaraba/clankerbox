@@ -1,15 +1,9 @@
-import { closingServer, listening } from "@clankerbox/host-contract/serving";
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import { nodeServer } from "@clankerbox/host-contract/serving";
+import type { ServerLayer } from "@clankerbox/host-contract/serving";
 import type { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { Layer } from "effect";
-import type { FileSystem, Path } from "effect";
-import type {
-  Etag,
-  HttpClient,
-  HttpPlatform,
-  HttpServer,
-  HttpServerError,
-} from "effect/http";
+import type { FileSystem } from "effect";
+import type { HttpClient, HttpServer } from "effect/http";
 
 import * as Checkpoints from "../checkpoints.ts";
 import * as Hosts from "../hosts.ts";
@@ -22,24 +16,9 @@ import * as Templates from "../templates.ts";
 import type { ServerConfig } from "./config.ts";
 import { serving } from "./routes.ts";
 
-export type ServerLayer = Layer.Layer<
-  | HttpServer.HttpServer
-  | HttpPlatform.HttpPlatform
-  | Etag.Generator
-  | FileSystem.FileSystem
-  | Path.Path,
-  HttpServerError.ServeError
->;
-
-export const controlPlaneServer = ({
-  listen,
-  tls,
-}: Pick<ServerConfig, "listen" | "tls">) =>
-  NodeHttpServer.layer(() => closingServer(tls), {
-    host: listen.address,
-    port: listen.port,
-    disablePreemptiveShutdown: true,
-  });
+export const controlPlaneServer = (
+  config: Pick<ServerConfig, "listen" | "tls">
+) => nodeServer(config);
 
 export const serverLayer = (
   config: ServerSettings & Pick<ServerConfig, "tokens">,
@@ -58,7 +37,7 @@ export const serverLayer = (
   HttpClient.HttpClient | FileSystem.FileSystem
 > =>
   serving(config.tokens === true).pipe(
-    Layer.provideMerge(listening(server, config.listen)),
+    Layer.provideMerge(server),
     Layer.provideMerge(Templates.layer),
     Layer.provideMerge(Checkpoints.layer(config)),
     Layer.provideMerge(Machines.layer(config)),

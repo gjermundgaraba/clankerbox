@@ -107,7 +107,7 @@ export const loadConfig = (
     const relative = (given: string) =>
       path.resolve(path.dirname(resolved), given);
 
-    const refused = listenRefusal("listen.address", decoded.listen.address, {
+    const refused = listenRefusal(decoded.listen.address, {
       tokens: decoded.tokens === true,
       tls: decoded.tls !== undefined,
     });

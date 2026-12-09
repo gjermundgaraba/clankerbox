@@ -13,12 +13,12 @@
     "test": "vp test"
   },
   "dependencies": {
+    "@effect/platform-node": "catalog:",
     "@gjermundgaraba/clankerbox-sdk": "workspace:*",
     "@gjermundgaraba/effect-actions": "catalog:",
     "effect": "catalog:"
   },
   "devDependencies": {
-    "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "typescript": "catalog:",
