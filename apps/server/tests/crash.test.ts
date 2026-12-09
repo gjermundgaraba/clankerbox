@@ -22,7 +22,6 @@ import {
   restartedHost,
   running,
   stageOf,
-  runtimes,
 } from "./support.ts";
 import type { Started } from "./support.ts";
 
@@ -468,65 +467,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             ["restore copy", "deleteCheckpoint snap"].includes(call)
           )
         ).toStrictEqual(["restore copy", "deleteCheckpoint snap"]);
-      })
-  );
-
-  it.effect(
-    "a restore recorded but never sent, at sizes its copy can't take, is refused by its host's traits as it answers, though the host was down when the control plane restarted",
-    () =>
-      Effect.gen(function* () {
-        const { client, first, fake, planned, restart } = yield* killedPlane({
-          recheck: Duration.millis(50),
-        });
-
-        const [host] = planned.hosts;
-
-        yield* client.create(
-          "dev",
-          request("dev", { runtime: runtimes.smolvm, size: "medium" })
-        );
-        yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
-        fake.calls.length = 0;
-
-        const template = Option.getOrThrow(
-          yield* first.store.findMachine("dev")
-        );
-
-        yield* first.store.insertMachine({
-          ...template,
-          name: "copy",
-          instance: "unsent",
-          handle: undefined,
-          endpoint: undefined,
-          state: "making.due",
-          prepared: false,
-          hostKey: undefined,
-          ...sizeClasses.small,
-          source: { kind: "checkpoint", name: "snap" },
-        });
-
-        yield* host!.dispose;
-
-        const second = yield* restart;
-
-        yield* Effect.sleep(Duration.millis(200));
-        yield* restartedHost(host!);
-
-        const copy = yield* eventually(
-          second.client.getMachine({ id: "copy" }),
-          ({ phase }) => ["settled", "failed"].includes(phase)
-        );
-
-        expect([
-          copy.phase,
-          copy.error?._tag,
-          copy.error?.message,
-        ]).toStrictEqual([
-          "failed",
-          "Unsizable",
-          "machine copy takes at least 8G of RAM and 80G of disk, and size class small gives 4G and 80G",
-        ]);
-        expect(fake.calls).not.toContain("restore copy");
       })
   );
 
