@@ -3,7 +3,12 @@ import type { InferEvents, SnapshotFrom } from "xstate";
 
 import { deletingRegion, rowLeavesOf, undoingRegion } from "./chart.ts";
 import type { Chart, LeafMeta, LeafOf, Read, Stated } from "./chart.ts";
-import type { CheckpointFacts, Lease, Operation, ShownPhase } from "./store.ts";
+import type {
+  CheckpointFacts,
+  Lease,
+  OperationOn,
+  ShownPhase,
+} from "./store.ts";
 
 type HostError = NonNullable<CheckpointFacts["error"]>;
 
@@ -46,7 +51,7 @@ export const checkpoint = setup({
   schemas: {
     context: types<CheckpointFacts>(),
     input: types<CheckpointFacts>(),
-    meta: types<LeafMeta<ShownPhase>>(),
+    meta: types<LeafMeta<ShownPhase, "checkpoint">>(),
     events,
   },
 }).createMachine({
@@ -151,7 +156,8 @@ export type CheckpointRow = Stated<CheckpointFacts, Leaf>;
 
 export const { leaves, metaOf, phaseOf, activityOf, stageOf } = rowLeavesOf<
   Leaf,
-  ShownPhase
+  ShownPhase,
+  "checkpoint"
 >(checkpoint);
 
 export const fromBuild = ({ build }: Pick<CheckpointRow, "build">): boolean =>
@@ -166,7 +172,7 @@ export const heldCopy = (
 
 const leasesOf = (
   row: CheckpointRow,
-  kind: Operation["kind"]
+  kind: OperationOn<"checkpoint">["kind"]
 ): readonly Lease[] => {
   const self: Lease = { resource: "checkpoint", name: row.name, mode: "own" };
 
@@ -180,15 +186,19 @@ const leasesOf = (
 export const checkpointChart: Chart<
   SnapshotFrom<typeof checkpoint>,
   Leaf,
-  CheckpointEvent
+  CheckpointEvent,
+  "checkpoint"
 > = {
-  resource: "checkpoint",
   resolve: (value, context) => checkpoint.resolveState({ value, context }),
   transition: (snapshot, event) => transition(checkpoint, snapshot, event),
   leaves,
   metaOf,
   begins: (row, kind, { id, boot }) => ({
     id,
+    kind,
+    resource: "checkpoint",
+    name: row.name,
+    host: row.host,
     boot,
     leases: leasesOf(row, kind),
     to: undefined,

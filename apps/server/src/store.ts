@@ -1,4 +1,5 @@
-import { Handle, Step } from "@clankerbox/host-contract";
+import { Handle } from "@clankerbox/host-contract";
+import type { Step } from "@clankerbox/host-contract";
 import { Sizing } from "@clankerbox/host-contract/traits";
 import {
   Build,
@@ -73,21 +74,50 @@ export type Lease = typeof Lease.Type;
 export const notFound = (resource: Lease["resource"], name: string): NotFound =>
   new NotFound({ message: `no ${resource} ${name}`, id: name });
 
-export const Operation = Schema.Struct({
-  id: Schema.String,
-  kind: Schema.Literals(
-    Step.members.map(({ fields }) => fields._tag.schema.literal)
-  ),
-  resource: Lease.fields.resource,
-  name: Schema.String,
-  host: Schema.String,
-  boot: Schema.String,
-  sequence: Schema.Int,
-  leases: Schema.fromJsonString(Schema.Array(Lease)),
-  to: UndefinedFromNull(Schema.fromJsonString(Sizing)),
-});
+const operationSchema = <
+  const R extends Lease["resource"],
+  const K extends ReadonlyArray<Step["_tag"]>,
+>(
+  resource: R,
+  kinds: K
+) =>
+  Schema.Struct({
+    id: Schema.String,
+    kind: Schema.Literals(kinds),
+    resource: Schema.Literal(resource),
+    name: Schema.String,
+    host: Schema.String,
+    boot: Schema.String,
+    sequence: Schema.Int,
+    leases: Schema.fromJsonString(Schema.Array(Lease)),
+    to: UndefinedFromNull(Schema.fromJsonString(Sizing)),
+  });
+
+export const Operations = {
+  machine: operationSchema("machine", [
+    "make",
+    "start",
+    "stop",
+    "resize",
+    "join",
+    "remove",
+  ]),
+  checkpoint: operationSchema("checkpoint", ["capture", "deleteCheckpoint"]),
+};
+
+export const Operation = Schema.Union([
+  Operations.machine,
+  Operations.checkpoint,
+]);
 
 export type Operation = typeof Operation.Type;
+
+export type OperationOn<K extends Lease["resource"]> =
+  (typeof Operations)[K]["Type"];
+
+export type Begin<O extends Operation = Operation> = O extends unknown
+  ? Omit<O, "sequence">
+  : never;
 
 export type MachinePhase = Exclude<Phase, "waiting">;
 
@@ -187,9 +217,9 @@ export type Advanced<R> =
   | { readonly at: "absent" }
   | { readonly at: "busy"; readonly by: Operation };
 
-export interface Decision<R> {
+export interface Decision<R, O extends Operation> {
   readonly next: R | "removed";
-  readonly begin?: Omit<Operation, "sequence">;
+  readonly begin?: Begin<O>;
   readonly finish: boolean;
 }
 
@@ -208,7 +238,10 @@ export interface Interface {
   readonly advance: <K extends Lease["resource"]>(
     resource: K,
     name: string,
-    decide: (row: Rows[K], op: Operation | undefined) => Decision<Rows[K]>
+    decide: (
+      row: Rows[K],
+      op: OperationOn<K> | undefined
+    ) => Decision<Rows[K], OperationOn<K>>
   ) => Effect.Effect<Advanced<Rows[K]>, Internal>;
   readonly expire: (before: DateTime.Utc) => Effect.Effect<void, Internal>;
   readonly checkpoints: Effect.Effect<readonly CheckpointRow[], Internal>;
@@ -229,10 +262,10 @@ export interface Interface {
       lastBuild: number
     ) => Result.Result<A, E>
   ) => Effect.Effect<A, E | Internal>;
-  readonly operationOn: (
-    resource: Lease["resource"],
+  readonly operationOn: <K extends Lease["resource"]>(
+    resource: K,
     name: string
-  ) => Effect.Effect<Option.Option<Operation>, Internal>;
+  ) => Effect.Effect<Option.Option<OperationOn<K>>, Internal>;
   readonly hostBoot: (
     host: string
   ) => Effect.Effect<Option.Option<string>, Internal>;

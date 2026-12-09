@@ -17,11 +17,12 @@ import type {
   CheckpointRow,
   Leaf,
 } from "../src/checkpoint-chart.ts";
-import type { CheckpointFacts, Operation, ShownPhase } from "../src/store.ts";
+import { Operations } from "../src/store.ts";
+import type { CheckpointFacts, OperationOn, ShownPhase } from "../src/store.ts";
 import {
   checkpointFacts,
+  checkpointFlight,
   failure as error,
-  flight,
   freshBoot,
   when as at,
 } from "./chart-rows.ts";
@@ -31,23 +32,20 @@ const earlier = new Internal({ message: "an earlier failure" });
 const rowAt = (state: Leaf, fields?: Partial<CheckpointFacts>) =>
   ({ ...checkpointFacts(fields), state }) satisfies CheckpointRow;
 
-const inFlight = (kind: Operation["kind"]) =>
-  flight(kind, { resource: "checkpoint", name: "snap" });
-
-const onHost = (state: Leaf, kind?: Operation["kind"]) => {
+const onHost = (state: Leaf, kind?: OperationOn<"checkpoint">["kind"]) => {
   const { step } = metaOf(state);
 
   if (step === undefined) {
     return undefined;
   }
 
-  return inFlight(step === "any" ? (kind ?? "capture") : step);
+  return checkpointFlight(step === "any" ? (kind ?? "capture") : step);
 };
 
 const go = (
   row: CheckpointRow,
   event: CheckpointEvent,
-  kind?: Operation["kind"]
+  kind?: OperationOn<"checkpoint">["kind"]
 ) => applied(checkpointChart, row, event, onHost(row.state, kind));
 
 const leafOf = (row: CheckpointRow, event: CheckpointEvent) => {
@@ -219,8 +217,8 @@ const clearing: readonly Leaf[] = [
 const fixtures = leaves.flatMap((state) => {
   const { step } = metaOf(state);
 
-  const kinds: ReadonlyArray<Operation["kind"]> =
-    step === "any" ? ["capture", "deleteCheckpoint"] : ["capture"];
+  const kinds: ReadonlyArray<OperationOn<"checkpoint">["kind"]> =
+    step === "any" ? Operations.checkpoint.fields.kind.literals : ["capture"];
 
   return [undefined, earlier].flatMap((held) =>
     kinds.map((kind) => ({
@@ -407,7 +405,7 @@ describe("the chart", () => {
 
 describe("a delete", () => {
   it("during a capture lets the step drain, keeping its operation, then runs the delete whatever it reported", () => {
-    const capture = inFlight("capture");
+    const capture = checkpointFlight("capture");
 
     const draining = applied(
       checkpointChart,
@@ -441,7 +439,7 @@ describe("a delete", () => {
         checkpointChart,
         rowAt("deleting.draining"),
         { ...done, handle },
-        inFlight("capture")
+        checkpointFlight("capture")
       )
     ).toStrictEqual({
       next: rowAt("deleting.due", { handle }),
@@ -451,7 +449,7 @@ describe("a delete", () => {
 
   it("while a discard's delete runs takes that delete as its own, and drops the capture's error", () => {
     const row = rowAt("discarding.sent", { error: earlier });
-    const running = inFlight("deleteCheckpoint");
+    const running = checkpointFlight("deleteCheckpoint");
 
     expect(applied(checkpointChart, row, removal, running)).toStrictEqual({
       next: rowAt("deleting.sent"),
@@ -503,7 +501,7 @@ describe("a capture", () => {
         checkpointChart,
         rowAt("capturing.sent"),
         { ...done, handle },
-        inFlight("capture")
+        checkpointFlight("capture")
       )
     ).toStrictEqual({ next: rowAt("ready", { handle }), finish: true });
   });
@@ -529,7 +527,7 @@ describe("a capture", () => {
           checkpointChart,
           rowAt("capturing.sent"),
           { type: "reported", status, error, at, cleared: true },
-          inFlight("capture")
+          checkpointFlight("capture")
         )
       ).toStrictEqual({
         next: rowAt("failed", { error, failedAt: at }),

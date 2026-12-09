@@ -6,15 +6,13 @@ import type {
 } from "xstate";
 
 import type { FreshBoot } from "./hosts.ts";
-import type { Decision, Facts, Lease, Operation } from "./store.ts";
+import type { Begin, Decision, Facts, Lease, OperationOn } from "./store.ts";
 
 export type Activity = "read" | "follow" | "recheck" | "none";
 
-export type Step = Operation["kind"] | "any";
-
-export interface LeafMeta<Phase> {
+export interface LeafMeta<Phase, K extends Lease["resource"]> {
   readonly phase: Phase;
-  readonly step?: Step;
+  readonly step?: OperationOn<K>["kind"] | "any";
   readonly activity: Activity;
 }
 
@@ -47,20 +45,20 @@ export interface Chart<
   S extends Snapshot<L>,
   L extends string,
   E extends EventObject,
+  K extends Lease["resource"],
 > {
-  readonly resource: Lease["resource"];
   readonly resolve: (value: StateValue, context: S["context"]) => S;
   readonly transition: (
     snapshot: S,
     event: E
   ) => readonly [after: S, ...effects: unknown[]];
   readonly leaves: readonly L[];
-  readonly metaOf: (leaf: L) => LeafMeta<unknown>;
+  readonly metaOf: (leaf: L) => LeafMeta<unknown, K>;
   readonly begins: (
     row: Stated<S["context"], L>,
-    kind: Operation["kind"],
+    kind: OperationOn<K>["kind"],
     read: ReadOf<E>
-  ) => Pick<Operation, "id" | "boot" | "leases" | "to">;
+  ) => Begin<OperationOn<K>>;
 }
 
 interface Failed {
@@ -73,12 +71,12 @@ interface Reported<D> {
 }
 
 export const deletingRegion = <
-  const Id extends string,
+  const Id extends Lease["resource"],
   const Phase extends string,
   const Draining extends object,
 >(
   id: Id,
-  step: Operation["kind"],
+  step: OperationOn<Id>["kind"],
   phases: { readonly due: Phase; readonly held: Phase },
   draining: Draining
 ) =>
@@ -121,13 +119,13 @@ export const deletingRegion = <
   }) as const;
 
 export const undoingRegion = <
-  const Id extends string,
+  const Id extends Lease["resource"],
   const Phase extends string,
   D extends { readonly status: "done" },
   const Done,
 >(
   id: Id,
-  step: Operation["kind"],
+  step: OperationOn<Id>["kind"],
   phases: { readonly due: Phase; readonly sent: Phase; readonly held: Phase },
   done: (event: D) => Done
 ) =>
@@ -183,14 +181,18 @@ export const leavesOf = (
 
 export type TopOf<L> = L extends `${infer Top}.${string}` ? Top : L;
 
-export const rowLeavesOf = <L extends string, Phase>(
+export const rowLeavesOf = <
+  L extends string,
+  Phase,
+  K extends Lease["resource"],
+>(
   machine: Pick<AnyStateMachine, "id" | "root"> & {
     readonly getStateNodeById: (id: string) => {
-      readonly meta?: LeafMeta<Phase> | undefined;
+      readonly meta?: LeafMeta<Phase, K> | undefined;
     };
   }
 ) => {
-  const metaOf = (leaf: L): LeafMeta<Phase> => {
+  const metaOf = (leaf: L): LeafMeta<Phase, K> => {
     const { meta } = machine.getStateNodeById(`${machine.id}.${leaf}`);
 
     if (meta === undefined) {
@@ -232,12 +234,13 @@ export const applied = <
   S extends Snapshot<L>,
   L extends string,
   E extends EventObject,
+  K extends Lease["resource"],
 >(
-  chart: Chart<S, L, E>,
+  chart: Chart<S, L, E, K>,
   row: Stated<S["context"], L>,
   event: E,
-  op: Operation | undefined
-): Decision<Stated<S["context"], L>> => {
+  op: OperationOn<K> | undefined
+): Decision<Stated<S["context"], L>, OperationOn<K>> => {
   const before = chart.resolve(valueOf(row.state), row);
   const [after] = chart.transition(before, event);
 
@@ -272,13 +275,7 @@ export const applied = <
 
   return {
     next,
-    begin: {
-      kind: step,
-      resource: chart.resource,
-      name: row.name,
-      host: row.host,
-      ...chart.begins(row, step, event),
-    },
+    begin: chart.begins(row, step, event),
     finish: false,
   };
 };

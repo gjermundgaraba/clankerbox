@@ -19,6 +19,7 @@ import type {
   Interface as Store,
   Lease,
   Operation,
+  OperationOn,
 } from "./store.ts";
 
 const unreachableWait = Duration.seconds(1);
@@ -27,8 +28,11 @@ export type Heard = Exclude<Polled, { readonly at: "unreachable" }>;
 
 type Turned = "again" | "rest" | "over";
 
-export interface Resource<R extends { readonly state: string }> {
-  readonly kind: Lease["resource"];
+export interface Resource<
+  R extends { readonly state: string },
+  K extends Lease["resource"],
+> {
+  readonly kind: K;
   readonly find: (name: string) => Effect.Effect<Option.Option<R>, Internal>;
   readonly store: Pick<Store, "operationOn" | "watch">;
   readonly activityOf: (state: R["state"]) => Activity;
@@ -36,16 +40,22 @@ export interface Resource<R extends { readonly state: string }> {
     row: R,
     sweepAtRest: number | undefined
   ) => Effect.Effect<Advanced<R>, Internal | Unreachable>;
-  readonly polling: (row: R, op: Operation) => Effect.Effect<Polled, Internal>;
+  readonly polling: (
+    row: R,
+    op: OperationOn<K>
+  ) => Effect.Effect<Polled, Internal>;
   readonly following: (
     row: R,
-    op: Operation,
+    op: OperationOn<K>,
     heard: Heard
   ) => Effect.Effect<void, Internal>;
 }
 
-const ended = <R extends { readonly state: string }>(
-  resource: Resource<R>,
+const ended = <
+  R extends { readonly state: string },
+  K extends Lease["resource"],
+>(
+  resource: Resource<R, K>,
   by: Operation
 ) =>
   Effect.asVoid(
@@ -58,8 +68,11 @@ const ended = <R extends { readonly state: string }>(
     )
   );
 
-const looked = <R extends { readonly state: string }>(
-  resource: Resource<R>,
+const looked = <
+  R extends { readonly state: string },
+  K extends Lease["resource"],
+>(
+  resource: Resource<R, K>,
   found: R,
   latch: Latch.Latch,
   sweepAtRest: number | undefined
@@ -88,10 +101,13 @@ const looked = <R extends { readonly state: string }>(
     )
   );
 
-const polledFor = <R extends { readonly state: string }>(
-  resource: Resource<R>,
+const polledFor = <
+  R extends { readonly state: string },
+  K extends Lease["resource"],
+>(
+  resource: Resource<R, K>,
   found: R,
-  op: Operation,
+  op: OperationOn<K>,
   latch: Latch.Latch
 ) =>
   Effect.gen(function* () {
@@ -119,8 +135,11 @@ const polledFor = <R extends { readonly state: string }>(
     }
   }).pipe(Effect.annotateLogs({ operation: op.id, step: op.kind }));
 
-const followed = <R extends { readonly state: string }>(
-  resource: Resource<R>,
+const followed = <
+  R extends { readonly state: string },
+  K extends Lease["resource"],
+>(
+  resource: Resource<R, K>,
   name: string,
   found: R,
   latch: Latch.Latch
@@ -137,8 +156,11 @@ const followed = <R extends { readonly state: string }>(
     yield* polledFor(resource, found, op, latch);
   });
 
-const turn = <R extends { readonly state: string }>(
-  resource: Resource<R>,
+const turn = <
+  R extends { readonly state: string },
+  K extends Lease["resource"],
+>(
+  resource: Resource<R, K>,
   name: string,
   latch: Latch.Latch,
   sweepAtRest: number | undefined
@@ -220,9 +242,12 @@ interface Loop {
   pendingSweep: number;
 }
 
-export const driver = <R extends { readonly state: string }>(
+export const driver = <
+  R extends { readonly state: string },
+  K extends Lease["resource"],
+>(
   recheck: Duration.Duration,
-  resource: Resource<R>,
+  resource: Resource<R, K>,
   swept = false
 ): Effect.Effect<Driven, never, Scope.Scope> =>
   Effect.gen(function* () {
