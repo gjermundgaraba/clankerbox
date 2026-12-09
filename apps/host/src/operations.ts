@@ -11,7 +11,8 @@ import type {
   Step,
 } from "@clankerbox/host-contract";
 import {
-  pinRefusal,
+  restoreRefusal,
+  runningCopyRefusal,
   sizeRefusal,
   sizedBy,
 } from "@clankerbox/host-contract/traits";
@@ -27,6 +28,7 @@ import type {
   HostError,
   Invalid,
   Missing,
+  PinMismatch,
   Sizes,
   TailnetStatus,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -109,6 +111,9 @@ export interface Interface {
 export class Operations extends Context.Service<Operations, Interface>()(
   "@clankerbox/host/Operations"
 ) {}
+
+const refused = (refusal: PinMismatch | undefined) =>
+  refusal === undefined ? Effect.void : Effect.fail(refusal);
 
 const reportWait = Duration.seconds(5);
 
@@ -416,15 +421,6 @@ export const make = (
         })
       );
 
-    const pinned = (
-      of: Parameters<typeof pinRefusal>[0],
-      pin: string | undefined
-    ) => {
-      const refusal = pinRefusal(of, pin, runtime.pin);
-
-      return refusal === undefined ? Effect.void : Effect.fail(refusal);
-    };
-
     const stateNow = (machine: Target, what: string) =>
       Effect.gen(function* () {
         const seen = stateIn(
@@ -445,9 +441,7 @@ export const make = (
 
     const copiedPinned = (machine: Target, pin: string | undefined) =>
       Effect.flatMap(stateNow(machine, "copied"), (seen) =>
-        seen === "running"
-          ? pinned({ copyOfRunning: machine.name }, pin)
-          : Effect.void
+        refused(runningCopyRefusal(machine.name, seen, pin, runtime.pin))
       );
 
     const originOf = (source: Source): Effect.Effect<Origin, HostError> =>
@@ -468,7 +462,7 @@ export const make = (
         if (source._tag === "checkpoint") {
           const { checkpoint, pin } = source;
 
-          yield* pinned({ restoreOfAnyCheckpoint: checkpoint.name }, pin);
+          yield* refused(restoreRefusal(checkpoint.name, pin, runtime.pin));
 
           const { handle } = yield* checkpointTarget(checkpoint);
 

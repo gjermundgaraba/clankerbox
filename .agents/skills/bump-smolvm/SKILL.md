@@ -711,8 +711,8 @@ as it is.
   `/bin/true` in the guest before it returns (`probe_restored_guest`,
   src/agent/fork.rs). Ours: `pin`, so a checkpoint of a running machine is
   restored only under the release that saved it, and a running machine is captured or forked only
-  when its VM booted under the host's (`pinned` and `copiedPinned` in
-  `apps/host/src/operations.ts`, over the host contract's `pinRefusal`); under it a
+  when its VM booted under the host's (the host contract's `restoreRefusal`
+  and `runningCopyRefusal`, which `apps/host/src/operations.ts` calls); under it a
   restore's digest is the installed rootfs's, so the store stays empty. If
   smolvm starts enforcing the engine build itself, the pin could go.
 - Store mode: `--store` with `--history 0` (the default keeps 32 generations, so
