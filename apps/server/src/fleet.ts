@@ -4,7 +4,7 @@ import type {
   Unreported,
   Usage,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { Array as Arr, Cause, DateTime, Effect, Option } from "effect";
+import { Cause, DateTime, Effect, Option } from "effect";
 import type { Duration } from "effect";
 
 import { applied } from "./chart.ts";
@@ -12,7 +12,8 @@ import { unread } from "./hosts.ts";
 import type { Fresh, Interface as Hosts } from "./hosts.ts";
 import { machineChart, stageOf } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
-import { identityOf, mayHoldVm, refOf } from "./steps.ts";
+import { readStates } from "./machine-view.ts";
+import { mayHoldVm, refOf } from "./steps.ts";
 import type { Interface as Store } from "./store.ts";
 
 export interface CapacityRead {
@@ -165,8 +166,6 @@ export interface Swept {
   readonly seen: MachineState | undefined;
 }
 
-export const sweepBatch = 100;
-
 export const sweep = (
   hosts: Hosts,
   rows: readonly MachineRow[],
@@ -186,32 +185,17 @@ export const sweep = (
           { discard: true }
         );
 
-        yield* Effect.forEach(
-          Arr.chunksOf(made, sweepBatch),
-          (batch) =>
-            hosts
-              .call(host, (api) =>
-                api.readMachines({ machines: batch.map(identityOf) })
-              )
-              .pipe(
-                Effect.flatMap((answers) => {
-                  const read = new Map(
-                    answers.map(({ name, state }) => [name, state])
-                  );
+        const read = yield* readStates(hosts, made);
 
-                  return Effect.forEach(
-                    batch,
-                    (found) =>
-                      each(found, {
-                        host,
-                        info,
-                        seen: read.get(found.name) ?? "unknown",
-                      }),
-                    { discard: true }
-                  );
-                }),
-                Effect.ignore
-              ),
+        yield* Effect.forEach(
+          made,
+          (found) => {
+            const seen = read.get(found.name);
+
+            return seen === undefined
+              ? Effect.void
+              : each(found, { host, info, seen });
+          },
           { discard: true }
         );
       }).pipe(Effect.ignore),

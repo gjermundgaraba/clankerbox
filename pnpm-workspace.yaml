@@ -32,7 +32,6 @@ minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
   - vite-plus
   - "@gjermundgaraba/*"
-  - "@gjermundgaraba-designs/*"
   - "@clanker-stuff/*"
   - effect
   - "@effect/*"

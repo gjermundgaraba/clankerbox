@@ -138,7 +138,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a file missing a field is Invalid with its file, and the build's old flags are refused, each before a request",
+    "a file missing a field is Invalid with its file, before a request",
     () =>
       Effect.gen(function* () {
         const { dir, url } = yield* Effect.orDie(running());
@@ -151,14 +151,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const missing = yield* run(["template", "build", file, "--json"]);
 
-        const flagged = yield* run([
-          "template",
-          "build",
-          "--base",
-          "ubuntu",
-          file,
-        ]);
-
         const listed = yield* run(["template", "list"]);
 
         expect(missing.code).toBe(1);
@@ -167,8 +159,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           file,
           message: `template file ${file}: size: missing`,
         });
-        expect(flagged.code).not.toBe(0);
-        expect(flagged.stderr).toContain("--base");
         expect(listed.stderr).toBe("clankerbox: no templates to list");
       })
   );

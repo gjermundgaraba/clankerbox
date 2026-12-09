@@ -90,7 +90,7 @@ import {
 import { placing, unjoinedCopy } from "./placement.ts";
 import type { Candidate } from "./placement.ts";
 import { machineStep, refOf } from "./steps.ts";
-import { madeOn, notFound, readUntil, Store } from "./store.ts";
+import { notFound, readUntil, Store } from "./store.ts";
 import type {
   BuildRow,
   Interface as StoreInterface,
@@ -405,7 +405,7 @@ export const make = (
         : {
             host: candidate.host,
             instance: newId(),
-            ...madeOn(info.traits),
+            runtime: info.traits.runtime,
             pin: info.pin,
             source: candidate.source,
           };
@@ -690,7 +690,7 @@ export const make = (
           name,
           instance: newId(),
           createdAt: yield* DateTime.now,
-          ...madeOn(info.traits),
+          runtime: info.traits.runtime,
           base: spec.base,
           cpu: spec.cpu,
           ramMib: spec.ramMib,
@@ -941,7 +941,12 @@ export const make = (
         const info = hosts.known(found.host);
 
         if (info !== undefined && stageOf(found.state) === "made") {
-          const refusal = sizeRefusal(info.traits, id, found, size);
+          const refusal = sizeRefusal(
+            info.traits,
+            id,
+            found,
+            sizeClasses[size]
+          );
 
           if (refusal !== undefined) {
             return yield* refusal;
