@@ -3,8 +3,8 @@ import type { Server, Socket } from "node:net";
 
 import * as NodeStream from "@effect/platform-node/NodeStream";
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect, FiberSet, Function, Layer, Stream } from "effect";
-import type { Scope, Option } from "effect";
+import { Effect, FiberSet, Function, Layer, Option, Stream } from "effect";
+import type { Scope } from "effect";
 
 import { Relays } from "../reach.ts";
 import type { Listener, RelaysInterface } from "../reach.ts";
@@ -60,79 +60,74 @@ const connection = (
   );
 
 export const make: Effect.Effect<RelaysInterface, never, Scope.Scope> =
-  Effect.gen(function* () {
-    const run = yield* FiberSet.makeRuntime<never, unknown, never>();
-    const servers = new Set<Server>();
+  Effect.map(
+    FiberSet.makeRuntime<never, unknown, never>(),
+    (run): RelaysInterface => ({
+      bind: (address, port) =>
+        Effect.acquireRelease(
+          Effect.callback<
+            Option.Option<{
+              readonly server: Server;
+              readonly listener: Listener;
+            }>,
+            Internal
+          >((resume) => {
+            const server = createServer({ allowHalfOpen: true });
+            let carried: Dial | undefined;
 
-    const closed = (server: Server) =>
-      Effect.sync(() => {
-        if (servers.delete(server)) {
-          server.close();
-        }
-      });
+            const refused = (error: NodeJS.ErrnoException) => {
+              resume(
+                error.code === "EADDRINUSE" || error.code === "EACCES"
+                  ? Effect.succeedNone
+                  : Effect.fail(
+                      new Internal({
+                        message: `the relay couldn't listen on ${address}:${port}: ${error.message}`,
+                      })
+                    )
+              );
+            };
 
-    yield* Effect.addFinalizer(() =>
-      Effect.forEach([...servers], closed, { discard: true })
-    );
+            server.once("error", refused);
 
-    const bind = (
-      address: string,
-      port: number
-    ): Effect.Effect<Option.Option<Listener>, Internal> =>
-      Effect.callback((resume) => {
-        const server = createServer({ allowHalfOpen: true });
-        let carried: Dial | undefined;
+            server.listen({ host: address, port, exclusive: true }, () => {
+              server.on("connection", (socket) => {
+                socket.on("error", Function.constVoid);
 
-        const refused = (error: NodeJS.ErrnoException) => {
-          resume(
-            error.code === "EADDRINUSE" || error.code === "EACCES"
-              ? Effect.succeedNone
-              : Effect.fail(
-                  new Internal({
-                    message: `the relay couldn't listen on ${address}:${port}: ${error.message}`,
-                  })
-                )
-          );
-        };
-
-        server.once("error", refused);
-
-        server.listen({ host: address, port, exclusive: true }, () => {
-          server.on("connection", (socket) => {
-            socket.on("error", Function.constVoid);
-
-            if (carried === undefined) {
-              socket.destroy();
-            } else {
-              run(connection(address, socket, port, carried));
-            }
-          });
-          server.off("error", refused);
-          server.on("error", (error) => {
-            run(
-              Effect.logWarning(`relay ${address}:${port}: ${error.message}`)
-            );
-          });
-          servers.add(server);
-          resume(
-            Effect.succeedSome({
-              relay: (dial) =>
-                Effect.sync(() => {
-                  carried = dial;
-                }),
-              close: closed(server),
+                if (carried === undefined) {
+                  socket.destroy();
+                } else {
+                  run(connection(address, socket, port, carried));
+                }
+              });
+              server.off("error", refused);
+              server.on("error", (error) => {
+                run(
+                  Effect.logWarning(
+                    `relay ${address}:${port}: ${error.message}`
+                  )
+                );
+              });
+              resume(
+                Effect.succeedSome({
+                  server,
+                  listener: {
+                    relay: (dial) =>
+                      Effect.sync(() => {
+                        carried = dial;
+                      }),
+                  },
+                })
+              );
+            });
+          }),
+          (bound) =>
+            Effect.sync(() => {
+              if (Option.isSome(bound)) {
+                bound.value.server.close();
+              }
             })
-          );
-        });
-
-        return Effect.sync(() => {
-          if (!servers.has(server)) {
-            server.close();
-          }
-        });
-      });
-
-    return { bind };
-  });
+        ).pipe(Effect.map(Option.map(({ listener }) => listener))),
+    })
+  );
 
 export const layer: Layer.Layer<Relays> = Layer.effect(Relays, make);

@@ -91,10 +91,7 @@ export const runner = (options?: RunnerOptions) =>
                 bind: (_, port) =>
                   Effect.map(binds(port), (bound) =>
                     bound
-                      ? Option.some({
-                          relay: () => Effect.void,
-                          close: Effect.void,
-                        })
+                      ? Option.some({ relay: () => Effect.void })
                       : Option.none()
                   ),
               })

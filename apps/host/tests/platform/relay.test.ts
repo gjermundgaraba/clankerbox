@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Effect, Fiber, Option } from "effect";
+import { Effect, Exit, Fiber, Option, Scope } from "effect";
 import { expect } from "vite-plus/test";
 
 import { cliIn } from "../../src/platform/process.ts";
@@ -38,8 +38,6 @@ const relayingOn = (port: number, dial: Dial) =>
     });
 
     yield* listener.relay(dial);
-
-    return listener;
   });
 
 const connected = async (port: number): Promise<Socket> => {
@@ -173,8 +171,21 @@ layer(NodeServices.layer)((it) => {
       Effect.gen(function* () {
         const marker = path.join(yield* scratch, "marker");
         const port = yield* freePort;
-        const listener = yield* relayingOn(port, yield* echo(marker));
-        const again = yield* (yield* relaying).bind(address, port);
+        const dial = yield* echo(marker);
+        const relays = yield* relaying;
+        const listening = yield* Scope.make();
+
+        const listener = yield* Scope.provide(
+          relays.bind(address, port),
+          listening
+        );
+
+        yield* Option.match(listener, {
+          onNone: () => Effect.die(`port ${port} was taken`),
+          onSome: (bound) => bound.relay(dial),
+        });
+
+        const again = yield* relays.bind(address, port);
 
         const open = yield* Effect.promise(async () => await connected(port));
         const chunks: Buffer[] = [];
@@ -191,7 +202,7 @@ layer(NodeServices.layer)((it) => {
         yield* Effect.promise(async () => {
           await echoed;
         });
-        yield* listener.close;
+        yield* Scope.close(listening, Exit.void);
         expect(yield* refusal(port)).toHaveProperty("code", "ECONNREFUSED");
 
         open.end("still here");
@@ -254,9 +265,12 @@ layer(NodeServices.layer)((it) => {
         const port = yield* freePort;
         const relays = yield* relaying;
 
-        const fiber = yield* Effect.forkChild(relays.bind(address, port), {
-          startImmediately: true,
-        });
+        const fiber = yield* Effect.forkChild(
+          Effect.scoped(relays.bind(address, port)),
+          {
+            startImmediately: true,
+          }
+        );
 
         yield* Fiber.interrupt(fiber);
 
