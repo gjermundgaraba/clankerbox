@@ -1,3 +1,4 @@
+import { mintToken, parseCallers } from "@clankerbox/host-contract/serving";
 import {
   callerNameRefusal,
   describeFileError,
@@ -5,7 +6,6 @@ import {
   NotFound,
   tokenRows,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { mintToken, parseCallers } from "@gjermundgaraba/clankerbox-sdk/node";
 import {
   Console,
   DateTime,

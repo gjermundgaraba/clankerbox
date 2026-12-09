@@ -1,8 +1,8 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { hashToken, mintToken } from "@gjermundgaraba/clankerbox-sdk/node";
 import {
   mkdir,
   write,
@@ -10,7 +10,7 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { transport } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
-import { Effect, Redacted } from "effect";
+import { Effect } from "effect";
 import { afterEach, expect } from "vite-plus/test";
 
 import {
@@ -136,13 +136,11 @@ layer(NodeServices.layer)((it) => {
       Effect.gen(function* () {
         const dir = yield* scratch;
         const config = path.join(dir, "config.json");
-        const { token } = mintToken("caller", "laptop");
+        const digits = "5e".repeat(32);
+        const token = `cbx_${digits}`;
         const stub = server();
 
-        yield* write(
-          path.join(dir, "laptop.token"),
-          `${Redacted.value(token)}\n`
-        );
+        yield* write(path.join(dir, "laptop.token"), `${token}\n`);
         yield* write(
           config,
           JSON.stringify({ server: secureUrl, token: "laptop.token" })
@@ -155,7 +153,7 @@ layer(NodeServices.layer)((it) => {
         expect(code).toBe(0);
         expect(stub.authorizations).not.toStrictEqual([]);
         expect(new Set(stub.authorizations)).toStrictEqual(
-          new Set([`Bearer ${Redacted.value(token)}`])
+          new Set([`Bearer ${token}`])
         );
 
         const needs =
@@ -165,17 +163,13 @@ layer(NodeServices.layer)((it) => {
           ["raw.token", "laptop\n", "no token"],
           [
             "hash.token",
-            `${Buffer.from(hashToken(Redacted.value(token))).toString("hex")}\n`,
+            `${createHash("sha256").update(token).digest("hex")}\n`,
             "a SHA-256, which a callers file or store keeps, not the token",
           ],
-          [
-            "host.token",
-            `${Redacted.value(mintToken("host", "cp").token)}\n`,
-            "a host's token",
-          ],
+          ["host.token", `cbxh_${digits}\n`, "a host's token"],
           [
             "bare.token",
-            `${Redacted.value(token).slice("cbx_".length)}\n`,
+            `${digits}\n`,
             "a SHA-256, which a callers file or store keeps, not the token",
           ],
         ] as const) {

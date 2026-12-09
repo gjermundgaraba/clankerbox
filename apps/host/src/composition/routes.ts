@@ -1,14 +1,10 @@
 import { HostHttp } from "@clankerbox/host-contract";
-import {
-  refuseBrowsers,
-  version,
-  versionCheck,
-} from "@gjermundgaraba/clankerbox-sdk";
-import { requireToken } from "@gjermundgaraba/clankerbox-sdk/node";
-import type { Caller } from "@gjermundgaraba/clankerbox-sdk/node";
+import { serve } from "@clankerbox/host-contract/serving";
+import type { Caller } from "@clankerbox/host-contract/serving";
+import { version } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 
 import { Operations } from "../operations.ts";
 import { Runtime, stateIn } from "../runtime.ts";
@@ -54,17 +50,12 @@ const app = (config: Served) =>
     })
   );
 
-export const routes = (
+export const serving = (
   config: Served,
   callers: readonly Caller[] | undefined
 ) =>
-  ActionHttp.layer(HostHttp, [app(config)]).pipe(
-    Layer.provide(versionCheck("host").layer),
-    Layer.provide(
-      requireToken(
-        "host",
-        callers === undefined ? undefined : Effect.succeed(callers)
-      ).layer
-    ),
-    Layer.provide(refuseBrowsers("host").layer)
+  serve(
+    "host",
+    callers === undefined ? undefined : Effect.succeed(callers),
+    ActionHttp.layer(HostHttp, [app(config)])
   );

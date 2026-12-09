@@ -170,8 +170,8 @@ export default config({
               "^\\.\\.?/[a-z-]+(/[a-z-]+)?\\.ts$",
               "^node:http$",
               "^@effect/platform-node/",
-              "^@clankerbox/host-contract/journal$",
-              "^@gjermundgaraba/clankerbox-sdk(/node)?$",
+              "^@clankerbox/host-contract/serving$",
+              "^@gjermundgaraba/clankerbox-sdk$",
               "^@gjermundgaraba/effect-actions/",
               "^effect$",
               "^effect/(cli|http)$",
@@ -183,7 +183,10 @@ export default config({
       },
     },
     {
-      excludeFiles: ["packages/host-contract/src/journal.ts"],
+      excludeFiles: [
+        "packages/host-contract/src/journal.ts",
+        "packages/host-contract/src/serving.ts",
+      ],
       files: ["packages/host-contract/src/*.ts"],
       rules: {
         "fence/allowed-imports": [
@@ -196,7 +199,7 @@ export default config({
               "^@gjermundgaraba/effect-actions/",
             ],
             because:
-              "the host contract is schemas and actions, shared by the server and the host alone; the journal alone serves HTTP",
+              "the host contract is schemas and actions, shared by the server and the host alone; the journal and serving.ts alone serve HTTP",
           },
         ],
       },
@@ -210,6 +213,26 @@ export default config({
             allow: ["^effect$", "^effect/http$"],
             because:
               "the journal is a middleware over Effect's HTTP server, of the requests the server and a host each serve",
+          },
+        ],
+      },
+    },
+    {
+      files: ["packages/host-contract/src/serving.ts"],
+      rules: {
+        "fence/allowed-imports": [
+          "error",
+          {
+            allow: [
+              "^\\./journal\\.ts$",
+              "^node:(crypto|http|https|net)$",
+              "^effect$",
+              "^effect/http$",
+              "^@gjermundgaraba/clankerbox-sdk$",
+              "^@gjermundgaraba/effect-actions/Action$",
+            ],
+            because:
+              "serving.ts is the guarded server the control plane and a host each listen with, over Node's HTTP and Effect's router; it never loads a client or a runtime",
           },
         ],
       },

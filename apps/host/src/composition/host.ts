@@ -1,14 +1,12 @@
 import type { Server } from "node:http";
 
 import { stoppingStatus } from "@clankerbox/host-contract";
-import { journal } from "@clankerbox/host-contract/journal";
+import { closingServer } from "@clankerbox/host-contract/serving";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
-import { closingServer } from "@gjermundgaraba/clankerbox-sdk/node";
 import { Effect, Layer } from "effect";
 import type { FileSystem, Path } from "effect";
-import { HttpRouter } from "effect/http";
 import type {
   Etag,
   HttpPlatform,
@@ -25,7 +23,7 @@ import { Runtime } from "../runtime.ts";
 import type { CannotStart } from "../runtime.ts";
 import type { HostSettings } from "../settings.ts";
 import type { HostConfig } from "./config.ts";
-import { routes } from "./routes.ts";
+import { serving } from "./routes.ts";
 
 export type ServerLayer = Layer.Layer<
   | HttpServer.HttpServer
@@ -84,10 +82,7 @@ export const hostLayer = <E, R>(
   HostError | CannotStart | E,
   Exclude<R, PortProbe> | FileSystem.FileSystem | Path.Path
 > =>
-  HttpRouter.serve(routes(config, config.callers), {
-    disableLogger: true,
-    middleware: journal,
-  }).pipe(
+  serving(config, config.callers).pipe(
     Layer.provideMerge(
       Layer.catchTag(server, "ServeError", (error) =>
         Layer.effectContext(

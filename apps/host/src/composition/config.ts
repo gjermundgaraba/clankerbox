@@ -1,20 +1,20 @@
 import { isIP } from "node:net";
 
 import {
+  AnyAddress,
+  listenRefusal,
+  readCallers,
+  readTls,
+  TlsFiles,
+} from "@clankerbox/host-contract/serving";
+import type { Caller, Tls } from "@clankerbox/host-contract/serving";
+import {
   describeFileError,
   describeIssues,
   HostId,
   Invalid,
   Port,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Caller, Tls } from "@gjermundgaraba/clankerbox-sdk/node";
-import {
-  AnyAddress,
-  listenRefusal,
-  readCallers,
-  readTls,
-  TlsFiles,
-} from "@gjermundgaraba/clankerbox-sdk/node";
 import { Effect, FileSystem, Option, Path, Schema } from "effect";
 
 import { Box } from "../box.ts";

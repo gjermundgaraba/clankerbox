@@ -1,3 +1,4 @@
+import { mintToken, readCallers } from "@clankerbox/host-contract/serving";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import {
@@ -12,7 +13,6 @@ import {
   RuntimeName,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { MachineSpec } from "@gjermundgaraba/clankerbox-sdk";
-import { mintToken, readCallers } from "@gjermundgaraba/clankerbox-sdk/node";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Effect, Exit, Fiber, Layer, Redacted, Schema } from "effect";

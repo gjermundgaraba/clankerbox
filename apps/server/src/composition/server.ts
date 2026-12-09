@@ -1,10 +1,8 @@
-import { journal } from "@clankerbox/host-contract/journal";
+import { closingServer } from "@clankerbox/host-contract/serving";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
-import { closingServer } from "@gjermundgaraba/clankerbox-sdk/node";
 import { Effect, Layer } from "effect";
 import type { FileSystem, Path } from "effect";
-import { HttpRouter } from "effect/http";
 import type {
   Etag,
   HttpClient,
@@ -22,7 +20,7 @@ import type { CannotStart, Store } from "../store.ts";
 import type { Tailnet } from "../tailnet.ts";
 import * as Templates from "../templates.ts";
 import type { ServerConfig } from "./config.ts";
-import { routes } from "./routes.ts";
+import { serving } from "./routes.ts";
 
 export type ServerLayer = Layer.Layer<
   | HttpServer.HttpServer
@@ -59,10 +57,7 @@ export const serverLayer = (
   CannotStart | Internal,
   HttpClient.HttpClient | FileSystem.FileSystem
 > =>
-  HttpRouter.serve(routes(config.tokens === true), {
-    disableLogger: true,
-    middleware: journal,
-  }).pipe(
+  serving(config.tokens === true).pipe(
     Layer.provideMerge(
       Layer.catchTag(server, "ServeError", (error) =>
         Layer.effectContext(

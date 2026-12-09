@@ -1,11 +1,11 @@
 import path from "node:path";
 
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { layer } from "@effect/vitest";
 import {
   callerInConstantTime,
   readCallers,
-} from "@gjermundgaraba/clankerbox-sdk/node";
+} from "@clankerbox/host-contract/serving";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { layer } from "@effect/vitest";
 import {
   exists,
   read,

@@ -10,6 +10,7 @@ import {
   Effect,
   Layer,
   Predicate,
+  Schema,
 } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
 import type { HttpClient } from "effect/http";
@@ -27,9 +28,9 @@ import {
   NotFound,
   NotOffered,
   RuntimeName,
+  release,
   templateRef,
   version,
-  versionCheck,
   versionHeader,
   SizeClass,
   sizeClasses,
@@ -51,6 +52,8 @@ import type {
   Phase,
   Template,
 } from "../src/index.ts";
+
+const encodeInvalid = Schema.encodeSync(Invalid);
 
 export type Step<Row, Stage> = Stage | Partial<Row> | "gone" | "down" | "cut";
 
@@ -777,9 +780,8 @@ export const stubServer = (options: StubServerOptions = {}) => {
     revokeToken: () => Effect.fail(new Invalid({ message: "keeps no tokens" })),
   });
 
-  const routes = ActionHttp.layer(Http, [app]).pipe(
-    Layer.provide(versionCheck("control plane", options.version).layer)
-  );
+  const routes = ActionHttp.layer(Http, [app]);
+  const own = options.version ?? version;
 
   const web = HttpRouter.toWebHandler(
     routes.pipe(Layer.provide(HttpServer.layerServices)),
@@ -821,10 +823,22 @@ export const stubServer = (options: StubServerOptions = {}) => {
       request: Request,
       context?: Context.Context<never>
     ): Promise<Response> => {
-      versions.push(request.headers.get(versionHeader));
+      const caller = request.headers.get(versionHeader);
+
+      versions.push(caller);
       authorizations.push(request.headers.get("authorization"));
 
-      const response = await web.handler(request, context);
+      const response =
+        caller !== null && release(caller) === release(own)
+          ? await web.handler(request, context)
+          : Response.json(
+              encodeInvalid(
+                new Invalid({
+                  message: `this control plane runs clankerbox ${own} and the caller is ${caller}; their major.minor must match`,
+                })
+              ),
+              { status: 400 }
+            );
 
       const lost = replyLost;
 

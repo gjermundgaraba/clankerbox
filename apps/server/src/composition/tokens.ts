@@ -1,7 +1,7 @@
+import { CurrentCaller, mintToken } from "@clankerbox/host-contract/serving";
+import type { Caller } from "@clankerbox/host-contract/serving";
 import { Invalid, NotFound } from "@gjermundgaraba/clankerbox-sdk";
 import type { MintRequest, Token } from "@gjermundgaraba/clankerbox-sdk";
-import { CurrentCaller, mintToken } from "@gjermundgaraba/clankerbox-sdk/node";
-import type { Caller } from "@gjermundgaraba/clankerbox-sdk/node";
 import { DateTime, Effect, Option, Redacted } from "effect";
 
 import { Store } from "../store.ts";

@@ -1,9 +1,10 @@
 import { it } from "@effect/vitest";
+import { Invalid } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 import { describe, expect } from "vite-plus/test";
 
-import { Invalid, refuseBrowsers } from "../src/index.ts";
+import { refuseBrowsers } from "../src/serving.ts";
 
 const decodeInvalid = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Invalid)
