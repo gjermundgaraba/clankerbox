@@ -20,7 +20,7 @@ import { expect } from "vite-plus/test";
 
 import {
   addCaller,
-  addTokenOffline,
+  addToken,
   listTokensOffline,
   revokeTokenOffline,
   token as tokenCommand,
@@ -124,8 +124,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         for (const add of [
           (name: string) => addCaller(file, name),
-          (name: string) =>
-            addTokenOffline(path.join(file, "no-config.json"), name),
+          (name: string) => addToken(path.join(file, "no-config.json"), name),
         ]) {
           expect((yield* Effect.flip(add(hash))).message).toBe(
             "abababab… is a SHA-256, not a name: give the caller's name, and token add mints its token"
@@ -172,7 +171,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const planned = yield* plane({ tokens: true });
 
-        const token = yield* addTokenOffline(
+        const token = yield* addToken(
           yield* serverConfig(planned.stateDir),
           "root"
         );
@@ -201,7 +200,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* Effect.addFinalizer(() => served.crash);
 
         const refused = yield* Effect.flip(
-          addTokenOffline(yield* serverConfig(planned.stateDir), "root")
+          addToken(yield* serverConfig(planned.stateDir), "root")
         );
 
         expect(refused.message).toContain(
@@ -218,7 +217,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const planned = yield* plane({ tokens: true });
         const file = yield* serverConfig(planned.stateDir);
-        const root = yield* addTokenOffline(file, "root");
+        const root = yield* addToken(file, "root");
         const first = yield* planned.start();
 
         const leaked = yield* (yield* clientOf(first.url, {
@@ -277,7 +276,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ["planted", true],
         ]);
 
-        const fresh = yield* addTokenOffline(file, "root-2");
+        const fresh = yield* addToken(file, "root-2");
         const second = yield* planned.start(Number(new URL(first.url).port));
 
         yield* Effect.addFinalizer(() => second.crash);
@@ -309,7 +308,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const planned = yield* plane({ tokens: true });
         const file = yield* serverConfig(planned.stateDir);
 
-        yield* addTokenOffline(file, "root");
+        yield* addToken(file, "root");
 
         const nobody = yield* Effect.flip(revokeTokenOffline(file, "nobody"));
 

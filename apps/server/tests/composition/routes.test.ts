@@ -20,7 +20,7 @@ import { FetchHttpClient } from "effect/http";
 import { expect } from "vite-plus/test";
 
 import type { Store } from "../../src/store.ts";
-import { tokens } from "../../src/tokens.ts";
+import { tokensIn } from "../../src/tokens.ts";
 import { clientOf, eventually, plane, running, runtimes } from "../support.ts";
 
 const spec: MachineSpec = {
@@ -69,9 +69,7 @@ const bearing = (token: Redacted.Redacted) => ({
 
 const seeded = (store: Store["Service"], name: string) =>
   Effect.gen(function* () {
-    const { token } = yield* tokens(store, (minted) =>
-      mintToken("caller", minted)
-    ).add(name, undefined);
+    const { token } = yield* tokensIn(store, mintToken).mint(name, undefined);
 
     return token;
   });

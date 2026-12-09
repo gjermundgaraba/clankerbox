@@ -17,15 +17,15 @@ import { Hosts, listed } from "../hosts.ts";
 import { Machines } from "../machines.ts";
 import { Store } from "../store.ts";
 import { Templates } from "../templates.ts";
-import { tokenActions, tokens, unrevoked } from "../tokens.ts";
+import { tokenActions, tokensIn, unrevoked } from "../tokens.ts";
 
-const app = (tokensOn: boolean) =>
+const app = (tokens: boolean) =>
   Action.implement(
     Http.actions,
     Effect.gen(function* () {
       const managing = tokenActions(
-        tokensOn,
-        tokens(yield* Store, (name) => mintToken("caller", name)),
+        tokens,
+        tokensIn(yield* Store, mintToken),
         Effect.map(CurrentCaller, (caller) => caller?.name)
       );
 
@@ -61,11 +61,11 @@ const app = (tokensOn: boolean) =>
     })
   );
 
-export const routes = (tokensOn: boolean) =>
-  ActionHttp.layer(Http, [app(tokensOn)]).pipe(
+export const routes = (tokens: boolean) =>
+  ActionHttp.layer(Http, [app(tokens)]).pipe(
     Layer.provide(versionCheck("control plane").layer),
     Layer.provide(
-      tokensOn
+      tokens
         ? Layer.unwrap(
             Effect.gen(function* () {
               const store = yield* Store;

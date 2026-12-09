@@ -1,10 +1,17 @@
 import { Invalid, NotFound } from "@gjermundgaraba/clankerbox-sdk";
-import type { MintRequest, Token } from "@gjermundgaraba/clankerbox-sdk";
+import type {
+  MintRequest,
+  Token,
+  TokenKind,
+} from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime, Effect, Option, Redacted } from "effect";
 
 import type { Store, TokenRow } from "./store.ts";
 
-export type Mint = (name: string) => {
+type Mint = (
+  kind: TokenKind,
+  name: string
+) => {
   readonly token: Redacted.Redacted;
   readonly hash: Uint8Array;
 };
@@ -24,11 +31,11 @@ export const unrevoked = (store: Store["Service"]) =>
     Effect.orDie
   );
 
-export const tokens = (store: Store["Service"], mint: Mint) => ({
+export const tokensIn = (store: Store["Service"], mint: Mint) => ({
   list: Effect.map(store.tokens, (rows) => rows.map(tokenOf)),
-  add: (name: string, mintedBy: string | undefined) =>
+  mint: (name: string, mintedBy: string | undefined) =>
     Effect.gen(function* () {
-      const { token, hash } = mint(name);
+      const { token, hash } = mint("caller", name);
 
       const row: TokenRow = {
         name,
@@ -56,7 +63,7 @@ export const tokens = (store: Store["Service"], mint: Mint) => ({
 
 export const tokenActions = (
   enabled: boolean,
-  kept: ReturnType<typeof tokens>,
+  kept: ReturnType<typeof tokensIn>,
   caller: Effect.Effect<string | undefined>
 ) => {
   const enabledOnly = enabled
@@ -74,7 +81,7 @@ export const tokenActions = (
       Effect.gen(function* () {
         yield* enabledOnly;
 
-        const added = yield* kept.add(name, yield* caller);
+        const added = yield* kept.mint(name, yield* caller);
 
         return { ...added, token: Redacted.value(added.token) };
       }),

@@ -11,8 +11,7 @@ import type { PlatformError } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 
 import * as Sqlite from "../platform/sqlite.ts";
-import type { Store } from "../store.ts";
-import { tokens } from "../tokens.ts";
+import { tokensIn } from "../tokens.ts";
 import { loadConfig } from "./config.ts";
 
 export const addCaller = (
@@ -94,10 +93,7 @@ const stoppedStore = (config: string, made: "made if absent" | "must exist") =>
     );
   });
 
-const offline = (store: Store["Service"]) =>
-  tokens(store, (name) => mintToken("caller", name));
-
-export const addTokenOffline = (config: string, name: string) =>
+export const addToken = (config: string, name: string) =>
   Effect.scoped(
     Effect.gen(function* () {
       const misnamed = callerNameRefusal(name);
@@ -108,7 +104,7 @@ export const addTokenOffline = (config: string, name: string) =>
 
       const store = yield* stoppedStore(config, "made if absent");
 
-      return (yield* offline(store).add(name, undefined)).token;
+      return (yield* tokensIn(store, mintToken).mint(name, undefined)).token;
     })
   );
 
@@ -116,14 +112,14 @@ export const listTokensOffline = (config: string) =>
   Effect.scoped(
     Effect.flatMap(
       stoppedStore(config, "must exist"),
-      (store) => offline(store).list
+      (store) => tokensIn(store, mintToken).list
     )
   );
 
 export const revokeTokenOffline = (config: string, name: string) =>
   Effect.scoped(
     Effect.flatMap(stoppedStore(config, "must exist"), (store) =>
-      offline(store).revoke(name)
+      tokensIn(store, mintToken).revoke(name)
     )
   );
 
@@ -197,7 +193,7 @@ const add = Command.make(
       }
 
       if (Option.isSome(config)) {
-        const token = yield* addTokenOffline(config.value, name);
+        const token = yield* addToken(config.value, name);
 
         yield* Console.log(Redacted.value(token));
 
