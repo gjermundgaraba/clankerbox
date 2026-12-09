@@ -15,8 +15,8 @@ import { driver } from "../src/driver.ts";
 import type { Heard, Resource } from "../src/driver.ts";
 import { Unanswered } from "../src/hosts.ts";
 import type { Polled } from "../src/operations.ts";
-import type { Advanced } from "../src/store.ts";
-import { flight } from "./chart-rows.ts";
+import type { Advanced, Lease, Operation, OperationOn } from "../src/store.ts";
+import { checkpointFlight, flight } from "./chart-rows.ts";
 
 type State = "reading" | "following" | "rechecking" | "resting";
 
@@ -59,10 +59,13 @@ const settled = Effect.forEach(
 
 interface Hooks {
   afterRead?: Effect.Effect<void>;
-  looking?: Resource<Row>["looking"];
-  polling?: Resource<Row>["polling"];
-  following?: Resource<Row>["following"];
-  operationOn?: Resource<Row>["store"]["operationOn"];
+  looking?: Resource<Row, "machine">["looking"];
+  polling?: Resource<Row, "machine">["polling"];
+  following?: Resource<Row, "machine">["following"];
+  operationOn?: (
+    resource: Lease["resource"],
+    name: string
+  ) => Effect.Effect<Option.Option<Operation>>;
   noOperation?: boolean;
 }
 
@@ -80,7 +83,7 @@ const harness = (start: Row | undefined, swept = false) =>
     const hooks: Hooks = {};
     const writes = yield* PubSub.unbounded<"written">();
 
-    const { drive, beginSweep, rechecking } = yield* driver<Row>(
+    const { drive, beginSweep, rechecking } = yield* driver<Row, "machine">(
       recheck,
       {
         kind: "machine",
@@ -95,11 +98,17 @@ const harness = (start: Row | undefined, swept = false) =>
           }),
         store: {
           operationOn: (resource, name) =>
-            hooks.operationOn?.(resource, name) ??
-            Effect.succeed(
-              hooks.noOperation === true
-                ? Option.none()
-                : Option.some(flight("stop"))
+            Effect.map(
+              hooks.operationOn?.(resource, name) ??
+                Effect.succeed(
+                  hooks.noOperation === true
+                    ? Option.none()
+                    : Option.some(flight("stop"))
+                ),
+              Option.filter(
+                (op): op is OperationOn<typeof resource> =>
+                  op.resource === resource
+              )
             ),
           watch: () =>
             Effect.map(PubSub.subscribe(writes), (subscription) =>
@@ -498,11 +507,7 @@ describe("a loop", () => {
           state: "reading",
         });
 
-        const capture = flight("capture", {
-          id: "capture",
-          resource: "checkpoint",
-          name: "snap",
-        });
+        const capture = checkpointFlight("capture", { id: "capture" });
 
         const holding = { now: true };
 
@@ -540,7 +545,7 @@ describe("a loop", () => {
   it.effect("a wake cuts short a wait on a lease", () =>
     Effect.gen(function* () {
       const { counts, hooks, drive } = yield* harness({ state: "reading" });
-      const capture = flight("capture", { id: "capture" });
+      const capture = checkpointFlight("capture", { id: "capture" });
 
       hooks.looking = () => Effect.succeed({ at: "busy", by: capture });
       hooks.operationOn = () => Effect.succeedSome(capture);

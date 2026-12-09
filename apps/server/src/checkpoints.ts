@@ -39,7 +39,7 @@ import { madeMachine, Machines } from "./machines.ts";
 import { collect, cutShort, poll, unreported } from "./operations.ts";
 import { checkpointStep } from "./steps.ts";
 import { notFound, readUntil, Store } from "./store.ts";
-import type { Operation } from "./store.ts";
+import type { OperationOn } from "./store.ts";
 
 export interface Interface {
   readonly list: (
@@ -89,7 +89,7 @@ const expired = (record: CheckpointRow, now: DateTime.Utc): boolean =>
   DateTime.toEpochMillis(record.expiresAt) < DateTime.toEpochMillis(now);
 
 const reportedBy = (
-  op: Operation,
+  op: OperationOn<"checkpoint">,
   { status, outcome, error }: Report,
   at: DateTime.Utc
 ): CheckpointEvent => {
@@ -139,14 +139,22 @@ export const make = (settings: {
         applied(checkpointChart, found, event, op)
       );
 
-    const lostWhy = (record: CheckpointRow, op: Operation, why: string) =>
+    const lostWhy = (
+      record: CheckpointRow,
+      op: OperationOn<"checkpoint">,
+      why: string
+    ) =>
       Effect.map(store.findMachine(record.machine), (source) =>
         op.kind === "capture" && Option.isNone(source)
           ? notFound("machine", record.machine)
           : unreported(op, why)
       );
 
-    const following = (record: CheckpointRow, op: Operation, heard: Heard) =>
+    const following = (
+      record: CheckpointRow,
+      op: OperationOn<"checkpoint">,
+      heard: Heard
+    ) =>
       Effect.gen(function* () {
         if (heard.at === "running") {
           return;

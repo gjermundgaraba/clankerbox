@@ -3,7 +3,7 @@ import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { Brand, DateTime } from "effect";
 
 import type { FreshBoot } from "../src/hosts.ts";
-import type { CheckpointFacts, Facts, Operation } from "../src/store.ts";
+import type { CheckpointFacts, Facts, OperationOn } from "../src/store.ts";
 
 export const freshBoot = Brand.nominal<FreshBoot>();
 
@@ -41,19 +41,34 @@ export const facts = (fields?: Partial<Facts>): Facts => ({
   ...fields,
 });
 
-export const flight = (
-  kind: Operation["kind"],
-  fields?: Partial<Operation>
-): Operation => ({
+const operation = {
   id: "op",
-  kind,
-  resource: "machine",
-  name: "dev",
   host: "linux",
   boot: "boot",
   sequence: 1,
   leases: [],
   to: undefined,
+};
+
+export const flight = (
+  kind: OperationOn<"machine">["kind"],
+  fields?: Partial<OperationOn<"machine">>
+): OperationOn<"machine"> => ({
+  ...operation,
+  kind,
+  resource: "machine",
+  name: "dev",
+  ...fields,
+});
+
+export const checkpointFlight = (
+  kind: OperationOn<"checkpoint">["kind"],
+  fields?: Partial<OperationOn<"checkpoint">>
+): OperationOn<"checkpoint"> => ({
+  ...operation,
+  kind,
+  resource: "checkpoint",
+  name: "snap",
   ...fields,
 });
 

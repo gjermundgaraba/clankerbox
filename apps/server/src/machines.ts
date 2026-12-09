@@ -95,7 +95,7 @@ import { notFound, readUntil, Store } from "./store.ts";
 import type {
   BuildRow,
   Interface as StoreInterface,
-  Operation,
+  OperationOn,
   TemplateRow,
 } from "./store.ts";
 import {
@@ -414,7 +414,7 @@ export const make = (
 
     const reportedBy = (
       found: MachineRow,
-      op: Operation,
+      op: OperationOn<"machine">,
       { status, outcome, error }: Report,
       at: DateTime.Utc
     ): MachineEvent => {
@@ -493,7 +493,11 @@ export const make = (
           })
         );
 
-    const following = (found: MachineRow, op: Operation, heard: Heard) =>
+    const following = (
+      found: MachineRow,
+      op: OperationOn<"machine">,
+      heard: Heard
+    ) =>
       Effect.gen(function* () {
         const { name } = found;
 
