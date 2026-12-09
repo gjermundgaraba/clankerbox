@@ -8,7 +8,6 @@ import { Effect } from "effect";
 import type { Schema } from "effect";
 import { expect } from "vite-plus/test";
 
-import { Box } from "../../src/box.ts";
 import { loadConfig } from "../../src/composition/config.ts";
 import { publishAddress } from "../../src/settings.ts";
 import type { ReservedPorts } from "../../src/settings.ts";
@@ -30,19 +29,13 @@ const linuxDefault: ReservedPorts = {
   owner: "Linux's default ephemeral ports",
 };
 
-const onBox = (ephemeralPorts: ReservedPorts) =>
-  Effect.provideService(Box, {
-    uid: 0,
-    ephemeralPorts,
-  });
-
 const load = (contents: Schema.Json, ephemeral = linuxDefault) =>
   Effect.gen(function* () {
     const file = path.join(yield* scratch, "host.json");
 
     yield* write(file, JSON.stringify(contents));
 
-    return { file, loaded: onBox(ephemeral)(loadConfig(file)) };
+    return { file, loaded: loadConfig(file, ephemeral) };
   });
 
 const tls = { cert: "cert.pem", key: "key.pem" };
@@ -454,9 +447,9 @@ layer(NodeServices.layer)((it) => {
     Effect.gen(function* () {
       const missing = path.join(yield* scratch, "nope.json");
 
-      const error = yield* Effect.flip(
-        onBox(linuxDefault)(loadConfig(missing))
-      ).pipe(Effect.provide(NodeServices.layer));
+      const error = yield* Effect.flip(loadConfig(missing, linuxDefault)).pipe(
+        Effect.provide(NodeServices.layer)
+      );
 
       expect(error._tag).toBe("Invalid");
       expect(error.file).toBe(missing);

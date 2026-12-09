@@ -81,10 +81,10 @@ const configured = Effect.gen(function* () {
     return none;
   }
 
-  const config = yield* loadConfig(file).pipe(
-    Effect.provide(NodeBox.layer),
-    Effect.orDie
-  );
+  const config = yield* loadConfig(
+    file,
+    yield* NodeBox.ephemeralPorts(process.platform)
+  ).pipe(Effect.orDie);
 
   const read: Configured = {
     address: config.listen.address,

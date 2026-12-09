@@ -29,11 +29,9 @@ import {
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
-import { Box } from "../../../src/box.ts";
 import { runCommand } from "../../../src/exec.ts";
 import { PortProbe } from "../../../src/machine-ports.ts";
 import * as Operations from "../../../src/operations.ts";
-import { defaultEphemeralPorts } from "../../../src/platform/box.ts";
 import * as Relay from "../../../src/platform/relay.ts";
 import {
   checkpointName,
@@ -47,7 +45,6 @@ import {
   settleScript,
   supported,
 } from "../../../src/platform/tart/tart.ts";
-import * as Tart from "../../../src/platform/tart/tart.ts";
 import type { Settings } from "../../../src/platform/tart/tart.ts";
 import { diskGibOf } from "../../../src/platform/tart/traits.ts";
 import * as Reach from "../../../src/reach.ts";
@@ -64,7 +61,7 @@ import type {
 import { binary, scriptedMac } from "../../scripted-mac.ts";
 import type { ScriptedMac } from "../../scripted-mac.ts";
 import { scripted } from "../../scripted.ts";
-import { admitOn, eventually, noHttp, suitePorts } from "../../support.ts";
+import { admitOn, eventually, suitePorts } from "../../support.ts";
 
 const failure = (error: HostError) => [error._tag, error.message];
 
@@ -219,38 +216,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     ]);
   });
 
-  it.effect(
-    "a Tart host takes its user from the box it runs on, and refuses to start where the box tells of none",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
+  it.effect("a Tart host refuses to start with no user to run as", () =>
+    Effect.gen(function* () {
+      const refused = yield* Effect.flip(
+        runtimeOn({ settings: { uid: undefined } })
+      );
 
-        const refused = yield* Effect.flip(
-          Layer.build(
-            Tart.layer(
-              { binary },
-              {
-                id: "mac",
-                stateDir: dir,
-              }
-            )
-          ).pipe(
-            Effect.provide(noHttp),
-            Effect.provideService(
-              Box,
-              Box.of({
-                uid: undefined,
-                ephemeralPorts: defaultEphemeralPorts("darwin"),
-              })
-            )
-          )
-        );
-
-        expect(refused).toMatchObject({
-          _tag: "CannotStart",
-          message: "a Tart host runs on macOS, as a user",
-        });
-      }).pipe(Effect.scoped)
+      expect(refused).toMatchObject({
+        _tag: "CannotStart",
+        message: "a Tart host runs on macOS, as a user",
+      });
+    })
   );
 
   it.effect(
