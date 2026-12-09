@@ -603,9 +603,9 @@ as it is.
   `--remove-port`) but refuses a paused one (`InvalidState`, `UpdateCmd`'s
   `run`, src/cli/machine.rs). Ours: `SMOLVM_PUBLISH_ADDR` is the host's
   `listen.address`; a make's claim probes the IPv4 address before the port
-  is given, and `admit` probes a machine's port before every boot of it but
-  a running resize's (`checkPort`, `smolvm/admission.ts`), answering
-  `Capacity` with no smolvm call where another program holds it.
+  is given, and the host's published reach probes a machine's port before
+  every boot of it but a running resize's (`checkPort`, `reach.ts`),
+  answering `Capacity` with no smolvm call where another program holds it.
 - Setting `SMOLVM_PUBLISH_ADDR` makes the egress floor strict by default; the
   values are `strict`, `metadata` and `off` (`floor_mode`,
   crates/smolvm-network/src/egress.rs), and no per-machine flag weakens strict

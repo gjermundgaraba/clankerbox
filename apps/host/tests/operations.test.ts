@@ -914,10 +914,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a start admits a VM the runtime holds stopped beside the machines that run, and not one it holds running",
+    "a start admits a VM the runtime holds stopped beside the machines that run, and not one it holds running, whose VM holds its port",
     () =>
       Effect.gen(function* () {
-        const host = yield* runner({ ramBudgetMib: 1024 });
+        const held = new Set<number>();
+
+        const host = yield* runner({
+          ramBudgetMib: 1024,
+          probe: { free: (_, port) => Effect.succeed(!held.has(port)) },
+        });
+
         const dev = ref("dev", reached(firstPort));
         const other = ref("other", reached(firstPort + 1));
 
@@ -930,6 +936,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host,
           makes("other", { setup: { script: hostKeySetup } })
         );
+        held.add(portIn(other));
 
         const refused = yield* finished(
           host,
