@@ -71,7 +71,7 @@ export type Operation =
 
 export interface Preset {
   readonly traits: RuntimeTraits;
-  readonly guest: Interface["guest"];
+  readonly uname: "Linux" | "Darwin";
   readonly pin: string | undefined;
   readonly baseImages: Interface["baseImages"];
   readonly admits: boolean;
@@ -89,7 +89,7 @@ export const fixed: RuntimeTraits = {
 export const presets = {
   smolvm: {
     traits: smolvm,
-    guest: "debian",
+    uname: "Linux",
     pin: "fake 1",
     baseImages: "haveLoginUser",
     admits: true,
@@ -100,7 +100,7 @@ export const presets = {
   },
   tart: {
     traits: tart,
-    guest: "macos",
+    uname: "Darwin",
     pin: undefined,
     baseImages: "haveLoginUser",
     admits: true,
@@ -111,7 +111,7 @@ export const presets = {
   },
   fixed: {
     traits: fixed,
-    guest: "debian",
+    uname: "Linux",
     pin: undefined,
     baseImages: "lackLoginUser",
     admits: false,
@@ -853,7 +853,10 @@ export const fakeRuntime = (options: FakeOptions) => {
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const layerScope = yield* Effect.scope;
-      const bin = yield* Effect.sync(() => writeStubs(options.dir));
+
+      const bin = yield* Effect.sync(() =>
+        writeStubs(options.dir, preset.uname)
+      );
 
       const probe: Probe =
         options.probesPorts === true
@@ -894,7 +897,7 @@ export const fakeRuntime = (options: FakeOptions) => {
                 );
                 furnish(root, bin);
 
-                if (preset.guest === "macos") {
+                if (preset.uname === "Darwin") {
                   await writeFile(path.join(root, "etc", "passwd"), macLogin);
                 }
 
@@ -915,14 +918,13 @@ export const fakeRuntime = (options: FakeOptions) => {
         reach: relayed
           ? {
               _tag: "relayed",
-              address,
               dial: (machine) => {
                 record(`relay ${machine.name}`);
 
                 return (input) => input;
               },
             }
-          : { _tag: "published", address },
+          : { _tag: "published" },
         admission: preset.admits
           ? {
               admit: (activation: Activation) =>
@@ -949,11 +951,7 @@ export const fakeRuntime = (options: FakeOptions) => {
             }
           : undefined,
         traits,
-        guest: preset.guest,
         kernel: "ownPerMachine",
-        startup: Effect.sync(() => {
-          record("startup");
-        }),
         find: (machine) =>
           Effect.suspend(() => {
             searches.push(machine.name);

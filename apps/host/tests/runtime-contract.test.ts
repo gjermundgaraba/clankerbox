@@ -44,7 +44,6 @@ const tartAdapter = Effect.gen(function* () {
 
 const facetsOf = (runtime: Interface) => ({
   traits: runtime.traits,
-  guest: runtime.guest,
   baseImages: runtime.baseImages,
   pinned: runtime.pin !== undefined,
   reach: runtime.reach._tag,
@@ -53,7 +52,6 @@ const facetsOf = (runtime: Interface) => ({
 
 const presetFacets = (preset: Preset) => ({
   traits: preset.traits,
-  guest: preset.guest,
   baseImages: preset.baseImages,
   pinned: preset.pin !== undefined,
   reach: preset.relayed ? "relayed" : "published",
@@ -62,7 +60,7 @@ const presetFacets = (preset: Preset) => ({
 
 describe("the fake runtime's presets", () => {
   it.effect(
-    "are shaped as the smolvm and Tart adapters are, traits, guest, reach and facets",
+    "are shaped as the smolvm and Tart adapters are, traits, reach and facets",
     () =>
       Effect.gen(function* () {
         const adapters = {
@@ -168,8 +166,6 @@ runtimeContract({
   sizes: { cpu: 4, ramMib: 8192, diskGib: 60 },
   fixture: Effect.gen(function* () {
     const { mac, runtime } = yield* tartAdapter;
-
-    yield* runtime.startup;
 
     let refusing = false;
 

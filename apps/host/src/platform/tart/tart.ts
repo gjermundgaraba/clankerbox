@@ -49,7 +49,6 @@ import type {
   StateError,
   Target,
 } from "../../runtime.ts";
-import { publishAddress } from "../../settings.ts";
 import type { HostSettings } from "../../settings.ts";
 import { allotted, inUse } from "../../usage.ts";
 import { cliIn, expect, files } from "../process.ts";
@@ -65,7 +64,6 @@ export const TartSettings = Schema.Struct({
 
 export interface Settings {
   readonly binary: string;
-  readonly publishAddress: string;
   readonly hostId: string;
   readonly stateDir: string;
   readonly uid: number | undefined;
@@ -819,13 +817,17 @@ export const make = (
       }
     };
 
+    yield* files(
+      `couldn't create ${jobs}`,
+      fs.makeDirectory(jobs, { recursive: true, mode: 0o700 })
+    );
+
     return {
       version: reported,
       pin: undefined,
       baseImages: "haveLoginUser",
       reach: {
         _tag: "relayed",
-        address: settings.publishAddress,
         dial: (machine) =>
           inGuest.dial(settings.binary, [
             "exec",
@@ -850,12 +852,7 @@ export const make = (
         ),
       },
       traits,
-      guest: "macos",
       kernel: "ownPerMachine",
-      startup: files(
-        `couldn't create ${jobs}`,
-        fs.makeDirectory(jobs, { recursive: true, mode: 0o700 })
-      ),
       find: Effect.fn("Tart.find")(function* (machine) {
         const handle = vmOf(machine);
 
@@ -980,7 +977,7 @@ export const make = (
 
 export const layer = (
   settings: typeof TartSettings.Type,
-  config: Pick<HostSettings, "id" | "stateDir" | "listen" | "publish">
+  config: Pick<HostSettings, "id" | "stateDir">
 ): Layer.Layer<
   Runtime,
   HostError | CannotStart,
@@ -996,7 +993,6 @@ export const layer = (
 
       return yield* make({
         binary: settings.binary,
-        publishAddress: publishAddress(config),
         hostId: config.id,
         stateDir: config.stateDir,
         uid: box.uid,

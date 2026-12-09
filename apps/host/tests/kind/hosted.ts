@@ -1,7 +1,8 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe } from "@effect/vitest";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   Context,
@@ -26,6 +27,7 @@ import { SweepEvery } from "../../src/platform/tombstones.ts";
 import type { Dial } from "../../src/runtime.ts";
 import { Handle, Runtime } from "../../src/runtime.ts";
 import { faultyHttp } from "../platform/faulty-http.ts";
+import { runtimeContract } from "../runtime-contract.ts";
 import type { Faults, Fixture } from "../runtime-contract.ts";
 
 export const dir = process.env["CLANKERBOX_KIND"] ?? "";
@@ -250,6 +252,25 @@ export const fixture = Effect.map(
   hosted,
   ({ runtime, faults, unmarked }): Fixture => ({ runtime, faults, unmarked })
 );
+
+const contractParts = readdirSync(import.meta.dirname)
+  .filter((file) => /^contract-\d+\.test\.ts$/u.test(file))
+  .toSorted();
+
+export const contractPart = (file: string) =>
+  describe.runIf(dir !== "")("agent-sandbox, on kind", () => {
+    runtimeContract({
+      name: "agent-sandbox adapter's",
+      image: base,
+      sizes: { cpu: 1, ramMib: 512, diskGib: 1 },
+      stallTimeout: 600_000,
+      fixture,
+      part: {
+        index: contractParts.indexOf(path.basename(file)) + 1,
+        of: contractParts.length,
+      },
+    });
+  });
 
 export const sizes = { cpu: 1, ramMib: 512, diskGib: 2 };
 

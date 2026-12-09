@@ -47,7 +47,6 @@ import type {
   Sizes,
   Target,
 } from "../../runtime.ts";
-import { publishAddress } from "../../settings.ts";
 import type { HostSettings } from "../../settings.ts";
 import {
   KeyedApiUrl,
@@ -958,18 +957,15 @@ export const make = (
 
     const runtime: Found = {
       traits,
-      guest: "debian",
       kernel: "ownPerMachine",
       version: "v1",
       pin: undefined,
       baseImages: "lackLoginUser",
       reach: {
         _tag: "relayed",
-        address: publishAddress(host),
         dial: tunnel(api, sockets),
       },
       admission: undefined,
-      startup: Effect.void,
       find: (machine) =>
         Effect.andThen(
           told([machine]),

@@ -94,7 +94,9 @@ const isFolder = (span: string) =>
   tracked.some((file) => file.split("/").slice(0, -1).includes(span));
 
 const stillNamed = (span: string) =>
-  tracked.some(namedBy(span)) || sources.some((text) => text.includes(span));
+  tracked.some(namedBy(span)) ||
+  isFolder(span) ||
+  sources.some((text) => text.includes(span));
 
 const memberGone = (span: string) => {
   const qualified =

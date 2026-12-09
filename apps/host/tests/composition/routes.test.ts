@@ -520,7 +520,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               status === 400 && body.includes('"_tag":"InvalidInput"')
           )
         ).toStrictEqual([true, true, true]);
-        expect(fake.calls).toStrictEqual(["startup"]);
+        expect(fake.calls).toStrictEqual([]);
       })
   );
 
@@ -540,7 +540,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
       expect(tooLong.status).toBe(400);
       expect(tooLong.body).toContain('"_tag":"InvalidInput"');
-      expect(fake.calls).toStrictEqual(["startup"]);
+      expect(fake.calls).toStrictEqual([]);
     })
   );
 
@@ -595,7 +595,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const observed = [...fake.observed];
         const served = yield* post(url, "runOperation", bodies.runOperation);
 
-        expect(calls).toStrictEqual(["startup"]);
+        expect(calls).toStrictEqual([]);
         expect(observed).toStrictEqual([]);
         expect(served.status).toBe(200);
       })
@@ -659,7 +659,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           }
         }
 
-        expect(fake.calls).toStrictEqual(["startup"]);
+        expect(fake.calls).toStrictEqual([]);
         expect(fake.observed).toStrictEqual([]);
 
         const served = yield* post(

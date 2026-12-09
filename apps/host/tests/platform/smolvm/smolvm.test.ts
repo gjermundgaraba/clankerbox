@@ -116,6 +116,17 @@ const runtimeOf = (
   probe = everyPortFree
 ) =>
   make(settings, box).pipe(
+    Effect.tap(() =>
+      Effect.repeat(
+        Effect.andThen(
+          Effect.yieldNow,
+          Effect.sync(() =>
+            spawner.calls.some(({ args }) => args[1] === listing[1])
+          )
+        ),
+        { until: Boolean, times: 10_000 }
+      )
+    ),
     Effect.provide(
       Layer.mergeAll(
         NodeServices.layer,
@@ -173,7 +184,7 @@ const machine = sized({
 
 const smolvmArgs = (calls: readonly Call[]) =>
   calls
-    .slice(1)
+    .slice(2)
     .map((call) =>
       call.file.endsWith("/smolvm") ? call.args : [call.file, ...call.args]
     );
@@ -294,10 +305,10 @@ layer(NodeServices.layer)((it) => {
         const runtime = yield* runtimeOf(settings, spawner);
 
         expect(runtime.version).toBe(minimumVersion);
-        expect(spawner.calls).toStrictEqual([
-          {
+        expect(spawner.calls).toStrictEqual(
+          [["--version"], listing].map((args) => ({
             file: path.join(settings.prefix, "smolvm"),
-            args: ["--version"],
+            args,
             env: {
               PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
               HOME: path.join(settings.stateDir, "smolvm"),
@@ -316,8 +327,8 @@ layer(NodeServices.layer)((it) => {
             },
             stdin: undefined,
             detached: true,
-          },
-        ]);
+          }))
+        );
         expect(environment(settings)).not.toHaveProperty("SMOLVM_BOOT_BINARY");
       })
   );
@@ -523,7 +534,7 @@ layer(NodeServices.layer)((it) => {
           "gone-01234567",
         ])
       );
-      expect(spawner.calls).toHaveLength(5);
+      expect(spawner.calls).toHaveLength(6);
     })
   );
 
@@ -1588,21 +1599,19 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "startup empties the forks area and makes the runtime's directories",
+    "a smolvm runtime empties the forks area and makes its directories as it is made",
     () =>
       Effect.gen(function* () {
         const settings = yield* prepared();
         const paths = pathsIn(settings.stateDir);
 
-        const runtime = yield* runtimeOf(
-          settings,
-          scripted(() => {})
-        );
-
         yield* mkdir(
           path.join(paths.forks, "old-01234567", "old-01234567.checkpoint")
         );
-        yield* runtime.startup;
+        yield* runtimeOf(
+          settings,
+          scripted(() => {})
+        );
 
         expect(yield* readDirectory(paths.forks)).toStrictEqual([]);
         expect(
@@ -1836,14 +1845,13 @@ layer(NodeServices.layer)((it) => {
     () =>
       Effect.gen(function* () {
         const model = smolvmModel();
-        const runtime = yield* runtimeOf(yield* prepared(), model.spawner);
         const child = childOf("web-1");
         const base = parkedByOlderHost(model, child);
         const lone = baseOf({ ...buildRef, name: "built-fedcba9876543210" });
 
         model.vms.set(lone, { state: "frozen", forwards: [] });
 
-        yield* runtime.startup;
+        const runtime = yield* runtimeOf(yield* prepared(), model.spawner);
         yield* waitFor(
           Effect.sync(() => model.vms.has(lone)),
           (left) => !left
@@ -1902,9 +1910,8 @@ layer(NodeServices.layer)((it) => {
 
         model.faults.reply = undefined;
 
-        const restarted = yield* runtimeOf(settings, model.spawner);
+        yield* runtimeOf(settings, model.spawner);
 
-        yield* restarted.startup;
         yield* waitFor(
           Effect.sync(() => model.vms.has(base)),
           (left) => !left
@@ -2033,18 +2040,9 @@ layer(NodeServices.layer)((it) => {
         const runtime = yield* runtimeOf(settings, spawner);
         const store = path.join(settings.stateDir, "forks", "copy-abcdefab");
 
-        yield* runtime.startup;
-        yield* waitFor(
-          Effect.sync(
-            () =>
-              spawner.calls.filter(({ args }) => args[1] === listing[1]).length
-          ),
-          (lists) => lists === 1
-        );
         yield* runtime.make(copy, fromMachine(machine), copyPort);
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          listing,
           ["machine", "status", "--name", "dev-01234567", "--json"],
           [
             "machine",
@@ -2143,8 +2141,6 @@ layer(NodeServices.layer)((it) => {
         forking({ exitCode: 1, stderr: "Error: no space\n" })
       );
 
-      yield* runtime.startup;
-
       const error = yield* Effect.flip(
         runtime.make(copy, fromMachine(machine), copyPort)
       );
@@ -2236,17 +2232,22 @@ layer(NodeServices.layer)((it) => {
       Effect.gen(function* () {
         const settings = yield* prepared();
         const spawner = scripted(() => {});
-        const runtime = yield* runtimeOf(settings, spawner);
         const store = path.join(settings.stateDir, "checkpoints");
+        const prune = ["machine", "checkpoint-prune", "--store", store];
 
         yield* mkdir(path.join(store, "snap-fedcba98.checkpoint", "objects"));
         yield* mkdir(path.join(store, "objects"));
+
+        const runtime = yield* runtimeOf(settings, spawner);
+
+        yield* waitFor(
+          Effect.sync(() => smolvmArgs(spawner.calls)),
+          (calls) => calls.length === 1
+        );
         yield* runtime.deleteCheckpoint(ramCheckpoint);
 
         expect(yield* readDirectory(store)).toStrictEqual(["objects"]);
-        expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          ["machine", "checkpoint-prune", "--store", store],
-        ]);
+        expect(smolvmArgs(spawner.calls)).toStrictEqual([prune, prune]);
       })
   );
 
@@ -2258,17 +2259,9 @@ layer(NodeServices.layer)((it) => {
         const spawner = scripted(() => {});
         const runtime = yield* runtimeOf(settings, spawner);
 
-        yield* runtime.startup;
-        yield* waitFor(
-          Effect.sync(
-            () =>
-              spawner.calls.filter(({ args }) => args[1] === listing[1]).length
-          ),
-          (lists) => lists === 1
-        );
         yield* runtime.deleteCheckpoint(ramCheckpoint);
 
-        expect(smolvmArgs(spawner.calls)).toStrictEqual([listing]);
+        expect(smolvmArgs(spawner.calls)).toStrictEqual([]);
       })
   );
 
@@ -2278,18 +2271,17 @@ layer(NodeServices.layer)((it) => {
       Effect.gen(function* () {
         const settings = yield* prepared();
         const spawner = scripted(() => {});
-        const runtime = yield* runtimeOf(settings, spawner);
         const store = path.join(settings.stateDir, "checkpoints");
         const prune = ["machine", "checkpoint-prune", "--store", store];
 
         yield* mkdir(path.join(store, "objects"));
-        yield* runtime.startup;
+        yield* runtimeOf(settings, spawner);
         yield* waitFor(
           Effect.sync(() => smolvmArgs(spawner.calls)),
           (calls) => calls.some((call) => call[1] === prune[1])
         );
 
-        expect(smolvmArgs(spawner.calls)).toStrictEqual([listing, prune]);
+        expect(smolvmArgs(spawner.calls)).toStrictEqual([prune]);
       })
   );
 });
@@ -2344,7 +2336,7 @@ const operationsOver = (runtime: Interface) =>
       id: "smolvm",
       bases: new Map([["ubuntu", image]]),
     }).pipe(
-      Layer.provide(Reach.layer({ first: 10_100, last: 10_109 })),
+      Layer.provide(Reach.layer("127.0.0.1", { first: 10_100, last: 10_109 })),
       Layer.provideMerge(Layer.succeed(Runtime, runtime)),
       Layer.provide(
         Layer.merge(Layer.succeed(PortProbe, everyPortFree), Relay.layer)

@@ -18,8 +18,8 @@ import * as Operations from "../operations.ts";
 import * as BindProbe from "../platform/bind-probe.ts";
 import * as Relay from "../platform/relay.ts";
 import * as Reach from "../reach.ts";
-import { Runtime } from "../runtime.ts";
-import type { CannotStart } from "../runtime.ts";
+import type { CannotStart, Runtime } from "../runtime.ts";
+import { publishAddress } from "../settings.ts";
 import type { HostSettings } from "../settings.ts";
 import type { HostConfig } from "./config.ts";
 import { serving } from "./routes.ts";
@@ -68,10 +68,6 @@ export const hostServer = ({
     }
   );
 
-const startedUp = Layer.effectDiscard(
-  Effect.flatMap(Runtime, ({ startup }) => startup)
-);
-
 export const hostLayer = <E, R>(
   config: HostSettings & Pick<HostConfig, "callers">,
   runtime: Layer.Layer<Runtime, E, R>,
@@ -84,7 +80,9 @@ export const hostLayer = <E, R>(
   serving(config).pipe(
     Layer.provideMerge(listening(server, config.listen)),
     Layer.provideMerge(Operations.layer(config)),
-    Layer.provideMerge(Reach.layer(config.machinePorts)),
-    Layer.provide(Layer.mergeAll(BindProbe.layer, Relay.layer, startedUp)),
+    Layer.provideMerge(
+      Reach.layer(publishAddress(config), config.machinePorts)
+    ),
+    Layer.provide(Layer.mergeAll(BindProbe.layer, Relay.layer)),
     Layer.provideMerge(Layer.provide(runtime, BindProbe.layer))
   );
