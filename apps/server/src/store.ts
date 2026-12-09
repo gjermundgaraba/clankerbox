@@ -176,6 +176,7 @@ export const BuildRow = Schema.Struct({
   phase: Build.fields.phase,
   error: UndefinedFromNull(Schema.fromJsonString(HostError)),
   host: Schema.String,
+  builder: UndefinedFromNull(Schema.String),
   base: Schema.String,
   cpu: Schema.Int,
   ramMib: Schema.Int,

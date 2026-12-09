@@ -1,4 +1,3 @@
-import type { HostInfo } from "@clankerbox/host-contract";
 import { newId } from "@clankerbox/host-contract/traits";
 import {
   buildId,
@@ -8,7 +7,6 @@ import {
   keptBuilds,
   Missing,
   NotFound,
-  sizeClasses,
   withClass,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
@@ -34,12 +32,10 @@ import { heldCopy } from "./checkpoint-chart.ts";
 import type { CheckpointRow } from "./checkpoint-chart.ts";
 import { Checkpoints } from "./checkpoints.ts";
 import { apart } from "./driver.ts";
-import { Hosts } from "./hosts.ts";
+import type { MachineRow } from "./machine-chart.ts";
 import { Machines } from "./machines.ts";
-import { placing } from "./placement.ts";
 import { Store } from "./store.ts";
 import type { BuildRow, TemplateRow } from "./store.ts";
-import { Tailnet, unserved } from "./tailnet.ts";
 
 export interface Interface {
   readonly list: Effect.Effect<readonly Template[], Internal>;
@@ -97,7 +93,14 @@ const shownBuild = (
 
 type Facts = Pick<
   BuildRow,
-  "base" | "cpu" | "ramMib" | "diskGib" | "setupTimeoutSeconds" | "tailnet"
+  | "base"
+  | "cpu"
+  | "ramMib"
+  | "diskGib"
+  | "setupTimeoutSeconds"
+  | "tailnet"
+  | "host"
+  | "builder"
 >;
 
 const shown = (
@@ -117,6 +120,12 @@ const shown = (
 const building = ({ builds }: TemplateRow) =>
   builds.find(({ phase }) => phase === "building");
 
+const stillBuilding = (name: string, running: BuildRow, then: string) =>
+  new Conflict({
+    message: `template ${name} is building ${buildId(name, running.number)}: ${then} once that ends`,
+    id: name,
+  });
+
 const revised = (
   row: TemplateRow,
   number: number,
@@ -134,7 +143,7 @@ const revised = (
 const ended = (
   row: TemplateRow,
   number: number,
-  end: Pick<BuildRow, "phase" | "error">
+  end: Pick<BuildRow, "phase" | "error" | "host">
 ): Option.Option<TemplateRow> =>
   Option.flatMap(revised(row, number, end), ({ builds }) => {
     const ready = new Set(
@@ -151,7 +160,7 @@ const ended = (
   });
 
 const begun =
-  (name: string, asked: Facts, host: HostInfo, now: DateTime.Utc) =>
+  (name: string, asked: Facts, now: DateTime.Utc) =>
   (
     found: Option.Option<TemplateRow>,
     lastBuild: number
@@ -160,12 +169,7 @@ const begun =
     const running = before === undefined ? undefined : building(before);
 
     if (running !== undefined) {
-      return Result.fail(
-        new Conflict({
-          message: `template ${name} is building ${buildId(name, running.number)}: build it again once that ends`,
-          id: name,
-        })
-      );
+      return Result.fail(stillBuilding(name, running, "build it again"));
     }
 
     return Result.succeed({
@@ -177,7 +181,6 @@ const begun =
         createdAt: now,
         phase: "building",
         error: undefined,
-        host: host.id,
       }),
     });
   };
@@ -185,14 +188,12 @@ const begun =
 export const make: Effect.Effect<
   Interface,
   Internal,
-  Store | Hosts | Machines | Checkpoints | Scope.Scope
+  Store | Machines | Checkpoints | Scope.Scope
 > = Effect.gen(function* () {
   const store = yield* Store;
-  const hosts = yield* Hosts;
   const machines = yield* Machines;
   const checkpoints = yield* Checkpoints;
   const scope = yield* Effect.scope;
-  const tailnet = yield* Effect.serviceOption(Tailnet);
 
   const revising = (
     name: string,
@@ -211,11 +212,49 @@ export const make: Effect.Effect<
       )
       .pipe(Effect.catchTag("NoSuchElementError", Effect.die));
 
+  const hostOf = ({ builder, host }: BuildRow) =>
+    builder === undefined
+      ? Effect.succeed(host)
+      : Effect.map(store.findMachine(builder), (found) =>
+          Option.match(found, {
+            onNone: () => host,
+            onSome: (on) => on.host,
+          })
+        );
+
   const ending = (
     name: string,
-    number: number,
+    begin: BuildRow,
     end: Pick<BuildRow, "phase" | "error">
-  ) => revising(name, number, (row) => ended(row, number, end));
+  ) =>
+    Effect.flatMap(hostOf(begin), (host) =>
+      revising(name, begin.number, (row) =>
+        ended(row, begin.number, { ...end, host })
+      )
+    );
+
+  const following = (row: TemplateRow) => {
+    const running = building(row);
+
+    return running === undefined
+      ? Effect.succeed(row)
+      : Effect.map(hostOf(running), (host) => ({
+          ...row,
+          builds: Arr.map(row.builds, (each) =>
+            each === running ? { ...each, host } : each
+          ),
+        }));
+  };
+
+  const discarded = (builder: string) =>
+    machines.delete(builder).pipe(
+      Effect.catchTag("NotFound", () => Effect.void),
+      Effect.catch((error) =>
+        Effect.logWarning(
+          `couldn't delete builder ${builder}: ${error.message}`
+        )
+      )
+    );
 
   const tidied = Effect.gen(function* () {
     const recorded = yield* store.checkpoints;
@@ -235,26 +274,9 @@ export const make: Effect.Effect<
     }
   });
 
-  const run = (
-    name: string,
-    number: number,
-    asked: Facts,
-    script: string,
-    placed: Arr.NonEmptyReadonlyArray<HostInfo>
-  ) =>
+  const run = (name: string, begin: BuildRow, builder: string) =>
     Effect.gen(function* () {
-      const { setupTimeoutSeconds: timeoutSeconds, ...spec } = asked;
-      const id = buildId(name, number);
-      const builder = `building-${newId().slice(0, 16)}`;
-
-      const deleted = machines.delete(builder).pipe(
-        Effect.catchTag("NotFound", () => Effect.void),
-        Effect.catch((error) =>
-          Effect.logWarning(
-            `couldn't delete build ${id}'s builder ${builder}: ${error.message}`
-          )
-        )
-      );
+      const id = buildId(name, begin.number);
 
       const atRest = Effect.flatMap(machines.rest(builder), (resting) =>
         Effect.fromOption(
@@ -266,44 +288,24 @@ export const make: Effect.Effect<
         )
       );
 
-      const sending = (host: HostInfo) =>
-        revising(name, number, (row) =>
-          revised(row, number, { host: host.id })
-        ).pipe(Effect.asVoid);
+      yield* atRest;
+      yield* machines.stop(builder);
+      yield* atRest;
 
-      yield* Effect.gen(function* () {
-        yield* machines.build(
-          builder,
-          {
-            ...spec,
-            setup: {
-              script,
-              ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
-            },
-          },
-          placed,
-          sending
-        );
-
-        yield* atRest;
-        yield* machines.stop(builder);
-        yield* atRest;
-
-        yield* checkpoints.copy(builder, id);
-      }).pipe(Effect.ensuring(deleted));
+      yield* checkpoints.copy(builder, id);
     }).pipe(
       Effect.matchCauseEffect({
         onSuccess: () =>
-          ending(name, number, { phase: "ready", error: undefined }),
+          ending(name, begin, { phase: "ready", error: undefined }),
         onFailure: (cause) => {
           const error = Cause.findError(cause);
-          const id = buildId(name, number);
+          const id = buildId(name, begin.number);
 
           return Result.isSuccess(error)
-            ? ending(name, number, { phase: "failed", error: error.success })
+            ? ending(name, begin, { phase: "failed", error: error.success })
             : Effect.andThen(
                 Effect.logError(`build ${id} died:\n${Cause.pretty(cause)}`),
-                ending(name, number, {
+                ending(name, begin, {
                   phase: "failed",
                   error: new Internal({
                     message: `build ${id} ended in a fault of the control plane's, which its log holds`,
@@ -312,54 +314,69 @@ export const make: Effect.Effect<
               );
         },
       }),
+      Effect.ensuring(discarded(builder)),
       Effect.andThen(tidied),
       Effect.catchCause((cause) =>
         Effect.logError(
-          `couldn't record how build ${buildId(name, number)} ended:\n${Cause.pretty(cause)}`
+          `couldn't record how build ${buildId(name, begin.number)} ended:\n${Cause.pretty(cause)}`
         )
       )
     );
 
   const build = (request: BuildRequest) =>
     Effect.gen(function* () {
-      const { template: name, base, size, host: on, runtime } = request;
+      const { template: name, setup, ...base } = request;
+      const before = Option.getOrUndefined(yield* store.findTemplate(name));
+      const running = before === undefined ? undefined : building(before);
 
-      const refused = unserved(request.tailnet, tailnet);
-
-      if (refused !== undefined) {
-        return yield* refused;
+      if (running !== undefined) {
+        return yield* stillBuilding(name, running, "build it again");
       }
 
-      const asked = {
-        base,
-        ...sizeClasses[size],
-        setupTimeoutSeconds: request.setup.timeoutSeconds,
-        tailnet: request.tailnet === true,
-      };
+      const builder = `building-${newId().slice(0, 16)}`;
 
-      const placed = yield* Effect.fromResult(
-        placing(yield* hosts.reachAll, base, runtime, {
-          size,
-          host: on,
-          tailnet: asked.tailnet,
+      return yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const made: MachineRow = yield* machines.build({
+            ...base,
+            id: builder,
+            setup,
+          });
+
+          const row = yield* store
+            .advanceTemplate(
+              name,
+              begun(
+                name,
+                {
+                  base: made.base,
+                  cpu: made.cpu,
+                  ramMib: made.ramMib,
+                  diskGib: made.diskGib,
+                  setupTimeoutSeconds: setup.timeoutSeconds,
+                  tailnet: made.tailnet,
+                  host: made.host,
+                  builder,
+                },
+                yield* DateTime.now
+              )
+            )
+            .pipe(Effect.onError(() => discarded(builder)));
+
+          const begin = Arr.lastNonEmpty(row.builds);
+
+          yield* Effect.forkIn(
+            Effect.interruptible(
+              apart({ template: name, build: buildId(name, begin.number) })(
+                run(name, begin, builder)
+              )
+            ),
+            scope
+          );
+
+          return shownBuild(row, begin, []);
         })
       );
-
-      const row = yield* store.advanceTemplate(
-        name,
-        begun(name, asked, Arr.headNonEmpty(placed), yield* DateTime.now)
-      );
-
-      const begin = Arr.lastNonEmpty(row.builds);
-
-      yield* Effect.forkIn(
-        apart({ template: name, build: buildId(name, begin.number) })(
-          run(name, begin.number, asked, request.setup.script, placed)
-        ),
-        scope
-      );
-
-      return shownBuild(row, begin, []);
     });
 
   const remove = (name: string) =>
@@ -375,12 +392,7 @@ export const make: Effect.Effect<
 
           return running === undefined
             ? Result.succeed("removed")
-            : Result.fail(
-                new Conflict({
-                  message: `template ${name} is building ${buildId(name, running.number)}: delete it once that ends`,
-                  id: name,
-                })
-              );
+            : Result.fail(stillBuilding(name, running, "delete it"));
         }
       ),
       tidied
@@ -390,12 +402,18 @@ export const make: Effect.Effect<
     const running = building(row);
 
     if (running !== undefined) {
-      yield* ending(row.name, running.number, {
+      yield* ending(row.name, running, {
         phase: "failed",
         error: new Internal({
           message: `the control plane restarted during build ${buildId(row.name, running.number)}, which ended it`,
         }),
       });
+    }
+  }
+
+  for (const found of yield* store.machines) {
+    if (found.ephemeral) {
+      yield* discarded(found.name);
     }
   }
 
@@ -405,7 +423,9 @@ export const make: Effect.Effect<
     list: Effect.gen(function* () {
       const records = yield* store.checkpoints;
 
-      return (yield* store.templates).map((row) => shown(row, records));
+      const rows = yield* Effect.forEach(yield* store.templates, following);
+
+      return rows.map((row) => shown(row, records));
     }).pipe(Effect.withSpan("Templates.list")),
     get: Effect.fn("Templates.get")(function* (id) {
       const found = yield* store.findTemplate(id);
@@ -414,7 +434,7 @@ export const make: Effect.Effect<
         return yield* noTemplate(id);
       }
 
-      return shown(found.value, yield* store.checkpoints);
+      return shown(yield* following(found.value), yield* store.checkpoints);
     }),
     build: Effect.fn("Templates.build")(build),
     delete: Effect.fn("Templates.delete")(remove),
@@ -424,5 +444,5 @@ export const make: Effect.Effect<
 export const layer: Layer.Layer<
   Templates,
   Internal,
-  Store | Hosts | Machines | Checkpoints
+  Store | Machines | Checkpoints
 > = Layer.effect(Templates, make);
