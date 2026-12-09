@@ -26,7 +26,6 @@ import {
 import type { Path } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
-import { Box } from "../../box.ts";
 import {
   lastLines,
   atLeast,
@@ -981,22 +980,15 @@ export const layer = (
 ): Layer.Layer<
   Runtime,
   HostError | CannotStart,
-  | ChildProcessSpawner.ChildProcessSpawner
-  | FileSystem.FileSystem
-  | Path.Path
-  | Box
+  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 > =>
   Layer.effect(
     Runtime,
-    Effect.gen(function* () {
-      const box = yield* Box;
-
-      return yield* make({
-        binary: settings.binary,
-        hostId: config.id,
-        stateDir: config.stateDir,
-        uid: box.uid,
-        tartHome: process.env["TART_HOME"],
-      });
+    make({
+      binary: settings.binary,
+      hostId: config.id,
+      stateDir: config.stateDir,
+      uid: process.getuid?.(),
+      tartHome: process.env["TART_HOME"],
     })
   );

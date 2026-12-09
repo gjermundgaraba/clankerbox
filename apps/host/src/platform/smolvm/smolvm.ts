@@ -22,7 +22,6 @@ import {
 import type { Path, Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
-import { Box } from "../../box.ts";
 import { PortProbe } from "../../machine-ports.ts";
 import {
   atLeast,
@@ -1228,14 +1227,11 @@ export const layer = (
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
   | Path.Path
-  | Box
   | PortProbe
 > =>
   Layer.effect(
     Runtime,
     Effect.gen(function* () {
-      const { uid } = yield* Box;
-
       yield* aloneOnBox(lock);
 
       return yield* make(
@@ -1245,7 +1241,11 @@ export const layer = (
           ramBudgetMib: ramBudget(Math.floor(totalmem() / mib)),
           stateDir: config.stateDir,
         },
-        { uid, ended: processEnded, firstAclHolder: yield* Acl.firstAclHolder }
+        {
+          uid: process.getuid?.(),
+          ended: processEnded,
+          firstAclHolder: yield* Acl.firstAclHolder,
+        }
       );
     })
   );

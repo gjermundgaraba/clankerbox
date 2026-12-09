@@ -8,7 +8,7 @@ import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Effect, Logger } from "effect";
 
 import { loadConfig } from "../src/composition/config.ts";
-import * as NodeBox from "../src/platform/box.ts";
+import { ephemeralPorts } from "../src/platform/ephemeral-ports.ts";
 import { publishAddress } from "../src/settings.ts";
 import { fakeRuntime } from "./fake-runtime.ts";
 import type { FakeRuntimeName } from "./fake-runtime.ts";
@@ -81,10 +81,10 @@ const configured = Effect.gen(function* () {
     return none;
   }
 
-  const config = yield* loadConfig(file).pipe(
-    Effect.provide(NodeBox.layer),
-    Effect.orDie
-  );
+  const config = yield* loadConfig(
+    file,
+    yield* ephemeralPorts(process.platform)
+  ).pipe(Effect.orDie);
 
   const read: Configured = {
     address: config.listen.address,

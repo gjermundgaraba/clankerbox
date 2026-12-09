@@ -1,7 +1,5 @@
-import { Effect, FileSystem, Layer, Option } from "effect";
+import { Effect, FileSystem, Option } from "effect";
 
-import { Box } from "../box.ts";
-import type { Facts } from "../box.ts";
 import type { PortRange, ReservedPorts } from "../settings.ts";
 
 // https://docs.kernel.org/networking/ip-sysctl.html#ip-variables
@@ -57,21 +55,10 @@ const linuxEphemeral = (
     return fallback;
   });
 
-export const make = (
+export const ephemeralPorts = (
   platform: string,
   rangeFile = portRangeFile
-): Effect.Effect<Facts, never, FileSystem.FileSystem> =>
-  Effect.gen(function* () {
-    const ephemeralPorts =
-      platform === "linux"
-        ? yield* linuxEphemeral(rangeFile)
-        : defaultEphemeralPorts(platform);
-
-    return {
-      uid: process.getuid?.(),
-      ephemeralPorts,
-    };
-  });
-
-export const layer: Layer.Layer<Box, never, FileSystem.FileSystem> =
-  Layer.effect(Box, make(process.platform));
+): Effect.Effect<ReservedPorts, never, FileSystem.FileSystem> =>
+  platform === "linux"
+    ? linuxEphemeral(rangeFile)
+    : Effect.succeed(defaultEphemeralPorts(platform));

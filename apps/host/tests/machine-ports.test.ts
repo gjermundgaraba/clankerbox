@@ -4,7 +4,7 @@ import { expect } from "vite-plus/test";
 
 import { PortProbe } from "../src/machine-ports.ts";
 import type { Probe } from "../src/machine-ports.ts";
-import { defaultEphemeralPorts } from "../src/platform/box.ts";
+import { defaultEphemeralPorts } from "../src/platform/ephemeral-ports.ts";
 import * as Reach from "../src/reach.ts";
 import { defaultMachinePorts } from "../src/settings.ts";
 import type { PortRange } from "../src/settings.ts";

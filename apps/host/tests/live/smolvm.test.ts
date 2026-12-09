@@ -13,7 +13,6 @@ import { expect } from "vite-plus/test";
 
 import { hostLayer } from "../../src/composition/host.ts";
 import { Operations } from "../../src/operations.ts";
-import * as Box from "../../src/platform/box.ts";
 import * as Smolvm from "../../src/platform/smolvm/smolvm.ts";
 import { Runtime, stateIn } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
@@ -58,7 +57,6 @@ const onHost = Effect.gen(function* () {
 
   const context = yield* Layer.build(
     hostLayer(config, Smolvm.layer({ prefix }, config), loopbackServer()).pipe(
-      Layer.provide(Box.layer),
       Layer.provide(NodeHttpClient.layerNodeHttp),
       Layer.provide(NodeServices.layer)
     )

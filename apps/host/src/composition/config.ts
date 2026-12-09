@@ -17,9 +17,8 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk/node";
 import { Effect, FileSystem, Path, Schema } from "effect";
 
-import { Box } from "../box.ts";
 import { defaultMachinePorts } from "../settings.ts";
-import type { HostSettings } from "../settings.ts";
+import type { HostSettings, ReservedPorts } from "../settings.ts";
 import { isRuntimeKey, runtimes, settingsOf } from "./runtimes.ts";
 import type { ChosenRuntime, RuntimeKey } from "./runtimes.ts";
 
@@ -104,16 +103,12 @@ const isEveryAddress = (address: string): boolean =>
 
 const resolveConfig = (
   decoded: HostConfigFile,
-  directory: string
-): Effect.Effect<
-  HostConfig,
-  Invalid,
-  FileSystem.FileSystem | Path.Path | Box
-> =>
+  directory: string,
+  ephemeralPorts: ReservedPorts
+): Effect.Effect<HostConfig, Invalid, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
     const path = yield* Path.Path;
     const relative = (given: string) => path.resolve(directory, given);
-    const { ephemeralPorts } = yield* Box;
     const runtime = yield* chosenRuntime(decoded.runtime);
     const machinePorts = decoded.machinePorts ?? defaultMachinePorts;
     const { port } = decoded.listen;
@@ -169,12 +164,9 @@ const resolveConfig = (
   });
 
 export const loadConfig = (
-  file: string
-): Effect.Effect<
-  HostConfig,
-  Invalid,
-  FileSystem.FileSystem | Path.Path | Box
-> =>
+  file: string,
+  ephemeralPorts: ReservedPorts
+): Effect.Effect<HostConfig, Invalid, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -200,7 +192,11 @@ export const loadConfig = (
       )
     );
 
-    return yield* resolveConfig(decoded, path.dirname(resolved)).pipe(
+    return yield* resolveConfig(
+      decoded,
+      path.dirname(resolved),
+      ephemeralPorts
+    ).pipe(
       Effect.mapError(
         (error) =>
           new Invalid({
