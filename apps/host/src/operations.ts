@@ -359,13 +359,8 @@ export const make = (
       runtime.checkpointsOf(machine).pipe(
         Effect.flatMap((held) =>
           Effect.forEach(
-            held.filter((handle) => !keep.has(handle)),
-            (handle) =>
-              runtime.deleteCheckpoint({
-                name: handle,
-                instance: handle,
-                handle,
-              }),
+            held.filter(({ handle }) => !keep.has(handle)),
+            runtime.deleteCheckpoint,
             { discard: true }
           )
         ),
@@ -842,6 +837,7 @@ export const make = (
                   started
                 );
 
+            yield* readied(progress, machine);
             yield* pruned(machine, keep).pipe(
               Effect.catch((error) =>
                 Effect.logWarning(
@@ -849,7 +845,6 @@ export const make = (
                 )
               )
             );
-            yield* readied(progress, machine);
           });
         }
 
@@ -876,25 +871,25 @@ export const make = (
           return Effect.gen(function* () {
             const { name, instance } = step.machine;
             const handle = yield* found(step.machine);
-            const deleted = runtime.delete({ name, instance, handle });
 
-            if (handle === undefined) {
-              yield* deleted;
+            const machine =
+              handle === undefined ? undefined : targetOf(step.machine, handle);
 
-              return yield* reaches.close(step.machine);
+            if (machine !== undefined) {
+              yield* beforeLeaving(
+                machine,
+                "delete",
+                hook,
+                stateNow(machine, "given its delete hook")
+              );
             }
 
-            const machine = targetOf(step.machine, handle);
-
-            yield* beforeLeaving(
-              machine,
-              "delete",
-              hook,
-              stateNow(machine, "given its delete hook")
-            );
-            yield* deleted;
+            yield* runtime.delete({ name, instance, handle });
             yield* reaches.close(step.machine);
-            yield* pruned(machine, keep);
+
+            if (machine !== undefined) {
+              yield* pruned(machine, keep);
+            }
           });
         }
 

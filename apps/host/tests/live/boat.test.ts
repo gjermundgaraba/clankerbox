@@ -708,24 +708,17 @@ describe.runIf(live)("boat, against the real account", () => {
         const gone = yield* runtime.find(ci);
         const left = yield* runtime.checkpointsOf(ci);
 
-        yield* Effect.forEach(
-          left,
-          (handle) =>
-            runtime.deleteCheckpoint({
-              name: handle,
-              instance: handle,
-              handle,
-            }),
-          { discard: true }
-        );
+        yield* Effect.forEach(left, runtime.deleteCheckpoint, {
+          discard: true,
+        });
 
         const snapshotGone = yield* boat.saved(snapshot);
 
         yield* finding(
-          `after two deletes the machine is ${gone === undefined ? "gone" : "still found"}, its checkpoints list ${left.join(", ") || "nothing"}, and once each is deleted its snapshot is ${snapshotGone === undefined ? "gone" : "still found"}`
+          `after two deletes the machine is ${gone === undefined ? "gone" : "still found"}, its checkpoints list ${left.map(({ handle }) => handle).join(", ") || "nothing"}, and once each is deleted its snapshot is ${snapshotGone === undefined ? "gone" : "still found"}`
         );
         expect(gone).toBeUndefined();
-        expect(left).toStrictEqual([snapshot]);
+        expect(left.map(({ handle }) => handle)).toStrictEqual([snapshot]);
         expect(snapshotGone).toBeUndefined();
       }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 30 * 60 * 1000 }

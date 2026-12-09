@@ -719,8 +719,10 @@ export const make = (
         .checkpoints(({ machineId }) => machineId === machine.handle)
         .pipe(
           Effect.map((all) =>
-            all.flatMap(({ id, machineId }) =>
-              machineId === machine.handle ? [id] : []
+            all.flatMap(({ id, machineId }): Target[] =>
+              machineId === machine.handle
+                ? [{ name: id, instance: id, handle: id }]
+                : []
             )
           ),
           Effect.mapError(internal(`the checkpoints of ${machine.name}`))

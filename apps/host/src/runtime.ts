@@ -220,7 +220,7 @@ export interface Interface {
   ) => Effect.Effect<void, RuntimeError>;
   readonly checkpointsOf: (
     machine: Target
-  ) => Effect.Effect<readonly Handle[], RuntimeError>;
+  ) => Effect.Effect<readonly Target[], RuntimeError>;
   readonly capture: (
     machine: Target,
     checkpoint: Identity

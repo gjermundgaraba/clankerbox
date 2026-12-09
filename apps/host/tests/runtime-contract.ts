@@ -624,7 +624,7 @@ export const runtimeContract = (subject: Subject): void => {
     );
 
     live(
-      "finds each checkpoint captured from a machine by its row's name or among the machine's checkpoints, which list only its own, after its delete too",
+      "finds each checkpoint captured from a machine by its row's name or among the machine's checkpoints, which list only its own, after its delete too, and deletes each it lists",
       () =>
         withFixture(({ runtime }) =>
           Effect.gen(function* () {
@@ -649,7 +649,7 @@ export const runtimeContract = (subject: Subject): void => {
             yield* runtime.capture(other, { name: "theirs", instance: fifth });
 
             const listed = Effect.map(runtime.checkpointsOf(machine), (held) =>
-              held.toSorted()
+              held.map(({ handle }) => handle).toSorted()
             );
 
             const before = yield* listed;
@@ -669,6 +669,14 @@ export const runtimeContract = (subject: Subject): void => {
               )
             ).toStrictEqual([]);
             expect(yield* listed).toStrictEqual(before);
+
+            yield* Effect.forEach(
+              yield* runtime.checkpointsOf(machine),
+              runtime.deleteCheckpoint,
+              { discard: true }
+            );
+
+            expect(yield* listed).toStrictEqual([]);
           })
         )
     );

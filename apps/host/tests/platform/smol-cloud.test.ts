@@ -192,11 +192,7 @@ const capturing = (lines: string[]) =>
 
 const lostCheckpoint = (runtime: Interface, machine: Target) =>
   Effect.flatMap(runtime.checkpointsOf(machine), ([lost]) =>
-    Effect.map(Effect.orDie(Effect.fromNullishOr(lost)), (handle) => ({
-      name: handle,
-      instance: handle,
-      handle,
-    }))
+    Effect.orDie(Effect.fromNullishOr(lost))
   );
 
 const answered = (
@@ -307,32 +303,6 @@ describe("the smol cloud runtime on its host", () => {
         expect(new TextDecoder().decode(back[0])).toBe("SSH-2.0-client\r\n");
       })
     )
-  );
-
-  it.live(
-    "a capture whose answer is dropped leaves a checkpoint the machine's checkpoints list, after its delete too",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const { runtime, fake } = yield* onHost();
-          const dev = yield* made(runtime, "dev");
-
-          yield* fake.faults.dropAnswer("capture");
-
-          const exit = yield* Effect.exit(
-            runtime.capture(dev, { name: "snap", instance: "snap-1" })
-          );
-
-          const [lost = ""] = fake.checkpoints.keys();
-          const listed = yield* runtime.checkpointsOf(dev);
-
-          yield* runtime.delete(dev);
-
-          expect(Exit.isFailure(exit)).toBe(true);
-          expect(listed).toStrictEqual([lost]);
-          expect(yield* runtime.checkpointsOf(dev)).toStrictEqual(listed);
-        })
-      )
   );
 
   it.live(

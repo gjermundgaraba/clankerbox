@@ -545,7 +545,13 @@ export const make = (
 
     const checkpointsOf = (machine: Target) =>
       snapshots.pipe(
-        Effect.map((saved) => heldBy(saved, machine.handle)),
+        Effect.map((saved) =>
+          heldBy(saved, machine.handle).map((handle): Target => ({
+            name: handle,
+            instance: handle.slice(snapshotPrefix.length),
+            handle,
+          }))
+        ),
         Effect.mapError(internal("couldn't list saved snapshots"))
       );
 
