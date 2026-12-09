@@ -1,4 +1,4 @@
-import { resizeRefusal, sizeRefusal } from "@clankerbox/host-contract/traits";
+import { sizeRefusal } from "@clankerbox/host-contract/traits";
 import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import {
   NotBuilt,
@@ -35,7 +35,12 @@ export const copied = (
     return Effect.succeed({ base, tailnet, cpu, ramMib, diskGib });
   }
 
-  const refusal = sizeRefusal(traits, name, { cpu, ramMib, diskGib }, size);
+  const refusal = sizeRefusal(
+    traits,
+    name,
+    { cpu, ramMib, diskGib },
+    sizeClasses[size]
+  );
 
   return refusal === undefined
     ? Effect.succeed({ base, tailnet, ...sizeClasses[size] })
@@ -74,5 +79,5 @@ export const refusedBySource = (
       found.ramMib === was.ramMib &&
       found.diskGib === was.diskGib
       ? undefined
-      : resizeRefusal(traits, found.name, was, found);
+      : sizeRefusal(traits, found.name, was, found);
   });
