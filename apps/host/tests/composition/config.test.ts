@@ -333,11 +333,9 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "machinePorts stays out of the ephemeral ports its box tells of, and nothing else, on every host",
+    "machinePorts stays out of the ephemeral ports its box tells of, and nothing else",
     () =>
       Effect.gen(function* () {
-        const tart = { tart: { binary: "/opt/homebrew/bin/tart" } };
-
         const macBox = {
           first: 49_152,
           last: 65_535,
@@ -350,19 +348,19 @@ layer(NodeServices.layer)((it) => {
           owner: "this box's ephemeral ports, its ip_local_port_range",
         };
 
-        for (const [runtime, box, first, last] of [
-          [config.runtime, linuxDefault, 9000, 19_999],
-          [config.runtime, linuxDefault, 32_000, 32_767],
-          [config.runtime, linuxDefault, 61_000, 65_535],
-          [config.runtime, macBox, 32_000, 49_151],
-          [tart, macBox, 20_000, 31_999],
-          [config.runtime, linuxDefault, 20_000, 31_999],
-          [config.runtime, linuxDefault, 19_999, 32_767],
-          [config.runtime, tuned, 40_000, 49_999],
-          [config.runtime, tuned, 10_000, 14_999],
+        for (const [box, first, last] of [
+          [linuxDefault, 9000, 19_999],
+          [linuxDefault, 32_000, 32_767],
+          [linuxDefault, 61_000, 65_535],
+          [macBox, 32_000, 49_151],
+          [macBox, 20_000, 31_999],
+          [linuxDefault, 20_000, 31_999],
+          [linuxDefault, 19_999, 32_767],
+          [tuned, 40_000, 49_999],
+          [tuned, 10_000, 14_999],
         ] as const) {
           const { loaded } = yield* load(
-            { ...config, runtime, machinePorts: { first, last } },
+            { ...config, machinePorts: { first, last } },
             box
           );
 
@@ -371,52 +369,36 @@ layer(NodeServices.layer)((it) => {
           });
         }
 
-        for (const [runtime, box, first, last, reserved] of [
+        for (const [box, first, last, reserved] of [
           [
-            config.runtime,
             linuxDefault,
             32_767,
             32_768,
             "32768-60999, Linux's default ephemeral ports",
           ],
           [
-            config.runtime,
             linuxDefault,
             60_999,
             61_000,
             "32768-60999, Linux's default ephemeral ports",
           ],
           [
-            config.runtime,
             linuxDefault,
             1,
             65_535,
             "32768-60999, Linux's default ephemeral ports",
           ],
           [
-            config.runtime,
             tuned,
             10_000,
             19_999,
             "15000-15999, this box's ephemeral ports, its ip_local_port_range",
           ],
-          [
-            tart,
-            macBox,
-            49_151,
-            49_152,
-            "49152-65535, macOS's ephemeral ports",
-          ],
-          [
-            tart,
-            macBox,
-            65_535,
-            65_535,
-            "49152-65535, macOS's ephemeral ports",
-          ],
+          [macBox, 49_151, 49_152, "49152-65535, macOS's ephemeral ports"],
+          [macBox, 65_535, 65_535, "49152-65535, macOS's ephemeral ports"],
         ] as const) {
           const { loaded } = yield* load(
-            { ...config, runtime, machinePorts: { first, last } },
+            { ...config, machinePorts: { first, last } },
             box
           );
 

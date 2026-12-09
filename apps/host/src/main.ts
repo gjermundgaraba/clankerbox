@@ -9,13 +9,13 @@ import { Command, Flag } from "effect/cli";
 import { loadConfig } from "./composition/config.ts";
 import { hostLayer, hostServer } from "./composition/host.ts";
 import { runtimeLayer } from "./composition/runtimes.ts";
-import * as NodeBox from "./platform/box.ts";
+import { ephemeralPorts } from "./platform/ephemeral-ports.ts";
 
 const run = (file: string) =>
   Effect.gen(function* () {
     const config = yield* loadConfig(
       file,
-      yield* NodeBox.ephemeralPorts(process.platform)
+      yield* ephemeralPorts(process.platform)
     );
 
     return yield* Layer.launch(
