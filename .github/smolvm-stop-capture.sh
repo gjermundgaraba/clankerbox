@@ -38,10 +38,6 @@ cb create dev --base ubuntu --runtime smolvm --size small
 cb exec dev -- sh -c 'echo root-marker > /root/marker && mkdir -p /workspace && echo workspace-marker > /workspace/marker && sync'
 cb stop dev --capture snap
 cb get dev | tee /dev/stderr | grep -qE '\bstopped\b'
-for _ in $(seq 120); do
-  if cb checkpoint get snap | grep -qE '\b(ready|failed)\b'; then break; fi
-  sleep 5
-done
 cb checkpoint get snap | tee /dev/stderr | grep -qE '\bready\b'
 cb restore snap restored
 test "$(cb exec restored -- cat /root/marker /workspace/marker)" = "$(printf 'root-marker\nworkspace-marker')"
