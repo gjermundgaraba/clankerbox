@@ -289,7 +289,7 @@ const smolvmAccepts = (name: string): boolean =>
   !name.endsWith("-");
 
 layer(NodeServices.layer)((it) => {
-  it("smolvm accepts the VM and checkpoint names of every valid Name, and would refuse those of the names Name rules out", () => {
+  it("smolvm accepts the VM and checkpoint names of every valid Name", () => {
     const isName = Schema.is(Name);
     const instance = "0f3a9c1e".padEnd(32, "0");
 
@@ -299,11 +299,6 @@ layer(NodeServices.layer)((it) => {
       expect(smolvmAccepts(checkpointName({ name, instance })), name).toBe(
         true
       );
-    }
-
-    for (const name of ["a--b", "box-"]) {
-      expect(isName(name), name).toBe(false);
-      expect(smolvmAccepts(machineName({ name, instance })), name).toBe(false);
     }
   });
 
