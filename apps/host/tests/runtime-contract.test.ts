@@ -52,7 +52,7 @@ const presetFacets = (preset: Preset) => ({
   baseImages: preset.baseImages,
   pinned: preset.pin !== undefined,
   reach: preset.relayed ? "relayed" : "published",
-  admits: preset.admits,
+  admits: preset.admit !== undefined,
 });
 
 describe("the fake runtime's presets", () => {
