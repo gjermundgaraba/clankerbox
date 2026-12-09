@@ -649,7 +649,7 @@ export const runtimeContract = (subject: Subject): void => {
             yield* runtime.capture(other, { name: "theirs", instance: fifth });
 
             const listed = Effect.map(runtime.checkpointsOf(machine), (held) =>
-              held.map(({ handle }) => handle).toSorted()
+              held.toSorted()
             );
 
             const before = yield* listed;

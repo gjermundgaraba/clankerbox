@@ -525,7 +525,6 @@ export const fakeBoat = (
 
     const malformed: Malformed[] = [];
 
-    const refusing = new Set<BoatCall>();
     const lateMakes = lateLandings();
     const guests = guestGroups();
 
@@ -1345,10 +1344,7 @@ export const fakeBoat = (
         return;
       }
 
-      const answer =
-        call !== undefined && refusing.delete(call)
-          ? refused(500, "internal_error", `fake boat refused this ${call}`)
-          : await route(request, url, raw);
+      const answer = await route(request, url, raw);
 
       const drops =
         answer.lands === "late" ||
@@ -1640,10 +1636,6 @@ export const fakeBoat = (
         Effect.sync(() => {
           listsLagging = times;
         }),
-      refuseOnce: (call: BoatCall) =>
-        Effect.sync(() => {
-          refusing.add(call);
-        }),
       calls,
       requests,
       sandboxes,
@@ -1687,7 +1679,6 @@ export interface FakeBoat {
     name: string,
     lasts?: Duration.Input
   ) => Effect.Effect<void>;
-  readonly refuseOnce: (call: BoatCall) => Effect.Effect<void>;
   readonly calls: readonly string[];
   readonly requests: readonly FakeRequest[];
   readonly sandboxes: ReadonlyMap<string, FakeSandbox>;

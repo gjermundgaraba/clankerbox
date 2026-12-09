@@ -359,8 +359,13 @@ export const make = (
       runtime.checkpointsOf(machine).pipe(
         Effect.flatMap((held) =>
           Effect.forEach(
-            held.filter(({ handle }) => !keep.has(handle)),
-            (checkpoint) => runtime.deleteCheckpoint(checkpoint),
+            held.filter((handle) => !keep.has(handle)),
+            (handle) =>
+              runtime.deleteCheckpoint({
+                name: handle,
+                instance: handle,
+                handle,
+              }),
             { discard: true }
           )
         ),
@@ -868,29 +873,29 @@ export const make = (
           const { hook } = step;
           const keep = new Set(step.keep);
 
-          return Effect.andThen(
-            Effect.flatMap(found(step.machine), (handle) => {
-              const { name, instance } = step.machine;
-              const deleted = runtime.delete({ name, instance, handle });
+          return Effect.gen(function* () {
+            const { name, instance } = step.machine;
+            const handle = yield* found(step.machine);
+            const deleted = runtime.delete({ name, instance, handle });
 
-              if (handle === undefined) {
-                return deleted;
-              }
+            if (handle === undefined) {
+              yield* deleted;
 
-              const machine = targetOf(step.machine, handle);
+              return yield* reaches.close(step.machine);
+            }
 
-              return Effect.andThen(
-                beforeLeaving(
-                  machine,
-                  "delete",
-                  hook,
-                  stateNow(machine, "given its delete hook")
-                ),
-                Effect.andThen(deleted, pruned(machine, keep))
-              );
-            }),
-            reaches.close(step.machine)
-          );
+            const machine = targetOf(step.machine, handle);
+
+            yield* beforeLeaving(
+              machine,
+              "delete",
+              hook,
+              stateNow(machine, "given its delete hook")
+            );
+            yield* deleted;
+            yield* reaches.close(step.machine);
+            yield* pruned(machine, keep);
+          });
         }
 
         case "resize": {

@@ -1162,15 +1162,7 @@ export const fakeRuntime = (options: FakeOptions) => {
             }
           ),
         checkpointsOf: (machine) =>
-          Effect.sync(() =>
-            heldBy(machine.handle).map(
-              ([handle, { name, instance }]): Target => ({
-                name,
-                instance,
-                handle,
-              })
-            )
-          ),
+          Effect.sync(() => heldBy(machine.handle).map(([handle]) => handle)),
         deleteCheckpoint: (checkpoint) =>
           call(
             "deleteCheckpoint",

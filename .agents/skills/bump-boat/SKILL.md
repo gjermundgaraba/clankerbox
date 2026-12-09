@@ -54,8 +54,9 @@ Each line names where the code holds it and how to check it again.
   `make`.)
 - A save of a sandbox that is deleted at once still ends, `ready` from a
   stopped sandbox and `failed` from a running one, and stays listed with the
-  deleted sandbox's `sourceSandboxId`. (`boat.ts`'s `delete` prunes again
-  once the sandbox is gone; the fake's `landSaveDuringDelete`.)
+  deleted sandbox's `sourceSandboxId`. (A remove prunes once its delete has
+  answered, through `boat.ts`'s `checkpointsOf`; the fake's
+  `landSaveDuringDelete`.)
 - A resume within minutes of a stop answers 200 with the same machine, host
   key and address, and counts no start; past that, or with a `type`, it
   answers 202 and counts one. A resume of a sandbox that runs answers 200,

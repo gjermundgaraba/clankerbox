@@ -192,7 +192,11 @@ const capturing = (lines: string[]) =>
 
 const lostCheckpoint = (runtime: Interface, machine: Target) =>
   Effect.flatMap(runtime.checkpointsOf(machine), ([lost]) =>
-    Effect.orDie(Effect.fromNullishOr(lost))
+    Effect.map(Effect.orDie(Effect.fromNullishOr(lost)), (handle) => ({
+      name: handle,
+      instance: handle,
+      handle,
+    }))
   );
 
 const answered = (
@@ -325,7 +329,7 @@ describe("the smol cloud runtime on its host", () => {
           yield* runtime.delete(dev);
 
           expect(Exit.isFailure(exit)).toBe(true);
-          expect(listed.map(({ handle }) => handle)).toStrictEqual([lost]);
+          expect(listed).toStrictEqual([lost]);
           expect(yield* runtime.checkpointsOf(dev)).toStrictEqual(listed);
         })
       )

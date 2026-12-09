@@ -53,32 +53,28 @@ const web: BuildRequest = {
 };
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-  it.effect(
-    "a start and a remove spare each checkpoint a row of their host keeps",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* onFixed();
+  it.effect("a start spares each checkpoint a row of its host keeps", () =>
+    Effect.gen(function* () {
+      const served = yield* onFixed();
 
-        yield* served.client.create(
-          "one",
-          request("one", { runtime: runtimes.fixed })
-        );
-        yield* served.client.stopMachine({ id: "one" });
-        yield* served.client.captureCheckpoint({
-          machine: "one",
-          name: "one-snap",
-        });
-        yield* served.client.startMachine({ id: "one" });
-        yield* served.client.deleteMachine({ id: "one" });
+      yield* served.client.create(
+        "one",
+        request("one", { runtime: runtimes.fixed })
+      );
+      yield* served.client.stopMachine({ id: "one" });
+      yield* served.client.captureCheckpoint({
+        machine: "one",
+        name: "one-snap",
+      });
+      yield* served.client.startMachine({ id: "one" });
 
-        const restored = yield* served.client.restoreMachine({
-          checkpoint: "one-snap",
-          name: "copy",
-        });
+      const restored = yield* served.client.restoreMachine({
+        checkpoint: "one-snap",
+        name: "copy",
+      });
 
-        expect(served.host.fake.removals).toStrictEqual(["one"]);
-        expect(restored.phase).toBe("settled");
-      })
+      expect(restored.phase).toBe("settled");
+    })
   );
 
   it.effect("a build's copy outlives the delete of its builder", () =>

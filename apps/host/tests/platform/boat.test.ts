@@ -655,14 +655,15 @@ describe("the boat runtime over fake boat", () => {
           expect(Date.now() - cutAt).toBeLessThan(1000);
 
           const [saving] = yield* runtime.checkpointsOf(source);
-          const left = yield* Effect.orDie(Effect.fromNullishOr(saving));
+          const handle = yield* Effect.orDie(Effect.fromNullishOr(saving));
+          const left = { name: handle, instance: handle, handle };
           const refused = yield* Effect.flip(runtime.deleteCheckpoint(left));
 
           yield* runtime
             .deleteCheckpoint(left)
             .pipe(Effect.retry(Schedule.spaced("200 millis")));
 
-          expect(left.handle).toBe(`cbx-${instanceOf("fork")}`);
+          expect(handle).toBe(`cbx-${instanceOf("fork")}`);
           expect(refused._tag).toBe("Conflict");
           expect([...boat.snapshots.keys()]).toStrictEqual([]);
         })
@@ -862,9 +863,9 @@ describe("the boat runtime over fake boat", () => {
           yield* runtime.delete(machine);
 
           expect(boat.sandboxes.has(machine.handle)).toBe(false);
-          expect(
-            (yield* runtime.checkpointsOf(machine)).map(({ handle }) => handle)
-          ).toStrictEqual([...boat.snapshots.keys()]);
+          expect(yield* runtime.checkpointsOf(machine)).toStrictEqual([
+            ...boat.snapshots.keys(),
+          ]);
           expect(boat.snapshots.size).toBe(1);
         })
       ),

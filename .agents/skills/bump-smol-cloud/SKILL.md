@@ -173,7 +173,7 @@ when it was measured on the operator's account.
   `autoStopSeconds` it is sent.
 - A checkpoint a living restore was made from refuses its delete with 409,
   so a delete whose machine went fails while it keeps one no row keeps, and
-  runs again at the next check (`smol-cloud.ts`'s `pruned`). A checkpoint
+  runs again at the next check (`operations.ts`'s `pruned`). A checkpoint
   delete's 409 is `Conflict` at its one send, whatever its `retryable` says,
   and only a lost answer sends it again, as a second delete does no more
   (`api.ts`'s `deleteCheckpoint`; the checkpoint delete tests).
