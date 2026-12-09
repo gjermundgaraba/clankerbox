@@ -26,15 +26,12 @@ import {
 } from "effect";
 import { expect } from "vite-plus/test";
 
-import { applied } from "../../src/chart.ts";
+import { advancing } from "../../src/chart.ts";
 import {
   checkpointChart,
   leaves as checkpointLeaves,
 } from "../../src/checkpoint-chart.ts";
-import type {
-  CheckpointEvent,
-  CheckpointRow,
-} from "../../src/checkpoint-chart.ts";
+import type { CheckpointRow } from "../../src/checkpoint-chart.ts";
 import type { MachineRow } from "../../src/machine-chart.ts";
 import {
   applicationId,
@@ -1794,10 +1791,7 @@ layer(NodeServices.layer)((it) => {
 
         const [kept, written] = yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
-            const told = (name: string, event: CheckpointEvent) =>
-              store.advance("checkpoint", name, (given, op) =>
-                applied(checkpointChart, given, event, op)
-              );
+            const told = advancing(store, checkpointChart);
 
             yield* Effect.forEach(
               ["deleted", "snap"],

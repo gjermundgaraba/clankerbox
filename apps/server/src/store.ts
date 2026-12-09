@@ -223,6 +223,15 @@ export interface Decision<R, O extends Operation> {
   readonly finish: boolean;
 }
 
+export type AdvanceOf<R, K extends Lease["resource"]> = (
+  resource: K,
+  name: string,
+  decide: (
+    row: R,
+    op: OperationOn<K> | undefined
+  ) => Decision<R, OperationOn<K>>
+) => Effect.Effect<Advanced<R>, Internal>;
+
 export interface Interface {
   readonly watch: (
     resource: Lease["resource"],

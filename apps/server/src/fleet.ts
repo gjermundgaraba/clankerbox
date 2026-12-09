@@ -7,7 +7,7 @@ import type {
 import { Cause, DateTime, Effect, Option } from "effect";
 import type { Duration } from "effect";
 
-import { advancing } from "./driver.ts";
+import { advancing } from "./chart.ts";
 import { unread } from "./hosts.ts";
 import type { Fresh, Interface as Hosts } from "./hosts.ts";
 import { machineChart, stageOf } from "./machine-chart.ts";

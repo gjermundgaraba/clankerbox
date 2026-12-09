@@ -49,6 +49,7 @@ import {
 } from "effect";
 import type { Array as Arr, Scope } from "effect";
 
+import { advancing } from "./chart.ts";
 import {
   checkpointChart,
   fromBuild,
@@ -58,7 +59,7 @@ import {
 import type { CheckpointRow } from "./checkpoint-chart.ts";
 import { copied, refusedBySource } from "./copies.ts";
 import type { Spec } from "./copies.ts";
-import { advancing, driver, untilRest } from "./driver.ts";
+import { driver, removing, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
@@ -635,14 +636,13 @@ export const make = (
         return answer;
       });
 
-    const { drive, remove, beginSweep, rechecking } = yield* driver(
+    const { drive, beginSweep, rechecking } = yield* driver(
       settings.recheck,
       {
         kind: "machine",
         find: store.findMachine,
         store,
         activityOf,
-        applying,
         looking,
         polling: (found, op) =>
           poll(hosts, op, {
@@ -665,6 +665,8 @@ export const make = (
       },
       true
     );
+
+    const remove = removing("machine", applying, drive);
 
     const recorded = (name: string, event: MachineEvent) =>
       Effect.gen(function* () {

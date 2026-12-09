@@ -8,7 +8,14 @@ import type {
 } from "xstate";
 
 import type { FreshBoot } from "./hosts.ts";
-import type { Begin, Decision, Facts, Lease, OperationOn } from "./store.ts";
+import type {
+  AdvanceOf,
+  Begin,
+  Decision,
+  Facts,
+  Lease,
+  OperationOn,
+} from "./store.ts";
 
 export type Activity = "read" | "follow" | "recheck" | "none";
 
@@ -37,7 +44,7 @@ export interface Read {
 
 type ReadOf<E> = Extract<E, { readonly type: "read" }>;
 
-export interface Snapshot<L> {
+interface Snapshot<L> {
   readonly status: string;
   readonly context: { readonly name: string; readonly host: string };
   readonly matches: (leaf: L) => boolean;
@@ -306,3 +313,20 @@ export const applied = <
     finish: false,
   };
 };
+
+export const advancing =
+  <
+    S extends Snapshot<L>,
+    L extends string,
+    E extends EventObject,
+    K extends Lease["resource"],
+  >(
+    store: NoInfer<{
+      readonly advance: AdvanceOf<Stated<S["context"], L>, K>;
+    }>,
+    chart: Chart<S, L, E, K>
+  ) =>
+  (name: string, event: E) =>
+    store.advance(chart.resource, name, (found, op) =>
+      applied(chart, found, event, op)
+    );
