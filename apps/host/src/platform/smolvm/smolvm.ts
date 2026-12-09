@@ -23,7 +23,6 @@ import type { Path, Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
 import { Box } from "../../box.ts";
-import { PortProbe } from "../../machine-ports.ts";
 import {
   atLeast,
   CannotStart,
@@ -51,7 +50,7 @@ import type { HostSettings } from "../../settings.ts";
 import { inUse } from "../../usage.ts";
 import { cliIn, expect, failure, files, searchPath } from "../process.ts";
 import * as Acl from "./acl.ts";
-import { budgeted, checkPort, checkRamBudget } from "./admission.ts";
+import { budgeted, checkRamBudget } from "./admission.ts";
 import { aloneOnBox, boxLock } from "./one-per-box.ts";
 import { traits } from "./traits.ts";
 
@@ -358,12 +357,10 @@ export const make = (
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
   | Path.Path
-  | PortProbe
   | Scope.Scope
 > =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const probe = yield* PortProbe;
     const layerScope = yield* Effect.scope;
     const binary = path.join(settings.prefix, "smolvm");
     const paths = pathsIn(settings.stateDir);
@@ -1049,16 +1046,8 @@ export const make = (
       reach: { _tag: "published" },
       admission: {
         admit: Effect.fn("Smolvm.admit")((activation) =>
-          Effect.andThen(
-            checkPort(probe, settings.publishAddress, activation),
-            Effect.flatMap(heldMib, (held) =>
-              checkRamBudget(
-                settings.ramBudgetMib,
-                activation,
-                holdingRam,
-                held
-              )
-            )
+          Effect.flatMap(heldMib, (held) =>
+            checkRamBudget(settings.ramBudgetMib, activation, holdingRam, held)
           )
         ),
       },
@@ -1229,7 +1218,6 @@ export const layer = (
   | FileSystem.FileSystem
   | Path.Path
   | Box
-  | PortProbe
 > =>
   Layer.effect(
     Runtime,

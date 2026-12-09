@@ -29,14 +29,7 @@ import {
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { PortProbe } from "../src/machine-ports.ts";
-import type { Probe } from "../src/machine-ports.ts";
-import * as BindProbe from "../src/platform/bind-probe.ts";
-import {
-  budgeted,
-  checkPort,
-  checkRamBudget,
-} from "../src/platform/smolvm/admission.ts";
+import { budgeted, checkRamBudget } from "../src/platform/smolvm/admission.ts";
 import { traits as smolvm } from "../src/platform/smolvm/traits.ts";
 import { traits as tart } from "../src/platform/tart/traits.ts";
 import { rented, SweepEvery } from "../src/platform/tombstones.ts";
@@ -137,8 +130,6 @@ export interface FakeOptions {
   readonly ramBudgetMib?: number | undefined;
   readonly pin?: string | undefined;
   readonly relayed?: boolean | undefined;
-  readonly probesPorts?: boolean | undefined;
-  readonly publishAddress?: string | undefined;
   readonly onCall?: ((call: string) => void) | undefined;
 }
 
@@ -865,13 +856,6 @@ export const fakeRuntime = (options: FakeOptions) => {
         writeStubs(options.dir, preset.uname)
       );
 
-      const probe: Probe =
-        options.probesPorts === true
-          ? yield* Effect.provide(PortProbe, BindProbe.layer)
-          : { free: () => Effect.succeed(true) };
-
-      const address = options.publishAddress ?? "127.0.0.1";
-
       stubs = bin;
 
       const room = Effect.suspend(() =>
@@ -940,19 +924,14 @@ export const fakeRuntime = (options: FakeOptions) => {
                   call(
                     "admit",
                     activation.machine,
-                    Effect.andThen(
-                      relayed
-                        ? Effect.void
-                        : checkPort(probe, address, activation),
-                      options.ramBudgetMib === undefined
-                        ? Effect.void
-                        : checkRamBudget(
-                            options.ramBudgetMib,
-                            activation,
-                            states,
-                            0
-                          )
-                    )
+                    options.ramBudgetMib === undefined
+                      ? Effect.void
+                      : checkRamBudget(
+                          options.ramBudgetMib,
+                          activation,
+                          states,
+                          0
+                        )
                   )
                 ),
             }

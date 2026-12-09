@@ -391,6 +391,8 @@ export const make = (
     ) =>
       admitting.withPermits(1)(
         Effect.gen(function* () {
+          yield* reaches.checkPort(action, machine);
+
           const { admission } = runtime;
 
           if (admission !== undefined) {

@@ -111,8 +111,7 @@ const everyPortFree: Probe = { free: () => Effect.succeed(true) };
 const runtimeOf = (
   settings: Settings,
   spawner: ReturnType<typeof scripted>,
-  box = callsEnded,
-  probe = everyPortFree
+  box = callsEnded
 ) =>
   make(settings, box).pipe(
     Effect.tap(() =>
@@ -126,13 +125,7 @@ const runtimeOf = (
         { until: Boolean, times: 10_000 }
       )
     ),
-    Effect.provide(
-      Layer.mergeAll(
-        NodeServices.layer,
-        spawner.layer,
-        Layer.succeed(PortProbe, probe)
-      )
-    )
+    Effect.provide(Layer.merge(NodeServices.layer, spawner.layer))
   );
 
 const startupError = (
@@ -142,13 +135,7 @@ const startupError = (
 ) =>
   make(settings, { ...callsEnded, ...box }).pipe(
     Effect.flip,
-    Effect.provide(
-      Layer.mergeAll(
-        NodeServices.layer,
-        spawner.layer,
-        Layer.succeed(PortProbe, everyPortFree)
-      )
-    )
+    Effect.provide(Layer.merge(NodeServices.layer, spawner.layer))
   );
 
 const sized = (ref: Identity & Sizes): Sized => ({
@@ -1436,8 +1423,7 @@ layer(NodeServices.layer)((it) => {
           Effect.provide(
             Layer.mergeAll(
               NodeServices.layer,
-              Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, failing),
-              Layer.succeed(PortProbe, everyPortFree)
+              Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, failing)
             )
           )
         );
@@ -2329,7 +2315,7 @@ const migrated = (name: string, port: number): MachineRef => ({
   port,
 });
 
-const operationsOver = (runtime: Interface) =>
+const operationsOver = (runtime: Interface, probe = everyPortFree) =>
   Layer.build(
     Operations.layer({
       id: "smolvm",
@@ -2337,9 +2323,7 @@ const operationsOver = (runtime: Interface) =>
     }).pipe(
       Layer.provide(Reach.layer("127.0.0.1", { first: 10_100, last: 10_109 })),
       Layer.provideMerge(Layer.succeed(Runtime, runtime)),
-      Layer.provide(
-        Layer.merge(Layer.succeed(PortProbe, everyPortFree), Relay.layer)
-      )
+      Layer.provide(Layer.merge(Layer.succeed(PortProbe, probe), Relay.layer))
     )
   ).pipe(Effect.map(Context.get(Operations.Operations)));
 
@@ -2426,8 +2410,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const runtime = yield* runtimeOf(
           yield* prepared(),
           model.spawner,
-          model.box(),
-          model.probe
+          model.box()
         );
 
         const stopped = migrated("stopped", 10_000);
@@ -2449,7 +2432,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           }
         }
 
-        const operations = yield* operationsOver(runtime);
+        const operations = yield* operationsOver(runtime, model.probe);
         const onHost = [...states.keys()];
         const before = model.spawner.calls.length;
 
@@ -2490,7 +2473,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           [
             "failed",
             "Capacity",
-            "startMachine stopped needs port 10000 on 100.64.0.10, which another program on this host holds: free it, then ask again",
+            "startMachine stopped needs port 10000 on 127.0.0.1, which another program on this host holds: free it, then ask again",
           ],
           ["done", undefined, undefined],
         ]);
