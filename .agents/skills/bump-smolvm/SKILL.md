@@ -179,8 +179,8 @@ as it is.
   `[A-Za-z0-9_-]`, has no `--` and no trailing `-` (`validate_vm_name`,
   src/data/mod.rs); the scope name `smolvm-vm-<name>.scope` adds nothing
   stricter (`scope_name`, src/systemd_scope.rs). Ours: the contract's `Name`
-  rule and `packages/sdk/tests/ids.test.ts`; `vmName`, `nativeName` and `scopeName` in
-  `smolvm.ts`.
+  rule; `machineName`, `checkpointName` and `scopeName` in `smolvm.ts`, and
+  `smolvmAccepts` in its test.
 - smolvm deletes a VM whose name begins `image-seed-` once it is 30 minutes
   old or the process whose PID its name ends with has gone, at its next seed
   build (`reap_stale_builders`, `builder_owner_gone`, src/image_seed.rs), and
@@ -188,11 +188,10 @@ as it is.
   init bake (`gc_stale_bake_machines`, src/cli/machine.rs). It names a seed
   build `image-seed-<16 hex of its key>-<pid>` (`builder_name`), and a SIGINT
   or SIGTERM to a CLI start during its seed build deletes the builder before
-  the CLI exits (`interruptible`). Ours: `vmName` in `smolvm.ts` begins every
+  the CLI exits (`interruptible`). Ours: `machineName` in `smolvm.ts` begins every
   machine's VM `cbx-`, which no builder's name begins, and `seedBuilder`,
   which `heldMib` counts until smolvm deletes it; a host removes none itself,
-  as it ends its calls with SIGTERM. A base's `base_` begins no machine's
-  native name, as the `Name` rule allows no `_`.
+  as it ends its calls with SIGTERM.
 - A machine's sockets live under `<data root>/.cache/smolvm/vms/<16 hex>/`, so
   the control socket's path depends only on the data root (`vm_data_dir`,
   src/agent/manager.rs; `control_socket_path`, src/agent/fork.rs), and no
@@ -818,8 +817,8 @@ as it is.
 
 - Unit: `vp test` in `apps/host` (`tests/platform/smolvm/smolvm.test.ts`
   fakes each smolvm call as the tested release answers it, and
-  `tests/requirements.test.ts` checks README's floor) and `packages/sdk`
-  (`ids.test.ts`), then `vp run --no-cache ready`. Update a fake only to match
+  `tests/requirements.test.ts` checks README's floor), then
+  `vp run --no-cache ready`. Update a fake only to match
   smolvm's real behaviour at the target.
 
 ## After

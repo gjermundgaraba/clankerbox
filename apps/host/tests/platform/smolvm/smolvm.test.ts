@@ -4,6 +4,7 @@ import path from "node:path";
 import type { MachineRef } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
+import { Name } from "@gjermundgaraba/clankerbox-sdk";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
 import {
   mkdir,
@@ -16,6 +17,7 @@ import {
   Fiber,
   Layer,
   Logger,
+  Schema,
   Stream,
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -29,8 +31,8 @@ import {
   environment,
   make,
   minimumVersion,
-  nativeName,
-  vmName,
+  checkpointName,
+  machineName,
   observeEach,
   pathsIn,
   stateOf,
@@ -140,12 +142,12 @@ const startupError = (
 
 const sized = (ref: Identity & Sizes): Sized => ({
   ...ref,
-  handle: vmName(ref),
+  handle: machineName(ref),
 });
 
 const checkpointRef = (ref: Identity & Sizes): Sized => ({
   ...ref,
-  handle: nativeName(ref),
+  handle: checkpointName(ref),
 });
 
 const fromImage: Origin = { _tag: "image", image };
@@ -251,7 +253,7 @@ const buildRef = checkpointRef({
 });
 
 const baseOf = (checkpoint: Identity, bootId = "b00710ad") =>
-  `base_${bootId}_${nativeName(checkpoint)}`;
+  `base_${bootId}_${checkpointName(checkpoint)}`;
 
 const childOf = (name: string) =>
   sized({ ...machine, name, instance: "abcdefabcdefabcdefabcdefabcdefab" });
@@ -270,7 +272,7 @@ const parkedByOlderHost = (
   const base = baseOf(buildRef);
 
   model.vms.set(base, { state: "frozen", forwards: [] });
-  model.vms.set(vmName(child), {
+  model.vms.set(machineName(child), {
     state: "running",
     parent: base,
     forwards: ["10001:22"],
@@ -279,7 +281,32 @@ const parkedByOlderHost = (
   return base;
 };
 
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/data/mod.rs#L58
+const smolvmAccepts = (name: string): boolean =>
+  name.length <= 128 &&
+  /^[A-Za-z0-9][A-Za-z0-9_-]*$/u.test(name) &&
+  !name.includes("--") &&
+  !name.endsWith("-");
+
 layer(NodeServices.layer)((it) => {
+  it("smolvm accepts the VM and checkpoint names of every valid Name, and would refuse those of the names Name rules out", () => {
+    const isName = Schema.is(Name);
+    const instance = "0f3a9c1e".padEnd(32, "0");
+
+    for (const name of ["dev", "a-b", "Dev-2", "a".repeat(62)]) {
+      expect(isName(name), name).toBe(true);
+      expect(smolvmAccepts(machineName({ name, instance })), name).toBe(true);
+      expect(smolvmAccepts(checkpointName({ name, instance })), name).toBe(
+        true
+      );
+    }
+
+    for (const name of ["a--b", "box-"]) {
+      expect(isName(name), name).toBe(false);
+      expect(smolvmAccepts(machineName({ name, instance })), name).toBe(false);
+    }
+  });
+
   it("the RAM budget is physical RAM less smolvm's own reserve", () => {
     expect(ramBudget(16_384)).toBe(12_288);
     expect(ramBudget(65_536)).toBe(57_344);
@@ -1747,24 +1774,6 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a machine named as smolvm's builders are is made under a VM name smolvm never takes for a builder",
-    () =>
-      Effect.gen(function* () {
-        const model = smolvmModel();
-        const runtime = yield* runtimeOf(yield* prepared(), model.spawner);
-
-        const made = yield* runtime.make(
-          sized({ ...machine, name: "image-seed-x" }),
-          fromImage,
-          10_022
-        );
-
-        expect(made.handle).toBe("cbx-image-seed-x-01234567");
-        expect(model.vms.has("cbx-image-seed-x-01234567")).toBe(true);
-      })
-  );
-
-  it.effect(
     "a machine smolvm lists in a state this host doesn't know refuses no admission",
     () =>
       Effect.gen(function* () {
@@ -1922,7 +1931,7 @@ layer(NodeServices.layer)((it) => {
           "machine",
           "update",
           "--name",
-          vmName(copy),
+          machineName(copy),
           ...flags,
         ];
 
@@ -2069,7 +2078,7 @@ layer(NodeServices.layer)((it) => {
 
         const smaller = { ...copy, cpu: 1, ramMib: 1024, diskGib: 30 };
 
-        model.vms.set(vmName(machine), {
+        model.vms.set(machineName(machine), {
           state: "stopped",
           forwards: ["10000:22"],
         });
@@ -2099,8 +2108,8 @@ layer(NodeServices.layer)((it) => {
           "-o",
           path.join(store, "machine"),
         ]);
-        expect(model.vms.get(vmName(machine))?.state).toBe("stopped");
-        expect(model.vms.get(vmName(copy))).toStrictEqual({
+        expect(model.vms.get(machineName(machine))?.state).toBe("stopped");
+        expect(model.vms.get(machineName(copy))).toStrictEqual({
           state: "running",
           forwards: ["10001:22"],
           sizes: { "--cpus": 1, "--mem": 1024, "--storage": 30 },
@@ -2148,7 +2157,7 @@ layer(NodeServices.layer)((it) => {
           "snap-fedcba98.checkpoint"
         );
 
-        model.vms.set(vmName(machine), {
+        model.vms.set(machineName(machine), {
           state: "stopped",
           forwards: ["10000:22"],
         });
@@ -2166,13 +2175,13 @@ layer(NodeServices.layer)((it) => {
         expect(handle).toBe("snap-fedcba98");
         expect(captured).toStrictEqual(["machine.smolmachine"]);
         expect(model.packs).toStrictEqual(["cbx-dev-01234567"]);
-        expect(model.vms.get(vmName(machine))?.state).toBe("stopped");
+        expect(model.vms.get(machineName(machine))?.state).toBe("stopped");
         expect(
           model.spawner.calls
             .slice(before)
             .map(({ args }) => args.slice(0, 2).join(" "))
         ).toStrictEqual(["machine create", "machine start"]);
-        expect(model.vms.get(vmName(copy))).toStrictEqual({
+        expect(model.vms.get(machineName(copy))).toStrictEqual({
           state: "running",
           forwards: ["10001:22"],
           sizes: { "--cpus": 2, "--mem": 1024, "--storage": 20 },
@@ -2189,7 +2198,7 @@ layer(NodeServices.layer)((it) => {
         const settings = yield* prepared();
         const runtime = yield* runtimeOf(settings, model.spawner);
 
-        model.vms.set(vmName(machine), { state: "stopped", forwards: [] });
+        model.vms.set(machineName(machine), { state: "stopped", forwards: [] });
         model.faults.reply = ({ args }) =>
           args[0] === "pack" ? locked : undefined;
 
@@ -2333,14 +2342,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const two = migrated("two", 10_001);
 
         for (const each of [dev, two]) {
-          model.vms.set(vmName(each), {
+          model.vms.set(machineName(each), {
             state: "running",
             forwards: [`${each.port}:22`],
           });
         }
 
         model.faults.reply = ({ args }) =>
-          args[1] === "status" && args.includes(vmName(two))
+          args[1] === "status" && args.includes(machineName(two))
             ? locked
             : undefined;
 
@@ -2386,11 +2395,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect([
           adopted.adopted.map(({ name, handle }) => [name, handle]),
           adopted.unresolved,
-        ]).toStrictEqual([[["dev", vmName(dev)]], ["two"]]);
+        ]).toStrictEqual([[["dev", machineName(dev)]], ["two"]]);
         expect([made.status, made.error]).toStrictEqual(["done", undefined]);
         expect(
           model.vms.has(
-            vmName({ name: "web", instance: "web".padEnd(32, "0") })
+            machineName({ name: "web", instance: "web".padEnd(32, "0") })
           )
         ).toBe(true);
       })

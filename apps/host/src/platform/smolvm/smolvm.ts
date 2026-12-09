@@ -93,14 +93,17 @@ const supported = atLeast(minimumVersion);
 
 const instanceChars = 8;
 
-export const nativeName = (resource: Identity): Handle =>
-  Handle.make(`${resource.name}-${resource.instance.slice(0, instanceChars)}`);
+const named = (resource: Identity): string =>
+  `${resource.name}-${resource.instance.slice(0, instanceChars)}`;
+
+export const checkpointName = (checkpoint: Identity): Handle =>
+  Handle.make(named(checkpoint));
 
 // smolvm takes a VM whose name begins image-seed- or init-bake- for a builder of its own, and deletes it:
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L1607-L1627
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/machine.rs#L1143-L1164
-export const vmName = (machine: Identity): Handle =>
-  Handle.make(`cbx-${nativeName(machine)}`);
+export const machineName = (machine: Identity): Handle =>
+  Handle.make(`cbx-${named(machine)}`);
 
 const forwarded = (port: number) => `${port}:22`;
 
@@ -777,7 +780,7 @@ export const make = (
       port: number
     ) =>
       Effect.gen(function* () {
-        const native = vmName(machine);
+        const native = machineName(machine);
 
         yield* createdFrom(native, from, [forwarded(port)]);
         yield* boot(native);
@@ -919,7 +922,7 @@ export const make = (
 
     const created = (machine: Identity & Sizes, image: string, port: number) =>
       Effect.gen(function* () {
-        const native = vmName(machine);
+        const native = machineName(machine);
 
         yield* call(
           [
@@ -953,7 +956,7 @@ export const make = (
       port: number
     ) =>
       Effect.gen(function* () {
-        const native = vmName(machine);
+        const native = machineName(machine);
 
         const pack = path.join(
           storedAt(checkpoint.handle),
@@ -975,7 +978,7 @@ export const make = (
       machine: Identity & Sizes,
       port: number
     ) => {
-      const native = vmName(machine);
+      const native = machineName(machine);
       const store = path.join(paths.forks, native);
 
       return Effect.flatMap(copyable(source), (held) => {
@@ -1028,13 +1031,13 @@ export const make = (
       traits,
       kernel: "ownPerMachine",
       find: Effect.fn("Smolvm.find")((machine) => {
-        const handle = vmName(machine);
+        const handle = machineName(machine);
 
         return Effect.map(status(handle), (recorded) =>
           recorded === "missing" ? undefined : handle
         );
       }),
-      derivedCheckpointHandle: nativeName,
+      derivedCheckpointHandle: checkpointName,
       observe: Effect.fn("Smolvm.observe")(observe),
       capacity: Effect.fn("Smolvm.capacity")((machines) =>
         Effect.map(inUse(machines, holdingRam), ({ running, unread }) =>
@@ -1042,7 +1045,7 @@ export const make = (
         )
       ),
       capture: Effect.fn("Smolvm.capture")(function* (machine, checkpoint) {
-        const handle = nativeName(checkpoint);
+        const handle = checkpointName(checkpoint);
 
         if ((yield* copyable(machine)) === "running") {
           yield* captureRam(machine, paths.store, storedAt(handle));
@@ -1076,7 +1079,7 @@ export const make = (
         });
 
         return {
-          handle: vmName(machine),
+          handle: machineName(machine),
           sizes: {
             cpu: machine.cpu,
             ramMib: machine.ramMib,
