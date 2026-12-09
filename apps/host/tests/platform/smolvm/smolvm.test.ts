@@ -104,7 +104,7 @@ const callsEnded: Probes = {
 };
 
 const everyPortFree: Reach.RelaysInterface = {
-  bind: () => Effect.succeedSome({ relay: () => Effect.void }),
+  bind: () => Effect.succeedSome(() => Effect.void),
 };
 
 const runtimeOf = (

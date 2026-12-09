@@ -14,6 +14,7 @@ import { expect } from "vite-plus/test";
 
 import { cliIn } from "../../src/platform/process.ts";
 import { make as relaying } from "../../src/platform/relay.ts";
+import type { RelaysInterface } from "../../src/reach.ts";
 import type { Dial } from "../../src/runtime.ts";
 import { freePort } from "../support.ts";
 
@@ -28,16 +29,16 @@ const echo = (marker: string) =>
     ])
   );
 
-const relayingOn = (port: number, dial: Dial) =>
+const relayingOn = (port: number, dial: Dial, relays?: RelaysInterface) =>
   Effect.gen(function* () {
-    const bound = yield* (yield* relaying).bind(address, port);
+    const bound = yield* (relays ?? (yield* relaying)).bind(address, port);
 
-    const listener = yield* Option.match(bound, {
+    const relay = yield* Option.match(bound, {
       onNone: () => Effect.die(`port ${port} was taken`),
       onSome: Effect.succeed,
     });
 
-    yield* listener.relay(dial);
+    yield* relay(dial);
   });
 
 const connected = async (port: number): Promise<Socket> => {
@@ -175,15 +176,7 @@ layer(NodeServices.layer)((it) => {
         const relays = yield* relaying;
         const listening = yield* Scope.make();
 
-        const listener = yield* Scope.provide(
-          relays.bind(address, port),
-          listening
-        );
-
-        yield* Option.match(listener, {
-          onNone: () => Effect.die(`port ${port} was taken`),
-          onSome: (bound) => bound.relay(dial),
-        });
+        yield* Scope.provide(relayingOn(port, dial, relays), listening);
 
         const again = yield* relays.bind(address, port);
 
@@ -224,7 +217,7 @@ layer(NodeServices.layer)((it) => {
         const port = yield* freePort;
         const bound = yield* (yield* relaying).bind(address, port);
 
-        const listener = yield* Option.match(bound, {
+        const relay = yield* Option.match(bound, {
           onNone: () => Effect.die(`port ${port} was taken`),
           onSome: Effect.succeed,
         });
@@ -244,7 +237,7 @@ layer(NodeServices.layer)((it) => {
           return Buffer.concat(chunks);
         });
 
-        yield* listener.relay(yield* echo(marker));
+        yield* relay(yield* echo(marker));
 
         const relayed = yield* Effect.promise(
           async () => await roundTrip(port, Buffer.from("now"))
@@ -258,7 +251,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a bind interrupted before it listens leaves the port free, and a later bind takes it",
+    "an interrupted bind leaves the port free, and a later bind takes it",
     () =>
       Effect.gen(function* () {
         const marker = path.join(yield* scratch, "marker");

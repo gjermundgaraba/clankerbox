@@ -13,15 +13,13 @@ import type {
 } from "./runtime.ts";
 import type { PortRange } from "./settings.ts";
 
-export interface Listener {
-  readonly relay: (dial: Dial) => Effect.Effect<void>;
-}
+export type Relay = (dial: Dial) => Effect.Effect<void>;
 
 export interface RelaysInterface {
   readonly bind: (
     address: string,
     port: number
-  ) => Effect.Effect<Option.Option<Listener>, Internal, Scope.Scope>;
+  ) => Effect.Effect<Option.Option<Relay>, Internal, Scope.Scope>;
 }
 
 export class Relays extends Context.Service<Relays, RelaysInterface>()(
@@ -66,7 +64,7 @@ export class Reaches extends Context.Service<Reaches, Interface>()(
 interface Hold {
   readonly instance: string;
   readonly port: number;
-  readonly listener: Listener;
+  readonly relay: Relay;
   readonly scope: Scope.Closeable;
   relaying: boolean;
 }
@@ -93,7 +91,7 @@ export const make = (
             const bound = yield* relays.bind(address, port);
 
             if (Option.isSome(bound)) {
-              return { port, listener: bound.value };
+              return { port, relay: bound.value };
             }
           }
         }
@@ -163,7 +161,7 @@ export const make = (
     const kept = (
       machine: Identity,
       bound: Effect.Effect<
-        { readonly port: number; readonly listener: Listener },
+        { readonly port: number; readonly relay: Relay },
         Capacity | Internal,
         Scope.Scope
       >
@@ -171,10 +169,10 @@ export const make = (
       Effect.flatMap(Scope.fork(scope), (own) =>
         bound.pipe(
           Scope.provide(own),
-          Effect.map(({ port, listener }): Hold => ({
+          Effect.map(({ port, relay }): Hold => ({
             instance: machine.instance,
             port,
-            listener,
+            relay,
             scope: own,
             relaying: false,
           })),
@@ -190,7 +188,7 @@ export const make = (
       hold.relaying
         ? Effect.void
         : Effect.andThen(
-            hold.listener.relay(reach.dial(machine)),
+            hold.relay(reach.dial(machine)),
             Effect.sync(() => {
               hold.relaying = true;
             })
@@ -215,19 +213,18 @@ export const make = (
           Effect.flatMap(
             relays.bind(address, port),
             Option.match({
-              onSome: (listener) => Effect.succeed({ port, listener }),
-              onNone: () => firstFree(taken),
+              onSome: (relay) => Effect.succeed({ port, relay }),
+              onNone: () =>
+                Effect.tap(firstFree(taken), (free) =>
+                  Effect.logInfo(
+                    `${machine.name}: another program holds port ${port}, so it is reached at ${free.port}`
+                  )
+                ),
             })
           )
         );
 
         yield* relayed(machine, hold);
-
-        if (hold.port !== port) {
-          yield* Effect.logInfo(
-            `${machine.name}: another program holds port ${port}, so it is reached at ${hold.port}`
-          );
-        }
 
         return Option.some(hold.port);
       }).pipe(holding.withPermits(1));

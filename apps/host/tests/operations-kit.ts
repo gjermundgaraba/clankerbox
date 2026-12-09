@@ -90,9 +90,7 @@ export const runner = (options?: RunnerOptions) =>
             : Layer.succeed(Reach.Relays, {
                 bind: (_, port) =>
                   Effect.map(binds(port), (bound) =>
-                    bound
-                      ? Option.some({ relay: () => Effect.void })
-                      : Option.none()
+                    bound ? Option.some(() => Effect.void) : Option.none()
                   ),
               })
         )

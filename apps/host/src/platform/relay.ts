@@ -7,7 +7,7 @@ import { Effect, FiberSet, Function, Layer, Option, Stream } from "effect";
 import type { Scope } from "effect";
 
 import { Relays } from "../reach.ts";
-import type { Listener, RelaysInterface } from "../reach.ts";
+import type { Relay, RelaysInterface } from "../reach.ts";
 import type { Dial } from "../runtime.ts";
 
 const write = (socket: Socket, chunk: Uint8Array): Effect.Effect<void> =>
@@ -68,7 +68,7 @@ export const make: Effect.Effect<RelaysInterface, never, Scope.Scope> =
           Effect.callback<
             Option.Option<{
               readonly server: Server;
-              readonly listener: Listener;
+              readonly relay: Relay;
             }>,
             Internal
           >((resume) => {
@@ -110,12 +110,10 @@ export const make: Effect.Effect<RelaysInterface, never, Scope.Scope> =
               resume(
                 Effect.succeedSome({
                   server,
-                  listener: {
-                    relay: (dial) =>
-                      Effect.sync(() => {
-                        carried = dial;
-                      }),
-                  },
+                  relay: (dial) =>
+                    Effect.sync(() => {
+                      carried = dial;
+                    }),
                 })
               );
             });
@@ -126,7 +124,7 @@ export const make: Effect.Effect<RelaysInterface, never, Scope.Scope> =
                 bound.value.server.close();
               }
             })
-        ).pipe(Effect.map(Option.map(({ listener }) => listener))),
+        ).pipe(Effect.map(Option.map(({ relay }) => relay))),
     })
   );
 
