@@ -38,7 +38,7 @@ import {
   stateOf,
   ramBudget,
 } from "../../../src/platform/smolvm/smolvm.ts";
-import type { Facts, Settings } from "../../../src/platform/smolvm/smolvm.ts";
+import type { Probes, Settings } from "../../../src/platform/smolvm/smolvm.ts";
 import * as Reach from "../../../src/reach.ts";
 import { Runtime } from "../../../src/runtime.ts";
 import type {
@@ -100,7 +100,7 @@ const inGuest = (as: string, ...argv: readonly string[]) => [
 
 const listing = ["machine", "ls", "--json"];
 
-const callsEnded: Facts = {
+const callsEnded: Probes = {
   uid: 0,
   ended: () => Effect.succeed(true),
   firstAclHolder: () => Effect.undefined,

@@ -1,10 +1,10 @@
 import { Capacity, formatMib } from "@gjermundgaraba/clankerbox-sdk";
-import type { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import type { Internal, Reading } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect } from "effect";
 
 import type { Probe } from "../../machine-ports.ts";
 import type { Activation, Observed, Target } from "../../runtime.ts";
-import { inUse } from "../../usage.ts";
+import { allotted, inUse } from "../../usage.ts";
 
 export const checkPort = (
   probe: Probe,
@@ -51,3 +51,12 @@ export const checkRamBudget = (
       });
     }
   });
+
+export const budgeted = (
+  running: Parameters<typeof allotted>[0],
+  unread: Parameters<typeof allotted>[1],
+  ramBudgetMib: number
+): readonly Reading[] =>
+  allotted(running, unread).map((row) =>
+    row.resource === "ramMib" ? { ...row, limit: ramBudgetMib } : row
+  );

@@ -9,7 +9,7 @@ import {
 import { Effect, FileSystem, Schema } from "effect";
 
 import type { Probe } from "../src/machine-ports.ts";
-import type { Facts, Settings } from "../src/platform/smolvm/smolvm.ts";
+import type { Probes, Settings } from "../src/platform/smolvm/smolvm.ts";
 import { minimumVersion, templates } from "../src/platform/smolvm/smolvm.ts";
 import { scripted } from "./scripted.ts";
 import type { Call, Reply } from "./scripted.ts";
@@ -408,7 +408,7 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
 
   const running = new Set<number>();
 
-  const box = (uid: number | undefined = 0): Facts => ({
+  const box = (uid: number | undefined = 0): Probes => ({
     uid,
     ended: (pid) => Effect.sync(() => !running.has(pid)),
     firstAclHolder: () => Effect.undefined,

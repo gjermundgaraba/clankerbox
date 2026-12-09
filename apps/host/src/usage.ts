@@ -44,10 +44,9 @@ export const inUse = <E>(
 
 export const allotted = (
   running: ReadonlyArray<Pick<MachineRef, "cpu" | "ramMib">>,
-  unread: ReadonlyArray<Pick<MachineRef, "name">>,
-  ramBudgetMib?: number
-): readonly Reading[] => {
-  const rows = (["cpu", "ramMib"] as const).map((resource): Reading =>
+  unread: ReadonlyArray<Pick<MachineRef, "name">>
+): readonly Reading[] =>
+  (["cpu", "ramMib"] as const).map((resource): Reading =>
     unread.length > 0
       ? { resource, unread: unread.map(({ name }) => name) }
       : {
@@ -55,10 +54,3 @@ export const allotted = (
           used: running.reduce((sum, machine) => sum + machine[resource], 0),
         }
   );
-
-  return ramBudgetMib === undefined
-    ? rows
-    : rows.map((row) =>
-        row.resource === "ramMib" ? { ...row, limit: ramBudgetMib } : row
-      );
-};
