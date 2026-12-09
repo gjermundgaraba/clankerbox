@@ -3,9 +3,14 @@ import { Machine as MachineResource } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Exit, Schema } from "effect";
 import { expect } from "vite-plus/test";
 
-import { Handle } from "../src/runtime.ts";
-import type { Held, MachineState, Sized, Target } from "../src/runtime.ts";
-import { checkRamBudget } from "../src/usage.ts";
+import { checkRamBudget } from "../../../src/platform/smolvm/admission.ts";
+import { Handle } from "../../../src/runtime.ts";
+import type {
+  Held,
+  MachineState,
+  Sized,
+  Target,
+} from "../../../src/runtime.ts";
 
 const Machine = Schema.Struct({
   ramMib: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_536 })),

@@ -1,13 +1,8 @@
-import path from "node:path";
-
-import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, FileSystem, Layer, Option } from "effect";
-import type { ChildProcessSpawner } from "effect/process";
 
 import { Box } from "../box.ts";
 import type { Facts } from "../box.ts";
 import type { PortRange, ReservedPorts } from "../settings.ts";
-import { cliIn, processEnded, searchPath } from "./process.ts";
 
 // https://docs.kernel.org/networking/ip-sysctl.html#ip-variables
 const portRangeFile = "/proc/sys/net/ipv4/ip_local_port_range";
@@ -62,75 +57,21 @@ const linuxEphemeral = (
     return fallback;
   });
 
-// GNU ls prints '+' after the mode for alternate access methods such as POSIX ACLs:
-// https://www.gnu.org/software/coreutils/manual/html_node/What-information-is-listed.html
-export const firstAclHolderIn = (
-  directory: string,
-  listing: string
-): string | undefined => {
-  let listed = directory;
-
-  for (const line of listing.split("\n")) {
-    const entry = /^[-dlcbps][-rwxsStT]{9}(?<acl>\+?) /u.exec(line);
-
-    if (entry?.groups?.["acl"] === "+") {
-      return path.join(listed, line.split(/ +/u).slice(8).join(" "));
-    }
-
-    if (entry === null && line.endsWith(":")) {
-      listed = line.slice(0, -1);
-    }
-  }
-
-  return undefined;
-};
-
 export const make = (
   platform: string,
   rangeFile = portRangeFile
-): Effect.Effect<
-  Facts,
-  never,
-  FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
-> =>
+): Effect.Effect<Facts, never, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const ephemeralPorts =
       platform === "linux"
         ? yield* linuxEphemeral(rangeFile)
         : defaultEphemeralPorts(platform);
 
-    const { run } = yield* cliIn(
-      { PATH: searchPath, LC_ALL: "C" },
-      { detached: false }
-    );
-
-    const firstAclHolder = (directory: string) =>
-      Effect.flatMap(
-        run(
-          "ls",
-          ["-lRA", "--quoting-style=literal", directory],
-          `ls -lRA ${directory}`
-        ),
-        ({ exitCode, stdout, stderr }) =>
-          exitCode === 0
-            ? Effect.succeed(firstAclHolderIn(directory, stdout))
-            : Effect.fail(
-                new Internal({
-                  message: `couldn't list ${directory} for POSIX ACLs: ls exited ${exitCode}: ${stderr.trim()}`,
-                })
-              )
-      );
-
     return {
       uid: process.getuid?.(),
-      ended: processEnded,
       ephemeralPorts,
-      firstAclHolder,
     };
   });
 
-export const layer: Layer.Layer<
-  Box,
-  never,
-  FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
-> = Layer.effect(Box, make(process.platform));
+export const layer: Layer.Layer<Box, never, FileSystem.FileSystem> =
+  Layer.effect(Box, make(process.platform));

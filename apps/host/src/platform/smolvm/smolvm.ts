@@ -22,8 +22,7 @@ import type { Path, Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
 import { Box } from "../../box.ts";
-import type { Facts } from "../../box.ts";
-import { checkPort, PortProbe } from "../../machine-ports.ts";
+import { PortProbe } from "../../machine-ports.ts";
 import {
   atLeast,
   CannotStart,
@@ -48,8 +47,17 @@ import type {
 } from "../../runtime.ts";
 import { publishAddress } from "../../settings.ts";
 import type { HostSettings } from "../../settings.ts";
-import { allotted, checkRamBudget, inUse } from "../../usage.ts";
-import { cliIn, expect, failure, files, searchPath } from "../process.ts";
+import { allotted, inUse } from "../../usage.ts";
+import {
+  cliIn,
+  expect,
+  failure,
+  files,
+  processEnded,
+  searchPath,
+} from "../process.ts";
+import * as Acl from "./acl.ts";
+import { checkPort, checkRamBudget } from "./admission.ts";
 import { aloneOnBox, boxLock } from "./one-per-box.ts";
 import { traits } from "./traits.ts";
 
@@ -329,13 +337,17 @@ const leftBehind = (
 const given = (flag: string, size: number | undefined) =>
   size === undefined ? [] : [flag, String(size)];
 
+export interface Facts {
+  readonly uid: number | undefined;
+  readonly ended: (pid: number) => Effect.Effect<boolean>;
+  readonly firstAclHolder: (
+    directory: string
+  ) => Effect.Effect<string | undefined, Internal>;
+}
+
 export const make = (
   settings: Settings,
-  {
-    uid,
-    ended,
-    firstAclHolder,
-  }: Pick<Facts, "uid" | "ended" | "firstAclHolder">
+  { uid, ended, firstAclHolder }: Facts
 ): Effect.Effect<
   Interface,
   HostError | CannotStart,
@@ -1218,7 +1230,7 @@ export const layer = (
   Layer.effect(
     Runtime,
     Effect.gen(function* () {
-      const box = yield* Box;
+      const { uid } = yield* Box;
 
       yield* aloneOnBox(lock);
 
@@ -1229,7 +1241,7 @@ export const layer = (
           ramBudgetMib: ramBudget(Math.floor(totalmem() / mib)),
           stateDir: config.stateDir,
         },
-        box
+        { uid, ended: processEnded, firstAclHolder: yield* Acl.firstAclHolder }
       );
     })
   );

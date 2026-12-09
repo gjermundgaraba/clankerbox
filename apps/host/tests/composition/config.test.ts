@@ -33,9 +33,7 @@ const linuxDefault: ReservedPorts = {
 const onBox = (ephemeralPorts: ReservedPorts) =>
   Effect.provideService(Box, {
     uid: 0,
-    ended: () => Effect.succeed(true),
     ephemeralPorts,
-    firstAclHolder: () => Effect.undefined,
   });
 
 const load = (contents: Schema.Json, ephemeral = linuxDefault) =>
