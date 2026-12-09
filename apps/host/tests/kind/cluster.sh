@@ -1,18 +1,32 @@
 #!/usr/bin/env bash
-# Kubernetes 1.37 needs the kubeadm v1beta4 config that kind switched to in v0.32.0:
-# https://github.com/kubernetes-sigs/kind/releases/tag/v0.32.0
 set -euo pipefail
 
 out=${CLANKERBOX_KIND:-${TMPDIR:-/tmp}/clankerbox-kind}
 cluster=clankerbox
+kind_version=v0.33.0
+kind_sha256=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
 node=kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+kubectl_version=v1.37.3
+kubectl_sha256=9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
 version=v1.0.12
 snapshotter=v8.7.0
 hostpath=v1.19.0
 namespace=clankerbox
 context=kind-$cluster
 
-mkdir -p "$out"
+bin=$out/bin
+mkdir -p "$bin"
+PATH=$bin:$PATH
+
+fetch() {
+  if ! echo "$2  $bin/$1" | sha256sum -c --status 2>/dev/null; then
+    curl -fsSLo "$bin/$1" "$3"
+    echo "$2  $bin/$1" | sha256sum -c --quiet
+    chmod +x "$bin/$1"
+  fi
+}
+fetch kind "$kind_sha256" "https://github.com/kubernetes-sigs/kind/releases/download/$kind_version/kind-linux-amd64"
+fetch kubectl "$kubectl_sha256" "https://dl.k8s.io/release/$kubectl_version/bin/linux/amd64/kubectl"
 
 if ! kind get clusters | grep -qx "$cluster"; then
   kind create cluster --name "$cluster" --image "$node" --wait 120s

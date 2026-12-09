@@ -166,11 +166,6 @@ jobs:
           cache-toolchain: true
           run-install: false
       - run: vp install --frozen-lockfile
-      - name: Install kind
-        run: |
-          curl -fsSLo "$RUNNER_TEMP/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$(sed -n 's/^kind_version=//p' .agents/setup)/kind-linux-amd64"
-          echo "$(sed -n 's/^kind_sha256=//p' .agents/setup)  $RUNNER_TEMP/kind" | sha256sum -c -
-          sudo install "$RUNNER_TEMP/kind" /usr/local/bin/kind
       - name: Run this shard of the agent-sandbox runtime's files against a kind cluster
         working-directory: apps/host
         run: >-
