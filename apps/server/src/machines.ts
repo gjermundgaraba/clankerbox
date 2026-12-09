@@ -587,8 +587,6 @@ export const make = (
     const looking = (found: MachineRow, sweepAtRest: number | undefined) =>
       Effect.gen(function* () {
         const { name } = found;
-        const swept = sweptSince(found, sweepAtRest);
-        const info = swept?.info ?? (yield* hosts.read(found.host));
 
         const refused =
           found.state === "making.due"
@@ -598,6 +596,9 @@ export const make = (
         if (refused !== undefined) {
           return yield* applying(name, { type: "refused", error: refused });
         }
+
+        const swept = sweptSince(found, sweepAtRest);
+        const info = swept?.info ?? (yield* hosts.read(found.host));
 
         const seen: MachineState =
           stageOf(found.state) === "made"
