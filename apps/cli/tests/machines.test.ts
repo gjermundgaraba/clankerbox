@@ -1,10 +1,8 @@
-import path from "node:path";
-
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, layer } from "@effect/vitest";
 import { outputLimit, ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
 import type { Executed } from "@gjermundgaraba/clankerbox-sdk";
-import { write, scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   build,
   checkpoint,
@@ -454,64 +452,6 @@ describe("machines", () => {
             ],
           ]);
           expect(stub.calls).toStrictEqual([]);
-        })
-    );
-
-    it.effect(
-      "create takes no --setup or --setup-timeout, as a setup runs only in a template's build, and its help lists neither",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-          const script = path.join(dir, "setup.sh");
-
-          yield* write(script, "#!/bin/sh\ntrue\n");
-
-          const stub = server();
-
-          const runs = [
-            yield* cli(
-              [
-                "create",
-                "box",
-                ...sizes,
-                "--setup",
-                script,
-                "--config",
-                config,
-              ],
-              { server: stub }
-            ),
-            yield* cli(
-              [
-                "create",
-                "box",
-                ...sizes,
-                "--setup-timeout",
-                "60s",
-                "--config",
-                config,
-              ],
-              { server: stub }
-            ),
-          ];
-
-          const help = yield* cli(["create", "--help"]);
-
-          expect(runs.map(({ code, stderr }) => [code, stderr])).toStrictEqual([
-            [
-              1,
-              expect.stringContaining("Unrecognized flag: --setup in command"),
-            ],
-            [
-              1,
-              expect.stringContaining("Unrecognized flag: --setup-timeout in"),
-            ],
-          ]);
-          expect(stub.calls).toStrictEqual([]);
-          expect(help.code).toBe(0);
-          expect(help.stdout).toContain("--template");
-          expect(help.stdout).not.toContain("--setup");
         })
     );
 

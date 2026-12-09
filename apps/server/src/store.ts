@@ -1,6 +1,5 @@
 import { Handle, Step } from "@clankerbox/host-contract";
 import { Sizing } from "@clankerbox/host-contract/traits";
-import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import {
   Build,
   Desired,
@@ -92,14 +91,6 @@ export type Operation = typeof Operation.Type;
 
 export type MachinePhase = Exclude<Phase, "waiting">;
 
-export const MadeOn = Schema.Struct({ runtime: RuntimeName });
-
-export type MadeOn = typeof MadeOn.Type;
-
-export const madeOn = (traits: RuntimeTraits): MadeOn => ({
-  runtime: traits.runtime,
-});
-
 const made = {
   name: Schema.String,
   instance: Schema.String,
@@ -117,7 +108,7 @@ const made = {
 
 export const Facts = Schema.Struct({
   ...made,
-  ...MadeOn.fields,
+  runtime: RuntimeName,
   endpoint: UndefinedFromNull(Schema.fromJsonString(Endpoint)),
   desired: Desired.pick(["running", "stopped"]),
   prepared: Schema.BooleanFromBit,
