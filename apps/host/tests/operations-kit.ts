@@ -75,7 +75,10 @@ export const runner = (options?: RunnerOptions) =>
         bases: new Map([[freePorts.get(faked) ?? "ubuntu", image]]),
       }).pipe(
         Layer.provide(
-          Reach.layer({ first, last: first + (options?.ports ?? 10) - 1 })
+          Reach.layer("127.0.0.1", {
+            first,
+            last: first + (options?.ports ?? 10) - 1,
+          })
         ),
         Layer.provideMerge(
           options?.runtime === undefined

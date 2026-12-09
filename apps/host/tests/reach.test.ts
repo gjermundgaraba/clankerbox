@@ -30,7 +30,6 @@ const machineOn = (name: string): Effect.Effect<Reach.Reopened> =>
 
 const relayed: RuntimeReach = {
   _tag: "relayed",
-  address: "127.0.0.1",
   dial: () => (input) => input,
 };
 
@@ -43,7 +42,9 @@ const reachesOf = (reach: RuntimeReach) =>
       )
     ),
     (context) =>
-      Reach.make(reach, suitePorts.reach).pipe(Effect.provideContext(context))
+      Reach.make(reach, "127.0.0.1", suitePorts.reach).pipe(
+        Effect.provideContext(context)
+      )
   );
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
@@ -188,10 +189,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a published runtime binds its own port, so its reach opens nothing",
     () =>
       Effect.gen(function* () {
-        const reaches = yield* reachesOf({
-          _tag: "published",
-          address: "127.0.0.1",
-        });
+        const reaches = yield* reachesOf({ _tag: "published" });
 
         const adopted = yield* machineOn("dev");
 

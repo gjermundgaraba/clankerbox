@@ -125,8 +125,6 @@ const runtimeOn = (options?: {
       ...options?.settings,
     }).pipe(Effect.provide(mac.spawner.layer));
 
-    yield* runtime.startup;
-
     return { mac, runtime };
   });
 
@@ -234,7 +232,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               {
                 id: "mac",
                 stateDir: dir,
-                listen: { address: "127.0.0.1", port: 0 },
               }
             )
           ).pipe(
@@ -2187,7 +2184,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 const operationsOn = (runtime: Interface) =>
   Layer.build(
     Operations.layer({ id: "mac", bases: new Map([["macos", "base"]]) }).pipe(
-      Layer.provide(Reach.layer(suitePorts.tart)),
+      Layer.provide(Reach.layer("127.0.0.1", suitePorts.tart)),
       Layer.provideMerge(Layer.succeed(Runtime, runtime)),
       Layer.provide(
         Layer.merge(

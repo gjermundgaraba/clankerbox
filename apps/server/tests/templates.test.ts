@@ -414,7 +414,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
         expect(isBuildCopy(copy?.name ?? "")).toBe(true);
         expect(copy?.machine).toMatch(/^building-[0-9a-f]{16}$/u);
-        expect(opsOf(host).slice(1)).toStrictEqual([
+        expect(opsOf(host)).toStrictEqual([
           "admit",
           "create",
           "exec",

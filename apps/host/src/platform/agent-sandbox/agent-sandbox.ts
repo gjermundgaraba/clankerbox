@@ -42,7 +42,6 @@ import type {
   Sizes,
   Target,
 } from "../../runtime.ts";
-import { publishAddress } from "../../settings.ts";
 import type { HostSettings } from "../../settings.ts";
 import { KeyedApiUrl, Unanswered } from "../provider-http.ts";
 import { rented } from "../tombstones.ts";
@@ -1225,7 +1224,6 @@ export const make = (
 
     const runtime: Found = {
       traits,
-      guest: "debian",
       kernel: "sharedWithNode",
       version: "agents.x-k8s.io/v1beta1",
       pin: undefined,
@@ -1233,11 +1231,9 @@ export const make = (
       admission: undefined,
       reach: {
         _tag: "relayed",
-        address: publishAddress(host),
         dial: (machine) =>
           Channels.forward(endpoint, { namespace, name: machine.handle }, 22),
       },
-      startup: Effect.void,
       find: (machine) =>
         Effect.gen(function* () {
           const found = yield* Effect.all([

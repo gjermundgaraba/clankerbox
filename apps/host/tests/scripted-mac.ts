@@ -580,7 +580,6 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
 
   const settings: Settings = {
     binary: tart,
-    publishAddress: "127.0.0.1",
     hostId: "mac",
     stateDir,
     uid: 501,

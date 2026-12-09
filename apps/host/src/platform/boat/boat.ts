@@ -39,7 +39,6 @@ import type {
   Origin,
   Target,
 } from "../../runtime.ts";
-import { publishAddress } from "../../settings.ts";
 import type { HostSettings } from "../../settings.ts";
 import {
   KeyedApiUrl,
@@ -712,7 +711,6 @@ export const make = (
 
     const runtime: Found = {
       traits,
-      guest: "debian",
       kernel: "ownPerMachine",
       version: "api v1",
       pin: undefined,
@@ -720,11 +718,9 @@ export const make = (
       admission: undefined,
       reach: {
         _tag: "relayed",
-        address: publishAddress(host),
         dial: (machine) => (input) =>
           Stream.unwrap(Effect.map(lastPin(machine), (pin) => tcp(pin)(input))),
       },
-      startup: Effect.void,
       find: (machine) =>
         searched(machine).pipe(
           Effect.map((sandbox) =>

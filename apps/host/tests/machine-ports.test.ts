@@ -29,7 +29,7 @@ const range: PortRange = { first: 10_000, last: 10_004 };
 const machine = { name: "dev", instance: "dev-instance" };
 
 const reachesOn = (probe: Probe, address: string) =>
-  Reach.make({ _tag: "published", address }, range).pipe(
+  Reach.make({ _tag: "published" }, address, range).pipe(
     Effect.provide(
       Layer.merge(Layer.succeed(PortProbe, probe), Layer.mock(Reach.Relays)({}))
     )
