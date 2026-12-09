@@ -64,7 +64,7 @@ export const addCaller = (
     return token;
   });
 
-const stoppedStore = (config: string, made: "made if absent" | "must exist") =>
+const stoppedTokens = (config: string, made: "made if absent" | "must exist") =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const { stateDir } = yield* loadConfig(config);
@@ -79,7 +79,7 @@ const stoppedStore = (config: string, made: "made if absent" | "must exist") =>
       });
     }
 
-    return yield* Sqlite.open({ stateDir }).pipe(
+    const store = yield* Sqlite.open({ stateDir }).pipe(
       Effect.catchTag("CannotStart", (error) =>
         Effect.fail(
           new Invalid({
@@ -91,6 +91,8 @@ const stoppedStore = (config: string, made: "made if absent" | "must exist") =>
         )
       )
     );
+
+    return tokensIn(store, mintToken);
   });
 
 export const addToken = (config: string, name: string) =>
@@ -102,24 +104,21 @@ export const addToken = (config: string, name: string) =>
         return yield* new Invalid({ message: misnamed });
       }
 
-      const store = yield* stoppedStore(config, "made if absent");
+      const tokens = yield* stoppedTokens(config, "made if absent");
 
-      return (yield* tokensIn(store, mintToken).mint(name, undefined)).token;
+      return (yield* tokens.mint(name, undefined)).token;
     })
   );
 
 export const listTokensOffline = (config: string) =>
   Effect.scoped(
-    Effect.flatMap(
-      stoppedStore(config, "must exist"),
-      (store) => tokensIn(store, mintToken).list
-    )
+    Effect.flatMap(stoppedTokens(config, "must exist"), (tokens) => tokens.list)
   );
 
 export const revokeTokenOffline = (config: string, name: string) =>
   Effect.scoped(
-    Effect.flatMap(stoppedStore(config, "must exist"), (store) =>
-      tokensIn(store, mintToken).revoke(name)
+    Effect.flatMap(stoppedTokens(config, "must exist"), (tokens) =>
+      tokens.revoke(name)
     )
   );
 

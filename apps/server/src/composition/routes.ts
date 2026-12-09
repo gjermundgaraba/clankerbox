@@ -17,7 +17,7 @@ import { Hosts, listed } from "../hosts.ts";
 import { Machines } from "../machines.ts";
 import { Store } from "../store.ts";
 import { Templates } from "../templates.ts";
-import { tokenActions, tokensIn, unrevoked } from "../tokens.ts";
+import { tokenActions, unrevoked } from "../tokens.ts";
 
 const app = (tokens: boolean) =>
   Action.implement(
@@ -25,7 +25,8 @@ const app = (tokens: boolean) =>
     Effect.gen(function* () {
       const managing = tokenActions(
         tokens,
-        tokensIn(yield* Store, mintToken),
+        yield* Store,
+        mintToken,
         Effect.map(CurrentCaller, (caller) => caller?.name)
       );
 

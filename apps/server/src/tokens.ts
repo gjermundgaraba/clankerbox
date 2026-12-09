@@ -63,9 +63,12 @@ export const tokensIn = (store: Store["Service"], mint: Mint) => ({
 
 export const tokenActions = (
   enabled: boolean,
-  kept: ReturnType<typeof tokensIn>,
+  store: Store["Service"],
+  mint: Mint,
   caller: Effect.Effect<string | undefined>
 ) => {
+  const kept = tokensIn(store, mint);
+
   const enabledOnly = enabled
     ? Effect.void
     : Effect.fail(
