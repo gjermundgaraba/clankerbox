@@ -592,7 +592,7 @@ export const make = (
 
         const refused =
           found.state === "making.due"
-            ? yield* refusedBySource(store, found, info.traits)
+            ? yield* refusedBySource(store, found)
             : undefined;
 
         if (refused !== undefined) {
