@@ -759,7 +759,7 @@ export const open = (
       resource: Lease["resource"],
       table: Table<R, O>,
       name: string,
-      decide: (row: R, op: O | undefined) => Decision<R, O>
+      decide: (row: R, op: O | undefined, gone?: Lease) => Decision<R, O>
     ) =>
       transaction(db, `advance ${resource} ${name}`, (): Wrote<R> => {
         const raw = table.select.get(name);
@@ -771,7 +771,22 @@ export const open = (
         const row = table.decoded(raw);
         const stored = selectOperation.get(resource, name);
         const op = stored === undefined ? undefined : table.operation(stored);
-        const { next, begin, finish } = decide(row, op);
+        const decided = decide(row, op);
+
+        const gone = decided.begin?.leases.find(
+          (lease) =>
+            lease.mode === "share" &&
+            tables[lease.resource].select.get(lease.name) === undefined
+        );
+
+        const { next, begin, finish } =
+          gone === undefined ? decided : decide(row, op, gone);
+
+        if (gone !== undefined && begin !== undefined) {
+          throw new Error(
+            `${resource} ${name} began ${begin.kind} on ${gone.resource} ${gone.name}, which is gone`
+          );
+        }
 
         if (begin !== undefined) {
           const by = holderOf(begin.leases);

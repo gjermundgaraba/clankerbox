@@ -1470,6 +1470,11 @@ layer(NodeServices.layer)((it) => {
         yield* store.insertMachine(row("subject"));
         yield* store.insertCheckpoint(checkpoint("subject"));
 
+        for (const name of ["one", "two"]) {
+          yield* store.insertMachine(row(name));
+          yield* store.insertCheckpoint(checkpoint(name));
+        }
+
         let held: readonly Operation[] = [];
         let cpu = 1;
         let last = 0;
@@ -1599,6 +1604,81 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
+    "a begin that shares a row that is gone is decided again with that lease, and one that still begins writes nothing",
+    () =>
+      Effect.gen(function* () {
+        const stateDir = yield* stateIn;
+
+        const source = {
+          resource: "checkpoint",
+          name: "snap",
+          mode: "share",
+        } as const;
+
+        const [told, refused, stubborn, after, held] = yield* withStore(
+          stateDir,
+          (store) =>
+            Effect.gen(function* () {
+              yield* store.insertMachine(row("dev"));
+              yield* store.insertMachine(row("other"));
+
+              let seen: Lease | undefined;
+
+              const answer = yield* store.advance(
+                "machine",
+                "dev",
+                (given, _op, gone) => {
+                  seen = gone;
+
+                  return gone === undefined
+                    ? {
+                        next: given,
+                        begin: operation("dev", {
+                          kind: "make",
+                          leases: [...operation("dev").leases, source],
+                        }),
+                        finish: false,
+                      }
+                    : { next: { ...given, cpu: 7 }, finish: false };
+                }
+              );
+
+              const failed = yield* Effect.flip(
+                store.advance("machine", "other", (given) => ({
+                  next: { ...given, cpu: 9 },
+                  begin: operation("other", {
+                    kind: "make",
+                    leases: [...operation("other").leases, source],
+                  }),
+                  finish: false,
+                }))
+              );
+
+              return [
+                seen,
+                answer,
+                failed,
+                [yield* found(store, "dev"), yield* found(store, "other")],
+                [
+                  yield* store.operationOn("machine", "dev"),
+                  yield* store.operationOn("machine", "other"),
+                ],
+              ] as const;
+            })
+        );
+
+        expect(told).toStrictEqual(source);
+        expect(refused.at).toBe("written");
+        expect(stubborn._tag).toBe("Internal");
+        expect(after.map(({ cpu }) => cpu)).toStrictEqual([
+          7,
+          row("other").cpu,
+        ]);
+        expect(held).toStrictEqual([Option.none(), Option.none()]);
+      })
+  );
+
+  it.effect(
     "operationOn reads the oldest operation of a resource, and of no other",
     () =>
       Effect.gen(function* () {
@@ -1607,6 +1687,7 @@ layer(NodeServices.layer)((it) => {
         const [first, read, of, none] = yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
             yield* store.insertMachine(row("dev"));
+            yield* store.insertMachine(row("other"));
 
             const start = yield* begun(store, operation("dev"));
 
@@ -1807,6 +1888,7 @@ layer(NodeServices.layer)((it) => {
           Effect.gen(function* () {
             const told = advancing(store, checkpointChart);
 
+            yield* store.insertMachine(row(checkpoint("snap").machine));
             yield* Effect.forEach(
               ["deleted", "snap"],
               (name) =>

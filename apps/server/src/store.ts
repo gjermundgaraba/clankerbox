@@ -235,7 +235,8 @@ export type AdvanceOf<R, K extends Lease["resource"]> = (
   name: string,
   decide: (
     row: R,
-    op: OperationOn<K> | undefined
+    op: OperationOn<K> | undefined,
+    gone?: Lease
   ) => Decision<R, OperationOn<K>>
 ) => Effect.Effect<Advanced<R>, Internal>;
 
@@ -256,7 +257,8 @@ export interface Interface {
     name: string,
     decide: (
       row: Rows[K],
-      op: OperationOn<K> | undefined
+      op: OperationOn<K> | undefined,
+      gone?: Lease
     ) => Decision<Rows[K], OperationOn<K>>
   ) => Effect.Effect<Advanced<Rows[K]>, Internal>;
   readonly expire: (before: DateTime.Utc) => Effect.Effect<void, Internal>;
