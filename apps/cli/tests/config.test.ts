@@ -103,32 +103,25 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect(
-    "a config's mistakes are all named, each by its JSON path, the old list of hosts among them",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const wrong = path.join(dir, "wrong.json");
-        const empty = path.join(dir, "empty.json");
+  it.effect("a config's mistakes are all named, each by its JSON path", () =>
+    Effect.gen(function* () {
+      const dir = yield* scratch;
+      const wrong = path.join(dir, "wrong.json");
+      const empty = path.join(dir, "empty.json");
 
-        yield* write(
-          wrong,
-          JSON.stringify({
-            hosts: [{ id: "linux", url: serverUrl }],
-          })
-        );
-        yield* write(empty, JSON.stringify({}));
+      yield* write(wrong, JSON.stringify({ sever: serverUrl }));
+      yield* write(empty, JSON.stringify({}));
 
-        expect(yield* hostsStderr(wrong)).toBe(
-          `clankerbox: Invalid: client config ${wrong}: hosts: not a known field; server: missing`
-        );
-        expect(yield* hostsStderr(empty)).toBe(
-          `clankerbox: Invalid: client config ${empty}: server: missing`
-        );
-        expect(yield* hostsStderr(path.join(dir, "absent.json"))).toBe(
-          `clankerbox: Invalid: couldn't read client config ${path.join(dir, "absent.json")}: no such file or directory`
-        );
-      })
+      expect(yield* hostsStderr(wrong)).toBe(
+        `clankerbox: Invalid: client config ${wrong}: sever: not a known field; server: missing`
+      );
+      expect(yield* hostsStderr(empty)).toBe(
+        `clankerbox: Invalid: client config ${empty}: server: missing`
+      );
+      expect(yield* hostsStderr(path.join(dir, "absent.json"))).toBe(
+        `clankerbox: Invalid: couldn't read client config ${path.join(dir, "absent.json")}: no such file or directory`
+      );
+    })
   );
   it.effect(
     "a config's token, a file beside it, is sent as a bearer token on every call, and a file holding no token, a hash, a host's token or a token without its prefix is Invalid saying which",

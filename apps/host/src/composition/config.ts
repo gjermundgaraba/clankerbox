@@ -15,7 +15,7 @@ import {
   readTls,
   TlsFiles,
 } from "@gjermundgaraba/clankerbox-sdk/node";
-import { Effect, FileSystem, Option, Path, Schema } from "effect";
+import { Effect, FileSystem, Path, Schema } from "effect";
 
 import { Box } from "../box.ts";
 import { defaultMachinePorts } from "../settings.ts";
@@ -58,11 +58,7 @@ const decodeConfig = Schema.decodeUnknownEffect(
   Schema.fromJsonString(HostConfigFile)
 );
 
-const SaysKind = Schema.fromJsonString(Schema.Struct({ kind: Schema.Unknown }));
-
 const names = Object.keys(runtimes).join(", ");
-
-const kindMoved = `; "kind" and its block are now "runtime", an object naming one runtime, one of ${names}, with that block's settings: { "runtime": { "<name>": { ... } } }`;
 
 const chosen = <K extends RuntimeKey>(
   name: K,
@@ -198,7 +194,7 @@ export const loadConfig = (
       Effect.mapError(
         (error) =>
           new Invalid({
-            message: `host config ${resolved}: ${describeIssues(error)}${Option.isSome(Schema.decodeOption(SaysKind)(text)) ? kindMoved : ""}`,
+            message: `host config ${resolved}: ${describeIssues(error)}`,
             file: resolved,
           })
       )

@@ -129,56 +129,6 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a host config that still names its kind is Invalid, and says what replaced it",
-    () =>
-      Effect.gen(function* () {
-        for (const [kind, block] of [
-          ["linux", { prefix: "/opt/smolvm" }],
-          ["mac", { binary: "/opt/tart/2.42.0/tart.app/Contents/MacOS/tart" }],
-        ] as const) {
-          const { id, listen, stateDir, bases } = config;
-
-          const { file, loaded } = yield* load({
-            id,
-            listen,
-            stateDir,
-            bases,
-            kind,
-            [kind]: block,
-          });
-
-          const error = yield* Effect.flip(loaded);
-
-          expect(error).toMatchObject({ _tag: "Invalid", file });
-          expect(error.message).toContain(
-            '"kind" and its block are now "runtime"'
-          );
-          expect(error.message).toContain("smolvm, tart");
-        }
-      })
-  );
-
-  it.effect(
-    "a host config's tailnet says only that it takes machines that request one",
-    () =>
-      Effect.gen(function* () {
-        const { loaded } = yield* load({ ...config, tailnet: true });
-
-        expect((yield* loaded).tailnet).toBe(true);
-
-        const { loaded: owning } = yield* load({
-          ...config,
-          tailnet: {
-            oauthClient: { id: "k1", secret: "tskey-client-k1" },
-            tags: ["tag:clankerbox-machine"],
-          },
-        });
-
-        expect((yield* Effect.flip(owning))._tag).toBe("Invalid");
-      })
-  );
-
-  it.effect(
     "machine SSH ports are published on publish.address when the config sets one, any IP, and on listen.address otherwise",
     () =>
       Effect.gen(function* () {
@@ -489,11 +439,10 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect("an unknown key, a kind or a bad host ID is Invalid", () =>
+  it.effect("an unknown key or a bad host ID is Invalid", () =>
     Effect.gen(function* () {
       for (const contents of [
         { ...config, labels: [] },
-        { ...config, kind: "mac" },
         { ...config, id: "Smolvm" },
       ]) {
         const { loaded } = yield* load(contents);

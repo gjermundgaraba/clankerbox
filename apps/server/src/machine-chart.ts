@@ -13,7 +13,6 @@ import type {
 import type {
   Facts,
   Lease,
-  MadeOn,
   MachinePhase,
   MachineState,
   Operation,
@@ -51,7 +50,10 @@ export const toldNewReach = (row: Facts, told: Reach): boolean =>
     (told.endpoint.host !== row.endpoint?.host ||
       told.endpoint.port !== row.endpoint?.port));
 
-export type Move = Pick<Facts, "host" | "instance" | "pin" | "source"> & MadeOn;
+export type Move = Pick<
+  Facts,
+  "host" | "instance" | "pin" | "runtime" | "source"
+>;
 
 export interface Read extends Begins {
   readonly seen: MachineState;
