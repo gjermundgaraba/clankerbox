@@ -383,26 +383,24 @@ describe("machines", () => {
         })
     );
 
-    it.effect(
-      "create takes a name, and refuses an old host-prefixed ID before sending anything",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-          const stub = server();
+    it.effect("create refuses an invalid name before sending anything", () =>
+      Effect.gen(function* () {
+        const dir = yield* scratch;
+        const config = yield* writeConfig(dir);
+        const stub = server();
 
-          const { code, stdout } = yield* cli(
-            ["create", "linux_dev", ...sizes, "--json", "--config", config],
-            { server: stub }
-          );
+        const { code, stdout } = yield* cli(
+          ["create", "linux_dev", ...sizes, "--json", "--config", config],
+          { server: stub }
+        );
 
-          expect(code).toBe(1);
-          expect(decodeJsonError(stdout).error).toMatchObject({
-            tag: "Invalid",
-            retryable: false,
-          });
-          expect(stub.calls).toStrictEqual([]);
-        })
+        expect(code).toBe(1);
+        expect(decodeJsonError(stdout).error).toMatchObject({
+          tag: "Invalid",
+          retryable: false,
+        });
+        expect(stub.calls).toStrictEqual([]);
+      })
     );
 
     it.effect(

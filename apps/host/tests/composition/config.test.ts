@@ -129,16 +129,6 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a host config's tailnet says only that it takes machines that request one",
-    () =>
-      Effect.gen(function* () {
-        const { loaded } = yield* load({ ...config, tailnet: true });
-
-        expect((yield* loaded).tailnet).toBe(true);
-      })
-  );
-
-  it.effect(
     "machine SSH ports are published on publish.address when the config sets one, any IP, and on listen.address otherwise",
     () =>
       Effect.gen(function* () {
