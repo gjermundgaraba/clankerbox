@@ -2,7 +2,6 @@ import { Capacity } from "@gjermundgaraba/clankerbox-sdk";
 import type { SshEndpoint, Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { Context, Effect, Layer, Option, Semaphore } from "effect";
 
-import { PortProbe } from "./machine-ports.ts";
 import { Runtime } from "./runtime.ts";
 import type {
   Booting,
@@ -76,9 +75,8 @@ export const make = (
   reach: Reach,
   address: string,
   ports: PortRange
-): Effect.Effect<Interface, never, PortProbe | Relays> =>
+): Effect.Effect<Interface, never, Relays> =>
   Effect.gen(function* () {
-    const probe = yield* PortProbe;
     const relays = yield* Relays;
 
     const noneFree = new Capacity({
@@ -87,30 +85,45 @@ export const make = (
 
     const endpoint = (port: number): SshEndpoint => ({ host: address, port });
 
+    const firstFree = (taken: ReadonlySet<number>) =>
+      Effect.gen(function* () {
+        for (let port = ports.first; port <= ports.last; port += 1) {
+          if (!taken.has(port)) {
+            const bound = yield* relays.bind(address, port);
+
+            if (Option.isSome(bound)) {
+              return { port, listener: bound.value };
+            }
+          }
+        }
+
+        return yield* noneFree;
+      });
+
     if (reach._tag === "published") {
       return {
         claim: (_machine, taken) =>
-          Effect.gen(function* () {
-            for (let port = ports.first; port <= ports.last; port += 1) {
-              if (!taken.has(port) && (yield* probe.free(address, port))) {
-                return { port, release: Effect.void };
-              }
-            }
-
-            return yield* noneFree;
-          }),
+          Effect.map(
+            Effect.tap(firstFree(taken), ({ listener }) => listener.close),
+            ({ port }) => ({ port, release: Effect.void })
+          ),
         endpoint,
         checkPort: (action, { name, port }) =>
           port === undefined
             ? Effect.void
-            : Effect.flatMap(probe.free(address, port), (free) =>
-                free
-                  ? Effect.void
-                  : Effect.fail(
-                      new Capacity({
-                        message: `${action} ${name} needs port ${port} on ${address}, which another program on this host holds: free it, then ask again`,
-                      })
-                    )
+            : Effect.uninterruptible(
+                Effect.flatMap(
+                  relays.bind(address, port),
+                  Option.match({
+                    onNone: () =>
+                      Effect.fail(
+                        new Capacity({
+                          message: `${action} ${name} needs port ${port} on ${address}, which another program on this host holds: free it, then ask again`,
+                        })
+                      ),
+                    onSome: (listener) => listener.close,
+                  })
+                )
               ),
         open: (_machine, port) => Effect.succeedSome(port),
         close: () => Effect.void,
@@ -143,21 +156,6 @@ export const make = (
         }),
         hold.listener.close
       );
-
-    const firstFree = (taken: ReadonlySet<number>) =>
-      Effect.gen(function* () {
-        for (let port = ports.first; port <= ports.last; port += 1) {
-          if (!taken.has(port)) {
-            const bound = yield* relays.bind(address, port);
-
-            if (Option.isSome(bound)) {
-              return { port, listener: bound.value };
-            }
-          }
-        }
-
-        return yield* noneFree;
-      });
 
     const relayed = (machine: Target, hold: Hold) =>
       hold.relaying
@@ -279,7 +277,7 @@ export const make = (
 export const layer = (
   address: string,
   ports: PortRange
-): Layer.Layer<Reaches, never, Runtime | PortProbe | Relays> =>
+): Layer.Layer<Reaches, never, Runtime | Relays> =>
   Layer.effect(
     Reaches,
     Effect.flatMap(Runtime, ({ reach }) => make(reach, address, ports))

@@ -23,10 +23,7 @@ import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
 import { runCommand } from "../../../src/exec.ts";
-import { PortProbe } from "../../../src/machine-ports.ts";
-import type { Probe } from "../../../src/machine-ports.ts";
 import * as Operations from "../../../src/operations.ts";
-import * as Relay from "../../../src/platform/relay.ts";
 import {
   controlSocket,
   environment,
@@ -106,7 +103,10 @@ const callsEnded: Probes = {
   firstAclHolder: () => Effect.undefined,
 };
 
-const everyPortFree: Probe = { free: () => Effect.succeed(true) };
+const everyPortFree: Reach.RelaysInterface = {
+  bind: () =>
+    Effect.succeedSome({ relay: () => Effect.void, close: Effect.void }),
+};
 
 const runtimeOf = (
   settings: Settings,
@@ -2323,9 +2323,7 @@ const operationsOver = (runtime: Interface) =>
     }).pipe(
       Layer.provide(Reach.layer("127.0.0.1", { first: 10_100, last: 10_109 })),
       Layer.provideMerge(Layer.succeed(Runtime, runtime)),
-      Layer.provide(
-        Layer.merge(Layer.succeed(PortProbe, everyPortFree), Relay.layer)
-      )
+      Layer.provide(Layer.succeed(Reach.Relays, everyPortFree))
     )
   ).pipe(Effect.map(Context.get(Operations.Operations)));
 

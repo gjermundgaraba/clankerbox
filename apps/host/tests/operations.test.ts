@@ -636,10 +636,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("a port a bind probe finds taken is skipped", () =>
+  it.effect("a port another program holds is skipped", () =>
     Effect.gen(function* () {
       const host = yield* runner({
-        probe: { free: (_, port) => Effect.succeed(port !== firstPort) },
+        binds: (port) => Effect.succeed(port !== firstPort),
       });
 
       const report = yield* deliver(host, delivery(makes("dev")));
@@ -744,12 +744,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("a probe that fails reports the failure, and makes nothing", () =>
+  it.effect("a bind that fails reports the failure, and makes nothing", () =>
     Effect.gen(function* () {
       const host = yield* runner({
-        probe: {
-          free: () => Effect.fail(new Internal({ message: "bind refused" })),
-        },
+        binds: () => Effect.fail(new Internal({ message: "bind refused" })),
       });
 
       const operation = delivery(makes("dev"));
@@ -806,17 +804,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const held = yield* Ref.make(true);
 
         const host = yield* runner({
-          probe: {
-            free: () =>
-              Effect.flatMap(Ref.getAndSet(held, false), (hold) =>
-                hold
-                  ? Effect.andThen(
-                      Deferred.succeed(probing, undefined),
-                      Effect.as(Deferred.await(go), true)
-                    )
-                  : Effect.succeed(true)
-              ),
-          },
+          binds: () =>
+            Effect.flatMap(Ref.getAndSet(held, false), (hold) =>
+              hold
+                ? Effect.andThen(
+                    Deferred.succeed(probing, undefined),
+                    Effect.as(Deferred.await(go), true)
+                  )
+                : Effect.succeed(true)
+            ),
         });
 
         const operation = delivery(makes("dev"));
@@ -921,7 +917,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const host = yield* runner({
           ramBudgetMib: 1024,
-          probe: { free: (_, port) => Effect.succeed(!held.has(port)) },
+          binds: (port) => Effect.succeed(!held.has(port)),
         });
 
         const dev = ref("dev", reached(firstPort));
