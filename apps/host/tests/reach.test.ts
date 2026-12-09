@@ -3,7 +3,6 @@ import { layer } from "@effect/vitest";
 import { Effect, Layer, Logger, Option } from "effect";
 import { expect } from "vite-plus/test";
 
-import { PortProbe } from "../src/machine-ports.ts";
 import * as Relay from "../src/platform/relay.ts";
 import * as Reach from "../src/reach.ts";
 import { Handle } from "../src/runtime.ts";
@@ -13,6 +12,7 @@ import {
   freePort,
   holding,
   roundTrip,
+  strangerBinds,
   suitePorts,
 } from "./support.ts";
 
@@ -34,17 +34,10 @@ const relayed: RuntimeReach = {
 };
 
 const reachesOf = (reach: RuntimeReach) =>
-  Effect.flatMap(
-    Layer.build(
-      Layer.merge(
-        Layer.succeed(PortProbe, { free: () => Effect.succeed(true) }),
-        Relay.layer
-      )
-    ),
-    (context) =>
-      Reach.make(reach, "127.0.0.1", suitePorts.reach).pipe(
-        Effect.provideContext(context)
-      )
+  Effect.flatMap(Layer.build(Relay.layer), (context) =>
+    Reach.make(reach, "127.0.0.1", suitePorts.reach).pipe(
+      Effect.provideContext(context)
+    )
   );
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
@@ -197,6 +190,30 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* reaches.adopt([adopted]);
 
         expect(yield* accepts(adopted.port)).toBe(false);
+      })
+  );
+
+  it.effect(
+    "a published runtime's claim takes the first port in the range that no row and no other program holds, and leaves it free for the runtime to bind",
+    () =>
+      Effect.gen(function* () {
+        const reaches = yield* reachesOf({ _tag: "published" });
+        const { first } = suitePorts.reach;
+
+        const claimed = yield* Effect.scoped(
+          Effect.andThen(
+            holding(first + 1),
+            reaches.claim(
+              { name: "dev", instance: "dev-instance" },
+              new Set([first, first + 2])
+            )
+          )
+        );
+
+        expect([
+          claimed.port,
+          yield* strangerBinds(claimed.port),
+        ]).toStrictEqual([first + 3, true]);
       })
   );
 });

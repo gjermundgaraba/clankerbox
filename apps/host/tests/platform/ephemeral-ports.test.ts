@@ -6,7 +6,11 @@ import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Effect, Logger } from "effect";
 import { expect } from "vite-plus/test";
 
-import { ephemeralPorts } from "../../src/platform/ephemeral-ports.ts";
+import {
+  defaultEphemeralPorts,
+  ephemeralPorts,
+} from "../../src/platform/ephemeral-ports.ts";
+import { defaultMachinePorts } from "../../src/settings.ts";
 
 const warned = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
@@ -85,4 +89,12 @@ layer(NodeServices.layer)((it) => {
         ]);
       })
   );
+
+  it("the default machine ports lie below each platform's default ephemeral ports", () => {
+    for (const reserved of ["linux", "darwin", "freebsd"].map(
+      defaultEphemeralPorts
+    )) {
+      expect(defaultMachinePorts.last).toBeLessThan(reserved.first);
+    }
+  });
 });

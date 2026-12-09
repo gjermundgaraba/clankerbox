@@ -17,7 +17,6 @@ import type {
 } from "effect/http";
 
 import * as Operations from "../operations.ts";
-import * as BindProbe from "../platform/bind-probe.ts";
 import * as Relay from "../platform/relay.ts";
 import * as Reach from "../reach.ts";
 import type { CannotStart, Runtime } from "../runtime.ts";
@@ -98,6 +97,6 @@ export const hostLayer = <E, R>(
     Layer.provideMerge(
       Reach.layer(publishAddress(config), config.machinePorts)
     ),
-    Layer.provide(Layer.mergeAll(BindProbe.layer, Relay.layer)),
+    Layer.provide(Relay.layer),
     Layer.provideMerge(runtime)
   );

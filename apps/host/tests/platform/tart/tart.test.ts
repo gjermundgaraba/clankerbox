@@ -30,7 +30,6 @@ import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
 import { runCommand } from "../../../src/exec.ts";
-import { PortProbe } from "../../../src/machine-ports.ts";
 import * as Operations from "../../../src/operations.ts";
 import * as Relay from "../../../src/platform/relay.ts";
 import {
@@ -2160,12 +2159,7 @@ const operationsOn = (runtime: Interface) =>
     Operations.layer({ id: "mac", bases: new Map([["macos", "base"]]) }).pipe(
       Layer.provide(Reach.layer("127.0.0.1", suitePorts.tart)),
       Layer.provideMerge(Layer.succeed(Runtime, runtime)),
-      Layer.provide(
-        Layer.merge(
-          Layer.succeed(PortProbe, { free: () => Effect.succeed(true) }),
-          Relay.layer
-        )
-      )
+      Layer.provide(Relay.layer)
     )
   ).pipe(Effect.map(Context.get(Operations.Operations)));
 
