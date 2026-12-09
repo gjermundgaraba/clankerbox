@@ -49,7 +49,6 @@ import {
 } from "effect";
 import type { Array as Arr, Scope } from "effect";
 
-import { applied } from "./chart.ts";
 import {
   checkpointChart,
   fromBuild,
@@ -59,7 +58,7 @@ import {
 import type { CheckpointRow } from "./checkpoint-chart.ts";
 import { copied, refusedBySource } from "./copies.ts";
 import type { Spec } from "./copies.ts";
-import { driver, untilRest } from "./driver.ts";
+import { advancing, driver, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
@@ -387,10 +386,7 @@ export const make = (
         Effect.fromOption(found, () => notFound("machine", name))
       );
 
-    const applying = (name: string, event: MachineEvent) =>
-      store.advance("machine", name, (found, op) =>
-        applied(machineChart, found, event, op)
-      );
+    const applying = advancing(store, machineChart);
 
     const shown = (found: MachineRow, seen?: MachineState) =>
       machineOf(found, seen, tailnets.get(found.name)?.status);
@@ -445,14 +441,12 @@ export const make = (
     ) =>
       error?._tag === "Missing" && error.checkpoint !== undefined
         ? Effect.asVoid(
-            store.advance("checkpoint", error.checkpoint, (record, held) =>
-              applied(
-                checkpointChart,
-                record,
-                { type: "missing", host, error, at },
-                held
-              )
-            )
+            advancing(store, checkpointChart)(error.checkpoint, {
+              type: "missing",
+              host,
+              error,
+              at,
+            })
           )
         : Effect.void;
 
@@ -641,13 +635,14 @@ export const make = (
         return answer;
       });
 
-    const { drive, beginSweep, rechecking } = yield* driver(
+    const { drive, remove, beginSweep, rechecking } = yield* driver(
       settings.recheck,
       {
         kind: "machine",
         find: store.findMachine,
         store,
         activityOf,
+        applying,
         looking,
         polling: (found, op) =>
           poll(hosts, op, {
@@ -965,13 +960,6 @@ export const make = (
           ? shown(next)
           : yield* unmade(next);
       });
-
-    const remove = (name: string) =>
-      Effect.flatMap(applying(name, { type: "delete" }), (answer) =>
-        answer.at === "absent"
-          ? Effect.fail(notFound("machine", name))
-          : drive(name)
-      );
 
     const rests = (name: string) =>
       Effect.gen(function* () {

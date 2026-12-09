@@ -1,8 +1,8 @@
-import { setup, transition, types } from "xstate";
-import type { InferEvents, SnapshotFrom } from "xstate";
+import { setup, types } from "xstate";
+import type { InferEvents } from "xstate";
 
-import { deletingRegion, rowLeavesOf, undoingRegion } from "./chart.ts";
-import type { Chart, LeafMeta, LeafOf, Read, Stated } from "./chart.ts";
+import { chartOf, deletingRegion, undoingRegion } from "./chart.ts";
+import type { LeafMeta, LeafOf, Read, Stated } from "./chart.ts";
 import type {
   CheckpointFacts,
   Lease,
@@ -154,12 +154,6 @@ export type Leaf = LeafOf<typeof checkpoint>;
 
 export type CheckpointRow = Stated<CheckpointFacts, Leaf>;
 
-export const { leaves, metaOf, phaseOf, activityOf, stageOf } = rowLeavesOf<
-  Leaf,
-  ShownPhase,
-  "checkpoint"
->(checkpoint);
-
 export const fromBuild = ({ build }: Pick<CheckpointRow, "build">): boolean =>
   build !== undefined;
 
@@ -183,17 +177,10 @@ const leasesOf = (
   return [self];
 };
 
-export const checkpointChart: Chart<
-  SnapshotFrom<typeof checkpoint>,
-  Leaf,
-  CheckpointEvent,
-  "checkpoint"
-> = {
-  resolve: (value, context) => checkpoint.resolveState({ value, context }),
-  transition: (snapshot, event) => transition(checkpoint, snapshot, event),
-  leaves,
-  metaOf,
-  begins: (row, kind, { id, boot }) => ({
+export const checkpointChart = chartOf(
+  checkpoint,
+  "checkpoint",
+  (row, kind, { id, boot }) => ({
     id,
     kind,
     resource: "checkpoint",
@@ -202,5 +189,7 @@ export const checkpointChart: Chart<
     boot,
     leases: leasesOf(row, kind),
     to: undefined,
-  }),
-};
+  })
+);
+
+export const { leaves, metaOf, phaseOf, activityOf, stageOf } = checkpointChart;

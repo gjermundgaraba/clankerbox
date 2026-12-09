@@ -8,13 +8,11 @@ import { describe, expect, it } from "@effect/vitest";
 import { presets } from "@gjermundgaraba/clankerbox-host/testing";
 import { Desired, Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime } from "effect";
-import { setup, transition, types } from "xstate";
-import type { SnapshotFrom } from "xstate";
+import { setup, types } from "xstate";
 import { adjacencyMapToArray, getAdjacencyMap } from "xstate/graph";
 
 import { chartModule } from "../../../.agents/skills/verify-machine-answers/scripts/export-chart.ts";
-import { applied, leavesOf } from "../src/chart.ts";
-import type { Chart } from "../src/chart.ts";
+import { applied, chartOf, leavesOf } from "../src/chart.ts";
 import {
   activityOf,
   desiredOf,
@@ -1483,20 +1481,9 @@ describe("the chart", () => {
       },
     });
 
-    const chart: Chart<
-      SnapshotFrom<typeof thrown>,
-      "here",
-      { readonly type: "boom" },
-      "machine"
-    > = {
-      resolve: (value, context) => thrown.resolveState({ value, context }),
-      transition: (snapshot, event) => transition(thrown, snapshot, event),
-      leaves: ["here"],
-      metaOf: () => ({ phase: "here", activity: "none" }),
-      begins: () => {
-        throw new Error("no step here");
-      },
-    };
+    const chart = chartOf(thrown, "machine", () => {
+      throw new Error("no step here");
+    });
 
     expect(() =>
       applied(

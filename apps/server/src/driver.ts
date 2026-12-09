@@ -1,4 +1,5 @@
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import type { NotFound } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Cause,
   Duration,
@@ -10,12 +11,14 @@ import {
 } from "effect";
 import type { Scope } from "effect";
 
-import type { Activity } from "./chart.ts";
+import { applied } from "./chart.ts";
+import type { Activity, Chart, Snapshot, Stated } from "./chart.ts";
 import type { Unreachable } from "./hosts.ts";
 import type { Polled } from "./operations.ts";
-import { readUntil } from "./store.ts";
+import { notFound, readUntil } from "./store.ts";
 import type {
   Advanced,
+  Decision,
   Interface as Store,
   Lease,
   Operation,
@@ -28,6 +31,30 @@ export type Heard = Exclude<Polled, { readonly at: "unreachable" }>;
 
 type Turned = "again" | "rest" | "over";
 
+export const advancing =
+  <
+    S extends Snapshot<L>,
+    L extends string,
+    E extends { readonly type: string },
+    K extends Lease["resource"],
+  >(
+    store: NoInfer<{
+      readonly advance: (
+        resource: K,
+        name: string,
+        decide: (
+          row: Stated<S["context"], L>,
+          op: OperationOn<K> | undefined
+        ) => Decision<Stated<S["context"], L>, OperationOn<K>>
+      ) => Effect.Effect<Advanced<Stated<S["context"], L>>, Internal>;
+    }>,
+    chart: Chart<S, L, E, K>
+  ) =>
+  (name: string, event: E) =>
+    store.advance(chart.resource, name, (found, op) =>
+      applied(chart, found, event, op)
+    );
+
 export interface Resource<
   R extends { readonly state: string },
   K extends Lease["resource"],
@@ -36,6 +63,10 @@ export interface Resource<
   readonly find: (name: string) => Effect.Effect<Option.Option<R>, Internal>;
   readonly store: Pick<Store, "operationOn" | "watch">;
   readonly activityOf: (state: R["state"]) => Activity;
+  readonly applying: (
+    name: string,
+    event: { readonly type: "delete" }
+  ) => Effect.Effect<Advanced<R>, Internal>;
   readonly looking: (
     row: R,
     sweepAtRest: number | undefined
@@ -230,6 +261,7 @@ export const untilRest = <E extends { readonly _tag: string }>(
 
 export interface Driven {
   readonly drive: (name: string) => Effect.Effect<void>;
+  readonly remove: (name: string) => Effect.Effect<void, NotFound | Internal>;
   readonly beginSweep: Effect.Effect<number>;
   readonly rechecking: (name: string, sweepId: number) => Effect.Effect<void>;
 }
@@ -318,32 +350,40 @@ export const driver = <
         }
       });
 
+    const drive = (name: string) =>
+      Effect.suspend(() => {
+        const running = loops.get(name);
+
+        if (running !== undefined) {
+          running.latch.openUnsafe();
+
+          return Effect.void;
+        }
+
+        const loop: Loop = {
+          latch: Latch.makeUnsafe(false),
+          sweepAtRest: latestSweep,
+          pendingSweep: 0,
+        };
+
+        loops.set(name, loop);
+
+        return Effect.asVoid(
+          Effect.forkIn(
+            apart({ [resource.kind]: name })(looped(name, loop)),
+            scope
+          )
+        );
+      });
+
     return {
-      drive: (name) =>
-        Effect.suspend(() => {
-          const running = loops.get(name);
-
-          if (running !== undefined) {
-            running.latch.openUnsafe();
-
-            return Effect.void;
-          }
-
-          const loop: Loop = {
-            latch: Latch.makeUnsafe(false),
-            sweepAtRest: latestSweep,
-            pendingSweep: 0,
-          };
-
-          loops.set(name, loop);
-
-          return Effect.asVoid(
-            Effect.forkIn(
-              apart({ [resource.kind]: name })(looped(name, loop)),
-              scope
-            )
-          );
-        }),
+      drive,
+      remove: (name) =>
+        Effect.flatMap(resource.applying(name, { type: "delete" }), (answer) =>
+          answer.at === "absent"
+            ? Effect.fail(notFound(resource.kind, name))
+            : drive(name)
+        ),
       beginSweep: Effect.sync(() => {
         latestSweep += 1;
 

@@ -1,5 +1,7 @@
+import { transition } from "xstate";
 import type {
   AnyStateMachine,
+  EventFromLogic,
   EventObject,
   SnapshotFrom,
   StateValue,
@@ -35,7 +37,7 @@ export interface Read {
 
 type ReadOf<E> = Extract<E, { readonly type: "read" }>;
 
-interface Snapshot<L> {
+export interface Snapshot<L> {
   readonly status: string;
   readonly context: { readonly name: string; readonly host: string };
   readonly matches: (leaf: L) => boolean;
@@ -47,6 +49,7 @@ export interface Chart<
   E extends EventObject,
   K extends Lease["resource"],
 > {
+  readonly resource: K;
   readonly resolve: (value: StateValue, context: S["context"]) => S;
   readonly transition: (
     snapshot: S,
@@ -181,19 +184,33 @@ export const leavesOf = (
 
 export type TopOf<L> = L extends `${infer Top}.${string}` ? Top : L;
 
-export const rowLeavesOf = <
-  L extends string,
+interface Charted<
+  M extends AnyStateMachine,
   Phase,
   K extends Lease["resource"],
+> {
+  readonly getStateNodeById: (id: string) => {
+    readonly meta?: LeafMeta<Phase, K> | undefined;
+  };
+  readonly resolveState: (config: {
+    readonly value: StateValue;
+    readonly context: SnapshotFrom<M>["context"];
+  }) => SnapshotFrom<M>;
+}
+
+export const chartOf = <
+  M extends AnyStateMachine,
+  Phase,
+  const K extends Lease["resource"],
 >(
-  machine: Pick<AnyStateMachine, "id" | "root"> & {
-    readonly getStateNodeById: (id: string) => {
-      readonly meta?: LeafMeta<Phase, K> | undefined;
-    };
-  }
+  machine: M & Charted<M, Phase, K>,
+  resource: K,
+  begins: Chart<SnapshotFrom<M>, LeafOf<M>, EventFromLogic<M>, K>["begins"]
 ) => {
-  const metaOf = (leaf: L): LeafMeta<Phase, K> => {
-    const { meta } = machine.getStateNodeById(`${machine.id}.${leaf}`);
+  const charted: Charted<M, Phase, K> = machine;
+
+  const metaOf = (leaf: LeafOf<M>): LeafMeta<Phase, K> => {
+    const { meta } = charted.getStateNodeById(`${machine.id}.${leaf}`);
 
     if (meta === undefined) {
       throw new Error(`leaf ${leaf} has no meta`);
@@ -203,10 +220,10 @@ export const rowLeavesOf = <
   };
 
   const stages = Object.keys(machine.root.states).filter(
-    (top): top is TopOf<L> => top !== "gone"
+    (top): top is TopOf<LeafOf<M>> => top !== "gone"
   );
 
-  const stageOf = (leaf: L): TopOf<L> => {
+  const stageOf = (leaf: LeafOf<M>): TopOf<LeafOf<M>> => {
     const stage = stages.find(
       (top) => leaf === top || leaf.startsWith(`${top}.`)
     );
@@ -219,11 +236,21 @@ export const rowLeavesOf = <
   };
 
   return {
-    leaves: leavesOf(machine).filter((path): path is L => path !== "gone"),
-    stageOf,
+    resource,
+    resolve: (
+      value: StateValue,
+      context: SnapshotFrom<M>["context"]
+    ): SnapshotFrom<M> => charted.resolveState({ value, context }),
+    transition: (snapshot: SnapshotFrom<M>, event: EventFromLogic<M>) =>
+      transition<M>(machine, snapshot, event),
+    leaves: leavesOf(machine).filter(
+      (path): path is LeafOf<M> => path !== "gone"
+    ),
     metaOf,
-    phaseOf: (leaf: L): Phase => metaOf(leaf).phase,
-    activityOf: (leaf: L): Activity => metaOf(leaf).activity,
+    begins,
+    stageOf,
+    phaseOf: (leaf: LeafOf<M>): Phase => metaOf(leaf).phase,
+    activityOf: (leaf: LeafOf<M>): Activity => metaOf(leaf).activity,
   };
 };
 

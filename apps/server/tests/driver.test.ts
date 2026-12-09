@@ -116,6 +116,7 @@ const harness = (start: Row | undefined, swept = false) =>
             ),
         },
         activityOf: (state) => activities[state],
+        applying: () => Effect.succeed({ at: "absent" }),
         looking: (row, rested) =>
           Effect.suspend(() => {
             counts.looks += 1;
