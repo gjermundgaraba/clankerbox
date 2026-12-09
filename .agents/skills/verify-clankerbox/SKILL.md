@@ -91,10 +91,9 @@ started without it declares none, so `fault.sh start-host` without it gives a
 host that takes no machine requesting the tailnet. A fake runtime's host also reads `CLANKERBOX_FAKE_PIN`, the
 runtime pin its fake runs.
 
-The budget applies to each host. A `fixed` host's fake has no admission, so no
-start there is checked against it; it shows only as the limit its `capacity`
-reports. The control plane lists its hosts as it finds them in `hosts/`, not in
-the fleet's order, so name a host with `--host` where placement matters. A host
+The budget applies to each `smolvm` host, and other runtimes ignore it. The
+control plane lists its hosts as it finds them in `hosts/`, not in the fleet's
+order, so name a host with `--host` where placement matters. A host
 is draining while `hosts/<id>.draining` exists. The control plane checks for
 the file at each placement and each `hosts` read.
 
@@ -126,8 +125,8 @@ config names no keys.
 
 IDs are bare names. The base is `macos` on tart and `ubuntu` on every other
 runtime. A create names a size class. The recheck
-runs every 2 seconds. The optional budget is the RAM, in MiB, that a host refuses
-to pass. The run has two recipes, each a directory with a `setup.sh`, and
+runs every 2 seconds. The optional budget is the RAM, in MiB, that a smolvm
+host refuses to pass. The run has two recipes, each a directory with a `setup.sh`, and
 beside each a template file naming it with the run's first runtime, its base and the `small` size
 class: `$S/cb.sh "$RUN" template build "$RUN/recipes/web.yaml"`
 builds the template `web`, and a copy beside it under another name builds

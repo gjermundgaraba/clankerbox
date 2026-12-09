@@ -18,6 +18,7 @@ import {
   RuntimeName,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
+import type { Reading } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Deferred,
   Duration,
@@ -44,6 +45,7 @@ import type {
   Made,
   Observed,
   Interface,
+  RoomError,
   RuntimeError,
   Sizes,
   Target,
@@ -72,7 +74,18 @@ export interface Preset {
   readonly uname: "Linux" | "Darwin";
   readonly pin: string | undefined;
   readonly baseImages: Interface["baseImages"];
-  readonly admits: boolean;
+  readonly admit:
+    | ((
+        activation: Activation,
+        observe: (machines: readonly Target[]) => Effect.Effect<Observed>,
+        ramBudgetMib: number | undefined
+      ) => Effect.Effect<void, RoomError>)
+    | undefined;
+  readonly capacity: (
+    running: Parameters<typeof allotted>[0],
+    unread: Parameters<typeof allotted>[1],
+    ramBudgetMib: number | undefined
+  ) => readonly Reading[];
   readonly owned: boolean;
   readonly relayed: boolean;
   readonly cut: "ends" | "leaves";
@@ -90,7 +103,14 @@ export const presets = {
     uname: "Linux",
     pin: "fake 1",
     baseImages: "haveLoginUser",
-    admits: true,
+    admit: (activation, observe, ramBudgetMib) =>
+      ramBudgetMib === undefined
+        ? Effect.void
+        : checkRamBudget(ramBudgetMib, activation, observe, 0),
+    capacity: (running, unread, ramBudgetMib) =>
+      ramBudgetMib === undefined
+        ? allotted(running, unread)
+        : budgeted(running, unread, ramBudgetMib),
     owned: false,
     relayed: false,
     cut: "ends",
@@ -101,7 +121,8 @@ export const presets = {
     uname: "Darwin",
     pin: undefined,
     baseImages: "haveLoginUser",
-    admits: true,
+    admit: () => Effect.void,
+    capacity: allotted,
     owned: false,
     relayed: true,
     cut: "leaves",
@@ -112,7 +133,8 @@ export const presets = {
     uname: "Linux",
     pin: undefined,
     baseImages: "lackLoginUser",
-    admits: false,
+    admit: undefined,
+    capacity: allotted,
     owned: true,
     relayed: false,
     cut: "leaves",
@@ -505,6 +527,7 @@ export const fakeRuntime = (options: FakeOptions) => {
   let quotaOn = false;
   let pin = options.pin ?? preset.pin;
   const relayed = options.relayed ?? preset.relayed;
+  const { admit } = preset;
 
   const record = (entry: string) => {
     calls.push(entry);
@@ -764,9 +787,7 @@ export const fakeRuntime = (options: FakeOptions) => {
       "capacity",
       { name: "host" },
       Effect.map(inUse(held, states), ({ running, unread }) =>
-        options.ramBudgetMib === undefined
-          ? allotted(running, unread)
-          : budgeted(running, unread, options.ramBudgetMib)
+        preset.capacity(running, unread, options.ramBudgetMib)
       )
     );
 
@@ -916,26 +937,20 @@ export const fakeRuntime = (options: FakeOptions) => {
               },
             }
           : { _tag: "published" },
-        admission: preset.admits
-          ? {
-              admit: (activation: Activation) =>
-                Effect.andThen(
-                  Effect.sync(() => activations.push(activation)),
-                  call(
-                    "admit",
-                    activation.machine,
-                    options.ramBudgetMib === undefined
-                      ? Effect.void
-                      : checkRamBudget(
-                          options.ramBudgetMib,
-                          activation,
-                          states,
-                          0
-                        )
-                  )
-                ),
-            }
-          : undefined,
+        admission:
+          admit === undefined
+            ? undefined
+            : {
+                admit: (activation: Activation) =>
+                  Effect.andThen(
+                    Effect.sync(() => activations.push(activation)),
+                    call(
+                      "admit",
+                      activation.machine,
+                      admit(activation, states, options.ramBudgetMib)
+                    )
+                  ),
+              },
         traits,
         kernel: "ownPerMachine",
         find: (machine) =>
