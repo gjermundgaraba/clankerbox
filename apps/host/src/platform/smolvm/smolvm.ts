@@ -14,6 +14,7 @@ import {
   FileSystem,
   Layer,
   Match,
+  Predicate,
   Schedule,
   Schema,
   Semaphore,
@@ -22,8 +23,7 @@ import type { Path, Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
 import { Box } from "../../box.ts";
-import type { Facts } from "../../box.ts";
-import { checkPort, PortProbe } from "../../machine-ports.ts";
+import { PortProbe } from "../../machine-ports.ts";
 import {
   atLeast,
   CannotStart,
@@ -48,8 +48,10 @@ import type {
 } from "../../runtime.ts";
 import { publishAddress } from "../../settings.ts";
 import type { HostSettings } from "../../settings.ts";
-import { allotted, checkRamBudget, inUse } from "../../usage.ts";
+import { inUse } from "../../usage.ts";
 import { cliIn, expect, failure, files, searchPath } from "../process.ts";
+import * as Acl from "./acl.ts";
+import { budgeted, checkPort, checkRamBudget } from "./admission.ts";
 import { aloneOnBox, boxLock } from "./one-per-box.ts";
 import { traits } from "./traits.ts";
 
@@ -329,13 +331,27 @@ const leftBehind = (
 const given = (flag: string, size: number | undefined) =>
   size === undefined ? [] : [flag, String(size)];
 
+export const processEnded = (pid: number): Effect.Effect<boolean> =>
+  Effect.match(
+    Effect.try({
+      try: () => process.kill(pid, 0),
+      catch: (error) =>
+        Predicate.hasProperty(error, "code") && error.code === "ESRCH",
+    }),
+    { onSuccess: () => false, onFailure: (gone) => gone }
+  );
+
+export interface Probes {
+  readonly uid: number | undefined;
+  readonly ended: (pid: number) => Effect.Effect<boolean>;
+  readonly firstAclHolder: (
+    directory: string
+  ) => Effect.Effect<string | undefined, Internal>;
+}
+
 export const make = (
   settings: Settings,
-  {
-    uid,
-    ended,
-    firstAclHolder,
-  }: Pick<Facts, "uid" | "ended" | "firstAclHolder">
+  { uid, ended, firstAclHolder }: Probes
 ): Effect.Effect<
   Interface,
   HostError | CannotStart,
@@ -1059,7 +1075,7 @@ export const make = (
       observe: Effect.fn("Smolvm.observe")(observe),
       capacity: Effect.fn("Smolvm.capacity")((machines) =>
         Effect.map(inUse(machines, holdingRam), ({ running, unread }) =>
-          allotted(running, unread, settings.ramBudgetMib)
+          budgeted(running, unread, settings.ramBudgetMib)
         )
       ),
       capture: Effect.fn("Smolvm.capture")(function* (machine, checkpoint) {
@@ -1218,7 +1234,7 @@ export const layer = (
   Layer.effect(
     Runtime,
     Effect.gen(function* () {
-      const box = yield* Box;
+      const { uid } = yield* Box;
 
       yield* aloneOnBox(lock);
 
@@ -1229,7 +1245,7 @@ export const layer = (
           ramBudgetMib: ramBudget(Math.floor(totalmem() / mib)),
           stateDir: config.stateDir,
         },
-        box
+        { uid, ended: processEnded, firstAclHolder: yield* Acl.firstAclHolder }
       );
     })
   );

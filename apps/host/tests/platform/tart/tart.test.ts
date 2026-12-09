@@ -240,9 +240,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               Box,
               Box.of({
                 uid: undefined,
-                ended: () => Effect.succeed(true),
                 ephemeralPorts: defaultEphemeralPorts("darwin"),
-                firstAclHolder: () => Effect.undefined,
               })
             )
           )

@@ -1,10 +1,8 @@
-import { Capacity, formatMib } from "@gjermundgaraba/clankerbox-sdk";
 import type { Reading } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect } from "effect";
 
 import { stateIn } from "./runtime.ts";
 import type {
-  Activation,
   Held,
   MachineRef,
   MachineState,
@@ -46,10 +44,9 @@ export const inUse = <E>(
 
 export const allotted = (
   running: ReadonlyArray<Pick<MachineRef, "cpu" | "ramMib">>,
-  unread: ReadonlyArray<Pick<MachineRef, "name">>,
-  ramBudgetMib?: number
-): readonly Reading[] => {
-  const rows = (["cpu", "ramMib"] as const).map((resource): Reading =>
+  unread: ReadonlyArray<Pick<MachineRef, "name">>
+): readonly Reading[] =>
+  (["cpu", "ramMib"] as const).map((resource): Reading =>
     unread.length > 0
       ? { resource, unread: unread.map(({ name }) => name) }
       : {
@@ -57,34 +54,3 @@ export const allotted = (
           used: running.reduce((sum, machine) => sum + machine[resource], 0),
         }
   );
-
-  return ramBudgetMib === undefined
-    ? rows
-    : rows.map((row) =>
-        row.resource === "ramMib" ? { ...row, limit: ramBudgetMib } : row
-      );
-};
-
-export const checkRamBudget = (
-  budgetMib: number,
-  activation: Activation,
-  observe: Observe,
-  heldMib: number
-): Effect.Effect<void, Capacity> =>
-  Effect.gen(function* () {
-    const { running, unread } = yield* inUse(activation.machines, observe);
-
-    const total = [...running, ...unread].reduce(
-      (sum, { ramMib }) => sum + ramMib,
-      heldMib
-    );
-
-    if (total > budgetMib) {
-      const { name, ramMib } = activation.machine;
-      const free = Math.max(0, budgetMib - (total - ramMib));
-
-      return yield* new Capacity({
-        message: `${activation.action} ${name} needs ${formatMib(ramMib)} of RAM, and ${free === 0 ? "none" : formatMib(free)} of the host's ${formatMib(budgetMib)} budget is free`,
-      });
-    }
-  });

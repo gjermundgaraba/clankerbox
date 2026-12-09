@@ -22,7 +22,6 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
-import type { Facts } from "../../../src/box.ts";
 import { runCommand } from "../../../src/exec.ts";
 import { PortProbe } from "../../../src/machine-ports.ts";
 import type { Probe } from "../../../src/machine-ports.ts";
@@ -39,7 +38,7 @@ import {
   stateOf,
   ramBudget,
 } from "../../../src/platform/smolvm/smolvm.ts";
-import type { Settings } from "../../../src/platform/smolvm/smolvm.ts";
+import type { Probes, Settings } from "../../../src/platform/smolvm/smolvm.ts";
 import * as Reach from "../../../src/reach.ts";
 import { Runtime } from "../../../src/runtime.ts";
 import type {
@@ -101,7 +100,7 @@ const inGuest = (as: string, ...argv: readonly string[]) => [
 
 const listing = ["machine", "ls", "--json"];
 
-const callsEnded: Pick<Facts, "uid" | "ended" | "firstAclHolder"> = {
+const callsEnded: Probes = {
   uid: 0,
   ended: () => Effect.succeed(true),
   firstAclHolder: () => Effect.undefined,

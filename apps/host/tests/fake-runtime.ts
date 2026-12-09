@@ -29,9 +29,14 @@ import {
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { checkPort, PortProbe } from "../src/machine-ports.ts";
+import { PortProbe } from "../src/machine-ports.ts";
 import type { Probe } from "../src/machine-ports.ts";
 import * as BindProbe from "../src/platform/bind-probe.ts";
+import {
+  budgeted,
+  checkPort,
+  checkRamBudget,
+} from "../src/platform/smolvm/admission.ts";
 import { traits as smolvm } from "../src/platform/smolvm/traits.ts";
 import { traits as tart } from "../src/platform/tart/traits.ts";
 import { rented, SweepEvery } from "../src/platform/tombstones.ts";
@@ -50,7 +55,7 @@ import type {
   Sizes,
   Target,
 } from "../src/runtime.ts";
-import { allotted, checkRamBudget, inUse } from "../src/usage.ts";
+import { allotted, inUse } from "../src/usage.ts";
 import { lateLandings } from "./late-landing.ts";
 import type { Dropped, Faults } from "./runtime-contract.ts";
 
@@ -768,7 +773,9 @@ export const fakeRuntime = (options: FakeOptions) => {
       "capacity",
       { name: "host" },
       Effect.map(inUse(held, states), ({ running, unread }) =>
-        allotted(running, unread, options.ramBudgetMib)
+        options.ramBudgetMib === undefined
+          ? allotted(running, unread)
+          : budgeted(running, unread, options.ramBudgetMib)
       )
     );
 

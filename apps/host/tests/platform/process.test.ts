@@ -5,7 +5,8 @@ import { Effect, Fiber, Schedule } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
-import { cliIn, processEnded } from "../../src/platform/process.ts";
+import { cliIn } from "../../src/platform/process.ts";
+import { processEnded } from "../../src/platform/smolvm/smolvm.ts";
 
 const groups = (stdout: string) => stdout.trim().split(/\s+/u).map(Number);
 
