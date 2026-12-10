@@ -3,10 +3,7 @@ import { writeFileSync } from "node:fs";
 import { applied } from "../../../../apps/server/src/chart.ts";
 import {
   desiredOf,
-  leaves,
   machineChart,
-  metaOf,
-  stageOf,
   wants,
 } from "../../../../apps/server/src/machine-chart.ts";
 import type {
@@ -49,8 +46,8 @@ const failedCreate = ["undoing", "undone"] as const satisfies readonly Stage[];
 
 const undone = "undone" satisfies Leaf;
 
-const failedLeaves = leaves.filter((leaf) =>
-  failedCreate.some((stage) => stage === stageOf(leaf))
+const failedLeaves = machineChart.leaves.filter((leaf) =>
+  failedCreate.some((stage) => stage === machineChart.stageOf(leaf))
 );
 
 const events: ReadonlyArray<readonly [string, MachineEvent]> = [
@@ -116,7 +113,7 @@ const entry = (
     state,
   };
 
-  const op = metaOf(state).step === undefined ? undefined : flight("stop");
+  const op = machineChart.metaOf(state).step === undefined ? undefined : flight("stop");
   const { next } = applied(machineChart, row, event, op);
 
   const from = [state, desiredOf(row), prepared, failed] as const;
@@ -141,7 +138,7 @@ const entry = (
 };
 
 const entries = (): readonly string[] =>
-  leaves.flatMap((state) =>
+  machineChart.leaves.flatMap((state) =>
     (state.startsWith("deleting.") ? (["running"] as const) : wishes).flatMap(
       (wish) =>
         [false, true].flatMap((prepared) =>
@@ -189,10 +186,10 @@ Keys == {e.k : e \\in Entries}
 Table == [k \\in Keys |-> (CHOOSE e \\in Entries : e.k = k).v]
 
 PhaseOf ==
-  ${table(leaves.map((leaf) => [leaf, string(metaOf(leaf).phase)]))}
+  ${table(machineChart.leaves.map((leaf) => [leaf, string(machineChart.metaOf(leaf).phase)]))}
 
 StepOf ==
-  ${table(leaves.map((leaf) => [leaf, string(metaOf(leaf).step ?? "none")]))}
+  ${table(machineChart.leaves.map((leaf) => [leaf, string(machineChart.metaOf(leaf).step ?? "none")]))}
 
 Wanted ==
   ${table(kinds.map((kind) => [kind, wanted(kind)]))}

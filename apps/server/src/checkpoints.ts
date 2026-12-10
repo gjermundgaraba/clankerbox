@@ -22,17 +22,12 @@ import { Cause, Context, DateTime, Effect, Layer, Option } from "effect";
 import type { Scope, Duration } from "effect";
 
 import { advancing, applied } from "./chart.ts";
-import {
-  activityOf,
-  checkpointChart,
-  fromBuild,
-  phaseOf,
-} from "./checkpoint-chart.ts";
+import { checkpointChart, fromBuild } from "./checkpoint-chart.ts";
 import type { CheckpointEvent, CheckpointRow } from "./checkpoint-chart.ts";
 import { apart, driver, recording, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { answering, Hosts } from "./hosts.ts";
-import { phaseOf as machinePhaseOf, stageOf } from "./machine-chart.ts";
+import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { stateOf } from "./machine-view.ts";
 import { madeMachine, Machines } from "./machines.ts";
@@ -74,14 +69,17 @@ const shown = (record: CheckpointRow): Checkpoint => ({
   machine: record.machine,
   base: record.base,
   ...withClass(record),
-  phase: phaseOf(record.state),
+  phase: checkpointChart.phaseOf(record.state),
   ...(record.labels === undefined ? {} : { labels: record.labels }),
   ...(record.expiresAt === undefined ? {} : { expiresAt: record.expiresAt }),
   ...(record.error === undefined ? {} : { error: record.error }),
 });
 
 const awaits = (machine: Option.Option<MachineRow>): boolean =>
-  Option.exists(machine, (found) => !isResting(machinePhaseOf(found.state)));
+  Option.exists(
+    machine,
+    (found) => !isResting(machineChart.phaseOf(found.state))
+  );
 
 const expired = (record: CheckpointRow, now: DateTime.Utc): boolean =>
   record.state === "ready" &&
@@ -294,7 +292,7 @@ export const make = (settings: {
           return yield* error;
         }
 
-        if (activityOf(state) === "none") {
+        if (checkpointChart.activityOf(state) === "none") {
           return true;
         }
 
@@ -314,7 +312,10 @@ export const make = (settings: {
       Effect.gen(function* () {
         const present = yield* store.findMachine(request.machine);
 
-        if (Option.isSome(present) && stageOf(present.value.state) === "made") {
+        if (
+          Option.isSome(present) &&
+          machineChart.stageOf(present.value.state) === "made"
+        ) {
           const found = present.value;
 
           const [seen, info] = yield* Effect.all(

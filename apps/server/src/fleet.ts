@@ -10,7 +10,7 @@ import type { Duration } from "effect";
 import { advancing } from "./chart.ts";
 import { unread } from "./hosts.ts";
 import type { Fresh, Interface as Hosts } from "./hosts.ts";
-import { machineChart, stageOf } from "./machine-chart.ts";
+import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { readStates } from "./machine-view.ts";
 import { mayHoldVm, refOf } from "./steps.ts";
@@ -98,7 +98,9 @@ const adopted = (store: Store, hosts: Hosts, host: string, boot: string) =>
         api.adoptMachines({
           machines: rows
             .filter(
-              (found) => found.host === host && stageOf(found.state) === "made"
+              (found) =>
+                found.host === host &&
+                machineChart.stageOf(found.state) === "made"
             )
             .map(refOf),
         })
@@ -174,8 +176,14 @@ export const sweep = (
     ([host, onHost]) =>
       Effect.gen(function* () {
         const info = yield* hosts.read(host);
-        const made = onHost.filter(({ state }) => stageOf(state) === "made");
-        const unmade = onHost.filter(({ state }) => stageOf(state) !== "made");
+
+        const made = onHost.filter(
+          ({ state }) => machineChart.stageOf(state) === "made"
+        );
+
+        const unmade = onHost.filter(
+          ({ state }) => machineChart.stageOf(state) !== "made"
+        );
 
         yield* Effect.forEach(
           unmade,

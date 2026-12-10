@@ -9,7 +9,7 @@ import { Effect, Option } from "effect";
 import type { Redacted } from "effect";
 
 import type { CheckpointRow } from "./checkpoint-chart.ts";
-import { stageOf } from "./machine-chart.ts";
+import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { Unsendable } from "./operations.ts";
 import type { Endpoint, OperationOn, Interface as Store } from "./store.ts";
@@ -45,7 +45,7 @@ export const hasEndpoint = (
   row.endpoint !== undefined;
 
 export const mayHoldVm = (row: MachineRow): boolean =>
-  hasEndpoint(row) && stageOf(row.state) !== "undone";
+  hasEndpoint(row) && machineChart.stageOf(row.state) !== "undone";
 
 export const keptOn = (store: Store, host: string) =>
   Effect.map(store.checkpoints, (rows) =>

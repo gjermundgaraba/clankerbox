@@ -50,12 +50,7 @@ import {
 import type { Scope } from "effect";
 
 import { advancing } from "./chart.ts";
-import {
-  checkpointChart,
-  fromBuild,
-  heldCopy,
-  phaseOf as checkpointPhaseOf,
-} from "./checkpoint-chart.ts";
+import { checkpointChart, fromBuild, heldCopy } from "./checkpoint-chart.ts";
 import type { CheckpointRow } from "./checkpoint-chart.ts";
 import { copied, refusedBySource } from "./copies.ts";
 import type { Spec } from "./copies.ts";
@@ -65,12 +60,9 @@ import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
 import { answering, Hosts } from "./hosts.ts";
 import {
-  activityOf,
   desiredOf,
   machineChart,
-  phaseOf,
   toldNewReach,
-  stageOf,
   wants,
 } from "./machine-chart.ts";
 import type { MachineEvent, MachineRow, Move, Wish } from "./machine-chart.ts";
@@ -241,7 +233,7 @@ const onBase = ({ id }: HostInfo): Candidate => ({
 });
 
 const absent = ({ name, state, error }: MachineRow): NotFound => {
-  switch (stageOf(state)) {
+  switch (machineChart.stageOf(state)) {
     case "undoing": {
       return new NotFound({
         message: `machine ${name}'s create failed, and is being undone: ${error?.message ?? "it ended"}`,
@@ -271,7 +263,7 @@ const absent = ({ name, state, error }: MachineRow): NotFound => {
 };
 
 const unmade = (found: MachineRow): NotMade | NotFound =>
-  stageOf(found.state) === "making"
+  machineChart.stageOf(found.state) === "making"
     ? new NotMade({
         message: `machine ${found.name} isn't made yet: its create or setup still runs`,
         machine: found.name,
@@ -289,7 +281,7 @@ export const madeMachine = (
       return yield* notFound("machine", name);
     }
 
-    if (stageOf(found.value.state) !== "made") {
+    if (machineChart.stageOf(found.value.state) !== "made") {
       return yield* unmade(found.value);
     }
 
@@ -306,7 +298,7 @@ const restorable = (
 
   const record = found.value;
 
-  switch (checkpointPhaseOf(record.state)) {
+  switch (checkpointChart.phaseOf(record.state)) {
     case "ready": {
       return Result.succeed(record);
     }
@@ -462,7 +454,10 @@ export const make = (
           tailnets.delete(name);
         } else if (next.state === "making.due" && held !== undefined) {
           creates.set(name, { ...held, untried: held.untried.slice(1) });
-        } else if (next.state === "undone" || stageOf(next.state) === "made") {
+        } else if (
+          next.state === "undone" ||
+          machineChart.stageOf(next.state) === "made"
+        ) {
           creates.delete(name);
         }
 
@@ -595,7 +590,7 @@ export const make = (
         const info = swept?.info ?? (yield* hosts.read(found.host));
 
         const seen: MachineState =
-          stageOf(found.state) === "made"
+          machineChart.stageOf(found.state) === "made"
             ? (swept?.seen ?? (yield* stateOf(hosts, found)))
             : "unknown";
 
@@ -724,7 +719,7 @@ export const make = (
           desired,
         });
 
-        return moved || stageOf(next.state) === "deleting"
+        return moved || machineChart.stageOf(next.state) === "deleting"
           ? shown(next)
           : yield* absent(next);
       });
@@ -891,7 +886,7 @@ export const make = (
         "machine",
         name,
         row(name),
-        (found) => activityOf(found.state) !== "follow"
+        (found) => machineChart.activityOf(found.state) !== "follow"
       ).pipe(
         Effect.timeoutOrElse({ duration: readTimeout, orElse: () => row(name) })
       );
@@ -902,7 +897,7 @@ export const make = (
 
         const found = yield* stepless(id);
 
-        if (stageOf(found.state) !== "made") {
+        if (machineChart.stageOf(found.state) !== "made") {
           return yield* unmade(found);
         }
 
@@ -931,7 +926,10 @@ export const make = (
         const found = yield* row(id);
         const info = hosts.known(found.host);
 
-        if (info !== undefined && stageOf(found.state) === "made") {
+        if (
+          info !== undefined &&
+          machineChart.stageOf(found.state) === "made"
+        ) {
           const refusal = sizeRefusal(
             info.traits,
             id,
@@ -949,7 +947,7 @@ export const make = (
           sizing: sizeClasses[size],
         });
 
-        return moved || stageOf(next.state) === "deleting"
+        return moved || machineChart.stageOf(next.state) === "deleting"
           ? shown(next)
           : yield* unmade(next);
       });
@@ -963,8 +961,8 @@ export const make = (
         }
 
         const resting =
-          activityOf(found.value.state) !== "follow" &&
-          isResting(phaseOf(found.value.state));
+          machineChart.activityOf(found.value.state) !== "follow" &&
+          isResting(machineChart.phaseOf(found.value.state));
 
         if (!resting) {
           return yield* hosts.read(found.value.host).pipe(
@@ -1008,7 +1006,7 @@ export const make = (
               onNone: () => true,
               onSome: (found: MachineRow) =>
                 found.instance !== first.instance ||
-                isResting(phaseOf(found.state)),
+                isResting(machineChart.phaseOf(found.state)),
             })
           ),
           bound
@@ -1036,7 +1034,7 @@ export const make = (
       const sweepId = yield* beginSweep;
 
       const resting = (yield* store.machines).filter(
-        ({ state }) => activityOf(state) === "recheck"
+        ({ state }) => machineChart.activityOf(state) === "recheck"
       );
 
       yield* sweep(hosts, resting, (found, swept) =>

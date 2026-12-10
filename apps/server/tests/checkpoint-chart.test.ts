@@ -4,14 +4,7 @@ import { Internal, Missing } from "@gjermundgaraba/clankerbox-sdk";
 import { adjacencyMapToArray, getAdjacencyMap } from "xstate/graph";
 
 import { applied, leavesOf } from "../src/chart.ts";
-import {
-  activityOf,
-  checkpoint,
-  checkpointChart,
-  leaves,
-  metaOf,
-  phaseOf,
-} from "../src/checkpoint-chart.ts";
+import { checkpoint, checkpointChart } from "../src/checkpoint-chart.ts";
 import type {
   CheckpointEvent,
   CheckpointRow,
@@ -33,7 +26,7 @@ const rowAt = (state: Leaf, fields?: Partial<CheckpointFacts>) =>
   ({ ...checkpointFacts(fields), state }) satisfies CheckpointRow;
 
 const onHost = (state: Leaf, kind?: OperationOn<"checkpoint">["kind"]) => {
-  const { step } = metaOf(state);
+  const { step } = checkpointChart.metaOf(state);
 
   if (step === undefined) {
     return undefined;
@@ -214,8 +207,8 @@ const clearing: readonly Leaf[] = [
   "deleting.held",
 ];
 
-const fixtures = leaves.flatMap((state) => {
-  const { step } = metaOf(state);
+const fixtures = checkpointChart.leaves.flatMap((state) => {
+  const { step } = checkpointChart.metaOf(state);
 
   const kinds: ReadonlyArray<OperationOn<"checkpoint">["kind"]> =
     step === "any" ? Operations.checkpoint.fields.kind.literals : ["capture"];
@@ -252,7 +245,7 @@ const rowsFromACapture = (): readonly CheckpointRow[] => {
 
 describe("the chart", () => {
   it("takes every event from every leaf where its table says, and writes nothing for one the table doesn't name", () => {
-    const table = leaves.flatMap((state) => {
+    const table = checkpointChart.leaves.flatMap((state) => {
       const row = rowAt(state);
 
       return names.map((edge) => {
@@ -268,7 +261,7 @@ describe("the chart", () => {
       });
     });
 
-    expect(table).toHaveLength(leaves.length * names.length);
+    expect(table).toHaveLength(checkpointChart.leaves.length * names.length);
     expect(table.filter(({ chart, named }) => chart !== named)).toStrictEqual(
       []
     );
@@ -324,36 +317,44 @@ describe("the chart", () => {
     ).map(({ nextState }) => nextState);
 
     expect(
-      leaves.filter((leaf) => !reached.some((state) => state.matches(leaf)))
+      checkpointChart.leaves.filter(
+        (leaf) => !reached.some((state) => state.matches(leaf))
+      )
     ).toStrictEqual([]);
     expect(reached.some(({ status }) => status === "done")).toBe(true);
   });
 
   it("has a leaf for each row the table names, and no other", () => {
-    expect([...leaves].toSorted()).toStrictEqual(
+    expect([...checkpointChart.leaves].toSorted()).toStrictEqual(
       Object.keys(phases).toSorted()
     );
     expect(
-      leavesOf(checkpoint).filter((leaf) => !leaves.some((row) => row === leaf))
+      leavesOf(checkpoint).filter(
+        (leaf) => !checkpointChart.leaves.some((row) => row === leaf)
+      )
     ).toStrictEqual(["gone"]);
   });
 
   it("every leaf shows the wire's phase its table names, so what a failure still clears reads failed", () => {
     expect(
-      leaves.filter((state) => phaseOf(state) !== phases[state])
+      checkpointChart.leaves.filter(
+        (state) => checkpointChart.phaseOf(state) !== phases[state]
+      )
     ).toStrictEqual([]);
   });
 
   it("a leaf is followed exactly when it has a step, and a rest moves to another leaf only by a request, or a ready one to failed by its host saying it holds it no more", () => {
     expect(
-      leaves.filter(
+      checkpointChart.leaves.filter(
         (state) =>
-          (activityOf(state) === "follow") !==
-          (metaOf(state).step !== undefined)
+          (checkpointChart.activityOf(state) === "follow") !==
+          (checkpointChart.metaOf(state).step !== undefined)
       )
     ).toStrictEqual([]);
     expect(
-      leaves.filter((state) => activityOf(state) === "none")
+      checkpointChart.leaves.filter(
+        (state) => checkpointChart.activityOf(state) === "none"
+      )
     ).toStrictEqual(["ready", "failed"]);
     expect(
       Object.entries(edges).filter(
@@ -471,7 +472,7 @@ describe("a delete", () => {
 
     expect(held).toStrictEqual(rowAt("deleting.held", { error }));
     expect(after(held, read)).toStrictEqual(rowAt("deleting.sent", { error }));
-    expect(activityOf(held.state)).toBe("recheck");
+    expect(checkpointChart.activityOf(held.state)).toBe("recheck");
   });
 
   it("asked again while a held delete tries once more drops that delete's error, or a wait on it would end there", () => {

@@ -510,10 +510,8 @@ export const machineChart = chartOf(
   })
 );
 
-export const { leaves, metaOf, phaseOf, activityOf, stageOf } = machineChart;
-
 export const desiredOf = ({
   state,
   desired,
 }: Pick<MachineRow, "state" | "desired">): Asked =>
-  stageOf(state) === "deleting" ? "deleted" : desired;
+  machineChart.stageOf(state) === "deleting" ? "deleted" : desired;

@@ -42,11 +42,7 @@ import type { ServerConfig } from "../src/composition/config.ts";
 import { controlPlaneServer, serverLayer } from "../src/composition/server.ts";
 import * as Hosts from "../src/hosts.ts";
 import type { Member } from "../src/hosts.ts";
-import {
-  machineChart,
-  phaseOf as phaseOfLeaf,
-  stageOf as stageOfLeaf,
-} from "../src/machine-chart.ts";
+import { machineChart } from "../src/machine-chart.ts";
 import type { MachineEvent, MachineRow } from "../src/machine-chart.ts";
 import * as Machines from "../src/machines.ts";
 import * as Sqlite from "../src/platform/sqlite.ts";
@@ -123,10 +119,10 @@ export const at = ({ state, desired, phase }: Machine) => [
 ];
 
 export const phaseOf = ({ state }: Pick<MachineRow, "state">) =>
-  phaseOfLeaf(state);
+  machineChart.phaseOf(state);
 
 export const stageOf = ({ state }: Pick<MachineRow, "state">) =>
-  stageOfLeaf(state);
+  machineChart.stageOf(state);
 
 export const applying = (
   store: StoreInterface,
