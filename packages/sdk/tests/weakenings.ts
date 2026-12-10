@@ -26,7 +26,7 @@ interface Weakening {
   readonly by: string;
 }
 
-const node = "packages/sdk/src/node.ts";
+const serving = "packages/host-contract/src/serving.ts";
 const reach = "packages/sdk/src/reach.ts";
 const client = "packages/sdk/src/client.ts";
 const tokens = "apps/server/src/tokens.ts";
@@ -50,9 +50,9 @@ const loopback = "(leadingZeros && g5 === 0 && g6 === 0 && g7 === 1)";
 
 const comparing = (what: string, test: string, by: string): Weakening => ({
   what,
-  file: node,
+  file: serving,
   edits: [[compare, `if ((${test}) && found === undefined) {`]],
-  package: "packages/sdk",
+  package: "packages/host-contract",
   test: "tests/tokens.test.ts",
   by,
 });
@@ -66,7 +66,7 @@ const reaching = (what: string, from: string, to: string): Weakening => ({
   by: "takes the loopback and tailnet ranges",
 });
 
-const serving = (
+const served = (
   what: string,
   file: string,
   from: string,
@@ -145,24 +145,24 @@ const weakenings: readonly Weakening[] = [
   ),
   {
     what: "hashes only a token's first 36 characters",
-    file: node,
+    file: serving,
     edits: [
       [hashed, 'createHash("sha256").update(token.slice(0, 36), "utf8")'],
     ],
-    package: "packages/sdk",
+    package: "packages/host-contract",
     test: "tests/tokens.test.ts",
     by: "differs from its own in any one character",
   },
   {
     what: "hashes a token without its prefix",
-    file: node,
+    file: serving,
     edits: [
       [
         hashed,
         'createHash("sha256").update(token.replace(/^cbxh?_/u, ""), "utf8")',
       ],
     ],
-    package: "packages/sdk",
+    package: "packages/host-contract",
     test: "tests/tokens.test.ts",
     by: "differs from its own in any one character",
   },
@@ -225,69 +225,69 @@ const weakenings: readonly Weakening[] = [
   },
   {
     what: "one middleware reads its callers once",
-    file: node,
+    file: serving,
     edits: [
       [
-        "HttpRouter.middleware((handle) =>",
-        "HttpRouter.middleware((handle, memo: { read?: readonly Caller[] } = {}) =>",
+        "HttpRouter.middleware((handle) =>\n    callers === undefined",
+        "HttpRouter.middleware((handle, memo: { read?: readonly Caller[] } = {}) =>\n    callers === undefined",
       ],
       [
         "Effect.flatMap(callers, (taken) => {",
         "Effect.flatMap(memo.read === undefined ? Effect.tap(callers, (read) => Effect.sync(() => { memo.read = read; })) : Effect.succeed(memo.read), (taken) => {",
       ],
     ],
-    package: "packages/sdk",
+    package: "packages/host-contract",
     test: "tests/tokens.test.ts",
     by: "one middleware reads its callers at each request",
   },
   {
     what: "a minted token holds 16 random bits",
-    file: node,
+    file: serving,
     edits: [
       [
         minting('randomBytes(32).toString("hex")'),
         minting('randomBytes(2).toString("hex").repeat(16)'),
       ],
     ],
-    package: "packages/sdk",
+    package: "packages/host-contract",
     test: "tests/tokens.test.ts",
     by: "mints its hop's prefix and 64 hex digits",
   },
   {
     what: "a minted token is 16 bytes",
-    file: node,
+    file: serving,
     edits: [
       [
         minting('randomBytes(32).toString("hex")'),
         minting('randomBytes(16).toString("hex")'),
       ],
     ],
-    package: "packages/sdk",
+    package: "packages/host-contract",
     test: "tests/tokens.test.ts",
     by: "mints its hop's prefix and 64 hex digits",
   },
-  serving(
+  served(
     "the control plane reads its tokens at startup",
     routes,
-    'return requireToken("control plane", unrevoked(store)).layer;',
-    'const cached = yield* unrevoked(store);\n\n              return requireToken("control plane", Effect.succeed(cached)).layer;',
+    "tokens ? unrevoked(store) : undefined,",
+    "tokens ? Effect.succeed(yield* unrevoked(store)) : undefined,",
     "a revoked token is refused from its next request"
   ),
-  serving(
+  served(
     "takes revoked tokens",
     tokens,
     "rows.filter(({ revokedAt }) => revokedAt === undefined)",
     "rows",
     "a revoked token is refused from its next request"
   ),
-  serving(
+  served(
     "list drops revoked tokens",
     tokens,
     "Effect.map(store.tokens, (rows) => rows.map(tokenOf))",
     "Effect.map(store.tokens, (rows) => rows.filter((row) => row.revokedAt === undefined).map(tokenOf))",
     "every token mints, lists and revokes tokens"
   ),
-  serving(
+  served(
     "token list --config prints nothing",
     "apps/server/src/composition/token.ts",
     '(cells) => Console.log(cells.join("\\t")),',
@@ -295,7 +295,7 @@ const weakenings: readonly Weakening[] = [
     "token list and revoke --config read and revoke",
     "tests/composition/token.test.ts"
   ),
-  serving(
+  served(
     "token list --config prints no MINTED_BY",
     "apps/server/src/composition/token.ts",
     "tokenRows(listed),",
@@ -303,14 +303,14 @@ const weakenings: readonly Weakening[] = [
     "token list and revoke --config read and revoke",
     "tests/composition/token.test.ts"
   ),
-  serving(
+  served(
     "takes everyone while no token is minted",
-    node,
+    serving,
     "return caller === undefined",
     "return caller === undefined && taken.length > 0",
     "with tokens and none minted yet"
   ),
-  serving(
+  served(
     "counts tokens: false as on",
     config,
     "tokens: decoded.tokens === true,",

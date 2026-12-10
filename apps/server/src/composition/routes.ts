@@ -1,13 +1,9 @@
 import {
-  Http,
-  refuseBrowsers,
-  versionCheck,
-} from "@gjermundgaraba/clankerbox-sdk";
-import {
   CurrentCaller,
   mintToken,
-  requireToken,
-} from "@gjermundgaraba/clankerbox-sdk/node";
+  serve,
+} from "@clankerbox/host-contract/serving";
+import { Http } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import { Effect, Layer } from "effect";
@@ -62,19 +58,15 @@ const app = (tokens: boolean) =>
     })
   );
 
-export const routes = (tokens: boolean) =>
-  ActionHttp.layer(Http, [app(tokens)]).pipe(
-    Layer.provide(versionCheck("control plane").layer),
-    Layer.provide(
-      tokens
-        ? Layer.unwrap(
-            Effect.gen(function* () {
-              const store = yield* Store;
+export const serving = (tokens: boolean) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const store = yield* Store;
 
-              return requireToken("control plane", unrevoked(store)).layer;
-            })
-          )
-        : requireToken("control plane", undefined).layer
-    ),
-    Layer.provide(refuseBrowsers("control plane").layer)
+      return serve(
+        "control plane",
+        tokens ? unrevoked(store) : undefined,
+        ActionHttp.layer(Http, [app(tokens)])
+      );
+    })
   );

@@ -29,7 +29,6 @@ import {
   RuntimeName,
   templateRef,
   version,
-  versionCheck,
   versionHeader,
   SizeClass,
   sizeClasses,
@@ -67,7 +66,6 @@ export type Refusals = {
 export interface StubServerOptions {
   readonly bases?: readonly string[];
   readonly runtimeVersion?: string;
-  readonly version?: string;
   readonly hosts?: readonly Host[];
   readonly capacity?: CapacityReport;
   readonly machines?: readonly Machine[];
@@ -787,9 +785,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
     revokeToken: () => Effect.fail(new Invalid({ message: "keeps no tokens" })),
   });
 
-  const routes = ActionHttp.layer(Http, [app]).pipe(
-    Layer.provide(versionCheck("control plane", options.version).layer)
-  );
+  const routes = ActionHttp.layer(Http, [app]);
 
   const web = HttpRouter.toWebHandler(
     routes.pipe(Layer.provide(HttpServer.layerServices)),

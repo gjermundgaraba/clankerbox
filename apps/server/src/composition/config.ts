@@ -1,20 +1,20 @@
 import {
+  listenRefusal,
+  readTls,
+  TlsFiles,
+} from "@clankerbox/host-contract/serving";
+import type { Tls } from "@clankerbox/host-contract/serving";
+import {
   describeFileError,
   describeIssues,
   HostId,
   Invalid,
+  IpAddress,
   Port,
   readAuthorizedKeys,
   readToken,
   Client,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Tls } from "@gjermundgaraba/clankerbox-sdk/node";
-import {
-  AnyAddress,
-  listenRefusal,
-  readTls,
-  TlsFiles,
-} from "@gjermundgaraba/clankerbox-sdk/node";
 import { Effect, FileSystem, Path, Schema } from "effect";
 
 import { TailnetSettings } from "../platform/tailscale.ts";
@@ -26,7 +26,7 @@ import {
 import type { ServerSettings } from "../settings.ts";
 
 const ServerConfigFile = Schema.Struct({
-  listen: Schema.Struct({ address: AnyAddress, port: Port }),
+  listen: Schema.Struct({ address: IpAddress, port: Port }),
   stateDir: Schema.String,
   authorizedKeys: Schema.String,
   tokens: Schema.optionalKey(Schema.Boolean),
@@ -107,7 +107,7 @@ export const loadConfig = (
     const relative = (given: string) =>
       path.resolve(path.dirname(resolved), given);
 
-    const refused = listenRefusal("listen.address", decoded.listen.address, {
+    const refused = listenRefusal(decoded.listen.address, {
       tokens: decoded.tokens === true,
       tls: decoded.tls !== undefined,
     });

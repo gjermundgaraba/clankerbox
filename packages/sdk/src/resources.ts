@@ -116,12 +116,14 @@ export const Port = Schema.Int.check(
   Schema.isBetween({ minimum: 1, maximum: 65_535 })
 );
 
+export const IpAddress = Schema.String.check(
+  Schema.makeFilter(
+    (address: string) => isBareIPAddress(address) || "an IP address"
+  )
+);
+
 export const SshEndpoint = Schema.Struct({
-  host: Schema.String.check(
-    Schema.makeFilter(
-      (host: string) => isBareIPAddress(host) || "an IP address"
-    )
-  ),
+  host: IpAddress,
   port: Port,
 });
 

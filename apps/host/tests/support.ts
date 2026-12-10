@@ -3,8 +3,8 @@ import { connect, createServer as createTcpServer } from "node:net";
 import type { Server } from "node:net";
 import path from "node:path";
 
+import type { Caller, Tls } from "@clankerbox/host-contract/serving";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { Caller, Tls } from "@gjermundgaraba/clankerbox-sdk/node";
 import {
   read as readFile,
   scratch,

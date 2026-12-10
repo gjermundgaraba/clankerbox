@@ -5,7 +5,7 @@ import { connect as connectTls } from "node:tls";
 import { Schema } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 
-import { closingServer } from "../src/node.ts";
+import { closingServer } from "../src/serving.ts";
 import { testTls } from "./tls.ts";
 
 const portOf = (address: unknown) =>

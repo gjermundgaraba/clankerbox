@@ -1,6 +1,3 @@
-export const tailnetOrLoopbackRule =
-  "a tailnet address (100.64.0.0/10, fd7a:115c:a1e0::/48) or a loopback address";
-
 const octet = /^(?:0|[1-9]\d{0,2})$/u;
 
 const hextet = /^[0-9a-f]{1,4}$/iu;

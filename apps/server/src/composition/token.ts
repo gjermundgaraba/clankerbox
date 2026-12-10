@@ -1,3 +1,4 @@
+import { mintToken, parseCallers } from "@clankerbox/host-contract/serving";
 import {
   callerNameRefusal,
   describeFileError,
@@ -5,7 +6,6 @@ import {
   tokenRows,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Token } from "@gjermundgaraba/clankerbox-sdk";
-import { mintToken, parseCallers } from "@gjermundgaraba/clankerbox-sdk/node";
 import { Console, Effect, FileSystem, Option, Redacted } from "effect";
 import type { PlatformError } from "effect";
 import { Argument, Command, Flag } from "effect/cli";

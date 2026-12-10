@@ -1,17 +1,9 @@
-import { journal } from "@clankerbox/host-contract/journal";
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import { Internal } from "@gjermundgaraba/clankerbox-sdk";
-import { closingServer } from "@gjermundgaraba/clankerbox-sdk/node";
-import { Effect, Layer } from "effect";
-import type { FileSystem, Path } from "effect";
-import { HttpRouter } from "effect/http";
-import type {
-  Etag,
-  HttpClient,
-  HttpPlatform,
-  HttpServer,
-  HttpServerError,
-} from "effect/http";
+import { nodeServer } from "@clankerbox/host-contract/serving";
+import type { ServerLayer } from "@clankerbox/host-contract/serving";
+import type { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { Layer } from "effect";
+import type { FileSystem } from "effect";
+import type { HttpClient, HttpServer } from "effect/http";
 
 import * as Checkpoints from "../checkpoints.ts";
 import * as Hosts from "../hosts.ts";
@@ -22,26 +14,11 @@ import type { CannotStart, Store } from "../store.ts";
 import type { Tailnet } from "../tailnet.ts";
 import * as Templates from "../templates.ts";
 import type { ServerConfig } from "./config.ts";
-import { routes } from "./routes.ts";
+import { serving } from "./routes.ts";
 
-export type ServerLayer = Layer.Layer<
-  | HttpServer.HttpServer
-  | HttpPlatform.HttpPlatform
-  | Etag.Generator
-  | FileSystem.FileSystem
-  | Path.Path,
-  HttpServerError.ServeError
->;
-
-export const controlPlaneServer = ({
-  listen,
-  tls,
-}: Pick<ServerConfig, "listen" | "tls">) =>
-  NodeHttpServer.layer(() => closingServer(tls), {
-    host: listen.address,
-    port: listen.port,
-    disablePreemptiveShutdown: true,
-  });
+export const controlPlaneServer = (
+  config: Pick<ServerConfig, "listen" | "tls">
+) => nodeServer(config);
 
 export const serverLayer = (
   config: ServerSettings & Pick<ServerConfig, "tokens">,
@@ -59,21 +36,8 @@ export const serverLayer = (
   CannotStart | Internal,
   HttpClient.HttpClient | FileSystem.FileSystem
 > =>
-  HttpRouter.serve(routes(config.tokens === true), {
-    disableLogger: true,
-    middleware: journal,
-  }).pipe(
-    Layer.provideMerge(
-      Layer.catchTag(server, "ServeError", (error) =>
-        Layer.effectContext(
-          Effect.fail(
-            new Internal({
-              message: `couldn't listen on ${config.listen.address}:${config.listen.port}: ${String(error.cause)}`,
-            })
-          )
-        )
-      )
-    ),
+  serving(config.tokens === true).pipe(
+    Layer.provideMerge(server),
     Layer.provideMerge(Templates.layer),
     Layer.provideMerge(Checkpoints.layer(config)),
     Layer.provideMerge(Machines.layer(config)),

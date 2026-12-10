@@ -170,8 +170,8 @@ export default config({
               "^\\.\\.?/[a-z-]+(/[a-z-]+)?\\.ts$",
               "^node:http$",
               "^@effect/platform-node/",
-              "^@clankerbox/host-contract/journal$",
-              "^@gjermundgaraba/clankerbox-sdk(/node)?$",
+              "^@clankerbox/host-contract/serving$",
+              "^@gjermundgaraba/clankerbox-sdk$",
               "^@gjermundgaraba/effect-actions/",
               "^effect$",
               "^effect/(cli|http)$",
@@ -183,7 +183,7 @@ export default config({
       },
     },
     {
-      excludeFiles: ["packages/host-contract/src/journal.ts"],
+      excludeFiles: ["packages/host-contract/src/serving.ts"],
       files: ["packages/host-contract/src/*.ts"],
       rules: {
         "fence/allowed-imports": [
@@ -196,20 +196,27 @@ export default config({
               "^@gjermundgaraba/effect-actions/",
             ],
             because:
-              "the host contract is schemas and actions, shared by the server and the host alone; the journal alone serves HTTP",
+              "the host contract is schemas and actions, shared by the server and the host alone; serving.ts alone serves HTTP",
           },
         ],
       },
     },
     {
-      files: ["packages/host-contract/src/journal.ts"],
+      files: ["packages/host-contract/src/serving.ts"],
       rules: {
         "fence/allowed-imports": [
           "error",
           {
-            allow: ["^effect$", "^effect/http$"],
+            allow: [
+              "^node:(crypto|http|https|net)$",
+              "^@effect/platform-node/NodeHttpServer$",
+              "^effect$",
+              "^effect/http$",
+              "^@gjermundgaraba/clankerbox-sdk$",
+              "^@gjermundgaraba/effect-actions/Action$",
+            ],
             because:
-              "the journal is a middleware over Effect's HTTP server, of the requests the server and a host each serve",
+              "serving.ts is the guarded server the control plane and a host each listen with, over Node's HTTP and Effect's router; it never loads a client or a runtime",
           },
         ],
       },
@@ -286,6 +293,23 @@ export default config({
       },
     },
     {
+      files: ["packages/sdk/src/node.ts"],
+      rules: {
+        "fence/allowed-imports": [
+          "error",
+          {
+            allow: [
+              "^\\./(client|errors)\\.ts$",
+              "^effect$",
+              "^@effect/platform-node/NodeHttpClient$",
+            ],
+            because:
+              "./node is the client over Node's HTTP alone; serving goes in @clankerbox/host-contract/serving",
+          },
+        ],
+      },
+    },
+    {
       excludeFiles: ["packages/sdk/src/node.ts"],
       files: ["packages/sdk/src/**/*.ts"],
       rules: {
@@ -301,6 +325,23 @@ export default config({
             ],
             because:
               "the SDK's . entry runs anywhere; what needs Node goes in node.ts",
+          },
+        ],
+        "no-restricted-imports": [
+          "error",
+          {
+            paths: [
+              {
+                name: "effect/http",
+                allowImportNames: [
+                  "HttpClient",
+                  "HttpClientError",
+                  "HttpClientRequest",
+                ],
+                message:
+                  "The SDK publishes no server code: serving goes in @clankerbox/host-contract/serving.",
+              },
+            ],
           },
         ],
         "no-restricted-globals": [

@@ -1,9 +1,9 @@
 import path from "node:path";
 import { inspect } from "node:util";
 
+import { mintToken } from "@clankerbox/host-contract/serving";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { mintToken } from "@gjermundgaraba/clankerbox-sdk/node";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
 import { Effect, Redacted } from "effect";

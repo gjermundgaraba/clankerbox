@@ -368,6 +368,9 @@ importers:
 
   packages/host-contract:
     dependencies:
+      '@effect/platform-node':
+        specifier: 'catalog:'
+        version: 4.2.0(effect@4.2.0)(redis@6.4.0)
       '@gjermundgaraba/clankerbox-sdk':
         specifier: workspace:*
         version: link:../sdk

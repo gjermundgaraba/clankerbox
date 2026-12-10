@@ -1,20 +1,12 @@
 import type { Server } from "node:http";
 
 import { stoppingStatus } from "@clankerbox/host-contract";
-import { journal } from "@clankerbox/host-contract/journal";
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { nodeServer } from "@clankerbox/host-contract/serving";
+import type { ServerLayer } from "@clankerbox/host-contract/serving";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
-import { closingServer } from "@gjermundgaraba/clankerbox-sdk/node";
-import { Effect, Layer } from "effect";
+import { Layer } from "effect";
 import type { FileSystem, Path } from "effect";
-import { HttpRouter } from "effect/http";
-import type {
-  Etag,
-  HttpPlatform,
-  HttpServer,
-  HttpServerError,
-} from "effect/http";
+import type { HttpServer } from "effect/http";
 
 import * as Operations from "../operations.ts";
 import * as Relay from "../platform/relay.ts";
@@ -23,16 +15,7 @@ import type { CannotStart, Runtime } from "../runtime.ts";
 import { publishAddress } from "../settings.ts";
 import type { HostSettings } from "../settings.ts";
 import type { HostConfig } from "./config.ts";
-import { routes } from "./routes.ts";
-
-export type ServerLayer = Layer.Layer<
-  | HttpServer.HttpServer
-  | HttpPlatform.HttpPlatform
-  | Etag.Generator
-  | FileSystem.FileSystem
-  | Path.Path,
-  HttpServerError.ServeError
->;
+import { serving } from "./routes.ts";
 
 const refuseUnrouted = (server: Server) => {
   let listenersBeforeRoutes = Infinity;
@@ -51,23 +34,8 @@ const refuseUnrouted = (server: Server) => {
   });
 };
 
-export const hostServer = ({
-  listen,
-  tls,
-}: Pick<HostConfig, "listen" | "tls">) =>
-  NodeHttpServer.layer(
-    () => {
-      const server = closingServer(tls);
-      refuseUnrouted(server);
-
-      return server;
-    },
-    {
-      host: listen.address,
-      port: listen.port,
-      disablePreemptiveShutdown: true,
-    }
-  );
+export const hostServer = (config: Pick<HostConfig, "listen" | "tls">) =>
+  nodeServer(config, refuseUnrouted);
 
 export const hostLayer = <E, R>(
   config: HostSettings & Pick<HostConfig, "callers">,
@@ -78,21 +46,8 @@ export const hostLayer = <E, R>(
   HostError | CannotStart | E,
   R | FileSystem.FileSystem | Path.Path
 > =>
-  HttpRouter.serve(routes(config, config.callers), {
-    disableLogger: true,
-    middleware: journal,
-  }).pipe(
-    Layer.provideMerge(
-      Layer.catchTag(server, "ServeError", (error) =>
-        Layer.effectContext(
-          Effect.fail(
-            new Internal({
-              message: `couldn't listen on ${config.listen.address}:${config.listen.port}: ${String(error.cause)}`,
-            })
-          )
-        )
-      )
-    ),
+  serving(config).pipe(
+    Layer.provideMerge(server),
     Layer.provideMerge(Operations.layer(config)),
     Layer.provideMerge(
       Reach.layer(publishAddress(config), config.machinePorts)

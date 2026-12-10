@@ -1,7 +1,5 @@
 export * from "./api.ts";
 
-export * from "./browsers.ts";
-
 export * from "./errors.ts";
 
 export * from "./ids.ts";
@@ -9,6 +7,8 @@ export * from "./ids.ts";
 export * from "./resources.ts";
 
 export * as Client from "./client.ts";
+
+export { isTailnetOrLoopback } from "./reach.ts";
 
 export * from "./release.ts";
 

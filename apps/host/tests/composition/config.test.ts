@@ -1,8 +1,8 @@
 import path from "node:path";
 
+import { mintToken } from "@clankerbox/host-contract/serving";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { mintToken } from "@gjermundgaraba/clankerbox-sdk/node";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Effect } from "effect";
 import type { Schema } from "effect";

@@ -1,20 +1,20 @@
 import { isIP } from "node:net";
 
 import {
-  describeFileError,
-  describeIssues,
-  HostId,
-  Invalid,
-  Port,
-} from "@gjermundgaraba/clankerbox-sdk";
-import type { Caller, Tls } from "@gjermundgaraba/clankerbox-sdk/node";
-import {
-  AnyAddress,
   listenRefusal,
   readCallers,
   readTls,
   TlsFiles,
-} from "@gjermundgaraba/clankerbox-sdk/node";
+} from "@clankerbox/host-contract/serving";
+import type { Caller, Tls } from "@clankerbox/host-contract/serving";
+import {
+  describeFileError,
+  describeIssues,
+  HostId,
+  Invalid,
+  IpAddress,
+  Port,
+} from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, FileSystem, Path, Schema } from "effect";
 
 import { defaultMachinePorts } from "../settings.ts";
@@ -28,8 +28,8 @@ const MachinePorts = Schema.Struct({ first: Port, last: Port }).check(
 
 const common = {
   id: HostId,
-  listen: Schema.Struct({ address: AnyAddress, port: Port }),
-  publish: Schema.optionalKey(Schema.Struct({ address: AnyAddress })),
+  listen: Schema.Struct({ address: IpAddress, port: Port }),
+  publish: Schema.optionalKey(Schema.Struct({ address: IpAddress })),
   stateDir: Schema.String,
   bases: Schema.Record(Schema.String, Schema.String),
   machinePorts: Schema.optionalKey(MachinePorts),
@@ -113,7 +113,7 @@ const resolveConfig = (
     const machinePorts = decoded.machinePorts ?? defaultMachinePorts;
     const { port } = decoded.listen;
 
-    const refused = listenRefusal("listen.address", decoded.listen.address, {
+    const refused = listenRefusal(decoded.listen.address, {
       callers: decoded.callers !== undefined,
       tls: decoded.tls !== undefined,
     });
