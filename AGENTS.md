@@ -113,8 +113,9 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
 ## Tests
 
 - Every port a test of any package listens on is in one table, the host's
-  `tests/port-slot.ts`, whose global setup the host's, the server's and the
-  CLI's tests each run to claim a slot for the run.
+  `tests/port-slot.ts`, and each test file that loads it claims a slot of its
+  own, since test files run at once and a port one file's machine frees is
+  free for another's to take.
 - Each runtime passes `apps/host/tests/runtime-contract.ts` over its own fake
   provider. agent-sandbox's runs over a real kind cluster instead:
   `vp run test:kind` in `apps/host` makes the cluster with the agent-sandbox

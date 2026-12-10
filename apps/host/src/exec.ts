@@ -150,7 +150,7 @@ export const guestCommand = (
   };
 };
 
-const killGraceSeconds = 5;
+export const killGraceSeconds = 5;
 
 const graceGrowthKeepingGrace = 32;
 

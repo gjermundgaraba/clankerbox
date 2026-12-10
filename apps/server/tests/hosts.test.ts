@@ -557,8 +557,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             output: "",
             truncated: false,
           });
-        }),
-      30_000
+        })
     );
 
     it.effect(
