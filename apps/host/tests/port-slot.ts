@@ -4,9 +4,7 @@ import type { Server } from "node:net";
 
 import type { PortRange } from "../src/settings.ts";
 
-export const testPortsVariable = "CLANKERBOX_TEST_PORTS";
-
-export const slotsFrom = 22_000;
+export const slotsFrom = 11_000;
 
 export const slotsTo = 32_000;
 
@@ -15,69 +13,6 @@ export const slotSize = 250;
 export const claimOffset = slotSize - 1;
 
 export const planeRange = 20;
-
-const slotFirst = () => {
-  const first = Number(process.env[testPortsVariable]);
-
-  if (!Number.isInteger(first) || first < slotsFrom) {
-    throw new Error(
-      `no slot of test ports is claimed: ${testPortsVariable} is unset, as only a test run's global setup, apps/host/tests/port-slot.ts, sets it`
-    );
-  }
-
-  return first;
-};
-
-const inSlot = (offset: number, size = 10): PortRange => ({
-  first: slotFirst() + offset,
-  last: slotFirst() + offset + size - 1,
-});
-
-export const suitePorts = {
-  shared: { first: 21_000, last: 21_099 },
-  get tailnet() {
-    return inSlot(0);
-  },
-  get routes() {
-    return inSlot(10);
-  },
-  get host() {
-    return inSlot(20);
-  },
-  get smolCloud() {
-    return inSlot(30);
-  },
-  get operations() {
-    return inSlot(40);
-  },
-  get tart() {
-    return inSlot(50);
-  },
-  get liveSmolCloud() {
-    return inSlot(60);
-  },
-  get liveSmolvm() {
-    return inSlot(230);
-  },
-  get journal() {
-    return inSlot(70);
-  },
-  get serverMachines() {
-    return inSlot(80);
-  },
-  get reach() {
-    return inSlot(90);
-  },
-  get planes() {
-    return inSlot(100, 4 * planeRange);
-  },
-  get rented() {
-    return inSlot(180);
-  },
-  get published() {
-    return inSlot(190);
-  },
-} as const satisfies Readonly<Record<string, PortRange>>;
 
 const listening = async (port: number): Promise<Server | undefined> => {
   const server = createServer((socket) => {
@@ -121,6 +56,8 @@ export const claimSlot = async () => {
     if (claim !== undefined && !(await slotUnheld(first))) {
       await closed(claim);
     } else if (claim !== undefined) {
+      claim.unref();
+
       return {
         first,
         release: async () => {
@@ -136,10 +73,27 @@ export const claimSlot = async () => {
   );
 };
 
-export default async function setup() {
-  const { first, release } = await claimSlot();
+export const fileSlot = await claimSlot();
 
-  process.env[testPortsVariable] = String(first);
+const inSlot = (offset: number, size = 10): PortRange => ({
+  first: fileSlot.first + offset,
+  last: fileSlot.first + offset + size - 1,
+});
 
-  return release;
-}
+export const suitePorts = {
+  shared: { first: 10_000, last: 10_099 },
+  tailnet: inSlot(0),
+  routes: inSlot(10),
+  host: inSlot(20),
+  smolCloud: inSlot(30),
+  operations: inSlot(40),
+  tart: inSlot(50),
+  liveSmolCloud: inSlot(60),
+  liveSmolvm: inSlot(230),
+  journal: inSlot(70),
+  serverMachines: inSlot(80),
+  reach: inSlot(90),
+  planes: inSlot(100, 4 * planeRange),
+  rented: inSlot(180),
+  published: inSlot(190),
+} as const satisfies Readonly<Record<string, PortRange>>;

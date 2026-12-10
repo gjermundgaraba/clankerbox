@@ -1515,8 +1515,7 @@ layer(NodeServices.layer)((it) => {
 
           expect((yield* found(store, "subject")).cpu).toBe(cpu);
         }
-      }).pipe(Effect.scoped),
-    { timeout: 30_000 }
+      }).pipe(Effect.scoped)
   );
 
   it.effect(

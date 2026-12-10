@@ -159,8 +159,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           Option.map(told, ({ handle }) => handle)
         );
         expect(counted(fake.calls, "restore copy")).toBe(1);
-      }),
-    { timeout: 20_000 }
+      })
   );
 
   it.effect(

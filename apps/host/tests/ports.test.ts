@@ -8,6 +8,7 @@ import { Effect } from "effect";
 import {
   claimOffset,
   claimSlot,
+  fileSlot,
   slotSize,
   slotsFrom,
   slotsTo,
@@ -32,8 +33,8 @@ describe("the suites' ports", () => {
     expect(overlapping).toStrictEqual([]);
   });
 
-  it("lie within the run's slot, short of its claim port, but for the shared range below every slot", () => {
-    const first = Number(process.env["CLANKERBOX_TEST_PORTS"]);
+  it("lie within the test file's slot, short of its claim port, but for the shared range below every slot", () => {
+    const { first } = fileSlot;
     const claim = first + claimOffset;
 
     const inPlace = (name: string, range: { first: number; last: number }) =>

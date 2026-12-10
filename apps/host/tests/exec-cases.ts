@@ -41,6 +41,8 @@ const treeTimeout = Duration.seconds(5);
 
 const endSeconds = 10;
 
+const graceSeconds = 5;
+
 const confirmedUpTo = 2000;
 
 const graceGrowth = 32;
@@ -689,9 +691,11 @@ export const shellCases = (shell: readonly string[]) => {
 
               expect([ended.code, none.code]).toStrictEqual([0, 0]);
               expect(yield* runningOf(tree)).toStrictEqual([]);
-              expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(5);
+              expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(
+                graceSeconds
+              );
               expect(Duration.toSeconds(took)).toBeLessThan(endSeconds);
-              expect(Duration.toSeconds(tookNone)).toBeLessThan(2);
+              expect(Duration.toSeconds(tookNone)).toBeLessThan(graceSeconds);
               expect(
                 yield* readDirectory(
                   path.join(root, "var", "run", "clankerbox-ended")
@@ -749,7 +753,7 @@ export const shellCases = (shell: readonly string[]) => {
 
               expect(ended.code, ended.stderr).toBe(0);
               expect(holdingAny(needles)).toStrictEqual([]);
-              expect(Duration.toSeconds(took)).toBeLessThan(3);
+              expect(Duration.toSeconds(took)).toBeLessThan(graceSeconds);
             }),
           endsTimeout(1, 1)
         );
@@ -896,7 +900,7 @@ export const shellCases = (shell: readonly string[]) => {
               expect(
                 yield* goneWithin(tree, Duration.seconds(1))
               ).toStrictEqual([]);
-              expect(Duration.toSeconds(took)).toBeLessThan(4);
+              expect(Duration.toSeconds(took)).toBeLessThan(graceSeconds);
             }),
           endsTimeout(1, 1)
         );

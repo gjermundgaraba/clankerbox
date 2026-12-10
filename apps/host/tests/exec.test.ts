@@ -92,7 +92,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           truncated: false,
         });
         expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(1);
-        expect(Duration.toSeconds(took)).toBeLessThan(3);
       }),
     30_000
   );

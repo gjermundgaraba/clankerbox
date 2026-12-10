@@ -39,7 +39,7 @@ serve. It prints the control plane's URL on stderr and the run directory on
 stdout. A build that fails prints its log and the evidence directory, and a
 host or control plane that exits before it serves prints its log.
 Each launch is a new run: runs never share a directory, a host's or the
-control plane's port, or evidence. Machines' SSH ports, 21000 to 21099, are
+control plane's port, or evidence. Machines' SSH ports, 10000 to 10099, are
 shared by every run and test suite on the machine. A host probes a port before
 it gives one to a machine, but a smolvm machine's port is free while it is
 stopped, so another run's machine or program can take it, and the

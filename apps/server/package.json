@@ -16,8 +16,7 @@
   ],
   "type": "module",
   "exports": {
-    "./testing": "./tests/support.ts",
-    "./testing/port-slot": "./tests/port-slot.ts"
+    "./testing": "./tests/support.ts"
   },
   "publishConfig": {
     "exports": {
