@@ -36,7 +36,7 @@ import {
 } from "effect";
 import { HttpServer } from "effect/http";
 
-import { applied } from "../src/chart.ts";
+import { advancing } from "../src/chart.ts";
 import * as Checkpoints from "../src/checkpoints.ts";
 import type { ServerConfig } from "../src/composition/config.ts";
 import { controlPlaneServer, serverLayer } from "../src/composition/server.ts";
@@ -132,10 +132,7 @@ export const applying = (
   store: StoreInterface,
   name: string,
   event: MachineEvent
-) =>
-  store.advance("machine", name, (row, op) =>
-    applied(machineChart, row, event, op)
-  );
+) => advancing(store, machineChart)(name, event);
 
 export const patched = (
   store: StoreInterface,
@@ -232,40 +229,6 @@ export const services = (
     return {
       checkpoints: Context.get(context, Checkpoints.Checkpoints),
       store: Context.get(context, Store),
-      crash: Scope.close(scope, Exit.void),
-    };
-  });
-
-export const templatesOver = (
-  planned: Pick<Plane, "settings">,
-  hosts: (real: Hosts.Interface) => Hosts.Interface
-) =>
-  Effect.gen(function* () {
-    const scope = yield* Scope.make();
-    const { settings } = planned;
-
-    const context = yield* Layer.buildWithScope(
-      Templates.layer.pipe(
-        Layer.provide(
-          Layer.effect(
-            Hosts.Hosts,
-            Effect.gen(function* () {
-              return hosts(yield* Hosts.Hosts);
-            })
-          )
-        ),
-        Layer.provideMerge(Checkpoints.layer(settings)),
-        Layer.provideMerge(Machines.layer(settings)),
-        Layer.provideMerge(Hosts.layer(settings.hosts)),
-        Layer.provideMerge(Sqlite.layer(settings)),
-        Layer.provide(NodeHttpClient.layerNodeHttp),
-        Layer.provide(NodeServices.layer)
-      ),
-      scope
-    );
-
-    return {
-      templates: Context.get(context, Templates.Templates),
       crash: Scope.close(scope, Exit.void),
     };
   });

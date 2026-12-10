@@ -200,7 +200,7 @@ Each model part stands for this code:
 | `Wants`                          | `machine-chart.ts` `wants`, for a cut and for a failure                    |
 | `Decide`                         | `machine-chart.ts` `read`; `machines.ts` `looking`; `store.advance`        |
 | `Create`                         | `apps/server/src/machines.ts` `born`, `store.insertMachine`                |
-| `Request`                        | `machine-chart.ts` `ask`, `delete`; `machines.ts` `asked`, `remove`        |
+| `Request`                        | `machine-chart.ts` `ask`, `delete`; `machines.ts` `asked`; `driver.ts` `recording` |
 | `Read`                           | `machine-view.ts` `stateOf`                                                |
 | `Send`, `Cut`                    | `apps/server/src/operations.ts` `poll`                                     |
 | `Collect`                        | `machine-chart.ts` `reported`, `lost`; `machines.ts` `following`; `operations.ts` `poll`, `collect`; `store.advance` |

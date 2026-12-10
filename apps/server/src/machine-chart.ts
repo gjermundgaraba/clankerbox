@@ -1,9 +1,8 @@
-import { setup, transition, types } from "xstate";
-import type { InferEvents, SnapshotFrom } from "xstate";
+import { setup, types } from "xstate";
+import type { InferEvents } from "xstate";
 
-import { deletingRegion, rowLeavesOf, undoingRegion } from "./chart.ts";
+import { chartOf, deletingRegion, undoingRegion } from "./chart.ts";
 import type {
-  Chart,
   LeafMeta,
   LeafOf,
   Read as Begins,
@@ -476,19 +475,7 @@ export type Leaf = LeafOf<typeof machine>;
 
 export type MachineRow = Stated<Facts, Leaf>;
 
-export const { leaves, metaOf, phaseOf, activityOf, stageOf } = rowLeavesOf<
-  Leaf,
-  MachinePhase,
-  "machine"
->(machine);
-
 export type Stage = TopOf<Leaf>;
-
-export const desiredOf = ({
-  state,
-  desired,
-}: Pick<MachineRow, "state" | "desired">): Asked =>
-  stageOf(state) === "deleting" ? "deleted" : desired;
 
 const leasesOf = (
   row: MachineRow,
@@ -508,17 +495,10 @@ const leasesOf = (
     : [self];
 };
 
-export const machineChart: Chart<
-  SnapshotFrom<typeof machine>,
-  Leaf,
-  MachineEvent,
-  "machine"
-> = {
-  resolve: (value, context) => machine.resolveState({ value, context }),
-  transition: (snapshot, event) => transition(machine, snapshot, event),
-  leaves,
-  metaOf,
-  begins: (row, kind, { id, boot }) => ({
+export const machineChart = chartOf(
+  machine,
+  "machine",
+  (row, kind, { id, boot }) => ({
     id,
     kind,
     resource: "machine",
@@ -527,5 +507,13 @@ export const machineChart: Chart<
     boot,
     leases: leasesOf(row, kind),
     to: kind === "resize" ? row.resize : undefined,
-  }),
-};
+  })
+);
+
+export const { leaves, metaOf, phaseOf, activityOf, stageOf } = machineChart;
+
+export const desiredOf = ({
+  state,
+  desired,
+}: Pick<MachineRow, "state" | "desired">): Asked =>
+  stageOf(state) === "deleting" ? "deleted" : desired;

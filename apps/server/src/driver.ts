@@ -13,7 +13,7 @@ import type { Scope } from "effect";
 import type { Activity } from "./chart.ts";
 import type { Unreachable } from "./hosts.ts";
 import type { Polled } from "./operations.ts";
-import { readUntil } from "./store.ts";
+import { notFound, readUntil } from "./store.ts";
 import type {
   Advanced,
   Interface as Store,
@@ -32,10 +32,12 @@ export interface Resource<
   R extends { readonly state: string },
   K extends Lease["resource"],
 > {
-  readonly kind: K;
+  readonly chart: {
+    readonly resource: K;
+    readonly activityOf: (state: R["state"]) => Activity;
+  };
   readonly find: (name: string) => Effect.Effect<Option.Option<R>, Internal>;
   readonly store: Pick<Store, "operationOn" | "watch">;
-  readonly activityOf: (state: R["state"]) => Activity;
   readonly looking: (
     row: R,
     sweepAtRest: number | undefined
@@ -146,10 +148,10 @@ const followed = <
 ) =>
   Effect.gen(function* () {
     const op = yield* Effect.fromOption(
-      yield* resource.store.operationOn(resource.kind, name),
+      yield* resource.store.operationOn(resource.chart.resource, name),
       () =>
         new Internal({
-          message: `${resource.kind} ${name} is at ${found.state} with no operation`,
+          message: `${resource.chart.resource} ${name} is at ${found.state} with no operation`,
         })
     );
 
@@ -174,7 +176,7 @@ const turn = <
 
     const found = present.value;
 
-    switch (resource.activityOf(found.state)) {
+    switch (resource.chart.activityOf(found.state)) {
       case "read": {
         return yield* looked(resource, found, latch, undefined);
       }
@@ -196,6 +198,25 @@ const turn = <
       }
     }
   });
+
+export const recording =
+  <R, E>(
+    resource: Lease["resource"],
+    applying: (name: string, event: E) => Effect.Effect<Advanced<R>, Internal>,
+    drive: Driven["drive"]
+  ) =>
+  (name: string, event: E) =>
+    Effect.gen(function* () {
+      const answer = yield* applying(name, event);
+
+      if (answer.at !== "written") {
+        return yield* notFound(resource, name);
+      }
+
+      yield* drive(name);
+
+      return { next: answer.next, moved: answer.moved };
+    });
 
 export const apart =
   (annotations: Readonly<Record<string, string>>) =>
@@ -288,14 +309,14 @@ export const driver = <
             latch,
             rechecked ? loop.sweepAtRest : undefined
           ).pipe(
-            Effect.withSpan(`${resource.kind}.turn`, {
+            Effect.withSpan(`${resource.chart.resource}.turn`, {
               root: true,
-              attributes: { [resource.kind]: name },
+              attributes: { [resource.chart.resource]: name },
             }),
             Effect.catchCause((cause) =>
               Effect.as(
                 Effect.logError(
-                  `${resource.kind} ${name}'s loop failed, and runs again at the next recheck:\n${Cause.pretty(cause)}`
+                  `${resource.chart.resource} ${name}'s loop failed, and runs again at the next recheck:\n${Cause.pretty(cause)}`
                 ),
                 "rest" as const
               )
@@ -339,7 +360,7 @@ export const driver = <
 
           return Effect.asVoid(
             Effect.forkIn(
-              apart({ [resource.kind]: name })(looped(name, loop)),
+              apart({ [resource.chart.resource]: name })(looped(name, loop)),
               scope
             )
           );

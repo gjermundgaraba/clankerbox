@@ -1,4 +1,8 @@
-import { serve } from "@clankerbox/host-contract/serving";
+import {
+  CurrentCaller,
+  mintToken,
+  serve,
+} from "@clankerbox/host-contract/serving";
 import { Http } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
@@ -9,13 +13,19 @@ import { Hosts, listed } from "../hosts.ts";
 import { Machines } from "../machines.ts";
 import { Store } from "../store.ts";
 import { Templates } from "../templates.ts";
-import { tokenActions, unrevoked } from "./tokens.ts";
+import { tokenActions, unrevoked } from "../tokens.ts";
 
 const app = (tokens: boolean) =>
   Action.implement(
     Http.actions,
     Effect.gen(function* () {
-      const managing = yield* tokenActions(tokens);
+      const managing = tokenActions(
+        tokens,
+        yield* Store,
+        mintToken,
+        Effect.map(CurrentCaller, (caller) => caller?.name)
+      );
+
       const machines = yield* Machines;
       const checkpoints = yield* Checkpoints;
       const templates = yield* Templates;

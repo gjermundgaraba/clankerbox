@@ -26,15 +26,12 @@ import {
 } from "effect";
 import { expect } from "vite-plus/test";
 
-import { applied } from "../../src/chart.ts";
+import { advancing } from "../../src/chart.ts";
 import {
   checkpointChart,
   leaves as checkpointLeaves,
 } from "../../src/checkpoint-chart.ts";
-import type {
-  CheckpointEvent,
-  CheckpointRow,
-} from "../../src/checkpoint-chart.ts";
+import type { CheckpointRow } from "../../src/checkpoint-chart.ts";
 import type { MachineRow } from "../../src/machine-chart.ts";
 import {
   applicationId,
@@ -585,7 +582,7 @@ layer(NodeServices.layer)((it) => {
         );
         expect({
           ...after.rest,
-          builds: after.rest["builds"]?.map(without("tailnet")),
+          builds: after.rest["builds"]?.map(without("tailnet", "builder")),
         }).toStrictEqual({
           ...before.rest,
           builds: before.rest["builds"]?.map(
@@ -1794,10 +1791,7 @@ layer(NodeServices.layer)((it) => {
 
         const [kept, written] = yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
-            const told = (name: string, event: CheckpointEvent) =>
-              store.advance("checkpoint", name, (given, op) =>
-                applied(checkpointChart, given, event, op)
-              );
+            const told = advancing(store, checkpointChart);
 
             yield* Effect.forEach(
               ["deleted", "snap"],
@@ -2043,6 +2037,7 @@ layer(NodeServices.layer)((it) => {
           phase: "ready",
           error: undefined,
           host: "linux",
+          builder: "building-0123456789abcdef",
           base: "ubuntu",
           cpu: 2,
           ramMib: 4096,
@@ -2057,6 +2052,7 @@ layer(NodeServices.layer)((it) => {
           phase: "failed",
           error: new Internal({ message: "setup exited 3" }),
           host: "linux",
+          builder: undefined,
           base: "debian",
           cpu: 1,
           ramMib: 1024,
@@ -2140,6 +2136,7 @@ layer(NodeServices.layer)((it) => {
         const facts = {
           error: undefined,
           host: "linux",
+          builder: undefined,
           base: "ubuntu",
           cpu: 2,
           ramMib: 4096,

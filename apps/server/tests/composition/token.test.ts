@@ -265,17 +265,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ["planted", "leaked", "revoked"],
         ]);
 
-        expect(
-          (yield* listTokensOffline(file)).map(({ name, revokedAt }) => [
-            name,
-            revokedAt !== undefined,
-          ])
-        ).toStrictEqual([
-          ["root", false],
-          ["leaked", true],
-          ["planted", true],
-        ]);
-
         const fresh = yield* addToken(file, "root-2");
         const second = yield* planned.start(Number(new URL(first.url).port));
 

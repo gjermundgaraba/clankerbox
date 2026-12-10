@@ -176,6 +176,7 @@ export const BuildRow = Schema.Struct({
   phase: Build.fields.phase,
   error: UndefinedFromNull(Schema.fromJsonString(HostError)),
   host: Schema.String,
+  builder: UndefinedFromNull(Schema.String),
   base: Schema.String,
   cpu: Schema.Int,
   ramMib: Schema.Int,
@@ -222,6 +223,15 @@ export interface Decision<R, O extends Operation> {
   readonly begin?: Begin<O>;
   readonly finish: boolean;
 }
+
+export type AdvanceOf<R, K extends Lease["resource"]> = (
+  resource: K,
+  name: string,
+  decide: (
+    row: R,
+    op: OperationOn<K> | undefined
+  ) => Decision<R, OperationOn<K>>
+) => Effect.Effect<Advanced<R>, Internal>;
 
 export interface Interface {
   readonly watch: (

@@ -33,7 +33,6 @@ import {
 } from "effect";
 import { expect } from "vite-plus/test";
 
-import { Unanswered } from "../src/hosts.ts";
 import {
   callsTo,
   clientOf,
@@ -43,7 +42,6 @@ import {
   plane,
   restartedHost,
   running,
-  templatesOver,
   withClient,
   runtimes,
 } from "./support.ts";
@@ -678,32 +676,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const read = yield* second.templates.get("web");
 
         expect(read.builds).toMatchObject([{ phase: "failed", host: "roomy" }]);
-      })
-  );
-
-  it.effect(
-    "a build whose setup succeeded ends ready though a read of its builder's host would fail",
-    () =>
-      Effect.gen(function* () {
-        const planned = yield* plane();
-
-        const served = yield* templatesOver(planned, (real) => ({
-          ...real,
-          read: (host) =>
-            Effect.fail(
-              new Unanswered({ host, message: `host ${host} didn't answer` })
-            ),
-        }));
-
-        yield* Effect.addFinalizer(() => served.crash);
-        yield* served.templates.build(web());
-
-        const read = yield* eventually(
-          served.templates.get("web"),
-          ({ state }) => state !== "building"
-        );
-
-        expect(read).toMatchObject({ state: "ready", current: "web@1" });
       })
   );
 

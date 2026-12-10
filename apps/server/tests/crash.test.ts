@@ -5,7 +5,7 @@ import { Internal, sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime, Duration, Effect, Logger, Option, Schedule } from "effect";
 import { expect } from "vite-plus/test";
 
-import { applied } from "../src/chart.ts";
+import { advancing } from "../src/chart.ts";
 import { checkpointChart } from "../src/checkpoint-chart.ts";
 import { freshBoot } from "./chart-rows.ts";
 import {
@@ -443,9 +443,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           source: { kind: "checkpoint", name: "snap" },
         });
         yield* unsent(first.store, host!.operations.boot, "copy", "unknown");
-        yield* first.store.advance("checkpoint", "snap", (row, op) =>
-          applied(checkpointChart, row, { type: "delete" }, op)
-        );
+        yield* advancing(first.store, checkpointChart)("snap", {
+          type: "delete",
+        });
 
         const second = yield* restart;
 
@@ -506,9 +506,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             awaiting: false,
           },
         ] as const) {
-          yield* first.store.advance("checkpoint", "snap", (row, op) =>
-            applied(checkpointChart, row, event, op)
-          );
+          yield* advancing(first.store, checkpointChart)("snap", event);
         }
 
         const second = yield* restart;

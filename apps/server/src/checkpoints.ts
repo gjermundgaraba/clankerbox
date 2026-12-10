@@ -21,7 +21,7 @@ import type {
 import { Cause, Context, DateTime, Effect, Layer, Option } from "effect";
 import type { Scope, Duration } from "effect";
 
-import { applied } from "./chart.ts";
+import { advancing, applied } from "./chart.ts";
 import {
   activityOf,
   checkpointChart,
@@ -29,7 +29,7 @@ import {
   phaseOf,
 } from "./checkpoint-chart.ts";
 import type { CheckpointEvent, CheckpointRow } from "./checkpoint-chart.ts";
-import { apart, driver, untilRest } from "./driver.ts";
+import { apart, driver, recording, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { answering, Hosts } from "./hosts.ts";
 import { phaseOf as machinePhaseOf, stageOf } from "./machine-chart.ts";
@@ -134,10 +134,7 @@ export const make = (settings: {
         )
       );
 
-    const applying = (name: string, event: CheckpointEvent) =>
-      store.advance("checkpoint", name, (found, op) =>
-        applied(checkpointChart, found, event, op)
-      );
+    const applying = advancing(store, checkpointChart);
 
     const lostWhy = (
       record: CheckpointRow,
@@ -170,10 +167,9 @@ export const make = (settings: {
       });
 
     const { drive } = yield* driver(settings.recheck, {
-      kind: "checkpoint",
+      chart: checkpointChart,
       find: store.findCheckpoint,
       store,
-      activityOf,
       looking: (record) =>
         Effect.gen(function* () {
           const { boot } = yield* hosts.read(record.host);
@@ -194,6 +190,11 @@ export const make = (settings: {
         }),
       following,
     });
+
+    const remove = (name: string) =>
+      Effect.asVoid(
+        recording("checkpoint", applying, drive)(name, { type: "delete" })
+      );
 
     const driveOnRest = (name: string, machine: string) =>
       readUntil(
@@ -262,13 +263,6 @@ export const make = (settings: {
 
         return shown(record);
       });
-
-    const remove = (name: string) =>
-      Effect.flatMap(applying(name, { type: "delete" }), (answer) =>
-        answer.at === "absent"
-          ? Effect.fail(notFound("checkpoint", name))
-          : drive(name)
-      );
 
     const discarded = ({ name, instance }: CheckpointRow) =>
       store

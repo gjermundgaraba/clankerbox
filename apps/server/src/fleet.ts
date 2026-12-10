@@ -7,7 +7,7 @@ import type {
 import { Cause, DateTime, Effect, Option } from "effect";
 import type { Duration } from "effect";
 
-import { applied } from "./chart.ts";
+import { advancing } from "./chart.ts";
 import { unread } from "./hosts.ts";
 import type { Fresh, Interface as Hosts } from "./hosts.ts";
 import { machineChart, stageOf } from "./machine-chart.ts";
@@ -81,9 +81,7 @@ export const capacity = (
   });
 
 const holding = (store: Store, { name, ...reach }: Adopted) =>
-  store.advance("machine", name, (found, op) =>
-    applied(machineChart, found, { type: "adopted", ...reach }, op)
-  );
+  advancing(store, machineChart)(name, { type: "adopted", ...reach });
 
 const adopted = (store: Store, hosts: Hosts, host: string, boot: string) =>
   Effect.gen(function* () {
