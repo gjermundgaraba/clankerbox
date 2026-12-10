@@ -2,25 +2,17 @@ import {
   callerNameRefusal,
   describeFileError,
   Invalid,
-  NotFound,
   tokenRows,
 } from "@gjermundgaraba/clankerbox-sdk";
+import type { Token } from "@gjermundgaraba/clankerbox-sdk";
 import { mintToken, parseCallers } from "@gjermundgaraba/clankerbox-sdk/node";
-import {
-  Console,
-  DateTime,
-  Effect,
-  FileSystem,
-  Option,
-  Redacted,
-} from "effect";
+import { Console, Effect, FileSystem, Option, Redacted } from "effect";
 import type { PlatformError } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 
 import * as Sqlite from "../platform/sqlite.ts";
-import type { TokenRow } from "../store.ts";
+import { tokensIn } from "../tokens.ts";
 import { loadConfig } from "./config.ts";
-import { minted, tokenOf } from "./tokens.ts";
 
 export const addCaller = (
   callers: string,
@@ -72,7 +64,7 @@ export const addCaller = (
     return token;
   });
 
-const stoppedStore = (config: string, made: "made if absent" | "must exist") =>
+const stoppedTokens = (config: string, made: "made if absent" | "must exist") =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const { stateDir } = yield* loadConfig(config);
@@ -87,7 +79,7 @@ const stoppedStore = (config: string, made: "made if absent" | "must exist") =>
       });
     }
 
-    return yield* Sqlite.open({ stateDir }).pipe(
+    const store = yield* Sqlite.open({ stateDir }).pipe(
       Effect.catchTag("CannotStart", (error) =>
         Effect.fail(
           new Invalid({
@@ -99,6 +91,8 @@ const stoppedStore = (config: string, made: "made if absent" | "must exist") =>
         )
       )
     );
+
+    return tokensIn(store, mintToken);
   });
 
 export const addToken = (config: string, name: string) =>
@@ -110,32 +104,22 @@ export const addToken = (config: string, name: string) =>
         return yield* new Invalid({ message: misnamed });
       }
 
-      const store = yield* stoppedStore(config, "made if absent");
-      const { row, token } = yield* minted(name, undefined);
+      const tokens = yield* stoppedTokens(config, "made if absent");
 
-      yield* store.insertToken(row);
-
-      return token;
+      return (yield* tokens.mint(name, undefined)).token;
     })
   );
 
 export const listTokensOffline = (config: string) =>
   Effect.scoped(
-    Effect.flatMap(stoppedStore(config, "must exist"), (store) => store.tokens)
+    Effect.flatMap(stoppedTokens(config, "must exist"), (tokens) => tokens.list)
   );
 
 export const revokeTokenOffline = (config: string, name: string) =>
   Effect.scoped(
-    Effect.gen(function* () {
-      const store = yield* stoppedStore(config, "must exist");
-      const revoked = yield* store.revokeToken(name, yield* DateTime.now);
-
-      return yield* Effect.fromOption(revoked).pipe(
-        Effect.mapError(
-          () => new NotFound({ message: `no token ${name}`, id: name })
-        )
-      );
-    })
+    Effect.flatMap(stoppedTokens(config, "must exist"), (tokens) =>
+      tokens.revoke(name)
+    )
   );
 
 const configFlag = Flag.String("config").pipe(
@@ -144,12 +128,10 @@ const configFlag = Flag.String("config").pipe(
   )
 );
 
-const printTokens = (rows: readonly TokenRow[]) =>
-  Effect.forEach(
-    tokenRows(rows.map(tokenOf)),
-    (cells) => Console.log(cells.join("\t")),
-    { discard: true }
-  );
+const printTokens = (listed: readonly Token[]) =>
+  Effect.forEach(tokenRows(listed), (cells) => Console.log(cells.join("\t")), {
+    discard: true,
+  });
 
 const list = Command.make("list", { config: configFlag }, ({ config }) =>
   Effect.gen(function* () {

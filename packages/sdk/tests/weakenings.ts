@@ -29,7 +29,7 @@ interface Weakening {
 const node = "packages/sdk/src/node.ts";
 const reach = "packages/sdk/src/reach.ts";
 const client = "packages/sdk/src/client.ts";
-const tokens = "apps/server/src/composition/tokens.ts";
+const tokens = "apps/server/src/tokens.ts";
 const routes = "apps/server/src/composition/routes.ts";
 const config = "apps/server/src/composition/config.ts";
 const setup = "packages/sdk/src/setup.ts";
@@ -288,14 +288,6 @@ const weakenings: readonly Weakening[] = [
     "every token mints, lists and revokes tokens"
   ),
   serving(
-    "the offline list drops revoked tokens",
-    "apps/server/src/composition/token.ts",
-    "(store) => store.tokens",
-    "(store) => Effect.map(store.tokens, (rows) => rows.filter((row) => row.revokedAt === undefined))",
-    "token list and revoke --config read and revoke",
-    "tests/composition/token.test.ts"
-  ),
-  serving(
     "token list --config prints nothing",
     "apps/server/src/composition/token.ts",
     '(cells) => Console.log(cells.join("\\t")),',
@@ -306,8 +298,8 @@ const weakenings: readonly Weakening[] = [
   serving(
     "token list --config prints no MINTED_BY",
     "apps/server/src/composition/token.ts",
-    "tokenRows(rows.map(tokenOf)),",
-    "tokenRows(rows.map((row) => tokenOf({ ...row, mintedBy: undefined }))),",
+    "tokenRows(listed),",
+    "tokenRows(listed.map(({ mintedBy: _, ...token }) => token)),",
     "token list and revoke --config read and revoke",
     "tests/composition/token.test.ts"
   ),
