@@ -84,7 +84,7 @@ export default config({
               "^@gjermundgaraba/effect-actions/Action$",
             ],
             because:
-              "a server domain file imports only other domain files, effect, the SDK, the host contract, the callers and tokens the server takes, and effect-actions' Action, for its built-in errors; a host is reached through hosts.ts, and platform/ and Node are for composition/",
+              "a server domain file imports only other domain files, effect, the SDK, the host contract, the callers and tokens the server takes, and effect-actions' Action, for its built-in errors; a host is reached through hosts.ts, and platform/ and Node's own modules are for composition/",
           },
         ],
       },

@@ -22,14 +22,14 @@ export const unrevoked = (store: Store["Service"]) =>
 
 export const tokensIn = (store: Store["Service"]) => ({
   list: Effect.map(store.tokens, (rows) => rows.map(tokenOf)),
-  mint: (name: string, mintedBy: string | undefined) =>
+  mint: (name: string) =>
     Effect.gen(function* () {
       const { token, hash } = mintToken("caller", name);
 
       const row: TokenRow = {
         name,
         hash,
-        mintedBy,
+        mintedBy: (yield* CurrentCaller)?.name,
         mintedAt: yield* DateTime.now,
         revokedAt: undefined,
       };
@@ -68,8 +68,7 @@ export const tokenActions = (enabled: boolean, store: Store["Service"]) => {
       Effect.gen(function* () {
         yield* enabledOnly;
 
-        const caller = yield* CurrentCaller;
-        const added = yield* kept.mint(name, caller?.name);
+        const added = yield* kept.mint(name);
 
         return { ...added, token: Redacted.value(added.token) };
       }),

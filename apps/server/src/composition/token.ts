@@ -106,7 +106,7 @@ export const addToken = (config: string, name: string) =>
 
       const tokens = yield* stoppedTokens(config, "made if absent");
 
-      return (yield* tokens.mint(name, undefined)).token;
+      return (yield* tokens.mint(name)).token;
     })
   );
 

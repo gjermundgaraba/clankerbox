@@ -69,7 +69,7 @@ const bearing = (token: Redacted.Redacted) => ({
 
 const seeded = (store: Store["Service"], name: string) =>
   Effect.gen(function* () {
-    const { token } = yield* tokensIn(store).mint(name, undefined);
+    const { token } = yield* tokensIn(store).mint(name);
 
     return token;
   });
