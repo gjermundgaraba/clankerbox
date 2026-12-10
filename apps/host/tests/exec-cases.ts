@@ -17,7 +17,12 @@ import { Duration, Effect, Fiber, Schedule, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { describe, expect } from "vite-plus/test";
 
-import { endScript, guestCommand, markName } from "../src/exec.ts";
+import {
+  endScript,
+  guestCommand,
+  killGraceSeconds,
+  markName,
+} from "../src/exec.ts";
 import type { Invocation } from "../src/exec.ts";
 import { waitFor } from "./support.ts";
 
@@ -40,8 +45,6 @@ export const unsharedMark = () => randomBytes(16).toString("hex");
 const treeTimeout = Duration.seconds(5);
 
 const endSeconds = 10;
-
-const graceSeconds = 5;
 
 const confirmedUpTo = 2000;
 
@@ -692,10 +695,12 @@ export const shellCases = (shell: readonly string[]) => {
               expect([ended.code, none.code]).toStrictEqual([0, 0]);
               expect(yield* runningOf(tree)).toStrictEqual([]);
               expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(
-                graceSeconds
+                killGraceSeconds
               );
               expect(Duration.toSeconds(took)).toBeLessThan(endSeconds);
-              expect(Duration.toSeconds(tookNone)).toBeLessThan(graceSeconds);
+              expect(Duration.toSeconds(tookNone)).toBeLessThan(
+                killGraceSeconds
+              );
               expect(
                 yield* readDirectory(
                   path.join(root, "var", "run", "clankerbox-ended")
@@ -753,7 +758,7 @@ export const shellCases = (shell: readonly string[]) => {
 
               expect(ended.code, ended.stderr).toBe(0);
               expect(holdingAny(needles)).toStrictEqual([]);
-              expect(Duration.toSeconds(took)).toBeLessThan(graceSeconds);
+              expect(Duration.toSeconds(took)).toBeLessThan(killGraceSeconds);
             }),
           endsTimeout(1, 1)
         );
@@ -900,7 +905,7 @@ export const shellCases = (shell: readonly string[]) => {
               expect(
                 yield* goneWithin(tree, Duration.seconds(1))
               ).toStrictEqual([]);
-              expect(Duration.toSeconds(took)).toBeLessThan(graceSeconds);
+              expect(Duration.toSeconds(took)).toBeLessThan(killGraceSeconds);
             }),
           endsTimeout(1, 1)
         );

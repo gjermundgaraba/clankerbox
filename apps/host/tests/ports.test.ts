@@ -10,8 +10,6 @@ import {
   claimSlot,
   fileSlot,
   slotSize,
-  slotsFrom,
-  slotsTo,
   suitePorts,
 } from "./port-slot.ts";
 
@@ -33,45 +31,41 @@ describe("the suites' ports", () => {
     expect(overlapping).toStrictEqual([]);
   });
 
-  it("lie within the test file's slot, short of its claim port, but for the shared range below every slot", () => {
+  it("lie within the test file's slot, short of its claim port", () => {
     const { first } = fileSlot;
     const claim = first + claimOffset;
 
-    const inPlace = (name: string, range: { first: number; last: number }) =>
-      name === "shared"
-        ? range.last < slotsFrom
-        : range.first >= first &&
-          range.last < first + slotSize &&
-          (claim < range.first || claim > range.last);
-
     const outside = ranges().flatMap(([name, range]) =>
-      inPlace(name, range) ? [] : [name]
+      range.first >= first &&
+      range.last < first + slotSize &&
+      (claim < range.first || claim > range.last)
+        ? []
+        : [name]
     );
 
-    expect([outside, first >= slotsFrom && first < slotsTo]).toStrictEqual([
-      [],
-      true,
-    ]);
+    expect(outside).toStrictEqual([]);
   });
 });
 
 describe("a slot of test ports", () => {
-  it.live("is never one a live run holds, and frees once its run ends", () =>
-    Effect.gen(function* () {
-      const held = yield* Effect.promise(claimSlot);
-      const next = yield* Effect.promise(claimSlot);
+  it.live(
+    "is never one a live test file holds, and frees once that file ends",
+    () =>
+      Effect.gen(function* () {
+        const held = yield* Effect.promise(claimSlot);
+        const next = yield* Effect.promise(claimSlot);
 
-      expect(next.first).not.toBe(held.first);
+        expect(next.first).not.toBe(held.first);
 
-      yield* Effect.promise(next.release);
+        yield* Effect.promise(next.release);
 
-      const again = yield* Effect.promise(claimSlot);
+        const again = yield* Effect.promise(claimSlot);
 
-      yield* Effect.promise(again.release);
-      yield* Effect.promise(held.release);
+        yield* Effect.promise(again.release);
+        yield* Effect.promise(held.release);
 
-      expect(again.first).toBe(next.first);
-    })
+        expect(again.first).toBe(next.first);
+      })
   );
 
   it.live("is never one where another process listens on a suite's port", () =>
@@ -100,7 +94,7 @@ describe("a slot of test ports", () => {
     }).pipe(Effect.scoped)
   );
 
-  it.live("is freed when the run holding it is killed", () =>
+  it.live("is freed when the process holding it is killed", () =>
     Effect.gen(function* () {
       const slot = new URL("port-slot.ts", import.meta.url).href;
 
@@ -109,7 +103,7 @@ describe("a slot of test ports", () => {
         [
           "--input-type=module",
           "--eval",
-          `const { claimSlot } = await import(${JSON.stringify(slot)}); const { first } = await claimSlot(); process.stdout.write(String(first)); setInterval(() => {}, 60_000);`,
+          `const { fileSlot } = await import(${JSON.stringify(slot)}); process.stdout.write(String(fileSlot.first)); setInterval(() => {}, 60_000);`,
         ],
         { stdio: ["ignore", "pipe", "ignore"] }
       );

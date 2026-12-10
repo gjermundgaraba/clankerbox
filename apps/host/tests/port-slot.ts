@@ -4,7 +4,7 @@ import type { Server } from "node:net";
 
 import type { PortRange } from "../src/settings.ts";
 
-export const slotsFrom = 11_000;
+export const slotsFrom = 20_000;
 
 export const slotsTo = 32_000;
 
@@ -81,7 +81,6 @@ const inSlot = (offset: number, size = 10): PortRange => ({
 });
 
 export const suitePorts = {
-  shared: { first: 10_000, last: 10_099 },
   tailnet: inSlot(0),
   routes: inSlot(10),
   host: inSlot(20),
@@ -96,4 +95,5 @@ export const suitePorts = {
   planes: inSlot(100, 4 * planeRange),
   rented: inSlot(180),
   published: inSlot(190),
+  shared: inSlot(200, 30),
 } as const satisfies Readonly<Record<string, PortRange>>;

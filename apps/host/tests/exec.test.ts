@@ -24,7 +24,12 @@ import {
 } from "effect";
 import { describe, expect } from "vite-plus/test";
 
-import { markName, membersProgram, runCommand } from "../src/exec.ts";
+import {
+  killGraceSeconds,
+  markName,
+  membersProgram,
+  runCommand,
+} from "../src/exec.ts";
 import { Runtime } from "../src/runtime.ts";
 import type { Execution } from "../src/runtime.ts";
 import type { Marked } from "./exec-cases.ts";
@@ -92,6 +97,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           truncated: false,
         });
         expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(1);
+        expect(Duration.toSeconds(took)).toBeLessThan(1 + killGraceSeconds);
       }),
     30_000
   );

@@ -804,8 +804,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* handles).toStrictEqual(
           before.map(([name]) => [name, undefined])
         );
-      }),
-    30_000
+      })
   );
 
   it.effect(
