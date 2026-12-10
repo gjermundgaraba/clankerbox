@@ -25,7 +25,6 @@ const callersOf = (...lines: string[]) =>
 
 const laptop = mintToken("caller", "laptop");
 const orbs = mintToken("caller", "orbs");
-const other = mintToken("caller", "smolvm-1");
 const host = mintToken("host", "cp");
 
 const sum = (bytes: Buffer) => bytes.reduce((total, byte) => total + byte, 0);
@@ -36,30 +35,6 @@ const hops = [token(laptop), token(host)];
 
 layer(NodeServices.layer)((it) => {
   describe("callerInConstantTime", () => {
-    it.effect(
-      "finds each caller by its own token, and no caller for an empty token, a prefix of one, or one of another file",
-      () =>
-        Effect.gen(function* () {
-          const callers = yield* callersOf(laptop.line, orbs.line);
-          const right = token(laptop);
-
-          expect(callerInConstantTime(callers, right)?.name).toBe("laptop");
-          expect(callerInConstantTime(callers, token(orbs))?.name).toBe("orbs");
-
-          for (const presented of [
-            "",
-            right.slice(0, 63),
-            right.slice(0, 1),
-            token(other),
-          ]) {
-            expect(
-              callerInConstantTime(callers, presented),
-              presented
-            ).toBeUndefined();
-          }
-        })
-    );
-
     it("finds no caller whose hash differs from the token's in any one bit, at every bit of every byte, for a caller's token and a host's", () => {
       for (const right of hops) {
         const digest = Buffer.from(hashToken(right));

@@ -138,10 +138,12 @@ const weakenings: readonly Weakening[] = [
     'token.startsWith("cbxh_") ? timingSafeEqual(presented.subarray(0, 4), caller.hash.subarray(0, 4)) : timingSafeEqual(presented, caller.hash)',
     "in any one bit"
   ),
-  comparing(
+  served(
     "takes any prefixed token without comparing",
-    'token.startsWith("cbx") || timingSafeEqual(presented, caller.hash)',
-    "finds each caller by its own token"
+    serving,
+    compare,
+    'if ((token.startsWith("cbx") || timingSafeEqual(presented, caller.hash)) && found === undefined) {',
+    "with tokens, every action refuses"
   ),
   {
     what: "hashes only a token's first 36 characters",
