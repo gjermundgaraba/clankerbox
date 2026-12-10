@@ -148,10 +148,7 @@ Answer(k) ==
           ELSE Finish(k, "superseded", "deleted")
      ELSE /\ row.op.id = 0 \/ Shown = "waiting"
           /\ Shown \in Resting \cup {"waiting"}
-          /\ IF requests[k].d = "deleted"
-             THEN Finish(k, IF Shown = "waiting" THEN "saved" ELSE "error",
-                         None)
-             ELSE IF row.desired # requests[k].d
+          /\ IF row.desired # requests[k].d
              THEN Finish(k, "superseded", row.desired)
              ELSE IF Shown = "waiting" THEN Finish(k, "saved", None)
              ELSE IF Shown = "failed" THEN Finish(k, "error", None)

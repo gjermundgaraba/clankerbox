@@ -56,7 +56,7 @@ export interface Interface {
   ) => Effect.Effect<Machine, Answered<"stopMachine">>;
   readonly delete: (
     id: string
-  ) => Effect.Effect<void, Declared<"deleteCheckpoint">>;
+  ) => Effect.Effect<Checkpoint | null, Declared<"deleteCheckpoint">>;
   readonly copy: (
     machine: string,
     build: string
@@ -192,8 +192,9 @@ export const make = (settings: {
     });
 
     const remove = (name: string) =>
-      Effect.asVoid(
-        recording("checkpoint", applying, drive)(name, { type: "delete" })
+      Effect.map(
+        recording("checkpoint", applying, drive)(name, { type: "delete" }),
+        ({ next }) => (next === "removed" ? null : shown(next))
       );
 
     const driveOnRest = (name: string, machine: string) =>

@@ -209,8 +209,8 @@ const breaks: readonly Break[] = [
       [
         `     ELSE /\\ row.op.id = 0 \\/ Shown = "waiting"
           /\\ Shown \\in Resting \\cup {"waiting"}
-          /\\ IF requests[k].d = "deleted"`,
-        `     ELSE /\\ IF requests[k].d = "deleted"`,
+          /\\ IF row.desired # requests[k].d`,
+        `     ELSE /\\ IF row.desired # requests[k].d`,
       ],
     ],
     violated: "AnswerTrue",

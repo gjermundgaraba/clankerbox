@@ -164,8 +164,9 @@ export const Http = ActionHttp.make(
       ...write,
       error: reading,
       description:
-        "Delete a machine and everything native it owns, whatever it is doing.",
+        "Delete a machine and everything native it owns, whatever it is doing, and answer its row as the delete recorded it, or null when the delete removed the row at once, as it does a failed create's.",
       input: ById,
+      success: Schema.NullOr(Machine),
     }),
     Action.make("forkMachine", {
       ...write,
@@ -233,8 +234,9 @@ export const Http = ActionHttp.make(
       ...write,
       error: reading,
       description:
-        "Delete a checkpoint, once the restores that read it are done.",
+        "Delete a checkpoint, once the restores that read it are done, and answer its row as the delete recorded it, or null when the delete removed the row at once, as it does a failed one's.",
       input: ById,
+      success: Schema.NullOr(Checkpoint),
     }),
     Action.make("buildTemplate", {
       ...write,
@@ -260,8 +262,9 @@ export const Http = ActionHttp.make(
       ...write,
       error: [Invalid, NotFound, Conflict, Internal] as const,
       description:
-        "Delete a template and its builds, once the creates that clone them are done. Conflict refuses one whose build still runs. The machines cloned from it stay.",
+        "Delete a template and its builds, once the creates that clone them are done, and answer null: the template is gone at once. Conflict refuses one whose build still runs. The machines cloned from it stay.",
       input: ById,
+      success: Schema.Null,
     }),
     Action.make("listHosts", {
       ...read,

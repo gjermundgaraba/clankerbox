@@ -142,7 +142,7 @@ export interface Interface {
   ) => Effect.Effect<Machine, Declared<"resizeMachine">>;
   readonly delete: (
     id: string
-  ) => Effect.Effect<void, Declared<"deleteMachine">>;
+  ) => Effect.Effect<Machine | null, Declared<"deleteMachine">>;
   readonly fork: (
     request: ForkRequest
   ) => Effect.Effect<Machine, Answered<"forkMachine">>;
@@ -659,7 +659,9 @@ export const make = (
     const requested = recording("machine", applying, drive);
 
     const remove = (name: string) =>
-      Effect.asVoid(requested(name, { type: "delete" }));
+      Effect.map(requested(name, { type: "delete" }), ({ next }) =>
+        next === "removed" ? null : shown(next)
+      );
 
     const recorded = (name: string, event: MachineEvent) =>
       Effect.gen(function* () {

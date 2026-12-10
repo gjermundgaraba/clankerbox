@@ -47,7 +47,7 @@ export interface Interface {
   ) => Effect.Effect<Build, Answered<"buildTemplate">>;
   readonly delete: (
     id: string
-  ) => Effect.Effect<void, Declared<"deleteTemplate">>;
+  ) => Effect.Effect<null, Declared<"deleteTemplate">>;
 }
 
 export class Templates extends Context.Service<Templates, Interface>()(
@@ -395,7 +395,7 @@ export const make: Effect.Effect<
             : Result.fail(stillBuilding(name, running, "delete it"));
         }
       ),
-      tidied
+      Effect.as(tidied, null)
     );
 
   for (const row of yield* store.templates) {

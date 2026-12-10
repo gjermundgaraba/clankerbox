@@ -450,8 +450,10 @@ export const stubServer = (options: StubServerOptions = {}) => {
       isUndone(found)
         ? Effect.sync(() => {
             machines.delete(id);
+
+            return null;
           })
-        : Effect.asVoid(asked(id, "deleted"))
+        : asked(id, "deleted")
     );
 
   const notOffered = (base: string) =>
@@ -739,7 +741,13 @@ export const stubServer = (options: StubServerOptions = {}) => {
         "deleteCheckpoint",
         "checkpoint.delete",
         Effect.map(findCheckpoint(id), (found) => {
-          writeCheckpoint({ ...found, phase: "deleting" });
+          if (found.phase === "failed") {
+            checkpoints.delete(id);
+
+            return null;
+          }
+
+          return writeCheckpoint({ ...found, phase: "deleting" });
         })
       ),
     buildTemplate: (request) =>
@@ -757,7 +765,9 @@ export const stubServer = (options: StubServerOptions = {}) => {
         "deleteTemplate",
         "template.delete",
         Effect.suspend(() =>
-          templates.delete(id) ? Effect.void : Effect.fail(noTemplate(id))
+          templates.delete(id)
+            ? Effect.succeed(null)
+            : Effect.fail(noTemplate(id))
         )
       ),
     listHosts: () =>
