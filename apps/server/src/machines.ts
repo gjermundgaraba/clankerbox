@@ -47,7 +47,7 @@ import {
   Option,
   Result,
 } from "effect";
-import type { Array as Arr, Scope } from "effect";
+import type { Scope } from "effect";
 
 import { advancing } from "./chart.ts";
 import {
@@ -129,11 +129,8 @@ export interface Interface {
     request: CreateRequest
   ) => Effect.Effect<Machine, Answered<"createMachine">>;
   readonly build: (
-    name: string,
-    spec: Spec & { readonly setup: Setup },
-    hosts: Arr.NonEmptyReadonlyArray<HostInfo>,
-    sending: (host: HostInfo) => Effect.Effect<void, Internal>
-  ) => Effect.Effect<void, Declared<"createMachine">>;
+    request: BaseCreate & { readonly setup: Setup }
+  ) => Effect.Effect<MachineRow, Answered<"buildTemplate">>;
   readonly start: (
     id: string
   ) => Effect.Effect<Machine, Declared<"startMachine">>;
@@ -178,12 +175,11 @@ const movesOn = (error: MachineRow["error"]): boolean =>
 interface CreateHeldInMemory {
   readonly setup: Setup | undefined;
   readonly untried: readonly Candidate[];
-  readonly sending?: (host: HostInfo) => Effect.Effect<void, Internal>;
 }
 
 type TemplateCreate = Extract<CreateRequest, { readonly template: string }>;
 
-type BaseCreate = Exclude<CreateRequest, TemplateCreate>;
+export type BaseCreate = Exclude<CreateRequest, TemplateCreate>;
 
 const readyBuild = (
   found: Option.Option<TemplateRow>,
@@ -237,7 +233,6 @@ interface Made {
   readonly spec: Spec;
   readonly labels: Labels | undefined;
   readonly template?: string | undefined;
-  readonly ephemeral?: boolean | undefined;
 }
 
 const onBase = ({ id }: HostInfo): Candidate => ({
@@ -621,16 +616,12 @@ export const make = (
           stoppedUnasked: stoppedUnasked(name),
         });
 
-        if (answer.at === "written" && answer.next !== "removed") {
-          if (answer.next.state === "made.settled") {
-            tailnets.set(name, ticked(check));
-          }
-
-          const sending = creates.get(name)?.sending;
-
-          if (answer.next.state === "making.sent" && sending !== undefined) {
-            yield* sending(info);
-          }
+        if (
+          answer.at === "written" &&
+          answer.next !== "removed" &&
+          answer.next.state === "made.settled"
+        ) {
+          tailnets.set(name, ticked(check));
         }
 
         return answer;
@@ -683,7 +674,7 @@ export const make = (
 
     const born = (
       name: string,
-      { spec, labels, template, ephemeral }: Made,
+      { spec, labels, template }: Made,
       placed: Candidate,
       info: HostInfo,
       held: CreateHeldInMemory
@@ -707,7 +698,7 @@ export const make = (
           prepared: false,
           error: undefined,
           resize: undefined,
-          ephemeral: ephemeral === true,
+          ephemeral: held.setup !== undefined,
           tailnet: spec.tailnet,
           source: placed.source,
           template,
@@ -723,7 +714,7 @@ export const make = (
         creates.set(name, held);
         yield* drive(name);
 
-        return shown(created);
+        return created;
       });
 
     const asked = (name: string, desired: Wish) =>
@@ -743,9 +734,13 @@ export const make = (
       made: Made,
       info: HostInfo,
       placed: Candidate
-    ) => born(name, made, placed, info, { setup: undefined, untried: [] });
+    ) =>
+      Effect.map(
+        born(name, made, placed, info, { setup: undefined, untried: [] }),
+        (created) => shown(created)
+      );
 
-    const fromBase = (request: BaseCreate) =>
+    const fromBase = (request: BaseCreate, setup?: Setup) =>
       Effect.gen(function* () {
         const {
           id: name,
@@ -774,7 +769,7 @@ export const make = (
         const spec = { base, ...sizeClasses[size], tailnet: asks === true };
 
         return yield* born(name, { spec, labels }, onBase(first), first, {
-          setup: undefined,
+          setup,
           untried: rest.map(onBase),
         });
       });
@@ -827,16 +822,12 @@ export const make = (
       });
 
     const create: Interface["create"] = (request) =>
-      "template" in request ? fromTemplate(request) : fromBase(request);
+      "template" in request
+        ? fromTemplate(request)
+        : Effect.map(fromBase(request), (created) => shown(created));
 
-    const build: Interface["build"] = (name, spec, [first, ...rest], sending) =>
-      born(
-        name,
-        { spec, labels: undefined, ephemeral: true },
-        onBase(first),
-        first,
-        { setup: spec.setup, untried: rest.map(onBase), sending }
-      ).pipe(Effect.asVoid);
+    const build: Interface["build"] = ({ setup, ...request }) =>
+      fromBase(request, setup);
 
     const fork = ({ machine: id, name, labels, size }: ForkRequest) =>
       Effect.gen(function* () {
@@ -1069,10 +1060,6 @@ export const make = (
     yield* tick;
 
     for (const found of yield* store.machines) {
-      if (found.ephemeral) {
-        yield* applying(found.name, { type: "delete" });
-      }
-
       yield* drive(found.name);
     }
 
