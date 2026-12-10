@@ -386,7 +386,7 @@ const refused = (message: string) =>
     )
   );
 
-export const requireToken = (
+const requireToken = (
   server: string,
   callers: Effect.Effect<readonly Caller[]> | undefined
 ) =>
