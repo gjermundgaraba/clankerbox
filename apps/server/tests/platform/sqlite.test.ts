@@ -27,10 +27,7 @@ import {
 import { expect } from "vite-plus/test";
 
 import { advancing } from "../../src/chart.ts";
-import {
-  checkpointChart,
-  leaves as checkpointLeaves,
-} from "../../src/checkpoint-chart.ts";
+import { checkpointChart } from "../../src/checkpoint-chart.ts";
 import type { CheckpointRow } from "../../src/checkpoint-chart.ts";
 import type { MachineRow } from "../../src/machine-chart.ts";
 import {
@@ -313,7 +310,7 @@ const beginning = (store: Interface, wanted: Begin<OperationOn<"machine">>) =>
     finish: false,
   }));
 
-const resting = checkpointLeaves.filter((state) => state !== "failed");
+const resting = checkpointChart.leaves.filter((state) => state !== "failed");
 
 const beginningCheckpoint = (
   store: Interface,
@@ -1879,7 +1876,7 @@ layer(NodeServices.layer)((it) => {
         const failedAt = DateTime.makeUnsafe("2026-10-04T14:00:00Z");
         const error = new Internal({ message: "ENOSPC" });
 
-        const rows = checkpointLeaves.map((state) =>
+        const rows = checkpointChart.leaves.map((state) =>
           checkpoint(state, {
             state,
             ...(state === "failed" ? { error, failedAt } : {}),

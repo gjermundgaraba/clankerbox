@@ -13,16 +13,7 @@ import { adjacencyMapToArray, getAdjacencyMap } from "xstate/graph";
 
 import { chartModule } from "../../../.agents/skills/verify-machine-answers/scripts/export-chart.ts";
 import { applied, chartOf, leavesOf } from "../src/chart.ts";
-import {
-  activityOf,
-  desiredOf,
-  leaves,
-  machine,
-  machineChart,
-  metaOf,
-  phaseOf,
-  stageOf,
-} from "../src/machine-chart.ts";
+import { desiredOf, machine, machineChart } from "../src/machine-chart.ts";
 import type {
   Leaf,
   MachineEvent,
@@ -69,7 +60,7 @@ const rowAt = (state: Leaf, fields?: Partial<Facts>): MachineRow => ({
 });
 
 const onHost = (state: Leaf, kind?: OperationOn<"machine">["kind"]) => {
-  const { step } = metaOf(state);
+  const { step } = machineChart.metaOf(state);
 
   if (step === undefined) {
     return undefined;
@@ -310,7 +301,7 @@ const restsWithin = (input: Input, steps: number) => {
   for (let taken = 0; taken <= steps; taken += 1) {
     const moved = after(row, read(seen));
 
-    if (metaOf(moved.state).step === undefined) {
+    if (machineChart.metaOf(moved.state).step === undefined) {
       return true;
     }
 
@@ -486,7 +477,7 @@ describe("a read", () => {
 describe("wants", () => {
   it("the wire's desired is deleted exactly under deleting, whatever wish the row keeps", () => {
     expect(
-      leaves.filter(
+      machineChart.leaves.filter(
         (state) =>
           (desiredOf(rowAt(state)) === "deleted") !==
           state.startsWith("deleting.")
@@ -683,7 +674,7 @@ describe("what a write begins and finishes", () => {
     });
 
     expect(
-      leaves
+      machineChart.leaves
         .filter((state) => state !== "undone")
         .filter(
           (state) => after(rowAt(state, { error }), removal).error !== undefined
@@ -693,11 +684,12 @@ describe("what a write begins and finishes", () => {
 
   it("a leaf is followed exactly when it has a step, and only a read leaves observing", () => {
     expect(
-      leaves.filter(
+      machineChart.leaves.filter(
         (state) =>
-          (metaOf(state).step === undefined) ===
-            (activityOf(state) === "follow") ||
-          (phaseOf(state) === "observing" && activityOf(state) === "none")
+          (machineChart.metaOf(state).step === undefined) ===
+            (machineChart.activityOf(state) === "follow") ||
+          (machineChart.phaseOf(state) === "observing" &&
+            machineChart.activityOf(state) === "none")
       )
     ).toStrictEqual([]);
   });
@@ -711,7 +703,9 @@ const rests: ReadonlySet<MachinePhase> = new Set<MachinePhase>([
 
 describe("a request", () => {
   it("takes the row out of rest in the write that records it, or is refused and writes nothing", () => {
-    const atRest = leaves.filter((state) => rests.has(phaseOf(state)));
+    const atRest = machineChart.leaves.filter((state) =>
+      rests.has(machineChart.phaseOf(state))
+    );
 
     const stays = atRest.flatMap((state) =>
       [...wishes.map(ask), resizing, removal].flatMap((event) => {
@@ -722,7 +716,9 @@ describe("a request", () => {
           return moved === row ? [[state, event.type]] : [];
         }
 
-        return rests.has(phaseOf(moved.state)) ? [["rests", state]] : [];
+        return rests.has(machineChart.phaseOf(moved.state))
+          ? [["rests", state]]
+          : [];
       })
     );
 
@@ -888,14 +884,14 @@ const wished: Partial<Record<Leaf, Wish>> = {
 };
 
 const kindsOf = (state: Leaf) => {
-  const { step } = metaOf(state);
+  const { step } = machineChart.metaOf(state);
 
   return step === "any"
     ? (["make", "start", "stop", "resize", "join"] as const)
     : [step];
 };
 
-const fixtures = leaves.flatMap((state) =>
+const fixtures = machineChart.leaves.flatMap((state) =>
   wishes.flatMap((desired) =>
     flags.flatMap((prepared) =>
       flags.flatMap((erred) =>
@@ -1303,7 +1299,7 @@ describe("the chart", () => {
   });
 
   it("takes every event from every leaf where its table says, and writes nothing for one the table doesn't name", () => {
-    const table = leaves.flatMap((state) => {
+    const table = machineChart.leaves.flatMap((state) => {
       const row = rowAt(state, { desired: wished[state] ?? "running" });
 
       return edgesEvents.map(([edge, event]) => {
@@ -1318,7 +1314,7 @@ describe("the chart", () => {
       });
     });
 
-    expect(table).toHaveLength(leaves.length * 9);
+    expect(table).toHaveLength(machineChart.leaves.length * 9);
     expect(table.filter(({ chart, named }) => chart !== named)).toStrictEqual(
       []
     );
@@ -1358,7 +1354,7 @@ describe("the chart", () => {
 
   it("takes the sizes a read gives on every leaf, and writes nothing else", () => {
     expect(
-      leaves.filter((state) => {
+      machineChart.leaves.filter((state) => {
         const row = rowAt(state);
 
         const { next, begin, finish } = go(row, {
@@ -1436,27 +1432,31 @@ describe("the chart", () => {
     );
 
     expect(
-      leaves.filter((leaf) => !reached.some((state) => state.matches(leaf)))
+      machineChart.leaves.filter(
+        (leaf) => !reached.some((state) => state.matches(leaf))
+      )
     ).toStrictEqual([]);
     expect(reached.some(({ status }) => status === "done")).toBe(true);
   });
 
   it("every leaf shows the phase the table names, and its stage is the top of its path", () => {
     expect(
-      leaves.filter(
+      machineChart.leaves.filter(
         (state) =>
-          phaseOf(state) !== phases[state] ||
-          stageOf(state) !== state.split(".")[0]
+          machineChart.phaseOf(state) !== phases[state] ||
+          machineChart.stageOf(state) !== state.split(".")[0]
       )
     ).toStrictEqual([]);
   });
 
   it("has a leaf for each row the table names, and no other", () => {
-    expect([...leaves].toSorted()).toStrictEqual(
+    expect([...machineChart.leaves].toSorted()).toStrictEqual(
       Object.keys(phases).toSorted()
     );
     expect(
-      leavesOf(machine).filter((leaf) => !leaves.some((row) => row === leaf))
+      leavesOf(machine).filter(
+        (leaf) => !machineChart.leaves.some((row) => row === leaf)
+      )
     ).toStrictEqual(["gone"]);
   });
 

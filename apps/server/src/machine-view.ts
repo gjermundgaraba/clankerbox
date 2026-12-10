@@ -4,7 +4,7 @@ import type { Machine, TailnetStatus } from "@gjermundgaraba/clankerbox-sdk";
 import { Array as Arr, Effect, Result } from "effect";
 
 import type { Interface as Hosts } from "./hosts.ts";
-import { desiredOf, phaseOf } from "./machine-chart.ts";
+import { desiredOf, machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { identityOf } from "./steps.ts";
 
@@ -56,7 +56,7 @@ export const phaseShown = (
   found: MachineRow,
   seen: MachineState | undefined
 ): Machine["phase"] => {
-  const phase = phaseOf(found.state);
+  const phase = machineChart.phaseOf(found.state);
 
   return seen === "unknown" && phase !== "failed" ? "waiting" : phase;
 };
@@ -68,7 +68,7 @@ const loginOf = (found: MachineRow, state: MachineState): Machine["ssh"] => {
     state === "running" ||
     (state === "unknown" &&
       desiredOf(found) === "running" &&
-      phaseOf(found.state) === "settled");
+      machineChart.phaseOf(found.state) === "settled");
 
   return runs && hostKey !== undefined && endpoint?.host !== undefined
     ? { user: loginUser, host: endpoint.host, port: endpoint.port }

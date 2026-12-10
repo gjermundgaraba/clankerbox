@@ -19,6 +19,7 @@ import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
 import { Duration, Effect, Exit, Fiber, Option, Result, Scope } from "effect";
 import { expect } from "vite-plus/test";
 
+import { machineChart } from "../src/machine-chart.ts";
 import {
   applying,
   at,
@@ -30,7 +31,6 @@ import {
   request,
   restartedHost,
   running,
-  stageOf,
   runtimes,
 } from "./support.ts";
 
@@ -1974,7 +1974,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(taken.phase).toBe("creating");
         expect(superseded).toMatchObject({ _tag: "Superseded", by: "stopped" });
         expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
-        expect(stageOf(yield* row("dev"))).toBe("made");
+        expect(machineChart.stageOf((yield* row("dev")).state)).toBe("made");
       })
   );
 
@@ -1988,7 +1988,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       yield* client.restoreMachine({ checkpoint: "snap", name: "restored" });
 
       expect(
-        (yield* rows).map((found) => [found.name, stageOf(found)])
+        (yield* rows).map((found) => [
+          found.name,
+          machineChart.stageOf(found.state),
+        ])
       ).toStrictEqual([
         ["dev", "made"],
         ["forked", "made"],
@@ -2007,7 +2010,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const error = yield* Effect.flip(client.create("dev", request("dev")));
         const failed = yield* machine("dev");
-        const stage = stageOf(yield* row("dev"));
+        const stage = machineChart.stageOf((yield* row("dev")).state);
 
         fake.calls.length = 0;
 
