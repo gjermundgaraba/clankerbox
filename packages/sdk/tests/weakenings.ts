@@ -236,9 +236,9 @@ const weakenings: readonly Weakening[] = [
         "Effect.flatMap(memo.read === undefined ? Effect.tap(callers, (read) => Effect.sync(() => { memo.read = read; })) : Effect.succeed(memo.read), (taken) => {",
       ],
     ],
-    package: "packages/host-contract",
-    test: "tests/tokens.test.ts",
-    by: "one middleware reads its callers at each request",
+    package: "apps/server",
+    test: "tests/composition/routes.test.ts",
+    by: "a revoked token is refused from its next request",
   },
   {
     what: "a minted token holds 16 random bits",

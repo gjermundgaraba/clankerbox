@@ -1,9 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import * as Action from "@gjermundgaraba/effect-actions/Action";
-import { Effect, Layer, Redacted, Schema } from "effect";
-import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
+import { Effect, Redacted } from "effect";
 import { describe, expect } from "vite-plus/test";
 
 import {
@@ -11,60 +9,7 @@ import {
   hashToken,
   mintToken,
   readCallers,
-  requireToken,
 } from "../src/serving.ts";
-import type { Caller } from "../src/serving.ts";
-
-const decodeRefusal = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Action.Unauthenticated)
-);
-
-const answering = HttpRouter.add(
-  "POST",
-  "/api/ping",
-  HttpServerResponse.text("pong")
-);
-
-const served = (callers: Effect.Effect<readonly Caller[]> | undefined) =>
-  Effect.map(
-    Effect.acquireRelease(
-      Effect.sync(() =>
-        HttpRouter.toWebHandler(
-          answering.pipe(
-            Layer.provide(requireToken("control plane", callers).layer),
-            Layer.provide(HttpServer.layerServices)
-          ),
-          { disableLogger: true }
-        )
-      ),
-      (web) =>
-        Effect.promise(async () => {
-          await web.dispose();
-        })
-    ),
-    (web) => (authorization?: string) =>
-      Effect.promise(async () => {
-        const response = await web.handler(
-          new Request("http://cbx.test/api/ping", {
-            method: "POST",
-            headers: authorization === undefined ? {} : { authorization },
-          })
-        );
-
-        return { status: response.status, body: await response.text() };
-      })
-  );
-
-const asking = (
-  callers: readonly Caller[] | undefined,
-  authorization?: string
-) =>
-  Effect.scoped(
-    Effect.flatMap(
-      served(callers === undefined ? undefined : Effect.succeed(callers)),
-      (ask) => ask(authorization)
-    )
-  );
 
 const callersOf = (...lines: string[]) =>
   Effect.scoped(
@@ -90,90 +35,6 @@ const token = (minted: typeof laptop) => Redacted.value(minted.token);
 const hops = [token(laptop), token(host)];
 
 layer(NodeServices.layer)((it) => {
-  describe("requireToken", () => {
-    it.effect(
-      "with no callers configured, passes every request, as today",
-      () =>
-        Effect.gen(function* () {
-          expect(yield* asking(undefined)).toStrictEqual({
-            status: 200,
-            body: "pong",
-          });
-        })
-    );
-
-    it.effect(
-      "with callers configured and none of them left, refuses every request, a token's too",
-      () =>
-        Effect.gen(function* () {
-          for (const authorization of [undefined, `Bearer ${token(laptop)}`]) {
-            expect((yield* asking([], authorization)).status).toBe(401);
-          }
-        })
-    );
-
-    it.effect("passes each named caller's own token", () =>
-      Effect.gen(function* () {
-        const callers = yield* callersOf(laptop.line, orbs.line);
-
-        for (const minted of [laptop, orbs]) {
-          expect(
-            (yield* asking(callers, `Bearer ${token(minted)}`)).status
-          ).toBe(200);
-        }
-      })
-    );
-
-    it.effect(
-      "refuses Unauthenticated a request with no token, an empty one, a wrong one, one prefix or one longer than a caller's, and another file's",
-      () =>
-        Effect.gen(function* () {
-          const callers = yield* callersOf(laptop.line, orbs.line);
-          const right = token(laptop);
-
-          const sent = [
-            undefined,
-            "Bearer ",
-            "Bearer",
-            `Basic ${right}`,
-            `Bearer ${"0".repeat(64)}`,
-            `Bearer ${right.slice(0, 32)}`,
-            `Bearer ${right.slice(0, 1)}`,
-            `Bearer ${right}0`,
-            `Bearer ${token(other)}`,
-          ];
-
-          for (const authorization of sent) {
-            const answer = yield* asking(callers, authorization);
-
-            expect(answer.status, authorization).toBe(401);
-            expect(
-              (yield* decodeRefusal(answer.body)).message,
-              authorization
-            ).toMatch(
-              /takes (?:only a caller with a token|no caller with this token)/u
-            );
-          }
-        })
-    );
-  });
-
-  it.effect(
-    "one middleware reads its callers at each request, so a caller taken away is refused from its next request",
-    () =>
-      Effect.gen(function* () {
-        let taken = yield* callersOf(laptop.line, orbs.line);
-        const ask = yield* served(Effect.sync(() => taken));
-
-        expect((yield* ask(`Bearer ${token(laptop)}`)).status).toBe(200);
-
-        taken = yield* callersOf(orbs.line);
-
-        expect((yield* ask(`Bearer ${token(laptop)}`)).status).toBe(401);
-        expect((yield* ask(`Bearer ${token(orbs)}`)).status).toBe(200);
-      }).pipe(Effect.scoped)
-  );
-
   describe("callerInConstantTime", () => {
     it.effect(
       "finds each caller by its own token, and no caller for an empty token, a prefix of one, or one of another file",
