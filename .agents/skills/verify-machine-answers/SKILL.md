@@ -196,7 +196,7 @@ Each model part stands for this code:
 | Model                            | Code                                                                       |
 | -------------------------------- | -------------------------------------------------------------------------- |
 | `Row`, `To`, `Chart.tla`         | `apps/server/src/chart.ts` `applied`; `machine-chart.ts`, the whole chart  |
-| `Phase`, `IsStep`                | `machine-chart.ts` `phaseOf`, a leaf's `step`                              |
+| `Phase`, `IsStep`                | `machine-chart.ts` `machineChart.phaseOf`, a leaf's `step`                 |
 | `Wants`                          | `machine-chart.ts` `wants`, for a cut and for a failure                    |
 | `Decide`                         | `machine-chart.ts` `read`; `machines.ts` `looking`; `store.advance`        |
 | `Create`                         | `apps/server/src/machines.ts` `born`, `store.insertMachine`                |

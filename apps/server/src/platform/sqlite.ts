@@ -16,8 +16,8 @@ import {
 } from "effect";
 import type { Scope } from "effect";
 
-import { leaves as checkpointLeaves } from "../checkpoint-chart.ts";
-import { leaves } from "../machine-chart.ts";
+import { checkpointChart } from "../checkpoint-chart.ts";
+import { machineChart } from "../machine-chart.ts";
 import {
   BuildRow,
   CannotStart,
@@ -389,12 +389,12 @@ const snakeColumns = <const Fields extends Schema.Struct.Fields>(
 
 const StoredMachine = snakeColumns({
   ...Facts.fields,
-  state: Schema.Literals(leaves),
+  state: Schema.Literals(machineChart.leaves),
 });
 
 const StoredCheckpoint = snakeColumns({
   ...CheckpointFacts.fields,
-  state: Schema.Literals(checkpointLeaves),
+  state: Schema.Literals(checkpointChart.leaves),
 });
 
 const StoredTemplate = snakeColumns(TemplateFacts.fields);

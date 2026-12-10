@@ -7,6 +7,7 @@ import { expect } from "vite-plus/test";
 
 import { advancing } from "../src/chart.ts";
 import { checkpointChart } from "../src/checkpoint-chart.ts";
+import { machineChart } from "../src/machine-chart.ts";
 import { freshBoot } from "./chart-rows.ts";
 import {
   applying,
@@ -16,12 +17,10 @@ import {
   eventually,
   patched,
   pause,
-  phaseOf,
   plane,
   request,
   restartedHost,
   running,
-  stageOf,
 } from "./support.ts";
 import type { Started } from "./support.ts";
 
@@ -45,7 +44,10 @@ const killedPlane = (options?: Parameters<typeof plane>[0]) =>
         client: yield* clientOf(second.url),
         rests: (name: string) =>
           eventually(second.store.findMachine(name), (found) =>
-            Option.exists(found, (row) => phaseOf(row) === "settled")
+            Option.exists(
+              found,
+              (row) => machineChart.phaseOf(row.state) === "settled"
+            )
           ),
         gone: (name: string) =>
           eventually(second.store.findMachine(name), Option.isNone),
@@ -105,10 +107,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const row = yield* eventually(
           second.store.findMachine("dev"),
-          (found) => Option.exists(found, (rest) => phaseOf(rest) === "settled")
+          (found) =>
+            Option.exists(
+              found,
+              (rest) => machineChart.phaseOf(rest.state) === "settled"
+            )
         );
 
-        expect(stageOf(Option.getOrThrow(row))).toBe("made");
+        expect(machineChart.stageOf(Option.getOrThrow(row).state)).toBe("made");
       })
   );
 
@@ -222,7 +228,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const found = Option.getOrThrow(yield* second.rests("dev"));
 
-        expect([stageOf(found), found.prepared]).toStrictEqual(["made", true]);
+        expect([
+          machineChart.stageOf(found.state),
+          found.prepared,
+        ]).toStrictEqual(["made", true]);
       })
   );
 

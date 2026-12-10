@@ -191,5 +191,3 @@ export const checkpointChart = chartOf(
     to: undefined,
   })
 );
-
-export const { leaves, metaOf, phaseOf, activityOf, stageOf } = checkpointChart;
