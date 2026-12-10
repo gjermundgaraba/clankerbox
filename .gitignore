@@ -7,3 +7,5 @@ __pycache__/
 .amp/portals/*
 
 .agents/repos/
+.agents/skills/.gitignore
+.agents/skills/ultracite
