@@ -9,7 +9,7 @@ sources() {
     cd "$repo" &&
       GIT_INDEX_FILE=$index git add -A -- apps/cli/src apps/cli/vite.config.ts \
         packages/sdk/src packages/sdk/tests packages/host-contract/src \
-        apps/host/src apps/host/tests apps/server/src apps/server/tests \
+        packages/serving/src apps/host/src apps/host/tests apps/server/src apps/server/tests \
         ':(glob)**/package.json' pnpm-lock.yaml pnpm-workspace.yaml \
         tsconfig.base.json ':(exclude)*.test.ts' &&
       GIT_INDEX_FILE=$index git write-tree

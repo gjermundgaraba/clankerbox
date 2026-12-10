@@ -70,7 +70,7 @@ An agent started to review a spec or a change follows [`.agents/reviewers.md`](.
 
 These are the project's own hard boundaries: reasons to keep handling for a corner case, and the critical parts where a change adds no complexity. Each rule says what it protects and why, in a sentence or two, and goes when it no longer holds.
 
-- **The auth guards refuse every known weakening.** A control plane or host that lets an unauthenticated caller through hands it every machine, so each weakening in `packages/sdk/tests/weakenings.ts` stays refused.
+- **The auth guards refuse every known weakening.** A control plane or host that lets an unauthenticated caller through hands it every machine, so each weakening in `tools/weakenings.ts` stays refused.
 - **A machine request's answer is true under any interleaving.** A crash, restart, partition or late delivery must never make the control plane report a machine state it doesn't have, so the charts, the store's write and the operations stay as `verify-machine-answers` checks them.
 - **A delete answers for its instance for good.** A deleted instance that comes back keeps billing and holds a user's data, so it is deleted again and never made again.
 - **Nothing ambiguous is run twice.** A make or step whose answer was lost may have run, so it is found by ID, never sent as new, and a create moves to the next host only on an answer that says it didn't run.
@@ -91,8 +91,9 @@ Each rule below came from review findings that repeated across PRs. Add a row wh
 
 One app per program: `clankerbox`, `clankerbox-server` and `clankerbox-host`
 publish from `apps/`, at the SDK's version. The CLI imports the SDK; the server
-and the host import the SDK and the host contract (`packages/host-contract`),
-and the server never imports the host, which it reaches only over the network;
+and the host import the SDK, the host contract (`packages/host-contract`) and
+the guarded server each listens with (`packages/serving`), and the server never
+imports the host, which it reaches only over the network;
 the SDK imports none of them. A client never reaches a host's API: it knows
 one URL, and hosts only as the operator's views `hosts` and `capacity`. Each
 package's `package.json` dependencies hold that boundary, since pnpm resolves
@@ -137,7 +138,7 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
 
 ## Weakenings the auth guards must refuse
 
-`packages/sdk/tests/weakenings.ts` lists every weakening of `callerInConstantTime`, `isTailnetOrLoopback`, `requireToken` and the token store that a review has found, each with the test that must refuse it. CI's `weakenings` job runs it; it is kept out of `vp run ready` because it runs each test file once per weakening. To run it here, from the repository root after `vp install`: `node packages/sdk/tests/weakenings.ts .`. It copies the checkout's working tree, tracked and untracked files alike, to a temporary directory and installs it from the store, so it never writes to the checkout and a commit made beside it can't stage a weakening. In that copy it runs each named test file on the unchanged code first, then plants each weakening in turn and runs its test file. A weakening counts as refused only when that run exits 1 with the test the weakening names failing on an assertion and no file failing to load; a pass, a runner that didn't start, or any other end exits 1. A test that a new weakening passes gets a case that refuses it, and the weakening joins the list with that test's name.
+`tools/weakenings.ts` lists every weakening of `callerInConstantTime`, `isTailnetOrLoopback`, `requireToken` and the token store that a review has found, each with the test that must refuse it. CI's `weakenings` job runs it; it is kept out of `vp run ready` because it runs each test file once per weakening. To run it here, from the repository root after `vp install`: `node tools/weakenings.ts .`. It copies the checkout's working tree, tracked and untracked files alike, to a temporary directory and installs it from the store, so it never writes to the checkout and a commit made beside it can't stage a weakening. In that copy it runs each named test file on the unchanged code first, then plants each weakening in turn and runs its test file. A weakening counts as refused only when that run exits 1 with the test the weakening names failing on an assertion and no file failing to load; a pass, a runner that didn't start, or any other end exits 1. A test that a new weakening passes gets a case that refuses it, and the weakening joins the list with that test's name.
 
 ## House style
 

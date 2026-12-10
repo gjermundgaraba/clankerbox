@@ -38,6 +38,7 @@
   },
   "devDependencies": {
     "@clankerbox/host-contract": "workspace:*",
+    "@clankerbox/serving": "workspace:*",
     "@effect/vitest": "catalog:",
     "@gjermundgaraba/clankerbox-sdk": "workspace:*",
     "@types/node": "catalog:",

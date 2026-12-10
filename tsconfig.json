@@ -2,6 +2,7 @@
   "extends": "./tsconfig.base.json",
   "include": [
     ".github/*.ts",
+    "tools/*.ts",
     "vite.config.ts",
     "oxlint.config.ts",
     "oxfmt.config.ts"

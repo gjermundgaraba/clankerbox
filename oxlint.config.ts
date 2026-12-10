@@ -80,10 +80,11 @@ export default config({
           {
             allow: [
               ...domainImports,
+              "^@clankerbox/serving/callers$",
               "^@gjermundgaraba/effect-actions/Action$",
             ],
             because:
-              "a server domain file imports only other domain files, effect, the SDK, the host contract and effect-actions' Action, for its built-in errors; a host is reached through hosts.ts, and platform/ and Node are for composition/",
+              "a server domain file imports only other domain files, effect, the SDK, the host contract, the callers and tokens the server takes, and effect-actions' Action, for its built-in errors; a host is reached through hosts.ts, and platform/ and Node are for composition/",
           },
         ],
       },
@@ -170,7 +171,7 @@ export default config({
               "^\\.\\.?/[a-z-]+(/[a-z-]+)?\\.ts$",
               "^node:http$",
               "^@effect/platform-node/",
-              "^@clankerbox/host-contract/serving$",
+              "^@clankerbox/serving(/callers)?$",
               "^@gjermundgaraba/clankerbox-sdk$",
               "^@gjermundgaraba/effect-actions/",
               "^effect$",
@@ -183,7 +184,6 @@ export default config({
       },
     },
     {
-      excludeFiles: ["packages/host-contract/src/serving.ts"],
       files: ["packages/host-contract/src/*.ts"],
       rules: {
         "fence/allowed-imports": [
@@ -196,18 +196,19 @@ export default config({
               "^@gjermundgaraba/effect-actions/",
             ],
             because:
-              "the host contract is schemas and actions, shared by the server and the host alone; serving.ts alone serves HTTP",
+              "the host contract is the schemas, actions and runtime traits the server and the host share alone; it serves nothing",
           },
         ],
       },
     },
     {
-      files: ["packages/host-contract/src/serving.ts"],
+      files: ["packages/serving/src/*.ts"],
       rules: {
         "fence/allowed-imports": [
           "error",
           {
             allow: [
+              "^\\./[a-z-]+\\.ts$",
               "^node:(crypto|http|https|net)$",
               "^@effect/platform-node/NodeHttpServer$",
               "^effect$",
@@ -216,7 +217,7 @@ export default config({
               "^@gjermundgaraba/effect-actions/Action$",
             ],
             because:
-              "serving.ts is the guarded server the control plane and a host each listen with, over Node's HTTP and Effect's router; it never loads a client or a runtime",
+              "serving is the guarded server the control plane and a host each listen with, over Node's HTTP and Effect's router, and the callers and tokens it takes; it never loads a client, a runtime or the host contract",
           },
         ],
       },
@@ -304,7 +305,7 @@ export default config({
               "^@effect/platform-node/NodeHttpClient$",
             ],
             because:
-              "./node is the client over Node's HTTP alone; serving goes in @clankerbox/host-contract/serving",
+              "./node is the client over Node's HTTP alone; serving goes in @clankerbox/serving",
           },
         ],
       },
@@ -339,7 +340,7 @@ export default config({
                   "HttpClientRequest",
                 ],
                 message:
-                  "The SDK publishes no server code: serving goes in @clankerbox/host-contract/serving.",
+                  "The SDK publishes no server code: serving goes in @clankerbox/serving.",
               },
             ],
           },

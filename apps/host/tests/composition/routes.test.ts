@@ -1,6 +1,6 @@
 import { Handle, HostHttp, HostInfo, Report } from "@clankerbox/host-contract";
 import type { HostAction, hostActionsByName } from "@clankerbox/host-contract";
-import { mintToken, readCallers } from "@clankerbox/host-contract/serving";
+import { mintToken, readCallers } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import {

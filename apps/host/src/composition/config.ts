@@ -1,12 +1,9 @@
 import { isIP } from "node:net";
 
-import {
-  listenRefusal,
-  readCallers,
-  readTls,
-  TlsFiles,
-} from "@clankerbox/host-contract/serving";
-import type { Caller, Tls } from "@clankerbox/host-contract/serving";
+import { listenRefusal, readTls, TlsFiles } from "@clankerbox/serving";
+import type { Tls } from "@clankerbox/serving";
+import { readCallers } from "@clankerbox/serving/callers";
+import type { Caller } from "@clankerbox/serving/callers";
 import {
   describeFileError,
   describeIssues,

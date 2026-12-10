@@ -1,6 +1,6 @@
 import { HostHttp } from "@clankerbox/host-contract";
-import { serve } from "@clankerbox/host-contract/serving";
-import type { Caller } from "@clankerbox/host-contract/serving";
+import { serve } from "@clankerbox/serving";
+import type { Caller } from "@clankerbox/serving/callers";
 import { version } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";

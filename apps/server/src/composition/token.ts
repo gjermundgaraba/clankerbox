@@ -1,4 +1,4 @@
-import { mintToken, parseCallers } from "@clankerbox/host-contract/serving";
+import { mintToken, parseCallers } from "@clankerbox/serving/callers";
 import {
   callerNameRefusal,
   describeFileError,
@@ -92,7 +92,7 @@ const stoppedTokens = (config: string, made: "made if absent" | "must exist") =>
       )
     );
 
-    return tokensIn(store, mintToken);
+    return tokensIn(store);
   });
 
 export const addToken = (config: string, name: string) =>
