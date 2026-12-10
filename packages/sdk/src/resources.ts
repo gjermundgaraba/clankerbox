@@ -10,13 +10,7 @@ import {
 } from "effect";
 
 import { Desired, HostError } from "./errors.ts";
-import {
-  CheckpointName,
-  HostId,
-  MachineName,
-  Name,
-  RuntimeName,
-} from "./ids.ts";
+import { CheckpointName, HostId, Name, RuntimeName } from "./ids.ts";
 import { isBareIPAddress } from "./reach.ts";
 import { Size, SizeClass, Sizes } from "./sizes.ts";
 
@@ -591,13 +585,13 @@ export const MachineSpec = Schema.Union([TemplateSpec, BaseSpec]);
 export type MachineSpec = typeof MachineSpec.Type;
 
 const TemplateCreate = Schema.Struct({
-  id: MachineName,
+  id: Name,
   ...fromTemplate,
   ...labelled,
 });
 
 const BaseCreate = Schema.Struct({
-  id: MachineName,
+  id: Name,
   ...fromBase,
   ...labelled,
 });
@@ -647,7 +641,7 @@ export type CreateRequest = typeof CreateRequest.Type;
 /** A copy of a machine, `machine`, to a new `name`, of the size class given or at its source's sizes. */
 export const ForkRequest = Schema.Struct({
   machine: Name,
-  name: MachineName,
+  name: Name,
   size: Schema.optionalKey(SizeClass),
   ...labelled,
 });
@@ -657,7 +651,7 @@ export type ForkRequest = typeof ForkRequest.Type;
 /** A machine `name` made from a checkpoint, of the size class given or at the checkpoint's sizes. */
 export const RestoreRequest = Schema.Struct({
   checkpoint: Name,
-  name: MachineName,
+  name: Name,
   size: Schema.optionalKey(SizeClass),
   ...labelled,
 });
