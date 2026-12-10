@@ -27,7 +27,7 @@ export const facts = (fields?: Partial<Facts>): Facts => ({
   prepared: false,
   error: undefined,
   resize: undefined,
-  ephemeral: false,
+  builder: false,
   tailnet: false,
   source: { kind: "base" },
   template: undefined,

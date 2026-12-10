@@ -82,7 +82,7 @@ const sourceStep = (store: Store, found: MachineRow, held: Setup | undefined) =>
     const { source } = found;
 
     if (source.kind === "base") {
-      if (!found.ephemeral) {
+      if (!found.builder) {
         return { _tag: "base", base: found.base } as const;
       }
 
@@ -133,7 +133,7 @@ export const machineStep = (
     const { machines, taken } = yield* others(store, found);
     const hostname = `cbx-${name}`;
 
-    const hook = found.ephemeral
+    const hook = found.builder
       ? {}
       : { hook: { timeoutSeconds: hookTimeoutSeconds } };
 
@@ -152,11 +152,11 @@ export const machineStep = (
           _tag: "make",
           machine: ref,
           source: yield* sourceStep(store, found, held),
-          ...(found.ephemeral || found.template !== undefined
+          ...(found.builder || found.template !== undefined
             ? { authorizedKeys }
             : {}),
           ...(found.tailnet ? { tailnet: true } : {}),
-          ...(found.ephemeral && found.tailnet
+          ...(found.builder && found.tailnet
             ? { join: { hostname, key: yield* joining.mintBuild } }
             : {}),
           taken,

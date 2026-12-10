@@ -603,10 +603,7 @@ export const make = (
           pin: info.pin,
           id: newId(),
           joins:
-            seen === "running" &&
-            found.tailnet &&
-            !found.ephemeral &&
-            due(check),
+            seen === "running" && found.tailnet && !found.builder && due(check),
           at: yield* DateTime.now,
           stoppedUnasked: stoppedUnasked(name),
         });
@@ -695,7 +692,7 @@ export const make = (
           prepared: false,
           error: undefined,
           resize: undefined,
-          ephemeral: held.setup !== undefined,
+          builder: held.setup !== undefined,
           tailnet: spec.tailnet,
           source: placed.source,
           template,
@@ -1077,8 +1074,8 @@ export const make = (
       list: Effect.fn("Machines.list")((filter) =>
         Effect.gen(function* () {
           const rows = (yield* store.machines).filter(
-            ({ ephemeral, labels }) =>
-              !ephemeral && labelledWith(labels, filter.labels)
+            ({ builder, labels }) =>
+              !builder && labelledWith(labels, filter.labels)
           );
 
           const states = yield* readStates(hosts, rows);

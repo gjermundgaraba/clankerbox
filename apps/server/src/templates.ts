@@ -412,7 +412,7 @@ export const make: Effect.Effect<
   }
 
   for (const found of yield* store.machines) {
-    if (found.ephemeral) {
+    if (found.builder) {
       yield* discarded(found.name);
     }
   }

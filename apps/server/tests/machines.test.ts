@@ -189,7 +189,7 @@ const built = (options?: Parameters<typeof served>[0]) =>
       setup: countsRuns(plane.dir),
     });
     yield* eventually(plane.store.machines, (rows) =>
-      rows.every(({ ephemeral }) => !ephemeral)
+      rows.every(({ builder }) => !builder)
     );
     plane.fake.calls.length = 0;
 
@@ -213,7 +213,7 @@ const servedWithBuildOf = (
       setup,
     });
     yield* eventually(plane.store.machines, (rows) =>
-      rows.every(({ ephemeral }) => !ephemeral)
+      rows.every(({ builder }) => !builder)
     );
     plane.fake.calls.length = 0;
     plane.fake.observed.length = 0;

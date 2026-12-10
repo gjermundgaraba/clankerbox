@@ -143,7 +143,7 @@ export const Facts = Schema.Struct({
   desired: Desired.pick(["running", "stopped"]),
   prepared: Schema.BooleanFromBit,
   resize: UndefinedFromNull(Schema.fromJsonString(Sizing)),
-  ephemeral: Schema.BooleanFromBit,
+  builder: Schema.BooleanFromBit,
   tailnet: Schema.BooleanFromBit,
   source: Schema.fromJsonString(Source),
   template: UndefinedFromNull(Schema.String),
