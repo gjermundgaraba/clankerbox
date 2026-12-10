@@ -113,7 +113,9 @@ const entry = (
     state,
   };
 
-  const op = machineChart.metaOf(state).step === undefined ? undefined : flight("stop");
+  const op =
+    machineChart.metaOf(state).step === undefined ? undefined : flight("stop");
+
   const { next } = applied(machineChart, row, event, op);
 
   const from = [state, desiredOf(row), prepared, failed] as const;
@@ -186,10 +188,20 @@ Keys == {e.k : e \\in Entries}
 Table == [k \\in Keys |-> (CHOOSE e \\in Entries : e.k = k).v]
 
 PhaseOf ==
-  ${table(machineChart.leaves.map((leaf) => [leaf, string(machineChart.metaOf(leaf).phase)]))}
+  ${table(
+    machineChart.leaves.map((leaf) => [
+      leaf,
+      string(machineChart.metaOf(leaf).phase),
+    ])
+  )}
 
 StepOf ==
-  ${table(machineChart.leaves.map((leaf) => [leaf, string(machineChart.metaOf(leaf).step ?? "none")]))}
+  ${table(
+    machineChart.leaves.map((leaf) => [
+      leaf,
+      string(machineChart.metaOf(leaf).step ?? "none"),
+    ])
+  )}
 
 Wanted ==
   ${table(kinds.map((kind) => [kind, wanted(kind)]))}
