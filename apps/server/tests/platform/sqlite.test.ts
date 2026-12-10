@@ -242,10 +242,8 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   prepared: false,
   error: undefined,
   resize: undefined,
-  builder: false,
   tailnet: false,
   source: { kind: "base" },
-  template: undefined,
   hostKey: undefined,
   pin: undefined,
   undoneAt: undefined,
@@ -392,14 +390,16 @@ layer(NodeServices.layer)((it) => {
             handle: Handle.make("dev-handle"),
             endpoint: { host: "127.0.0.1", port: 10_000 },
             hostKey: "ssh-ed25519 AAAA",
-            builder: true,
             state: "made.failed",
             prepared: true,
             desired: "stopped",
             error: new Internal({ message: "sshd didn't start" }),
             resize: { cpu: 2, diskGib: 20 },
-            source: { kind: "checkpoint", name: "built-0123456789abcdef" },
-            template: "web@1",
+            source: {
+              kind: "checkpoint",
+              name: "built-0123456789abcdef",
+              template: "web@1",
+            },
             pin: "smolvm 0.0.0-test linux-x64",
           }),
           row("copy", {
@@ -557,12 +557,13 @@ layer(NodeServices.layer)((it) => {
               "tailnet",
               "boots",
               "booting",
-              "unasked",
-              "builder"
+              "unasked"
             )
           )
         ).toStrictEqual(
-          before.machines.map(without("kind", "port", "after", "ephemeral"))
+          before.machines.map(
+            without("kind", "port", "after", "ephemeral", "template")
+          )
         );
         expect(
           after.machines.map(({ state, boots }) => ({ state, boots }))
@@ -822,8 +823,7 @@ layer(NodeServices.layer)((it) => {
           prepared: true,
           error: new Internal({ message: "sshd didn't start" }),
           resize: { cpu: 4, diskGib: 40 },
-          builder: true,
-          source: { kind: "checkpoint", name: "snap" },
+          source: { kind: "build" },
           hostKey: "ssh-ed25519 AAAA",
           pin: "smolvm 0.0.0-test linux-x64",
           boots: 0,
@@ -1024,7 +1024,7 @@ layer(NodeServices.layer)((it) => {
               source,
             ])
         ).toStrictEqual([
-          ["builder", "making.sent", undefined, { kind: "base" }],
+          ["builder", "making.sent", undefined, { kind: "build" }],
           ["copy", "making.sent", undefined, { kind: "machine", name: "made" }],
           ["due", "undoing.due", lostWithUpgrade("due"), { kind: "base" }],
           ["made", "made.settled", undefined, { kind: "base" }],
@@ -1038,7 +1038,7 @@ layer(NodeServices.layer)((it) => {
           Option.some("copy"),
         ]);
         expect(sources).toStrictEqual([
-          ["builder", `{"kind":"base"}`],
+          ["builder", `{"kind":"build"}`],
           ["copy", `{"kind":"machine","name":"made"}`],
           ["due", `{"kind":"base"}`],
           ["made", `{"kind":"base"}`],
@@ -1102,6 +1102,52 @@ layer(NodeServices.layer)((it) => {
         expect(read.map(({ name, unasked }) => [name, unasked])).toStrictEqual([
           ["rebooted", undefined],
           ["stopped", { what: "stopped", at }],
+        ]);
+      })
+  );
+
+  it.effect(
+    "a store whose rows hold a builder flag and a template beside their source reads each as its source",
+    () =>
+      Effect.gen(function* () {
+        const moved = migrations.findIndex((migration) =>
+          migration.includes("DROP COLUMN builder")
+        );
+
+        const stateDir = yield* stateDirAt(moved, (db) => {
+          for (const migration of migrations.slice(0, moved)) {
+            db.exec(migration);
+          }
+
+          const insert =
+            db.prepare(`INSERT INTO machines (name, instance, created_at, base,
+              cpu, ram_mib, disk_gib, host, desired, state, prepared, builder, source, template, runtime)
+            VALUES (?, 'fedcba9876543210fedcba9876543210', '2026-12-01T00:00:00.000Z', 'ubuntu',
+              1, 1024, 10, 'linux', 'running', 'made.settled', 1, ?, ?, ?, 'smolvm')`);
+
+          insert.run("builder", 1, '{"kind":"base"}', null);
+          insert.run(
+            "clone",
+            0,
+            '{"kind":"checkpoint","name":"built-0123456789abcdef"}',
+            "web@1"
+          );
+          insert.run("plain", 0, '{"kind":"base"}', null);
+        });
+
+        const read = yield* withStore(stateDir, (store) => store.machines);
+
+        expect(read.map(({ name, source }) => [name, source])).toStrictEqual([
+          ["builder", { kind: "build" }],
+          [
+            "clone",
+            {
+              kind: "checkpoint",
+              name: "built-0123456789abcdef",
+              template: "web@1",
+            },
+          ],
+          ["plain", { kind: "base" }],
         ]);
       })
   );
@@ -1379,9 +1425,7 @@ layer(NodeServices.layer)((it) => {
         prepared: true,
         error: new NotFound({ message: "no checkpoint snap", id: "snap" }),
         resize: { cpu: 8 },
-        builder: true,
-        source: { kind: "machine", name: "other" },
-        template: "web@2",
+        source: { kind: "checkpoint", name: "snap", template: "web@2" },
         hostKey: "key",
         pin: "fake 1",
         undoneAt: DateTime.makeUnsafe("2026-10-04T12:02:00Z"),

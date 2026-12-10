@@ -12,6 +12,7 @@ import type { CheckpointRow } from "./checkpoint-chart.ts";
 import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { Unsendable } from "./operations.ts";
+import { templateOf } from "./store.ts";
 import type { Endpoint, OperationOn, Interface as Store } from "./store.ts";
 
 export const identityOf = ({
@@ -82,10 +83,10 @@ const sourceStep = (store: Store, found: MachineRow, held: Setup | undefined) =>
     const { source } = found;
 
     if (source.kind === "base") {
-      if (!found.builder) {
-        return { _tag: "base", base: found.base } as const;
-      }
+      return { _tag: "base", base: found.base } as const;
+    }
 
+    if (source.kind === "build") {
       return held === undefined
         ? yield* new Unsendable({
             why: "its setup left with a restart of the control plane",
@@ -133,7 +134,9 @@ export const machineStep = (
     const { machines, taken } = yield* others(store, found);
     const hostname = `cbx-${name}`;
 
-    const hook = found.builder
+    const building = found.source.kind === "build";
+
+    const hook = building
       ? {}
       : { hook: { timeoutSeconds: hookTimeoutSeconds } };
 
@@ -152,11 +155,11 @@ export const machineStep = (
           _tag: "make",
           machine: ref,
           source: yield* sourceStep(store, found, held),
-          ...(found.builder || found.template !== undefined
+          ...(building || templateOf(found.source) !== undefined
             ? { authorizedKeys }
             : {}),
           ...(found.tailnet ? { tailnet: true } : {}),
-          ...(found.builder && found.tailnet
+          ...(building && found.tailnet
             ? { join: { hostname, key: yield* joining.mintBuild } }
             : {}),
           taken,

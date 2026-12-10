@@ -260,6 +260,11 @@ export const migrations: readonly string[] = [
   "ALTER TABLE machines DROP COLUMN after",
   "ALTER TABLE builds ADD COLUMN builder TEXT",
   "ALTER TABLE machines RENAME COLUMN ephemeral TO builder",
+  `UPDATE machines SET source = '{"kind":"build"}' WHERE builder = 1;
+  ALTER TABLE machines DROP COLUMN builder;
+  UPDATE machines SET source = json_set(source, '$.template', template)
+    WHERE template IS NOT NULL;
+  ALTER TABLE machines DROP COLUMN template`,
 ];
 
 const isSqliteError = (

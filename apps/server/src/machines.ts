@@ -224,13 +224,14 @@ const readyBuild = (
 interface Made {
   readonly spec: Spec;
   readonly labels: Labels | undefined;
-  readonly template?: string | undefined;
 }
 
-const onBase = ({ id }: HostInfo): Candidate => ({
-  host: id,
-  source: { kind: "base" },
-});
+const fromBaseOn =
+  (kind: "base" | "build") =>
+  ({ id }: HostInfo): Candidate => ({
+    host: id,
+    source: { kind },
+  });
 
 const absent = ({ name, state, error }: MachineRow): NotFound => {
   switch (machineChart.stageOf(state)) {
@@ -603,7 +604,10 @@ export const make = (
           pin: info.pin,
           id: newId(),
           joins:
-            seen === "running" && found.tailnet && !found.builder && due(check),
+            seen === "running" &&
+            found.tailnet &&
+            found.source.kind !== "build" &&
+            due(check),
           at: yield* DateTime.now,
           stoppedUnasked: stoppedUnasked(name),
         });
@@ -668,7 +672,7 @@ export const make = (
 
     const born = (
       name: string,
-      { spec, labels, template }: Made,
+      { spec, labels }: Made,
       placed: Candidate,
       info: HostInfo,
       held: CreateHeldInMemory
@@ -692,10 +696,8 @@ export const make = (
           prepared: false,
           error: undefined,
           resize: undefined,
-          builder: held.setup !== undefined,
           tailnet: spec.tailnet,
           source: placed.source,
-          template,
           hostKey: undefined,
           pin: info.pin,
           undoneAt: undefined,
@@ -762,6 +764,8 @@ export const make = (
 
         const spec = { base, ...sizeClasses[size], tailnet: asks === true };
 
+        const onBase = fromBaseOn(setup === undefined ? "base" : "build");
+
         return yield* born(name, { spec, labels }, onBase(first), first, {
           setup,
           untried: rest.map(onBase),
@@ -808,10 +812,12 @@ export const make = (
           {
             spec: yield* copied(name, held, size, info.traits),
             labels,
-            template: build,
           },
           info,
-          { host: made.host, source: { kind: "checkpoint", name: held.name } }
+          {
+            host: made.host,
+            source: { kind: "checkpoint", name: held.name, template: build },
+          }
         );
       });
 
@@ -1074,8 +1080,8 @@ export const make = (
       list: Effect.fn("Machines.list")((filter) =>
         Effect.gen(function* () {
           const rows = (yield* store.machines).filter(
-            ({ builder, labels }) =>
-              !builder && labelledWith(labels, filter.labels)
+            ({ source, labels }) =>
+              source.kind !== "build" && labelledWith(labels, filter.labels)
           );
 
           const states = yield* readStates(hosts, rows);

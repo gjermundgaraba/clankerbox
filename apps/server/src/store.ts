@@ -57,11 +57,19 @@ const UndefinedFromNull = <S extends Schema.Top>(schema: S) =>
 
 export const Source = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("base") }),
-  Schema.Struct({ kind: Schema.Literal("checkpoint"), name: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("build") }),
+  Schema.Struct({
+    kind: Schema.Literal("checkpoint"),
+    name: Schema.String,
+    template: Schema.optionalKey(Schema.String),
+  }),
   Schema.Struct({ kind: Schema.Literal("machine"), name: Schema.String }),
 ]);
 
 export type Source = typeof Source.Type;
+
+export const templateOf = (source: Source): string | undefined =>
+  source.kind === "checkpoint" ? source.template : undefined;
 
 export const Lease = Schema.Struct({
   resource: Schema.Literals(["machine", "checkpoint"]),
@@ -143,10 +151,8 @@ export const Facts = Schema.Struct({
   desired: Desired.pick(["running", "stopped"]),
   prepared: Schema.BooleanFromBit,
   resize: UndefinedFromNull(Schema.fromJsonString(Sizing)),
-  builder: Schema.BooleanFromBit,
   tailnet: Schema.BooleanFromBit,
   source: Schema.fromJsonString(Source),
-  template: UndefinedFromNull(Schema.String),
   hostKey: UndefinedFromNull(Schema.String),
   undoneAt: UndefinedFromNull(Schema.DateTimeUtcFromString),
   boots: Schema.Int,

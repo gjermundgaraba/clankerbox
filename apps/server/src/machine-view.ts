@@ -7,6 +7,7 @@ import type { Interface as Hosts } from "./hosts.ts";
 import { desiredOf, machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { identityOf } from "./steps.ts";
+import { templateOf } from "./store.ts";
 
 const readBatch = 100;
 
@@ -83,6 +84,7 @@ export const machineOf = (
   const state = seen ?? "unknown";
   const running = state === "running";
   const ssh = loginOf(found, state);
+  const template = templateOf(found.source);
 
   return {
     id: found.name,
@@ -94,7 +96,7 @@ export const machineOf = (
     desired: desiredOf(found),
     phase: phaseShown(found, seen),
     ...(found.labels === undefined ? {} : { labels: found.labels }),
-    ...(found.template === undefined ? {} : { template: found.template }),
+    ...(template === undefined ? {} : { template }),
     ...(found.error === undefined ? {} : { error: found.error }),
     boots: found.boots,
     ...(found.unasked === undefined ? {} : { unasked: found.unasked }),

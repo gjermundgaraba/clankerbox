@@ -487,7 +487,8 @@ const leasesOf = (
     mode: kind === "join" ? "share" : "own",
   };
 
-  return kind === "make" && row.source.kind !== "base"
+  return kind === "make" &&
+    (row.source.kind === "machine" || row.source.kind === "checkpoint")
     ? [
         self,
         { resource: row.source.kind, name: row.source.name, mode: "share" },
