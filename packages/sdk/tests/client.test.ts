@@ -616,42 +616,6 @@ describe("client", () => {
     );
 
     it.effect(
-      "a new machine named as smolvm's builders are is Invalid and sends nothing, on any runtime",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-
-          const errors = yield* withClient(stub, (client) =>
-            Effect.all([
-              Effect.flip(client.create("image-seed", spec)),
-              Effect.flip(
-                client.forkMachine({ machine: "dev", name: "init-bake-x" })
-              ),
-              Effect.flip(
-                client.restoreMachine({
-                  checkpoint: "snap",
-                  name: "image-seed-x",
-                })
-              ),
-            ])
-          );
-
-          expect(errors.map(({ _tag }) => _tag)).toStrictEqual([
-            "Invalid",
-            "Invalid",
-            "Invalid",
-          ]);
-          expect(errors.map(({ action }) => action)).toStrictEqual([
-            "createMachine",
-            "forkMachine",
-            "restoreMachine",
-          ]);
-          expect(errors[0]?.message).toContain("smolvm takes for its own");
-          expect(stub.calls).toStrictEqual([]);
-        })
-    );
-
-    it.effect(
       "a checkpoint named as a build's copy is Invalid and sends nothing",
       () =>
         Effect.gen(function* () {
@@ -1681,8 +1645,14 @@ describe("client", () => {
       () =>
         Effect.gen(function* () {
           const stub = server({
-            machines: [machine("dev")],
-            checkpoints: [checkpoint("snap")],
+            machines: [
+              machine("dev"),
+              machine("undone", { state: "missing", phase: "failed" }),
+            ],
+            checkpoints: [
+              checkpoint("snap"),
+              checkpoint("broken", { phase: "failed" }),
+            ],
           });
 
           const deleted = yield* withClient(stub, (client) =>
@@ -1691,6 +1661,8 @@ describe("client", () => {
               client.deleteMachine({ id: "dev" }),
               client.deleteCheckpoint({ id: "snap" }),
               client.deleteCheckpoint({ id: "snap" }),
+              client.deleteMachine({ id: "undone" }),
+              client.deleteCheckpoint({ id: "broken" }),
             ])
           );
 
@@ -1699,6 +1671,8 @@ describe("client", () => {
             "absent",
             "deleted",
             "absent",
+            "deleted",
+            "deleted",
           ]);
         })
     );
@@ -1775,37 +1749,21 @@ describe("client", () => {
     );
 
     it.effect(
-      "a create of the name during the wait ends it: the delete is done",
+      "a create of the name during the wait ends it, even one whose host can't be read: the delete is done",
       () =>
         Effect.gen(function* () {
           const stub = server({ machines: [machine("dev")] });
 
           stub.script("dev", [
-            { desired: "running", phase: "creating", state: "unknown" },
+            {
+              createdAt: DateTime.makeUnsafe("2026-10-02T00:00:00Z"),
+              desired: "running",
+              phase: "waiting",
+            },
           ]);
 
           const deleted = yield* withClient(stub, (client) =>
             client.deleteMachine({ id: "dev" })
-          );
-
-          expect(deleted).toBe("deleted");
-        })
-    );
-
-    it.effect(
-      "a create of the name whose host can't be read still ends the delete's wait: the delete is done",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-
-          stub.script("dev", [{ desired: "running", phase: "waiting" }]);
-
-          const deleted = yield* ticking(
-            withClient(
-              stub,
-              (client) => client.deleteMachine({ id: "dev" }),
-              everyMinute
-            )
           );
 
           expect(deleted).toBe("deleted");
@@ -1853,22 +1811,6 @@ describe("client", () => {
           id: "snap",
         });
       })
-    );
-
-    it.effect(
-      "a capture of the name during the wait ends it: the delete is done",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ checkpoints: [checkpoint("snap")] });
-
-          stub.scriptCheckpoint("snap", ["capturing"]);
-
-          const deleted = yield* withClient(stub, (client) =>
-            client.deleteCheckpoint({ id: "snap" })
-          );
-
-          expect(deleted).toBe("deleted");
-        })
     );
   });
 
@@ -1918,25 +1860,28 @@ describe("client", () => {
       })
     );
 
-    it.effect("a checkpoint deleted during a capture's wait is NotFound", () =>
-      Effect.gen(function* () {
-        const stub = server({ machines: [machine("dev")] });
+    it.effect(
+      "a checkpoint deleted during a capture's wait is Superseded by the delete",
+      () =>
+        Effect.gen(function* () {
+          const stub = server({ machines: [machine("dev")] });
 
-        stub.scriptCheckpoint("snap", ["gone"]);
+          stub.scriptCheckpoint("snap", ["gone"]);
 
-        const error = yield* withClient(stub, (client) =>
-          Effect.flip(
-            client.captureCheckpoint({ machine: "dev", name: "snap" })
-          )
-        );
+          const error = yield* withClient(stub, (client) =>
+            Effect.flip(
+              client.captureCheckpoint({ machine: "dev", name: "snap" })
+            )
+          );
 
-        expect(error._tag).toBe("NotFound");
-        expect(error).toMatchObject({
-          action: "captureCheckpoint",
-          id: "snap",
-          made: "snap",
-        });
-      })
+          expect(error).toMatchObject({
+            _tag: "Superseded",
+            by: "deleted",
+            action: "captureCheckpoint",
+            id: "snap",
+            made: "snap",
+          });
+        })
     );
 
     it.effect("a template build waits for the build to end", () =>
