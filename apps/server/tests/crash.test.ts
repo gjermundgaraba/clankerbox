@@ -375,7 +375,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           endpoint: undefined,
           state: "making.due",
           prepared: false,
-          ephemeral: true,
+          builder: true,
         });
         yield* unsent(
           first.store,

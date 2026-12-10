@@ -242,7 +242,7 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   prepared: false,
   error: undefined,
   resize: undefined,
-  ephemeral: false,
+  builder: false,
   tailnet: false,
   source: { kind: "base" },
   template: undefined,
@@ -392,7 +392,7 @@ layer(NodeServices.layer)((it) => {
             handle: Handle.make("dev-handle"),
             endpoint: { host: "127.0.0.1", port: 10_000 },
             hostKey: "ssh-ed25519 AAAA",
-            ephemeral: true,
+            builder: true,
             state: "made.failed",
             prepared: true,
             desired: "stopped",
@@ -557,10 +557,13 @@ layer(NodeServices.layer)((it) => {
               "tailnet",
               "boots",
               "booting",
-              "unasked"
+              "unasked",
+              "builder"
             )
           )
-        ).toStrictEqual(before.machines.map(without("kind", "port", "after")));
+        ).toStrictEqual(
+          before.machines.map(without("kind", "port", "after", "ephemeral"))
+        );
         expect(
           after.machines.map(({ state, boots }) => ({ state, boots }))
         ).toStrictEqual(
@@ -819,7 +822,7 @@ layer(NodeServices.layer)((it) => {
           prepared: true,
           error: new Internal({ message: "sshd didn't start" }),
           resize: { cpu: 4, diskGib: 40 },
-          ephemeral: true,
+          builder: true,
           source: { kind: "checkpoint", name: "snap" },
           hostKey: "ssh-ed25519 AAAA",
           pin: "smolvm 0.0.0-test linux-x64",
@@ -1376,7 +1379,7 @@ layer(NodeServices.layer)((it) => {
         prepared: true,
         error: new NotFound({ message: "no checkpoint snap", id: "snap" }),
         resize: { cpu: 8 },
-        ephemeral: true,
+        builder: true,
         source: { kind: "machine", name: "other" },
         template: "web@2",
         hostKey: "key",
