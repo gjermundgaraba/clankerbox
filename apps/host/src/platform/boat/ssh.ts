@@ -23,16 +23,8 @@ const refusedKey = /Host key verification failed/u;
 const quoted = (word: string): string =>
   `'${word.replaceAll("'", String.raw`'\''`)}'`;
 
-const remoteCommand = ({ argv, user }: Command): string =>
-  [
-    "sudo",
-    "-n",
-    ...(user === undefined ? [] : ["-u", user, "-H"]),
-    "--",
-    ...argv,
-  ]
-    .map(quoted)
-    .join(" ");
+const remoteCommand = ({ argv }: Command): string =>
+  ["sudo", "-n", "--", ...argv].map(quoted).join(" ");
 
 interface Attempt {
   readonly execution: Execution;

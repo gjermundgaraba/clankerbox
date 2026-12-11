@@ -134,7 +134,6 @@ export interface Activation {
 
 export interface Command {
   readonly argv: readonly string[];
-  readonly user?: string | undefined;
   readonly stdin?: string | undefined;
 }
 

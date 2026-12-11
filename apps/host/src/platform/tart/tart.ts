@@ -960,13 +960,12 @@ export const make = (
           )
         )
       ),
-      exec: Effect.fn("Tart.exec")((machine, { argv, stdin, user }) => {
+      exec: Effect.fn("Tart.exec")((machine, { argv, stdin }) => {
         const vm = machine.handle;
-        const as = user === undefined ? [] : ["-u", user, "-H"];
 
         return inGuest.exec(
           settings.binary,
-          ["exec", "-i", vm, "sudo", "-n", ...as, "--", ...argv],
+          ["exec", "-i", vm, "sudo", "-n", "--", ...argv],
           stdin,
           `tart exec ${vm}`
         );

@@ -809,39 +809,28 @@ export const make = (
         )
       );
 
-    const staging = (
-      machine: Target,
-      file: string,
-      user: string | undefined,
-      stdin: string
-    ) => {
+    const staging = (machine: Target, file: string, stdin: string) => {
       const command = ["sh", "-c", 'umask 077 && cat >>"$1"', "sh", file];
-      const room = bodyLimit - bodyLength({ command, user, stdin: "" });
+      const room = bodyLimit - bodyLength({ command, stdin: "" });
 
       return Effect.forEach(
         pieces(stdin, room),
         (piece) =>
-          Effect.flatMap(
-            exitOf(machine, { command, user, stdin: piece }),
-            (code) =>
-              code === 0
-                ? Effect.void
-                : Effect.fail(
-                    new Internal({
-                      message: `couldn't stage stdin for a command in ${machine.name}: cat exited ${code}`,
-                    })
-                  )
+          Effect.flatMap(exitOf(machine, { command, stdin: piece }), (code) =>
+            code === 0
+              ? Effect.void
+              : Effect.fail(
+                  new Internal({
+                    message: `couldn't stage stdin for a command in ${machine.name}: cat exited ${code}`,
+                  })
+                )
           ),
         { discard: true }
       );
     };
 
-    const unstaged = (
-      machine: Target,
-      file: string,
-      user: string | undefined
-    ) =>
-      exitOf(machine, { command: ["rm", "-f", file], user }).pipe(
+    const unstaged = (machine: Target, file: string) =>
+      exitOf(machine, { command: ["rm", "-f", file] }).pipe(
         Effect.timeout(unstageTimeout),
         Effect.ignore({
           log: "Warn",
@@ -852,7 +841,6 @@ export const make = (
     const exec = (machine: Target, command: Command) => {
       const inline: Api.ExecBody = {
         command: command.argv,
-        user: command.user,
         stdin: command.stdin,
       };
 
@@ -864,8 +852,8 @@ export const make = (
       const file = stagedStdin();
 
       return Effect.gen(function* () {
-        yield* Effect.addFinalizer(() => unstaged(machine, file, command.user));
-        yield* staging(machine, file, command.user, stdin);
+        yield* Effect.addFinalizer(() => unstaged(machine, file));
+        yield* staging(machine, file, stdin);
 
         return yield* streamed(machine, {
           command: [
@@ -876,7 +864,6 @@ export const make = (
             file,
             ...command.argv,
           ],
-          user: command.user,
         });
       });
     };

@@ -78,6 +78,8 @@ const endedRecords = "${CLANKERBOX_ROOT-}/var/run/clankerbox-ended";
 // https://github.com/apple-oss-distributions/bash/blob/bash-144/bash-3.2/redir.c#L1006-L1015
 const launcher = [
   "set -e",
+  "user=${2-}",
+  `set -- "$1"`,
   `[ ! -e "${endedRecords}/\${1#${markName}=}" ] || exit 143`,
   "nl='",
   "'",
@@ -125,9 +127,10 @@ const launcher = [
   `  *=*) printf '%s: not run, as env takes a word holding = for a variable\\n' "$first" >&2; exit 127 ;;`,
   `  -) printf '%s: not run, as env takes a lone - for -i\\n' "$first" >&2; exit 127 ;;`,
   "esac",
+  `if [ -n "$user" ]; then set -- sudo -n -u "$user" -H -- env -- "$@"; else set -- env -- "$@"; fi`,
   "trap : HUP INT QUIT USR1 USR2 PIPE ALRM TERM XCPU XFSZ VTALRM PROF SYS",
   "exec 3>&2 2>/dev/null",
-  `(exec 2>&3 3>&-; exec env -- "$@") || exit`,
+  `(exec 2>&3 3>&-; exec "$@") || exit`,
 ].join("\n");
 
 export const guestCommand = (
@@ -140,8 +143,14 @@ export const guestCommand = (
   ];
 
   return {
-    argv: ["/bin/sh", "-c", launcher, "clankerbox", `${markName}=${mark}`],
-    user,
+    argv: [
+      "/bin/sh",
+      "-c",
+      launcher,
+      "clankerbox",
+      `${markName}=${mark}`,
+      ...(user === undefined ? [] : [user]),
+    ],
     stdin: [
       `${values.length} ${values.length - argv.length}\n`,
       ...values.map((value) => `${value.split("\n").length} ${value}\n`),

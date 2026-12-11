@@ -1574,6 +1574,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client } = yield* served();
 
         yield* client.create("dev", request("dev"));
+        yield* client.execMachine({ id: "dev", argv: ["useradd", "user"] });
 
         const executed = yield* client.execMachine({
           id: "dev",

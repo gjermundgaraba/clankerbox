@@ -233,7 +233,7 @@ export const writeStubs = (dir: string, uname = "Linux"): string => {
         '  echo "sudo: unknown user $user" >&2',
         "  exit 1",
         "fi",
-        'HOME=$CLANKERBOX_ROOT/home/$user exec "$@"',
+        'HOME=$CLANKERBOX_ROOT/home/$user CLANKERBOX_USER=$user exec "$@"',
       ].join("\n"),
     ],
     ["mountpoint", 'grep -qxF -e "$2" "$CLANKERBOX_ROOT/mounted" 2>/dev/null'],
@@ -1215,7 +1215,7 @@ export const fakeRuntime = (options: FakeOptions) => {
                 ChildProcess.make(file, args, {
                   env: {
                     CLANKERBOX_ROOT: root,
-                    CLANKERBOX_USER: command.user ?? "root",
+                    CLANKERBOX_USER: "root",
                     PATH: `${bin}:${process.env["PATH"] ?? ""}`,
                   },
                   extendEnv: true,

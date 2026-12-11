@@ -591,6 +591,24 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
+    live.skipIf(subject.runsNoGuest !== undefined)(
+      `runs a command in the guest as root, so its launcher can switch to any user${subject.runsNoGuest === undefined ? "" : `: ${subject.runsNoGuest}`}`,
+      () =>
+        withFixture(({ runtime }) =>
+          Effect.gen(function* () {
+            const machine = yield* made(runtime, "dev");
+
+            expect(
+              yield* shell(
+                runtime,
+                machine,
+                `echo "\${CLANKERBOX_USER-$(id -un)}"`
+              )
+            ).toBe("0: root");
+          })
+        )
+    );
+
     live("runs a command in the guest with its stdin as text", () =>
       withFixture(({ runtime }) =>
         Effect.gen(function* () {

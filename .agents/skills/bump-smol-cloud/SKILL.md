@@ -87,8 +87,8 @@ when it was measured on the operator's account.
   (`api.ts`'s `send`; the 429 tests and the test of a read whose answer is
   lost.)
 - A create answers 201 `stopped`; a start answers `started`.
-- `POST /exec/stream` refuses an empty argument with 400, answers a missing
-  user with an error, takes string `stdin`, and sends each output line as a
+- `POST /exec/stream` refuses an empty argument with 400, takes string
+  `stdin`, and sends each output line as a
   `data` line of an `stdout` event, ending with an `exit` event of
   `{exitCode}`. The fake runs each exec in a process group of its own, which
   only a stop, a delete or the fake's end ends, with what the command left in

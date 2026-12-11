@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
 import { cp, mkdir, rm } from "node:fs/promises";
 import { IncomingMessage } from "node:http";
 import path from "node:path";
@@ -117,7 +116,6 @@ const Named = Schema.Struct({
 
 const ExecRequest = Schema.Struct({
   command: Schema.Array(Schema.String),
-  user: Schema.optionalKey(Schema.String),
   stdin: Schema.optionalKey(Schema.String),
 });
 
@@ -173,17 +171,6 @@ const frame = (event: string, text: string) =>
     .split("\n")
     .map((line) => `data: ${line}`)
     .join("\n")}\n\n`;
-
-const passwdHas = (root: string, user: string) => {
-  const passwd = path.join(root, "etc", "passwd");
-
-  return (
-    existsSync(passwd) &&
-    readFileSync(passwd, "utf8")
-      .split("\n")
-      .some((line) => line.startsWith(`${user}:`))
-  );
-};
 
 const decodeBody =
   <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S) =>
@@ -621,7 +608,7 @@ export const fakeSmolCloud = (
             {
               ...process.env,
               CLANKERBOX_ROOT: machine.root,
-              CLANKERBOX_USER: body.user ?? "root",
+              CLANKERBOX_USER: "root",
               PATH: `${bin}:${process.env["PATH"] ?? ""}`,
             }
           );
@@ -852,16 +839,6 @@ export const fakeSmolCloud = (
 
                 return answer(200);
               });
-            }
-
-            const { user } = body.value;
-
-            if (
-              user !== undefined &&
-              user !== "root" &&
-              !passwdHas(machine.root, user)
-            ) {
-              return problem(500, "internal", `no user ${user}`);
             }
 
             const frames = execStream(machine, body.value);
