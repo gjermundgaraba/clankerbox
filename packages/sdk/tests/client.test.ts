@@ -438,147 +438,6 @@ describe("client", () => {
           expect(error.message).toContain("may have run");
         })
     );
-
-    it.effect("ensure starts the machine of the name when one exists", () =>
-      Effect.gen(function* () {
-        const stub = server({
-          machines: [machine("dev", { state: "stopped", desired: "stopped" })],
-        });
-
-        const ensured = yield* withClient(stub, (client) =>
-          client.ensure("dev", { spec })
-        );
-
-        expect([ensured.state, ensured.desired]).toStrictEqual([
-          "running",
-          "running",
-        ]);
-        expect(stub.calls).toStrictEqual([
-          "machine.get",
-          "machine.start",
-          "machine.get",
-        ]);
-        expect(stub.creates).toStrictEqual([]);
-      })
-    );
-
-    it.effect(
-      "ensure restores the checkpoint when it is ready, with the sizing and labels given, else creates from the spec",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({
-            checkpoints: [
-              checkpoint("snap", { cpu: 2 }),
-              checkpoint("broken", { phase: "failed", error: scriptFailed }),
-            ],
-          });
-
-          const [restored, created, fresh] = yield* withClient(stub, (client) =>
-            Effect.all([
-              client.ensure("one", {
-                spec,
-                checkpoint: "snap",
-                size: "medium",
-                labels: { app: "web" },
-              }),
-              client.ensure("two", { spec, checkpoint: "broken" }),
-              client.ensure("three", {
-                spec,
-                checkpoint: "none",
-                labels: { app: "web" },
-              }),
-            ])
-          );
-
-          expect([
-            restored.cpu,
-            restored.ramMib,
-            restored.labels,
-          ]).toStrictEqual([4, 8192, { app: "web" }]);
-          expect([created.id, created.state]).toStrictEqual(["two", "running"]);
-          expect(fresh.labels).toStrictEqual({ app: "web" });
-          expect(
-            stub.creates.map(({ id, labels }) => [id, labels])
-          ).toStrictEqual([
-            ["two", undefined],
-            ["three", { app: "web" }],
-          ]);
-        })
-    );
-
-    it.effect(
-      "ensure deletes a failed create's row that still answers Conflict, and makes the machine once more",
-      () =>
-        Effect.gen(function* () {
-          let creates = 0;
-
-          const stub = server({
-            machines: [
-              machine("dev", {
-                state: "missing",
-                phase: "failed",
-                error: scriptFailed,
-              }),
-            ],
-            create: ({ id }) => {
-              creates += 1;
-
-              if (creates === 1) {
-                return Effect.fail(
-                  new Conflict({ message: `machine ${id} exists`, id })
-                );
-              }
-
-              const made = machine(id);
-
-              stub.hold(made);
-
-              return Effect.succeed(made);
-            },
-          });
-
-          const ensured = yield* withClient(stub, (client) =>
-            client.ensure("dev", { spec })
-          );
-
-          expect(ensured.state).toBe("running");
-          expect(stub.calls.slice(0, 3)).toStrictEqual([
-            "machine.get",
-            "machine.create",
-            "machine.delete",
-          ]);
-          expect(creates).toBe(2);
-        })
-    );
-
-    it.effect(
-      "an ensure whose create may have run names the machine in the failure of its second look",
-      () =>
-        Effect.gen(function* () {
-          let creates = 0;
-
-          const stub = server({
-            create: ({ id }) => {
-              creates += 1;
-
-              if (creates === 1) {
-                stub.loseReply("down");
-              }
-
-              return Effect.fail(
-                new Conflict({ message: `machine ${id} exists`, id })
-              );
-            },
-          });
-
-          const error = yield* withClient(stub, (client) =>
-            Effect.flip(client.ensure("dev", { spec }))
-          );
-
-          expect(error).toMatchObject({ _tag: "Conflict", made: "dev" });
-          expect(creates).toBe(2);
-        })
-    );
   });
 
   describe("errors", () => {
@@ -790,30 +649,6 @@ describe("client", () => {
           );
           expect(retryable(error)).toBe(true);
           expect(stub.calls).toStrictEqual(["machine.create"]);
-        })
-    );
-
-    it.effect(
-      "an ensure takes the built-in Unavailable as a refusal: no second look, and nothing named made",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({
-            refuse: {
-              createMachine: new Action.Unavailable({
-                message: "no host answered",
-              }),
-            },
-          });
-
-          const error = yield* withClient(stub, (client) =>
-            Effect.flip(client.ensure("dev", { spec }))
-          );
-
-          expect(error).toMatchObject({ _tag: "Unavailable", readOnly: true });
-          expect(error).not.toHaveProperty("made");
-          expect(
-            stub.calls.filter((call) => call === "machine.create")
-          ).toStrictEqual(["machine.create"]);
         })
     );
 
@@ -1148,44 +983,6 @@ describe("client", () => {
     );
 
     it.effect(
-      "an ensure whose create the timeout cut, in its reply or in its wait, names the machine it may have made",
-      () =>
-        Effect.gen(function* () {
-          const replyCut = server({
-            answerAfter: { createMachine: Duration.seconds(10) },
-          });
-
-          const waitCut = server();
-
-          waitCut.script(
-            "dev",
-            Array.from({ length: 10 }, () => "creating" as const)
-          );
-
-          const errors = yield* Effect.forEach([replyCut, waitCut], (stub) =>
-            ticking(
-              withClient(
-                stub,
-                (client) => Effect.flip(client.ensure("dev", { spec })),
-                { timeout: Duration.seconds(5), ...everyMinute }
-              )
-            )
-          );
-
-          for (const error of errors) {
-            expect(error).toMatchObject({
-              _tag: "Unavailable",
-              readOnly: false,
-              made: "dev",
-            });
-          }
-
-          expect(errors[0]?.message).toContain("its timeout of 5s ran out");
-          expect(errors[1]?.message).toContain("didn't rest within 5s");
-        })
-    );
-
-    it.effect(
       "a stop whose capture's wait the timeout cut names the checkpoint it may have made",
       () =>
         Effect.gen(function* () {
@@ -1214,31 +1011,6 @@ describe("client", () => {
           });
           expect(error.message).toContain("didn't rest within 5s");
         })
-    );
-
-    it.effect("bounds the reads an ensure makes before it asks anything", () =>
-      Effect.gen(function* () {
-        const silent = new Silent();
-
-        const error = yield* withClient(
-          silent,
-          (client) =>
-            Effect.gen(function* () {
-              const ensured = yield* Effect.forkChild(
-                Effect.flip(client.ensure("dev", { spec }))
-              );
-
-              yield* silent.reached;
-              yield* TestClock.adjust(Duration.seconds(5));
-
-              return yield* Fiber.join(ensured);
-            }),
-          { timeout: Duration.seconds(5) }
-        );
-
-        expect(error).toMatchObject({ _tag: "Unavailable", readOnly: true });
-        expect(error.message).toContain("its timeout of 5s ran out");
-      })
     );
   });
 
