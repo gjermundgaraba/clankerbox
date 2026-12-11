@@ -81,13 +81,13 @@ import {
   Unsendable,
 } from "./operations.ts";
 import { placing, unjoinedCopy } from "./placement.ts";
-import type { Candidate } from "./placement.ts";
 import { machineStep, refOf } from "./steps.ts";
 import { notFound, readUntil, Store } from "./store.ts";
 import type {
   BuildRow,
   Interface as StoreInterface,
   OperationOn,
+  Source,
   TemplateRow,
 } from "./store.ts";
 import {
@@ -166,7 +166,7 @@ const movesOn = (error: MachineRow["error"]): boolean =>
 
 interface CreateHeldInMemory {
   readonly setup: Setup | undefined;
-  readonly untried: readonly Candidate[];
+  readonly untried: readonly string[];
 }
 
 type TemplateCreate = Extract<CreateRequest, { readonly template: string }>;
@@ -225,13 +225,6 @@ interface Made {
   readonly spec: Spec;
   readonly labels: Labels | undefined;
 }
-
-const fromBaseOn =
-  (kind: "base" | "build") =>
-  ({ id }: HostInfo): Candidate => ({
-    host: id,
-    source: { kind },
-  });
 
 const absent = ({ name, state, error }: MachineRow): NotFound => {
   switch (machineChart.stageOf(state)) {
@@ -381,19 +374,16 @@ export const make = (
       machineOf(found, seen, tailnets.get(found.name)?.status);
 
     const movedOn = (found: MachineRow): Move | undefined => {
-      const [candidate] = creates.get(found.name)?.untried ?? [];
-      const info = hosts.known(candidate?.host ?? "");
+      const [next] = creates.get(found.name)?.untried ?? [];
+      const info = hosts.known(next ?? "");
 
-      return candidate === undefined ||
-        info === undefined ||
-        !movesOn(found.error)
+      return info === undefined || !movesOn(found.error)
         ? undefined
         : {
-            host: candidate.host,
+            host: info.id,
             instance: newId(),
             runtime: info.traits.runtime,
             pin: info.pin,
-            source: candidate.source,
           };
     };
 
@@ -673,7 +663,7 @@ export const make = (
     const born = (
       name: string,
       { spec, labels }: Made,
-      placed: Candidate,
+      source: Source,
       info: HostInfo,
       held: CreateHeldInMemory
     ) =>
@@ -688,7 +678,7 @@ export const make = (
           ramMib: spec.ramMib,
           diskGib: spec.diskGib,
           labels,
-          host: placed.host,
+          host: info.id,
           handle: undefined,
           endpoint: undefined,
           desired: "running",
@@ -697,7 +687,7 @@ export const make = (
           error: undefined,
           resize: undefined,
           tailnet: spec.tailnet,
-          source: placed.source,
+          source,
           hostKey: undefined,
           pin: info.pin,
           undoneAt: undefined,
@@ -725,14 +715,9 @@ export const make = (
           : yield* absent(next);
       });
 
-    const copy = (
-      name: string,
-      made: Made,
-      info: HostInfo,
-      placed: Candidate
-    ) =>
+    const copy = (name: string, made: Made, info: HostInfo, source: Source) =>
       Effect.map(
-        born(name, made, placed, info, { setup: undefined, untried: [] }),
+        born(name, made, source, info, { setup: undefined, untried: [] }),
         (created) => shown(created)
       );
 
@@ -764,12 +749,13 @@ export const make = (
 
         const spec = { base, ...sizeClasses[size], tailnet: asks === true };
 
-        const onBase = fromBaseOn(setup === undefined ? "base" : "build");
-
-        return yield* born(name, { spec, labels }, onBase(first), first, {
-          setup,
-          untried: rest.map(onBase),
-        });
+        return yield* born(
+          name,
+          { spec, labels },
+          { kind: setup === undefined ? "base" : "build" },
+          first,
+          { setup, untried: rest.map(({ id }) => id) }
+        );
       });
 
     const fromTemplate = (request: TemplateCreate) =>
@@ -814,10 +800,7 @@ export const make = (
             labels,
           },
           info,
-          {
-            host: made.host,
-            source: { kind: "checkpoint", name: held.name, template: build },
-          }
+          { kind: "checkpoint", name: held.name, template: build }
         );
       });
 
@@ -850,8 +833,8 @@ export const make = (
         }
 
         return yield* copy(name, { spec, labels }, info, {
-          host: from.host,
-          source: { kind: "machine", name: id },
+          kind: "machine",
+          name: id,
         });
       });
 
@@ -878,10 +861,7 @@ export const make = (
             labels,
           },
           info,
-          {
-            host: record.host,
-            source: { kind: "checkpoint", name: checkpoint },
-          }
+          { kind: "checkpoint", name: checkpoint }
         );
       });
 

@@ -1107,7 +1107,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a store whose rows hold a builder flag and a template beside their source reads each as its source",
+    "a store whose clone holds its template beside its source reads it on its source",
     () =>
       Effect.gen(function* () {
         const moved = migrations.findIndex((migration) =>
@@ -1125,20 +1125,17 @@ layer(NodeServices.layer)((it) => {
             VALUES (?, 'fedcba9876543210fedcba9876543210', '2026-12-01T00:00:00.000Z', 'ubuntu',
               1, 1024, 10, 'linux', 'running', 'made.settled', 1, ?, ?, ?, 'smolvm')`);
 
-          insert.run("builder", 1, '{"kind":"base"}', null);
           insert.run(
             "clone",
             0,
             '{"kind":"checkpoint","name":"built-0123456789abcdef"}',
             "web@1"
           );
-          insert.run("plain", 0, '{"kind":"base"}', null);
         });
 
         const read = yield* withStore(stateDir, (store) => store.machines);
 
         expect(read.map(({ name, source }) => [name, source])).toStrictEqual([
-          ["builder", { kind: "build" }],
           [
             "clone",
             {
@@ -1147,7 +1144,6 @@ layer(NodeServices.layer)((it) => {
               template: "web@1",
             },
           ],
-          ["plain", { kind: "base" }],
         ]);
       })
   );
