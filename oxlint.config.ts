@@ -223,6 +223,29 @@ export default config({
       },
     },
     {
+      files: ["apps/host/src/composition/*.ts", "apps/host/src/main.ts"],
+      rules: {
+        "fence/allowed-imports": [
+          "error",
+          {
+            allow: [
+              "^\\.\\.?/[a-z-]+(/[a-z-]+){0,2}\\.ts$",
+              "^node:(http|net)$",
+              "^@effect/platform-node/",
+              "^@clankerbox/host-contract$",
+              "^@clankerbox/serving(/callers)?$",
+              "^@gjermundgaraba/clankerbox-sdk$",
+              "^@gjermundgaraba/effect-actions/",
+              "^effect$",
+              "^effect/(cli|http|process)$",
+            ],
+            because:
+              "a host serves its contract and runs its runtimes: it never loads the server or a client",
+          },
+        ],
+      },
+    },
+    {
       files: ["apps/host/src/platform/*.ts"],
       rules: {
         "fence/allowed-imports": [
