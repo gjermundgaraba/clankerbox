@@ -699,12 +699,12 @@ export const make = (
     ): Effect.Effect<A, ClankerboxError> =>
       noWait ? Effect.succeed(recorded) : wait;
 
-    const machineRead = (id: string, deadline: Deadline | undefined) =>
+    const machineRead = (id: string) =>
       call(
         "getMachine",
         { id, holdSeconds: Duration.toSeconds(longestHold) },
         id,
-        { timeout: Duration.sum(longestHold, reply), deadline }
+        { timeout: Duration.sum(longestHold, reply) }
       );
 
     const machineRest = (
@@ -722,7 +722,7 @@ export const make = (
       return unlessNoWait(
         recorded,
         polled(
-          following(machineRead(id, deadline), recorded).pipe(
+          following(machineRead(id), recorded).pipe(
             Effect.flatMap((found) =>
               Effect.transposeOption(Option.map(found, heard))
             )
@@ -752,7 +752,7 @@ export const make = (
       unlessNoWait<Checkpoint | R>(
         recorded,
         polled(
-          call("getCheckpoint", { id }, id, { deadline }).pipe(
+          call("getCheckpoint", { id }, id).pipe(
             Effect.asSome,
             Effect.catchTag("NotFound", () => Effect.succeedNone)
           ),
@@ -896,9 +896,7 @@ export const make = (
               unlessNoWait(
                 recorded,
                 polled(
-                  call("getTemplate", { id: input.template }, input.template, {
-                    deadline,
-                  }),
+                  call("getTemplate", { id: input.template }, input.template),
                   builtAt(recorded.id),
                   "buildTemplate",
                   recorded.id,
