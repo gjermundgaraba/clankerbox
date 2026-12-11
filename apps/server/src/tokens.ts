@@ -1,20 +1,9 @@
+import { CurrentCaller, mintToken } from "@clankerbox/serving/callers";
 import { Invalid, NotFound } from "@gjermundgaraba/clankerbox-sdk";
-import type {
-  MintRequest,
-  Token,
-  TokenKind,
-} from "@gjermundgaraba/clankerbox-sdk";
+import type { MintRequest, Token } from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime, Effect, Option, Redacted } from "effect";
 
 import type { Store, TokenRow } from "./store.ts";
-
-type Mint = (
-  kind: TokenKind,
-  name: string
-) => {
-  readonly token: Redacted.Redacted;
-  readonly hash: Uint8Array;
-};
 
 const tokenOf = (row: TokenRow): Token => ({
   name: row.name,
@@ -31,16 +20,16 @@ export const unrevoked = (store: Store["Service"]) =>
     Effect.orDie
   );
 
-export const tokensIn = (store: Store["Service"], mint: Mint) => ({
+export const tokensIn = (store: Store["Service"]) => ({
   list: Effect.map(store.tokens, (rows) => rows.map(tokenOf)),
-  mint: (name: string, mintedBy: string | undefined) =>
+  mint: (name: string) =>
     Effect.gen(function* () {
-      const { token, hash } = mint("caller", name);
+      const { token, hash } = mintToken("caller", name);
 
       const row: TokenRow = {
         name,
         hash,
-        mintedBy,
+        mintedBy: (yield* CurrentCaller)?.name,
         mintedAt: yield* DateTime.now,
         revokedAt: undefined,
       };
@@ -61,13 +50,8 @@ export const tokensIn = (store: Store["Service"], mint: Mint) => ({
     }),
 });
 
-export const tokenActions = (
-  enabled: boolean,
-  store: Store["Service"],
-  mint: Mint,
-  caller: Effect.Effect<string | undefined>
-) => {
-  const kept = tokensIn(store, mint);
+export const tokenActions = (enabled: boolean, store: Store["Service"]) => {
+  const kept = tokensIn(store);
 
   const enabledOnly = enabled
     ? Effect.void
@@ -84,7 +68,7 @@ export const tokenActions = (
       Effect.gen(function* () {
         yield* enabledOnly;
 
-        const added = yield* kept.mint(name, yield* caller);
+        const added = yield* kept.mint(name);
 
         return { ...added, token: Redacted.value(added.token) };
       }),

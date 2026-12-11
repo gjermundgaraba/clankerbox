@@ -9,7 +9,7 @@ import {
   hashToken,
   mintToken,
   readCallers,
-} from "../src/serving.ts";
+} from "../src/callers.ts";
 
 const callersOf = (...lines: string[]) =>
   Effect.scoped(

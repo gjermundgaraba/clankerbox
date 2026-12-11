@@ -26,7 +26,8 @@ interface Weakening {
   readonly by: string;
 }
 
-const serving = "packages/host-contract/src/serving.ts";
+const serving = "packages/serving/src/serving.ts";
+const callers = "packages/serving/src/callers.ts";
 const reach = "packages/sdk/src/reach.ts";
 const client = "packages/sdk/src/client.ts";
 const tokens = "apps/server/src/tokens.ts";
@@ -50,10 +51,10 @@ const loopback = "(leadingZeros && g5 === 0 && g6 === 0 && g7 === 1)";
 
 const comparing = (what: string, test: string, by: string): Weakening => ({
   what,
-  file: serving,
+  file: callers,
   edits: [[compare, `if ((${test}) && found === undefined) {`]],
-  package: "packages/host-contract",
-  test: "tests/tokens.test.ts",
+  package: "packages/serving",
+  test: "tests/callers.test.ts",
   by,
 });
 
@@ -140,32 +141,32 @@ const weakenings: readonly Weakening[] = [
   ),
   served(
     "takes any prefixed token without comparing",
-    serving,
+    callers,
     compare,
     'if ((token.startsWith("cbx") || timingSafeEqual(presented, caller.hash)) && found === undefined) {',
     "with tokens, every action refuses"
   ),
   {
     what: "hashes only a token's first 36 characters",
-    file: serving,
+    file: callers,
     edits: [
       [hashed, 'createHash("sha256").update(token.slice(0, 36), "utf8")'],
     ],
-    package: "packages/host-contract",
-    test: "tests/tokens.test.ts",
+    package: "packages/serving",
+    test: "tests/callers.test.ts",
     by: "differs from its own in any one character",
   },
   {
     what: "hashes a token without its prefix",
-    file: serving,
+    file: callers,
     edits: [
       [
         hashed,
         'createHash("sha256").update(token.replace(/^cbxh?_/u, ""), "utf8")',
       ],
     ],
-    package: "packages/host-contract",
-    test: "tests/tokens.test.ts",
+    package: "packages/serving",
+    test: "tests/callers.test.ts",
     by: "differs from its own in any one character",
   },
   {
@@ -244,28 +245,28 @@ const weakenings: readonly Weakening[] = [
   },
   {
     what: "a minted token holds 16 random bits",
-    file: serving,
+    file: callers,
     edits: [
       [
         minting('randomBytes(32).toString("hex")'),
         minting('randomBytes(2).toString("hex").repeat(16)'),
       ],
     ],
-    package: "packages/host-contract",
-    test: "tests/tokens.test.ts",
+    package: "packages/serving",
+    test: "tests/callers.test.ts",
     by: "mints its hop's prefix and 64 hex digits",
   },
   {
     what: "a minted token is 16 bytes",
-    file: serving,
+    file: callers,
     edits: [
       [
         minting('randomBytes(32).toString("hex")'),
         minting('randomBytes(16).toString("hex")'),
       ],
     ],
-    package: "packages/host-contract",
-    test: "tests/tokens.test.ts",
+    package: "packages/serving",
+    test: "tests/callers.test.ts",
     by: "mints its hop's prefix and 64 hex digits",
   },
   served(

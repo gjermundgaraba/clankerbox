@@ -1,4 +1,4 @@
-import { mintToken, readCallers } from "@clankerbox/host-contract/serving";
+import { mintToken, readCallers } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import {
@@ -69,7 +69,7 @@ const bearing = (token: Redacted.Redacted) => ({
 
 const seeded = (store: Store["Service"], name: string) =>
   Effect.gen(function* () {
-    const { token } = yield* tokensIn(store, mintToken).mint(name, undefined);
+    const { token } = yield* tokensIn(store).mint(name);
 
     return token;
   });

@@ -1,0 +1,28 @@
+{
+  "name": "@clankerbox/serving",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The guarded, journaled server the control plane and a host each listen with, and the callers file and tokens it takes",
+  "type": "module",
+  "exports": {
+    ".": "./src/serving.ts",
+    "./callers": "./src/callers.ts"
+  },
+  "scripts": {
+    "test": "vp test"
+  },
+  "dependencies": {
+    "@effect/platform-node": "catalog:",
+    "@gjermundgaraba/clankerbox-sdk": "workspace:*",
+    "@gjermundgaraba/effect-actions": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:",
+    "vitest": "catalog:"
+  }
+}

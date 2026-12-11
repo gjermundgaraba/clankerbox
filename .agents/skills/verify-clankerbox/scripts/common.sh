@@ -8,7 +8,7 @@ sources() {
   (
     cd "$repo" &&
       GIT_INDEX_FILE=$index git add -A -- apps/cli/src apps/cli/vite.config.ts \
-        packages/sdk/src packages/sdk/tests packages/host-contract/src \
+        ':(glob)packages/*/src/**' packages/sdk/tests \
         apps/host/src apps/host/tests apps/server/src apps/server/tests \
         ':(glob)**/package.json' pnpm-lock.yaml pnpm-workspace.yaml \
         tsconfig.base.json ':(exclude)*.test.ts' &&

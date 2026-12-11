@@ -1,7 +1,8 @@
 import { appendFileSync } from "node:fs";
 import path from "node:path";
 
-import type { Caller, Tls } from "@clankerbox/host-contract/serving";
+import type { Tls } from "@clankerbox/serving";
+import type { Caller } from "@clankerbox/serving/callers";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";

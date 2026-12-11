@@ -1,8 +1,8 @@
 import type { Server } from "node:http";
 
 import { stoppingStatus } from "@clankerbox/host-contract";
-import { nodeServer } from "@clankerbox/host-contract/serving";
-import type { ServerLayer } from "@clankerbox/host-contract/serving";
+import { nodeServer } from "@clankerbox/serving";
+import type { ServerLayer } from "@clankerbox/serving";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
 import { Layer } from "effect";
 import type { FileSystem, Path } from "effect";

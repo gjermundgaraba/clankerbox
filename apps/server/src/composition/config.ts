@@ -1,9 +1,5 @@
-import {
-  listenRefusal,
-  readTls,
-  TlsFiles,
-} from "@clankerbox/host-contract/serving";
-import type { Tls } from "@clankerbox/host-contract/serving";
+import { listenRefusal, readTls, TlsFiles } from "@clankerbox/serving";
+import type { Tls } from "@clankerbox/serving";
 import {
   describeFileError,
   describeIssues,
