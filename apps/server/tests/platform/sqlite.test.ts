@@ -968,6 +968,9 @@ layer(NodeServices.layer)((it) => {
             insertMachine.run({ name, state, ephemeral, source, port });
           }
 
+          db.exec(`INSERT INTO machines (name, instance, created_at, kind, base, cpu, ram_mib, disk_gib, host, desired, state, prepared, ephemeral, source, template)
+            VALUES ('clone', '0123456789abcdef0123456789abcdef', '2026-10-04T12:00:00.000Z', 'linux', 'ubuntu', 1, 1024, 10, 'linux', 'running', 'made.settled', 0, 0, '{"kind":"checkpoint","name":"built-0123456789abcdef"}', 'web@1')`);
+
           const insertOperation = db.prepare(
             `INSERT INTO operations (id, kind, resource, name, host, boot, sequence, leases)
               VALUES ($name, 'make', 'machine', $name, 'linux', 'boot-1', $sequence, $leases)`
@@ -1025,6 +1028,16 @@ layer(NodeServices.layer)((it) => {
             ])
         ).toStrictEqual([
           ["builder", "making.sent", undefined, { kind: "build" }],
+          [
+            "clone",
+            "made.settled",
+            undefined,
+            {
+              kind: "checkpoint",
+              name: "built-0123456789abcdef",
+              template: "web@1",
+            },
+          ],
           ["copy", "making.sent", undefined, { kind: "machine", name: "made" }],
           ["due", "undoing.due", lostWithUpgrade("due"), { kind: "base" }],
           ["made", "made.settled", undefined, { kind: "base" }],
@@ -1039,6 +1052,10 @@ layer(NodeServices.layer)((it) => {
         ]);
         expect(sources).toStrictEqual([
           ["builder", `{"kind":"build"}`],
+          [
+            "clone",
+            `{"kind":"checkpoint","name":"built-0123456789abcdef","template":"web@1"}`,
+          ],
           ["copy", `{"kind":"machine","name":"made"}`],
           ["due", `{"kind":"base"}`],
           ["made", `{"kind":"base"}`],
@@ -1102,48 +1119,6 @@ layer(NodeServices.layer)((it) => {
         expect(read.map(({ name, unasked }) => [name, unasked])).toStrictEqual([
           ["rebooted", undefined],
           ["stopped", { what: "stopped", at }],
-        ]);
-      })
-  );
-
-  it.effect(
-    "a store whose clone holds its template beside its source reads it on its source",
-    () =>
-      Effect.gen(function* () {
-        const moved = migrations.findIndex((migration) =>
-          migration.includes("DROP COLUMN builder")
-        );
-
-        const stateDir = yield* stateDirAt(moved, (db) => {
-          for (const migration of migrations.slice(0, moved)) {
-            db.exec(migration);
-          }
-
-          const insert =
-            db.prepare(`INSERT INTO machines (name, instance, created_at, base,
-              cpu, ram_mib, disk_gib, host, desired, state, prepared, builder, source, template, runtime)
-            VALUES (?, 'fedcba9876543210fedcba9876543210', '2026-12-01T00:00:00.000Z', 'ubuntu',
-              1, 1024, 10, 'linux', 'running', 'made.settled', 1, ?, ?, ?, 'smolvm')`);
-
-          insert.run(
-            "clone",
-            0,
-            '{"kind":"checkpoint","name":"built-0123456789abcdef"}',
-            "web@1"
-          );
-        });
-
-        const read = yield* withStore(stateDir, (store) => store.machines);
-
-        expect(read.map(({ name, source }) => [name, source])).toStrictEqual([
-          [
-            "clone",
-            {
-              kind: "checkpoint",
-              name: "built-0123456789abcdef",
-              template: "web@1",
-            },
-          ],
         ]);
       })
   );

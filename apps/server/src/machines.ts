@@ -375,7 +375,7 @@ export const make = (
 
     const movedOn = (found: MachineRow): Move | undefined => {
       const [next] = creates.get(found.name)?.untried ?? [];
-      const info = hosts.known(next ?? "");
+      const info = next === undefined ? undefined : hosts.known(next);
 
       return info === undefined || !movesOn(found.error)
         ? undefined
