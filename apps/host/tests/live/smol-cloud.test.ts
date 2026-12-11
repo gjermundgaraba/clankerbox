@@ -229,7 +229,6 @@ const exec = (
   id: string,
   command: {
     readonly command: readonly string[];
-    readonly user?: string;
     readonly stdin?: string;
     readonly timeoutSeconds?: number;
   }
@@ -473,11 +472,6 @@ describe.runIf(live)("the smol cloud API, as the adapter relies on it", () => {
           400,
           "an exec with an empty argument"
         );
-
-        const nobody = yield* exec(id, { command: ["true"], user: "admin" });
-
-        expect(nobody.status).toBeGreaterThanOrEqual(400);
-        answered("an exec as a user the guest lacks answers", nobody.status);
 
         const echoed = yield* exec(id, { command: ["cat"], stdin: "hello\n" });
 

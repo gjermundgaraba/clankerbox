@@ -962,6 +962,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const dev = ref("dev", reached(firstPort));
 
         yield* finished(host, makes("dev"));
+        yield* host.operations.exec({
+          machine: dev,
+          argv: ["useradd", "user"],
+        });
 
         const executed = yield* host.operations.exec({
           machine: dev,

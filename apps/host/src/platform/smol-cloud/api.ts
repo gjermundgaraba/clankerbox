@@ -109,7 +109,6 @@ export interface Creation {
 
 export interface ExecBody {
   readonly command: readonly string[];
-  readonly user?: string | undefined;
   readonly stdin?: string | undefined;
 }
 

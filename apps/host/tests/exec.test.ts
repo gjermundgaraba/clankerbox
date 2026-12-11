@@ -574,6 +574,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           'echo "$CLANKERBOX_USER $TOKEN"; cat; exit 3',
         ] as const;
 
+        yield* runCommand(runtime, { machine, argv: ["useradd", "user"] });
+
         const asUser = yield* runCommand(runtime, {
           machine,
           argv: [...argv],

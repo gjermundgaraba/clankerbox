@@ -881,44 +881,25 @@ export const make = (
       return Math.ceil(bytes / mib);
     });
 
-    const execIn = Effect.fn("Smolvm.exec")(function* (
-      machine: Target,
-      { argv, stdin, user }: Command
-    ) {
-      const native = machine.handle;
-      const what = `smolvm machine exec ${native}`;
-
-      const inGuest = (as: string, command: readonly string[]) => [
-        "machine",
-        "exec",
-        "--name",
-        native,
-        "--user",
-        as,
-        "-i",
-        "--",
-        ...command,
-      ];
-
-      if (user === undefined || user === "root") {
-        return yield* exec(binary, inGuest("root", argv), stdin, what);
-      }
-
-      const sudo = yield* run(
-        binary,
-        inGuest("root", ["/bin/sh", "-c", "command -v sudo"]),
-        what
-      );
-
-      return yield* exec(
-        binary,
-        sudo.exitCode === 0
-          ? inGuest("root", ["sudo", "-n", "-u", user, "-H", "--", ...argv])
-          : inGuest(user, argv),
-        stdin,
-        what
-      );
-    });
+    const execIn = Effect.fn("Smolvm.exec")(
+      (machine: Target, { argv, stdin }: Command) =>
+        exec(
+          binary,
+          [
+            "machine",
+            "exec",
+            "--name",
+            machine.handle,
+            "--user",
+            "root",
+            "-i",
+            "--",
+            ...argv,
+          ],
+          stdin,
+          `smolvm machine exec ${machine.handle}`
+        )
+    );
 
     const created = (machine: Identity & Sizes, image: string, port: number) =>
       Effect.gen(function* () {

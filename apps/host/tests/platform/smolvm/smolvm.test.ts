@@ -86,18 +86,6 @@ const scripted = (reply: (call: Call) => Reply | undefined) =>
       : undefined;
   });
 
-const inGuest = (as: string, ...argv: readonly string[]) => [
-  "machine",
-  "exec",
-  "--name",
-  "cbx-dev-01234567",
-  "--user",
-  as,
-  "-i",
-  "--",
-  ...argv,
-];
-
 const listing = ["machine", "ls", "--json"];
 
 const callsEnded: Probes = {
@@ -1380,50 +1368,6 @@ layer(NodeServices.layer)((it) => {
 
         expect(shown).toStrictEqual([]);
         expect(execs.at(-1)?.stdin).toContain("env-value-5be1");
-      })
-  );
-
-  const execsAs = (sudo: boolean) =>
-    Effect.gen(function* () {
-      const spawner = scripted((call) =>
-        call.args.at(-1) === "command -v sudo"
-          ? { exitCode: sudo ? 0 : 1, stdout: "", stderr: "" }
-          : undefined
-      );
-
-      const runtime = yield* runtimeOf(yield* prepared(), spawner);
-
-      yield* Effect.scoped(
-        Effect.flatMap(
-          runtime.exec(machine, { argv: ["true"], user: "user" }),
-          (execution) => execution.exitCode
-        )
-      );
-
-      return spawner.calls
-        .filter((call) => call.args[1] === "exec")
-        .map((call) => call.args);
-    });
-
-  it.effect(
-    "exec runs the command as the user it names through the guest's sudo, which gives it the user's groups",
-    () =>
-      Effect.gen(function* () {
-        expect(yield* execsAs(true)).toStrictEqual([
-          inGuest("root", "/bin/sh", "-c", "command -v sudo"),
-          inGuest("root", "sudo", "-n", "-u", "user", "-H", "--", "true"),
-        ]);
-      })
-  );
-
-  it.effect(
-    "exec runs the command as the user it names through smolvm when the guest has no sudo",
-    () =>
-      Effect.gen(function* () {
-        expect(yield* execsAs(false)).toStrictEqual([
-          inGuest("root", "/bin/sh", "-c", "command -v sudo"),
-          inGuest("user", "true"),
-        ]);
       })
   );
 

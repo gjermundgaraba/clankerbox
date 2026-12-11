@@ -365,15 +365,6 @@ const readings = (quotas: readonly Api.Quota[]): Reading[] => {
   return [...least.values()];
 };
 
-const argvOf = ({
-  argv,
-  user,
-}: {
-  readonly argv: readonly string[];
-  readonly user?: string | undefined;
-}) =>
-  user === undefined ? argv : ["sudo", "-n", "-u", user, "-H", "--", ...argv];
-
 const filled = (claim: Claim) =>
   claim.metadata.annotations?.[filledAnnotation] === "true";
 
@@ -1562,7 +1553,7 @@ export const make = (
           endpoint,
           { namespace, name: machine.handle },
           guestContainer,
-          argvOf(command),
+          command.argv,
           command.stdin
         ),
     };

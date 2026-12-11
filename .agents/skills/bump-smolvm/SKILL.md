@@ -420,23 +420,13 @@ as it is.
   machine waits inside its `--timeout`, as README's `exec` bullet says.
 - `machine exec` runs as `-u/--user`, which wins over the machine's recorded
   user, the image's `USER` resolved at first start (`ExecCmd`'s run,
-  src/cli/machine.rs). A name is looked up in the image rootfs's
-  `/etc/passwd`, and the exec fails when it isn't there
-  (`resolve_user_token`, `resolve_process_identity`,
-  crates/smolvm-agent/src/oci.rs). An explicit `--user` is refused on a
-  machine with no image ("needs an image machine"), and `machine create
-  --from` keeps the checkpoint's image and user (`checkpoint_workload`,
-  src/portable_checkpoint.rs). An exec runs in the image's environment, with
-  `HOME` the user's from `/etc/passwd` when the environment leaves it out
-  (`apply_process_env`, `process_env_for`, crates/smolvm-agent/src/oci.rs),
-  and with the user's primary group and every `/etc/group` entry naming it
-  (`supplemental_group_ids`), in a restored container too
-  (`restored_container_exec_command`, crates/smolvm-agent/src/main.rs); it
-  sets no `USER` or `LOGNAME`. Ours: every create passes `--image`, and
+  src/cli/machine.rs). An explicit `--user` is refused on a machine with no
+  image ("needs an image machine"), and `machine create --from` keeps the
+  checkpoint's image and user (`checkpoint_workload`,
+  src/portable_checkpoint.rs). Ours: every create passes `--image`, and
   every exec passes `--user root`, for setup, preparation and the tailnet
-  check, forks and restores included; a client's exec as another user goes
-  through the guest's `sudo -n -u <user> -H` from root where the guest has
-  `sudo`, as on every other runtime, for a login's environment.
+  check, forks and restores included; the launcher takes a client's exec to
+  another user through the guest's `sudo`, as on every runtime.
 - When a `machine exec` client is signalled, smolvm SIGKILLs the guest command
   and every descendant (`kill_child_on_disconnect`,
   crates/smolvm-agent/src/main.rs; `kill_child_tree`,

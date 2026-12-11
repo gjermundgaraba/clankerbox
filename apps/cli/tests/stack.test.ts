@@ -815,6 +815,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             { http, stdio }
           );
 
+        yield* exec(["--", "useradd", "user"]);
+
         const ran = yield* exec([
           "--user",
           "user",
