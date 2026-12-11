@@ -425,8 +425,7 @@ as it is.
   checkpoint's image and user (`checkpoint_workload`,
   src/portable_checkpoint.rs). Ours: every create passes `--image`, and
   every exec passes `--user root`, for setup, preparation and the tailnet
-  check, forks and restores included; the launcher takes a client's exec to
-  another user through the guest's `sudo`, as on every runtime.
+  check, forks and restores included.
 - When a `machine exec` client is signalled, smolvm SIGKILLs the guest command
   and every descendant (`kill_child_on_disconnect`,
   crates/smolvm-agent/src/main.rs; `kill_child_tree`,
