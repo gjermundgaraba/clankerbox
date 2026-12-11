@@ -230,17 +230,16 @@ export default config({
           {
             allow: [
               "^\\.\\.?/[a-z-]+(/[a-z-]+){0,2}\\.ts$",
-              "^node:(http|net)$",
+              "^node:",
               "^@effect/platform-node/",
               "^@clankerbox/host-contract$",
               "^@clankerbox/serving(/callers)?$",
               "^@gjermundgaraba/clankerbox-sdk$",
               "^@gjermundgaraba/effect-actions/",
-              "^effect$",
-              "^effect/(cli|http|process)$",
+              "^effect(/[a-z]+)?$",
             ],
             because:
-              "a host serves its contract and runs its runtimes: it never loads the server or a client",
+              "host composition assembles the host's own files over Node, Effect, the SDK, the host contract and serving; another app or a test-only dependency never ships in the host",
           },
         ],
       },
