@@ -75,9 +75,6 @@ export interface StubServerOptions {
   readonly answerAfter?: {
     readonly [N in Client.ServerAction]?: Duration.Duration;
   };
-  readonly create?: (
-    request: CreateRequest
-  ) => Effect.Effect<Machine, Answered<"createMachine">>;
   readonly exec?: (
     request: ExecRequest
   ) => Effect.Effect<Executed, Answered<"execMachine">>;
@@ -481,10 +478,6 @@ export const stubServer = (options: StubServerOptions = {}) => {
 
   const recordCreate = (request: CreateRequest) =>
     Effect.gen(function* () {
-      if (options.create !== undefined) {
-        return yield* options.create(request);
-      }
-
       if ("template" in request) {
         const ready = yield* cloned(request.template);
 
@@ -801,17 +794,11 @@ export const stubServer = (options: StubServerOptions = {}) => {
     versions,
     authorizations,
     holds,
-    hold: (held: Machine) => {
-      machines.set(held.id, held);
-    },
     holdCheckpoint: (held: Checkpoint) => {
       checkpoints.set(held.id, held);
     },
     script: (id: string, steps: readonly MachineStep[]) => {
       machineScripts.set(id, steps);
-    },
-    loseReply: (how: "down" | "cut") => {
-      replyLost = how;
     },
     scriptCheckpoint: (id: string, steps: readonly CheckpointStep[]) => {
       checkpointScripts.set(id, steps);

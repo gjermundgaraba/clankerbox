@@ -35,7 +35,7 @@ import {
 import type { ClankerboxError, HostError } from "./errors.ts";
 import { isTailnetOrLoopback } from "./reach.ts";
 import { version, versionHeader } from "./release.ts";
-import { isResting, isUndone } from "./resources.ts";
+import { isResting } from "./resources.ts";
 import type {
   Build,
   BuildRequest,
@@ -51,7 +51,6 @@ import type {
   MachineSpec,
   Template,
 } from "./resources.ts";
-import type { SizeClass } from "./sizes.ts";
 
 const ServerUrl = Schema.String.check(
   Schema.makeFilter(
@@ -134,16 +133,6 @@ export interface CreateOptions {
   readonly labels?: Labels | undefined;
 }
 
-/**
- * What `ensure` makes a machine from when none of its name exists: the `checkpoint` when one of
- * that name is ready, in the `size` class or at the checkpoint's sizes, else `spec`, as `create` would.
- */
-export interface EnsureOptions extends CreateOptions {
-  readonly spec: MachineSpec;
-  readonly checkpoint?: string | undefined;
-  readonly size?: SizeClass | undefined;
-}
-
 type Reads = "getMachine" | "getCheckpoint" | "getTemplate";
 
 type Lists = "listMachines" | "listCheckpoints";
@@ -174,12 +163,6 @@ export type Calls = {
   ) => Effect.Effect<Success<N>, WaitErrorOf<N>>;
 };
 
-export type EnsureError =
-  | WaitErrorOf<"createMachine">
-  | WaitErrorOf<"restoreMachine">
-  | WaitErrorOf<"startMachine">
-  | WaitErrorOf<"deleteMachine">;
-
 export interface Interface extends Calls {
   readonly hosts: Effect.Effect<readonly Host[], ErrorOf<"listHosts">>;
   readonly capacity: Effect.Effect<CapacityReport, ErrorOf<"getCapacity">>;
@@ -200,20 +183,6 @@ export interface Interface extends Calls {
     spec: MachineSpec,
     options?: CreateOptions
   ) => Effect.Effect<Machine, WaitErrorOf<"createMachine">>;
-  /**
-   * A machine of `name` that runs: the one that exists, started; else one
-   * restored from `checkpoint` when that is ready; else one created from `spec`. Each waits as the
-   * request would. A failed create's row that still answers `Conflict`, as its VM is still going,
-   * is deleted and the make tried once more, and a make whose reply or wait was cut reads the
-   * machine and decides again, once. Every failure after that make names the machine it may have
-   * made, and one whose second look sent nothing, as a spent timeout leaves it, answers as the cut
-   * make did. Run no two ensures, or an ensure and a create, of one name at once: the `Conflict`
-   * one of them meets may be the other's new machine, which it then deletes by name.
-   */
-  readonly ensure: (
-    name: string,
-    options: EnsureOptions
-  ) => Effect.Effect<Machine, EnsureError>;
   /**
    * `execMachine`, waiting `timeoutSeconds`, `endTimeout`, `readTimeout` for a step under way on the
    * machine and the reply timeout for the answer, or for as long as the command runs when there is
@@ -572,45 +541,43 @@ const builtAt =
       : Option.none();
   };
 
-interface MutationDeadline {
+interface Deadline {
   readonly at: Duration.Duration;
   readonly timeout: Duration.Duration;
 }
 
-const mutationDeadline = Context.Reference<MutationDeadline | undefined>(
-  "@gjermundgaraba/clankerbox-sdk/Client/mutationDeadline",
-  { defaultValue: () => undefined }
-);
+interface Sent {
+  readonly made?: string | undefined;
+  readonly timeout?: Duration.Duration | undefined;
+  readonly deadline?: Deadline | undefined;
+}
 
-const timeLeft = Effect.gen(function* () {
-  const deadline = yield* mutationDeadline;
-
-  if (deadline === undefined) {
-    return undefined;
-  }
-
-  const now = Duration.nanos(yield* Clock.monotonicTimeNanos);
-
-  return {
-    left: Duration.max(Duration.zero, Duration.subtract(deadline.at, now)),
-    timeout: deadline.timeout,
-  };
-});
+const timeLeft = (deadline: Deadline | undefined) =>
+  deadline === undefined
+    ? Effect.undefined
+    : Effect.map(Clock.monotonicTimeNanos, (now) => ({
+        left: Duration.max(
+          Duration.zero,
+          Duration.subtract(deadline.at, Duration.nanos(now))
+        ),
+        timeout: deadline.timeout,
+      }));
 
 const bounded = <A, E>(
   wait: Effect.Effect<A, E>,
-  subject: string
+  subject: string,
+  deadline: Deadline | undefined
 ): Effect.Effect<A, E | Unavailable> =>
-  Effect.flatMap(timeLeft, (deadline) =>
-    deadline === undefined
+  Effect.flatMap(timeLeft(deadline), (budget) =>
+    budget === undefined
       ? wait
       : Effect.timeoutOrElse(wait, {
-          duration: deadline.left,
+          duration: budget.left,
           orElse: () =>
             Effect.fail(
               saved(
                 subject,
-                `${subject} didn't rest within ${Duration.format(deadline.timeout)}`
+                `${subject} didn't rest within ${Duration.format(budget.timeout)}`
               )
             ),
         })
@@ -647,18 +614,17 @@ export const make = (
       name: N,
       input: Input<N>,
       subject?: string,
-      made?: string,
-      timeout: Duration.Duration = reply
+      { made, timeout = reply, deadline }: Sent = {}
     ): Effect.Effect<Success<N>, ErrorOf<N>> =>
-      Effect.flatMap(timeLeft, (deadline) => {
+      Effect.flatMap(timeLeft(deadline), (budget) => {
         const cut =
-          deadline !== undefined && Duration.isLessThan(deadline.left, timeout);
+          budget !== undefined && Duration.isLessThan(budget.left, timeout);
 
         return settle(methods[name](input), {
           url,
-          timeout: cut ? deadline.left : timeout,
+          timeout: cut ? budget.left : timeout,
           timedOut: cut
-            ? `its timeout of ${Duration.format(deadline.timeout)} ran out`
+            ? `its timeout of ${Duration.format(budget.timeout)} ran out`
             : `timed out after ${Duration.format(timeout)}`,
           readOnly: actions[name].readOnly,
           what: subject === undefined ? name : `${name} ${subject}`,
@@ -670,44 +636,37 @@ export const make = (
       name: N,
       input: Input<N>,
       subject?: string,
-      made?: string,
-      timeout?: Duration.Duration
+      sent?: Sent
     ): Effect.Effect<Success<N>, ErrorOf<N>> =>
-      call(name, input, subject, made, timeout).pipe(
+      call(name, input, subject, sent).pipe(
         Effect.mapError((error) => error.located({ action: name, id: subject }))
       );
 
-    const deadlined = <A, E>(
-      mutation: Effect.Effect<A, E>
-    ): Effect.Effect<A, E> => {
-      const timeout = options?.timeout;
+    const timeout = options?.timeout;
 
-      return timeout === undefined
-        ? mutation
-        : Effect.flatMap(mutationDeadline, (set) =>
-            set === undefined
-              ? Effect.flatMap(Clock.monotonicTimeNanos, (now) =>
-                  Effect.provideService(mutation, mutationDeadline, {
-                    at: Duration.sum(Duration.nanos(now), timeout),
-                    timeout,
-                  })
-                )
-              : mutation
-          );
-    };
+    const started: Effect.Effect<Deadline | undefined> =
+      timeout === undefined
+        ? Effect.undefined
+        : Effect.map(Clock.monotonicTimeNanos, (now) => ({
+            at: Duration.sum(Duration.nanos(now), timeout),
+            timeout,
+          }));
 
     const bounding =
       <Args extends readonly unknown[], A, E>(
-        mutation: (...args: Args) => Effect.Effect<A, E>
+        mutation: (
+          deadline: Deadline | undefined
+        ) => (...args: Args) => Effect.Effect<A, E>
       ) =>
       (...args: Args): Effect.Effect<A, E> =>
-        deadlined(mutation(...args));
+        Effect.flatMap(started, (deadline) => mutation(deadline)(...args));
 
     const polled = <A, B>(
       read: Effect.Effect<A, ClankerboxError>,
       verdict: (value: A) => Verdict<B>,
       action: ServerAction,
       subject: string,
+      deadline: Deadline | undefined,
       between: Effect.Effect<void> = Effect.sleep(pollEvery)
     ): Effect.Effect<B, ClankerboxError> => {
       const looked: Effect.Effect<B, ClankerboxError> = read.pipe(
@@ -729,7 +688,7 @@ export const make = (
         )
       );
 
-      return bounded(looked, subject).pipe(
+      return bounded(looked, subject, deadline).pipe(
         Effect.mapError((error) => error.located({ action, id: subject }))
       );
     };
@@ -745,14 +704,14 @@ export const make = (
         "getMachine",
         { id, holdSeconds: Duration.toSeconds(longestHold) },
         id,
-        undefined,
-        Duration.sum(longestHold, reply)
+        { timeout: Duration.sum(longestHold, reply) }
       );
 
     const machineRest = (
       recorded: Machine,
       asked: Asked,
-      action: ServerAction
+      action: ServerAction,
+      deadline: Deadline | undefined
     ): Effect.Effect<Machine, ClankerboxError> => {
       const { id } = recorded;
 
@@ -777,6 +736,7 @@ export const make = (
           }),
           action,
           id,
+          deadline,
           Effect.void
         )
       );
@@ -786,7 +746,8 @@ export const make = (
       id: string,
       asked: CheckpointAsked,
       action: ServerAction,
-      recorded: R
+      recorded: R,
+      deadline: Deadline | undefined
     ): Effect.Effect<Checkpoint | R, ClankerboxError> =>
       unlessNoWait<Checkpoint | R>(
         recorded,
@@ -797,7 +758,8 @@ export const make = (
           ),
           (found) => checkpointAnswer(found, recorded, id, asked),
           action,
-          id
+          id,
+          deadline
         )
       );
 
@@ -806,129 +768,41 @@ export const make = (
         name: N,
         desired: Machine["desired"]
       ) =>
+      (deadline: Deadline | undefined) =>
       (input: Input<N>) =>
-        Effect.flatMap(send(name, input, input.id), (recorded) =>
-          machineRest(recorded, desired, name)
+        Effect.flatMap(send(name, input, input.id, { deadline }), (recorded) =>
+          machineRest(recorded, desired, name, deadline)
         );
 
-    const create: Interface["create"] = (
-      name,
-      spec,
-      { labels }: CreateOptions = {}
-    ) =>
-      namingWhatMayExist(
-        name,
-        send(
-          "createMachine",
-          {
-            ...spec,
-            id: name,
-            ...(labels === undefined ? {} : { labels }),
-          },
-          name,
-          name
-        ),
-        (recorded) => machineRest(recorded, "running", "createMachine")
-      );
+    const stopMachine =
+      (deadline: Deadline | undefined): Interface["stopMachine"] =>
+      (input) => {
+        const { capture } = input;
 
-    const startMachine = asking("startMachine", "running");
-
-    const restoreMachine: Interface["restoreMachine"] = (input) =>
-      namingWhatMayExist(
-        input.name,
-        send("restoreMachine", input, input.checkpoint, input.name),
-        (recorded) => machineRest(recorded, "running", "restoreMachine")
-      );
-
-    const deleteMachine: Interface["deleteMachine"] = ({ id }) =>
-      deleting(send("deleteMachine", { id }, id), (recorded) =>
-        machineRest(recorded, "deleted", "deleteMachine")
-      );
-
-    const madeFrom = (
-      name: string,
-      { checkpoint, spec, size, labels }: EnsureOptions
-    ): Effect.Effect<Machine, EnsureError> =>
-      Effect.gen(function* () {
-        const ready =
-          checkpoint === undefined
-            ? false
-            : yield* call("getCheckpoint", { id: checkpoint }, checkpoint).pipe(
-                Effect.map(({ phase }) => phase === "ready"),
-                Effect.catchTag("NotFound", () => Effect.succeed(false))
-              );
-
-        return ready && checkpoint !== undefined
-          ? yield* restoreMachine({
-              checkpoint,
-              name,
-              ...(size === undefined ? {} : { size }),
-              ...(labels === undefined ? {} : { labels }),
-            })
-          : yield* create(name, spec, { labels });
-      });
-
-    const ensuring = (
-      name: string,
-      from: EnsureOptions,
-      again: boolean
-    ): Effect.Effect<Machine, EnsureError> =>
-      Effect.gen(function* () {
-        const found = yield* call("getMachine", { id: name }, name).pipe(
-          Effect.asSome,
-          Effect.catchTag("NotFound", () => Effect.succeedNone)
-        );
-
-        if (Option.isSome(found) && !isUndone(found.value)) {
-          return yield* startMachine({ id: name });
-        }
-
-        return yield* madeFrom(name, from).pipe(
-          Effect.catchTags({
-            Conflict: (conflict) =>
-              again
-                ? Effect.andThen(
-                    deleteMachine({ id: name }),
-                    ensuring(name, from, false)
-                  )
-                : Effect.fail(conflict),
-            Unavailable: (unavailable) =>
-              again && !unavailable.readOnly
-                ? ensuring(name, from, false).pipe(
-                    Effect.catchIf(
-                      (error) => error._tag === "Unavailable" && error.readOnly,
-                      () => Effect.fail(unavailable)
-                    ),
-                    Effect.mapError(making(name))
-                  )
-                : Effect.fail(unavailable),
-          })
-        );
-      });
-
-    const stopMachine: Interface["stopMachine"] = (input) => {
-      const { capture } = input;
-
-      return capture === undefined
-        ? asking("stopMachine", "stopped")(input)
-        : namingWhatMayExist(
-            capture.name,
-            send("stopMachine", input, input.id),
-            (recorded) =>
-              Effect.tap(machineRest(recorded, "stopped", "stopMachine"), () =>
-                checkpointRest(capture.name, "ready", "stopMachine", undefined)
-              )
-          );
-    };
+        return capture === undefined
+          ? asking("stopMachine", "stopped")(deadline)(input)
+          : namingWhatMayExist(
+              capture.name,
+              send("stopMachine", input, input.id, { deadline }),
+              (recorded) =>
+                Effect.tap(
+                  machineRest(recorded, "stopped", "stopMachine", deadline),
+                  () =>
+                    checkpointRest(
+                      capture.name,
+                      "ready",
+                      "stopMachine",
+                      undefined,
+                      deadline
+                    )
+                )
+            );
+      };
 
     const execMachine: Interface["execMachine"] = (input) =>
-      send(
-        "execMachine",
-        input,
-        input.id,
-        undefined,
-        Duration.sum(execWait(input.timeoutSeconds), reply)
-      );
+      send("execMachine", input, input.id, {
+        timeout: Duration.sum(execWait(input.timeoutSeconds), reply),
+      });
 
     return {
       hosts: send("listHosts", {}),
@@ -943,54 +817,122 @@ export const make = (
       getCheckpoint: (input) => send("getCheckpoint", input, input.id),
       getTemplate: (input) => send("getTemplate", input, input.id),
       execMachine,
-      create: bounding(create),
-      ensure: bounding((name, from) => ensuring(name, from, true)),
-      startMachine: bounding(startMachine),
-      stopMachine: bounding(stopMachine),
-      resizeMachine: bounding((input) =>
-        Effect.flatMap(send("resizeMachine", input, input.id), (recorded) =>
-          machineRest(recorded, "resize", "resizeMachine")
-        )
-      ),
-      forkMachine: bounding((input) =>
-        namingWhatMayExist(
-          input.name,
-          send("forkMachine", input, input.machine, input.name),
-          (recorded) => machineRest(recorded, "running", "forkMachine")
-        )
-      ),
-      restoreMachine: bounding(restoreMachine),
-      captureCheckpoint: bounding((input) =>
-        namingWhatMayExist(
-          input.name,
-          send("captureCheckpoint", input, input.machine, input.name),
-          (recorded) =>
-            checkpointRest(recorded.id, "ready", "captureCheckpoint", recorded)
-        )
-      ),
-      buildTemplate: bounding((input) =>
-        Effect.flatMap(
-          send("buildTemplate", input, input.template),
-          (recorded) =>
-            unlessNoWait(
-              recorded,
-              polled(
-                call("getTemplate", { id: input.template }, input.template),
-                builtAt(recorded.id),
-                "buildTemplate",
-                recorded.id
-              )
+      create: bounding(
+        (deadline) =>
+          (name: string, spec: MachineSpec, { labels }: CreateOptions = {}) =>
+            namingWhatMayExist(
+              name,
+              send(
+                "createMachine",
+                {
+                  ...spec,
+                  id: name,
+                  ...(labels === undefined ? {} : { labels }),
+                },
+                name,
+                { made: name, deadline }
+              ),
+              (recorded) =>
+                machineRest(recorded, "running", "createMachine", deadline)
             )
-        )
       ),
-      deleteTemplate: bounding(({ id }) =>
-        deleting(send("deleteTemplate", { id }, id))
+      startMachine: bounding(asking("startMachine", "running")),
+      stopMachine: bounding(stopMachine),
+      resizeMachine: bounding(
+        (deadline) => (input) =>
+          Effect.flatMap(
+            send("resizeMachine", input, input.id, { deadline }),
+            (recorded) =>
+              machineRest(recorded, "resize", "resizeMachine", deadline)
+          )
       ),
-      deleteMachine: bounding(deleteMachine),
-      deleteCheckpoint: bounding(({ id }) =>
-        deleting(send("deleteCheckpoint", { id }, id), (recorded) =>
-          checkpointRest(id, "deleted", "deleteCheckpoint", recorded)
-        )
+      forkMachine: bounding(
+        (deadline) => (input) =>
+          namingWhatMayExist(
+            input.name,
+            send("forkMachine", input, input.machine, {
+              made: input.name,
+              deadline,
+            }),
+            (recorded) =>
+              machineRest(recorded, "running", "forkMachine", deadline)
+          )
+      ),
+      restoreMachine: bounding(
+        (deadline) => (input) =>
+          namingWhatMayExist(
+            input.name,
+            send("restoreMachine", input, input.checkpoint, {
+              made: input.name,
+              deadline,
+            }),
+            (recorded) =>
+              machineRest(recorded, "running", "restoreMachine", deadline)
+          )
+      ),
+      captureCheckpoint: bounding(
+        (deadline) => (input) =>
+          namingWhatMayExist(
+            input.name,
+            send("captureCheckpoint", input, input.machine, {
+              made: input.name,
+              deadline,
+            }),
+            (recorded) =>
+              checkpointRest(
+                recorded.id,
+                "ready",
+                "captureCheckpoint",
+                recorded,
+                deadline
+              )
+          )
+      ),
+      buildTemplate: bounding(
+        (deadline) => (input) =>
+          Effect.flatMap(
+            send("buildTemplate", input, input.template, { deadline }),
+            (recorded) =>
+              unlessNoWait(
+                recorded,
+                polled(
+                  call("getTemplate", { id: input.template }, input.template),
+                  builtAt(recorded.id),
+                  "buildTemplate",
+                  recorded.id,
+                  deadline
+                )
+              )
+          )
+      ),
+      deleteTemplate: bounding(
+        (deadline) =>
+          ({ id }) =>
+            deleting(send("deleteTemplate", { id }, id, { deadline }))
+      ),
+      deleteMachine: bounding(
+        (deadline) =>
+          ({ id }) =>
+            deleting(
+              send("deleteMachine", { id }, id, { deadline }),
+              (recorded) =>
+                machineRest(recorded, "deleted", "deleteMachine", deadline)
+            )
+      ),
+      deleteCheckpoint: bounding(
+        (deadline) =>
+          ({ id }) =>
+            deleting(
+              send("deleteCheckpoint", { id }, id, { deadline }),
+              (recorded) =>
+                checkpointRest(
+                  id,
+                  "deleted",
+                  "deleteCheckpoint",
+                  recorded,
+                  deadline
+                )
+            )
       ),
     } satisfies Interface;
   });
