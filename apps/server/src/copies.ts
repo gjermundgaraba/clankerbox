@@ -14,7 +14,7 @@ import type {
 import { Effect, Option } from "effect";
 
 import type { MachineRow } from "./machine-chart.ts";
-import { notFound } from "./store.ts";
+import { notFound, templateOf } from "./store.ts";
 import type { Interface as Store } from "./store.ts";
 
 export interface Spec {
@@ -50,7 +50,7 @@ export const refusedBySource = (
   Effect.gen(function* () {
     const { source } = found;
 
-    if (source.kind === "base") {
+    if (source.kind === "base" || source.kind === "build") {
       return undefined;
     }
 
@@ -63,10 +63,12 @@ export const refusedBySource = (
       return undefined;
     }
 
-    return found.template === undefined
+    const template = templateOf(source);
+
+    return template === undefined
       ? notFound(source.kind, source.name)
       : new NotBuilt({
-          message: `build ${found.template} went before machine ${found.name} could clone it`,
-          template: templateRef(found.template).template,
+          message: `build ${template} went before machine ${found.name} could clone it`,
+          template: templateRef(template).template,
         });
   });

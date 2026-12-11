@@ -189,7 +189,7 @@ const built = (options?: Parameters<typeof served>[0]) =>
       setup: countsRuns(plane.dir),
     });
     yield* eventually(plane.store.machines, (rows) =>
-      rows.every(({ builder }) => !builder)
+      rows.every(({ source }) => source.kind !== "build")
     );
     plane.fake.calls.length = 0;
 
@@ -213,7 +213,7 @@ const servedWithBuildOf = (
       setup,
     });
     yield* eventually(plane.store.machines, (rows) =>
-      rows.every(({ builder }) => !builder)
+      rows.every(({ source }) => source.kind !== "build")
     );
     plane.fake.calls.length = 0;
     plane.fake.observed.length = 0;
@@ -3371,10 +3371,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       expect((yield* row("old")).source).toStrictEqual({
         kind: "checkpoint",
         name: yield* copyOf("web@1"),
+        template: "web@1",
       });
       expect((yield* row("new")).source).toStrictEqual({
         kind: "checkpoint",
         name: yield* copyOf("web@2"),
+        template: "web@2",
       });
     })
   );

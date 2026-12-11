@@ -495,7 +495,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           setup: { script: tailnetSetup, timeoutSeconds: 30 },
         });
         yield* eventually(store.machines, (rows) =>
-          rows.every(({ builder }) => !builder)
+          rows.every(({ source }) => source.kind !== "build")
         );
 
         const [host] = hosts;

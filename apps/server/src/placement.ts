@@ -6,7 +6,6 @@ import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Array as Arr, Result } from "effect";
 
 import type { Reached } from "./hosts.ts";
-import type { Source } from "./store.ts";
 
 interface Miss {
   readonly why: string;
@@ -167,8 +166,3 @@ export const placing = (
         })
   );
 };
-
-export interface Candidate {
-  readonly host: string;
-  readonly source: Source;
-}

@@ -49,10 +49,7 @@ export const toldNewReach = (row: Facts, told: Reach): boolean =>
     (told.endpoint.host !== row.endpoint?.host ||
       told.endpoint.port !== row.endpoint?.port));
 
-export type Move = Pick<
-  Facts,
-  "host" | "instance" | "pin" | "runtime" | "source"
->;
+export type Move = Pick<Facts, "host" | "instance" | "pin" | "runtime">;
 
 export interface Read extends Begins {
   readonly seen: MachineState;
@@ -487,7 +484,7 @@ const leasesOf = (
     mode: kind === "join" ? "share" : "own",
   };
 
-  return kind === "make" && row.source.kind !== "base"
+  return kind === "make" && "name" in row.source
     ? [
         self,
         { resource: row.source.kind, name: row.source.name, mode: "share" },

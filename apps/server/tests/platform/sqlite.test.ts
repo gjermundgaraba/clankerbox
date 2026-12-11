@@ -242,10 +242,8 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   prepared: false,
   error: undefined,
   resize: undefined,
-  builder: false,
   tailnet: false,
   source: { kind: "base" },
-  template: undefined,
   hostKey: undefined,
   pin: undefined,
   undoneAt: undefined,
@@ -392,14 +390,16 @@ layer(NodeServices.layer)((it) => {
             handle: Handle.make("dev-handle"),
             endpoint: { host: "127.0.0.1", port: 10_000 },
             hostKey: "ssh-ed25519 AAAA",
-            builder: true,
             state: "made.failed",
             prepared: true,
             desired: "stopped",
             error: new Internal({ message: "sshd didn't start" }),
             resize: { cpu: 2, diskGib: 20 },
-            source: { kind: "checkpoint", name: "built-0123456789abcdef" },
-            template: "web@1",
+            source: {
+              kind: "checkpoint",
+              name: "built-0123456789abcdef",
+              template: "web@1",
+            },
             pin: "smolvm 0.0.0-test linux-x64",
           }),
           row("copy", {
@@ -557,12 +557,13 @@ layer(NodeServices.layer)((it) => {
               "tailnet",
               "boots",
               "booting",
-              "unasked",
-              "builder"
+              "unasked"
             )
           )
         ).toStrictEqual(
-          before.machines.map(without("kind", "port", "after", "ephemeral"))
+          before.machines.map(
+            without("kind", "port", "after", "ephemeral", "template")
+          )
         );
         expect(
           after.machines.map(({ state, boots }) => ({ state, boots }))
@@ -822,8 +823,7 @@ layer(NodeServices.layer)((it) => {
           prepared: true,
           error: new Internal({ message: "sshd didn't start" }),
           resize: { cpu: 4, diskGib: 40 },
-          builder: true,
-          source: { kind: "checkpoint", name: "snap" },
+          source: { kind: "build" },
           hostKey: "ssh-ed25519 AAAA",
           pin: "smolvm 0.0.0-test linux-x64",
           boots: 0,
@@ -968,6 +968,9 @@ layer(NodeServices.layer)((it) => {
             insertMachine.run({ name, state, ephemeral, source, port });
           }
 
+          db.exec(`INSERT INTO machines (name, instance, created_at, kind, base, cpu, ram_mib, disk_gib, host, desired, state, prepared, ephemeral, source, template)
+            VALUES ('clone', '0123456789abcdef0123456789abcdef', '2026-10-04T12:00:00.000Z', 'linux', 'ubuntu', 1, 1024, 10, 'linux', 'running', 'made.settled', 0, 0, '{"kind":"checkpoint","name":"built-0123456789abcdef"}', 'web@1')`);
+
           const insertOperation = db.prepare(
             `INSERT INTO operations (id, kind, resource, name, host, boot, sequence, leases)
               VALUES ($name, 'make', 'machine', $name, 'linux', 'boot-1', $sequence, $leases)`
@@ -1024,7 +1027,17 @@ layer(NodeServices.layer)((it) => {
               source,
             ])
         ).toStrictEqual([
-          ["builder", "making.sent", undefined, { kind: "base" }],
+          ["builder", "making.sent", undefined, { kind: "build" }],
+          [
+            "clone",
+            "made.settled",
+            undefined,
+            {
+              kind: "checkpoint",
+              name: "built-0123456789abcdef",
+              template: "web@1",
+            },
+          ],
           ["copy", "making.sent", undefined, { kind: "machine", name: "made" }],
           ["due", "undoing.due", lostWithUpgrade("due"), { kind: "base" }],
           ["made", "made.settled", undefined, { kind: "base" }],
@@ -1038,7 +1051,11 @@ layer(NodeServices.layer)((it) => {
           Option.some("copy"),
         ]);
         expect(sources).toStrictEqual([
-          ["builder", `{"kind":"base"}`],
+          ["builder", `{"kind":"build"}`],
+          [
+            "clone",
+            `{"kind":"checkpoint","name":"built-0123456789abcdef","template":"web@1"}`,
+          ],
           ["copy", `{"kind":"machine","name":"made"}`],
           ["due", `{"kind":"base"}`],
           ["made", `{"kind":"base"}`],
@@ -1379,9 +1396,7 @@ layer(NodeServices.layer)((it) => {
         prepared: true,
         error: new NotFound({ message: "no checkpoint snap", id: "snap" }),
         resize: { cpu: 8 },
-        builder: true,
-        source: { kind: "machine", name: "other" },
-        template: "web@2",
+        source: { kind: "checkpoint", name: "snap", template: "web@2" },
         hostKey: "key",
         pin: "fake 1",
         undoneAt: DateTime.makeUnsafe("2026-10-04T12:02:00Z"),
