@@ -518,7 +518,7 @@ as it is.
   src/agent/manager.rs), and each boot, before it drops to the VM's uid,
   checks what that uid needs, adding only read and search bits within the
   agent rootfs and refusing the boot for a path it can't fix ("[vm-access]
-  refusing to boot"; `ensure`, src/vm_access.rs, called in
+  refusing to boot"; `vm_access::ensure`, src/vm_access.rs, called in
   src/internal_boot.rs). The agent rootfs is exported to the guest
   read-only. Ours: guests can't write
   the shared agent rootfs, and a smolvm host refuses to start while another
