@@ -223,6 +223,28 @@ export default config({
       },
     },
     {
+      files: ["apps/host/src/composition/*.ts", "apps/host/src/main.ts"],
+      rules: {
+        "fence/allowed-imports": [
+          "error",
+          {
+            allow: [
+              "^\\.\\.?/[a-z-]+(/[a-z-]+){0,2}\\.ts$",
+              "^node:",
+              "^@effect/platform-node/",
+              "^@clankerbox/host-contract$",
+              "^@clankerbox/serving(/callers)?$",
+              "^@gjermundgaraba/clankerbox-sdk$",
+              "^@gjermundgaraba/effect-actions/",
+              "^effect(/[a-z]+)?$",
+            ],
+            because:
+              "host composition assembles the host's own files over Node, Effect, the SDK, the host contract and serving; another app or a test-only dependency never ships in the host",
+          },
+        ],
+      },
+    },
+    {
       files: ["apps/host/src/platform/*.ts"],
       rules: {
         "fence/allowed-imports": [

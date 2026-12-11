@@ -15,18 +15,13 @@ separately, and don't deploy, change production hosts, or commit unless asked.
 
 ## Source and scope
 
-- **Pinned in this repo:** `minimumVersion` in
-  `apps/host/src/platform/smolvm/smolvm.ts` is a floor: startup refuses a
-  `smolvm --version` that isn't a `major.minor.patch` at or above it.
-  `requirements.test.ts` fails until README states it. `pin` (`smolvm
-  <version> <platform>-<arch>`) names the release the host's smolvm reports,
-  and is recorded on every machine and on each checkpoint of a running one. The floor is 1.37.7, the
-  tested release, as the code takes the not-found text of 1.37.0, the
-  templates' unshared expansion of 1.37.0 and live vCPUs on Linux aarch64 of
-  1.37.2 (each claim below), and only 1.37.7's source was read. The
-  tested release appears in README (the install snippet, the
-  `runtime.smolvm.prefix` example), Notation below and the permalinks: `git grep -n '<old version>'`
-  finds every place. README pins the `ubuntu` base by digest.
+- **Pinned in this repo:** `minimumVersion` and `pin` in
+  `apps/host/src/platform/smolvm/smolvm.ts`. The floor is 1.37.7, the tested
+  release, as the code takes the not-found text of 1.37.0, the templates'
+  unshared expansion of 1.37.0 and live vCPUs on Linux aarch64 of 1.37.2 (each
+  claim below), and only 1.37.7's source was read. `git grep -n '<old
+  version>'` finds every place the tested release appears. README pins the
+  `ubuntu` base by digest.
 - **Target:** the latest stable published `smol-machines/smolvm` release (its
   release metadata, such as `gh release view --repo smol-machines/smolvm`),
   unless the user names one. Not upstream main, an installed binary or a cached
