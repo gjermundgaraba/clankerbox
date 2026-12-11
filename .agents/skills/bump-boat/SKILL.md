@@ -18,8 +18,7 @@ report what is new and optional separately, and don't commit unless asked.
   `https://docs.boat.dev/llms-full.txt`. Download each into its own empty
   folder and read it there.
 - The live suite, `apps/host/tests/live/boat.test.ts`, run as AGENTS.md's
-  Tests section says. boat offers no expiry for a sandbox or a snapshot, so
-  only a sweep removes what a killed run left.
+  Tests section says.
 
 ## Facts the adapter pins
 

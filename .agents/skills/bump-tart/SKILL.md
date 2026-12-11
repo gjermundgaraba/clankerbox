@@ -23,7 +23,7 @@ operator's Tart, or commit unless asked.
   is refused, as the host reads Tart's VM directories and processes (State,
   stop and capacity, below), which no Tart release promises to keep. Why the
   floor is where it is lives below and in the commit that moved it.
-  `git grep -n '2\.42'` finds every place the tested release appears.
+  `git grep -n '<old version>'` finds every place the tested release appears.
 - **Companions**, re-checked only when they change: Softnet 0.25.0 (README;
   `cirruslabs/softnet`'s releases, read at
   `~/.cache/checkouts/github.com/openai/softnet` as Tart's source is; 0.26.0

@@ -17,10 +17,9 @@ opportunities separately, and don't commit unless asked.
 ## The re-check
 
 `apps/host/tests/live/smol-cloud.test.ts` asserts each fact below. Run it as
-AGENTS.md's Tests section says. It makes at most 3 machines and 3 checkpoints
-at once. A restore drops `ttlSeconds`, so only a sweep bounds one a killed run
-left. The suite writes what the provider said of each item still open to an
-`answers` file beside its ledger: check it for the key before you keep it.
+AGENTS.md's Tests section says. It writes what the provider said of each item
+still open to its `answers` file (`CLANKERBOX_LIVE_ANSWERS`): check it for the
+key before you keep it.
 
 ## Facts the adapter pins
 

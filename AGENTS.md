@@ -124,13 +124,11 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   `tests/kind` by file, each on its own cluster.
 - `vp run test:live` in `apps/host`, with `SMOL_MACHINES_API_KEY` or
   `BOAT_API_KEY` (and `BOAT_ENVIRONMENT` for a key limited to one environment), and `TAILSCALE_AUTHKEY`, set, checks the real accounts. It
-  never runs in CI. It spends money on the operator's account, so run one
-  suite at a time, `CLANKERBOX_LIVE=1 vp test tests/live/<runtime>.test.ts`,
-  in a shell that loads the key for that command alone and never with
-  `set -x`. Each run sweeps before and after, deleting only what
-  `tests/live/sweep.ts` selects as its own or of a run provably over;
-  `CLANKERBOX_LIVE_LIST_ONLY=1` lists and deletes nothing, and
-  `CLANKERBOX_LIVE_OVER` names runs to take as over.
+  never runs in CI. It spends money on the operator's account. To check one
+  account, run its suite alone, `CLANKERBOX_LIVE=1 vp test
+  tests/live/<runtime>.test.ts`, in a shell that loads the key for that
+  command alone and never with `set -x`. After a killed run,
+  `CLANKERBOX_LIVE_LIST_ONLY=1` shows what the next sweep would take.
 - `tests/live/smolvm.test.ts` drives the real smolvm runtime, as root, with
   `CLANKERBOX_LIVE=1` and `SMOLVM_PREFIX` naming an install that carries no
   POSIX ACL. CI's `smolvm` job runs it under the runner's nested KVM, after
