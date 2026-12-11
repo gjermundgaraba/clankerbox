@@ -17,37 +17,9 @@ report what is new and optional separately, and don't commit unless asked.
 - The schema, `https://docs.boat.dev/openapi/boat-v1.yaml`, and the docs,
   `https://docs.boat.dev/llms-full.txt`. Download each into its own empty
   folder and read it there.
-- The live suite, `apps/host/tests/live/boat.test.ts`, which costs starts on
-  the operator's account. Run it once, in `apps/host`, with the key loaded
-  only for that command:
-  `source <checkout>/.envrc && CLANKERBOX_LIVE=1 vp test tests/live/boat.test.ts`.
-  It labels everything it makes `cbx-host=0live-<random>`, a host ID it mints
-  for the run, and a host ID starts with a letter, so no real host's sandbox
-  carries that label. It writes the name of every snapshot it makes, before
-  the save is sent, and the ID of every sandbox, which finds that sandbox's
-  snapshots once it is gone, to its run's ledger,
-  `boat-0live-<random>.ledger` in `~/.local/state/clankerbox-live`
-  (`$XDG_STATE_HOME`, or `CLANKERBOX_LIVE_LEDGERS`, moves it), a folder of
-  mode 0700 and a file of mode 0600 that the suite refuses once open to
-  others; the ledger starts with the host and PID of the run. Each test
-  starts and ends with a sweep (`tests/live/sweep.ts`'s `selected`), which
-  prints what it selects before it deletes anything, and deletes only:
-  sandboxes labelled with this run's host ID, and snapshots in this run's
-  ledger or saved from one of its sandboxes, and the same of a run provably
-  over, one whose ledger names this host and a PID no process holds, or one
-  `CLANKERBOX_LIVE_OVER=0live-…,…` names. It reads which runs are over
-  once, before it lists (`sweepRead`), and retires the ledgers of those
-  runs alone once nothing of them is left (`retiredOver`), so a run that
-  ends while it lists keeps its ledger for the next sweep. A ledger ID
-  never selects a sandbox. What other live runs hold it only lists.
-  `CLANKERBOX_LIVE_LIST_ONLY=1` lists and deletes nothing; run the last test alone with it to see what a
-  sweep would take. boat offers no expiry for a sandbox or a snapshot, so a
-  run's first sweep begins its ledger, before it makes anything, and a run
-  killed at any line leaves what a later run's sweep takes once that run is
-  provably over (`sweep.ts`'s `ledgers`, and its killed-run test). The
-  last test sweeps, asserts that nothing of its run is left, lists what
-  other live runs hold, and removes its ledger; its finding is the
-  zero-leftover listing.
+- The live suite, `apps/host/tests/live/boat.test.ts`, run as AGENTS.md's
+  Tests section says. boat offers no expiry for a sandbox or a snapshot, so
+  only a sweep removes what a killed run left.
 
 ## Facts the adapter pins
 

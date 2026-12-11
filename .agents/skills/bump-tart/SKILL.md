@@ -18,20 +18,12 @@ operator's Tart, or commit unless asked.
 
 ## Source and scope
 
-- **Pinned in this repo:** `minimumVersion` in
-  `apps/host/src/platform/tart/tart.ts` is a floor and `testedVersion` a
-  ceiling, the release this skill last qualified: `supported` accepts a
-  `major.minor.patch` between them, and startup refuses the rest, and a version
-  that names no release, with one message naming the range `qualified` gives. The host reads Tart's VM
-  directories and processes (State, stop and capacity, below), which no Tart
-  release promises to keep, so a newer Tart is refused rather than misread,
-  a machine read `missing` and lost among them. `requirements.test.ts` fails
-  until README's install table and upgrade notes name that range. Why the floor is where
-  it is lives in this skill, below, and in the commit that moved it. The tested
-  release also appears in README (install table, the `runtime.tart.binary` setting)
-  and the tests (`apps/host/tests/platform/tart/tart.test.ts`, whose fake
-  `tart` answers as the tested release; `config.test.ts`):
-  `git grep -n '2\.42'`.
+- **Pinned in this repo:** `minimumVersion` and `testedVersion` in
+  `apps/host/src/platform/tart/tart.ts`. A Tart newer than the tested release
+  is refused, as the host reads Tart's VM directories and processes (State,
+  stop and capacity, below), which no Tart release promises to keep. Why the
+  floor is where it is lives below and in the commit that moved it.
+  `git grep -n '2\.42'` finds every place the tested release appears.
 - **Companions**, re-checked only when they change: Softnet 0.25.0 (README;
   `cirruslabs/softnet`'s releases, read at
   `~/.cache/checkouts/github.com/openai/softnet` as Tart's source is; 0.26.0

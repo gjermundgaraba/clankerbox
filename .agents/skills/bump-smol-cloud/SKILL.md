@@ -16,49 +16,11 @@ opportunities separately, and don't commit unless asked.
 
 ## The re-check
 
-`apps/host/tests/live/smol-cloud.test.ts` asserts each fact below. Run it from
-`apps/host`, in the one shell that loads the keys, and never with `set -x`.
-`vp run test:live` runs every live suite, boat's too when `BOAT_API_KEY` is
-set, so run this one alone:
-
-```sh
-source <path to the .envrc holding SMOL_MACHINES_API_KEY and TAILSCALE_AUTHKEY>
-CLANKERBOX_LIVE=1 vp test tests/live/smol-cloud.test.ts
-```
-
-It spends money: it makes at most 3 machines at once, those from an image with
-a provider expiry, and 3 checkpoints, and deletes them. Every machine it makes
-is named `cbx-0live-<run>-*`: its own, and its host's under the host ID
-`0live-<run>`, which it mints for the run. A host ID starts with a letter, so
-no real host's ID equals that one or starts it, and no real host's machine
-carries the mark. The ID of every checkpoint it mints, and of every machine,
-which finds that machine's checkpoints once it is gone,
-goes to its run's ledger, `smol-cloud-0live-<run>.ledger` in
-`~/.local/state/clankerbox-live` (`$XDG_STATE_HOME`, or
-`CLANKERBOX_LIVE_LEDGERS`, moves it), a folder of mode 0700 and a file of mode
-0600 that the suite refuses once open to others; the ledger starts with the
-host and PID of the run. Each suite starts and ends with a sweep
-(`tests/live/sweep.ts`'s `selected`), which records what it selects before it
-deletes anything, and deletes only: machines named with this run's mark, and
-checkpoints in this run's ledger or of one of its machines, and the same of a
-run provably over, one whose ledger names this host and a PID no process
-holds, or one `CLANKERBOX_LIVE_OVER=0live-…,…` names. It reads which runs
-are over once, before it lists (`sweepRead`), and retires the ledgers of
-those runs alone once nothing of them is left (`retiredOver`), so a run that
-ends while it lists keeps its ledger for the next sweep. A run's first sweep
-begins its ledger, before it makes anything. A ledger ID never
-selects a machine. What other live runs hold it only lists. Each sweep deletes,
-lists again and deletes again, at most 5 times, as smol cloud refuses a
-source's delete while its branch lives. `CLANKERBOX_LIVE_LIST_ONLY=1` lists
-and deletes nothing; run the last suite alone with it to see what a sweep would
-take. A restore drops `ttlSeconds`, so nothing but a sweep bounds one a killed
-run left; each machine the raw suite makes stops itself after 15 minutes idle
-(`autoStopSeconds: 900`). The last suite sweeps, asserts that nothing of its
-run is left, lists what other live runs hold, and removes its ledger. It
-records each listing and what the provider said for each item still open in
-`answers`, `smol-cloud-0live-<run>.answers` beside the ledger unless
-`CLANKERBOX_LIVE_ANSWERS` names another file. Check `answers` for the key
-before you keep it.
+`apps/host/tests/live/smol-cloud.test.ts` asserts each fact below. Run it as
+AGENTS.md's Tests section says. It makes at most 3 machines and 3 checkpoints
+at once. A restore drops `ttlSeconds`, so only a sweep bounds one a killed run
+left. The suite writes what the provider said of each item still open to an
+`answers` file beside its ledger: check it for the key before you keep it.
 
 ## Facts the adapter pins
 
