@@ -82,9 +82,14 @@ const answered = (item: string, answer: unknown) => {
     privateFolder(liveLedgers);
   }
 
-  appendFileSync(answers, `${item}: ${JSON.stringify(answer)}\n`, {
-    mode: 0o600,
-  });
+  appendFileSync(
+    answers,
+    `${item}: ${JSON.stringify(answer)}\n`.replaceAll(
+      key,
+      "<SMOL_MACHINES_API_KEY>"
+    ),
+    { mode: 0o600 }
+  );
 };
 
 const Problem = Schema.Struct({
