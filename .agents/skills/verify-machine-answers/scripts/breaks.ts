@@ -12,7 +12,11 @@ import path from "node:path";
 
 interface Break {
   readonly name: string;
-  readonly config: "TwoClients.cfg" | "MachineAnswers.cfg" | "Drifting.cfg";
+  readonly config:
+    | "TwoClients.cfg"
+    | "MachineAnswers.cfg"
+    | "ThreeClients.cfg"
+    | "Drifting.cfg";
   readonly file: string;
   readonly edits: ReadonlyArray<readonly [find: string, put: string]>;
   readonly violated: string;
@@ -33,6 +37,7 @@ const copied = [
   answers,
   `${skill}/model/MachineAnswers.cfg`,
   `${skill}/model/TwoClients.cfg`,
+  `${skill}/model/ThreeClients.cfg`,
   `${skill}/model/Drifting.cfg`,
   `${skill}/scripts/export-chart.ts`,
 ];
@@ -210,6 +215,18 @@ const breaks: readonly Break[] = [
         `  /\\ landing = NoLanding \\/ hostOperation.kind = "remove"
 `,
         ``,
+      ],
+    ],
+    violated: "RestTrue",
+  },
+  {
+    name: "reads-landing",
+    config: "ThreeClients.cfg",
+    file: answers,
+    edits: [
+      [
+        `IF hostReachable /\\ landing = NoLanding THEN {vm}`,
+        `IF hostReachable THEN {vm}`,
       ],
     ],
     violated: "RestTrue",

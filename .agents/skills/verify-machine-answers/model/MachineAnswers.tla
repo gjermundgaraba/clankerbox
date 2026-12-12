@@ -163,10 +163,11 @@ Answer(k) ==
 
 Read ==
   /\ planeUp /\ row.state # "absent" /\ row.op.id = 0 /\ read = None
-  /\ \E v \in (IF hostReachable THEN {vm} ELSE {"unknown"})
+  /\ \E v \in (IF hostReachable /\ landing = NoLanding THEN {vm} ELSE {"unknown"})
               \cup (IF faults < MaxFaults THEN {"unknown"} ELSE {}) :
        /\ read' = v
-       /\ faults' = IF v = "unknown" /\ hostReachable THEN faults + 1 ELSE faults
+       /\ faults' = IF v = "unknown" /\ hostReachable /\ landing = NoLanding
+                    THEN faults + 1 ELSE faults
   /\ knownHostBoot' = IF hostReachable THEN hostBoot ELSE knownHostBoot
   /\ UNCHANGED <<row, planeUp, setupInMemory, hostReachable, deliveries,
                  cancelsInFlight, requests, nextOp>>
