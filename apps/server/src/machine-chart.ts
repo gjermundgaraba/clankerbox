@@ -493,16 +493,26 @@ const leasesOf = (
 export const machineChart = chartOf(
   machine,
   "machine",
-  (row, kind, { id, boot }) => ({
-    id,
-    kind,
-    resource: "machine",
-    name: row.name,
-    host: row.host,
-    boot,
-    leases: leasesOf(row, kind),
-    to: kind === "resize" ? row.resize : undefined,
-  })
+  (row, kind, { id, boot }) => {
+    const begun = {
+      id,
+      resource: "machine",
+      name: row.name,
+      host: row.host,
+      boot,
+      leases: leasesOf(row, kind),
+    } as const;
+
+    if (kind !== "resize") {
+      return { ...begun, kind };
+    }
+
+    if (row.resize === undefined) {
+      throw new Error(`a resize of ${row.name} began with nothing owed`);
+    }
+
+    return { ...begun, kind, to: row.resize };
+  }
 );
 
 export const desiredOf = ({

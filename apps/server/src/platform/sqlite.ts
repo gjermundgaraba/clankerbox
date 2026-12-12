@@ -25,6 +25,7 @@ import {
   Facts,
   Operation,
   Operations,
+  Resize,
   Store,
   TemplateFacts,
 } from "../store.ts";
@@ -629,9 +630,7 @@ export const open = (
       "SELECT * FROM operations WHERE resource = ? AND name = ? ORDER BY sequence LIMIT 1"
     );
 
-    const insertOperation = yield* prepare(
-      insertInto("operations", Operations.machine)
-    );
+    const insertOperation = yield* prepare(insertInto("operations", Resize));
 
     const deleteOperation = yield* prepare(
       "DELETE FROM operations WHERE id = ?"

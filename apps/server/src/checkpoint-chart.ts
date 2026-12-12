@@ -194,6 +194,5 @@ export const checkpointChart = chartOf(
     host: row.host,
     boot,
     leases: leasesOf(row, kind),
-    to: undefined,
   })
 );

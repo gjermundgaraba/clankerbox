@@ -1,5 +1,5 @@
 import { presets } from "@gjermundgaraba/clankerbox-host/testing";
-import { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { Internal, sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
 import { Brand, DateTime } from "effect";
 
 import type { FreshBoot } from "../src/hosts.ts";
@@ -45,19 +45,17 @@ const operation = {
   boot: "boot",
   sequence: 1,
   leases: [],
-  to: undefined,
 };
 
 export const flight = (
-  kind: OperationOn<"machine">["kind"],
-  fields?: Partial<OperationOn<"machine">>
-): OperationOn<"machine"> => ({
-  ...operation,
-  kind,
-  resource: "machine",
-  name: "dev",
-  ...fields,
-});
+  kind: OperationOn<"machine">["kind"]
+): OperationOn<"machine"> => {
+  const machine = { ...operation, resource: "machine", name: "dev" } as const;
+
+  return kind === "resize"
+    ? { ...machine, kind, to: sizeClasses.small }
+    : { ...machine, kind };
+};
 
 export const checkpointFlight = (
   kind: OperationOn<"checkpoint">["kind"],
