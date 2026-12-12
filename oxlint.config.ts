@@ -19,6 +19,15 @@ const domainImports = [
   "^@clankerbox/host-contract(/traits)?$",
 ];
 
+const compositionImports = [
+  "^node:",
+  "^@effect/platform-node/",
+  "^@clankerbox/serving(/callers)?$",
+  "^@gjermundgaraba/clankerbox-sdk$",
+  "^@gjermundgaraba/effect-actions/",
+  "^effect(/[a-z]+)?$",
+];
+
 const providerClients = [
   "apps/host/src/platform/agent-sandbox/*.ts",
   "apps/host/src/platform/boat/*.ts",
@@ -167,18 +176,9 @@ export default config({
         "fence/allowed-imports": [
           "error",
           {
-            allow: [
-              "^\\.\\.?/[a-z-]+(/[a-z-]+)?\\.ts$",
-              "^node:http$",
-              "^@effect/platform-node/",
-              "^@clankerbox/serving(/callers)?$",
-              "^@gjermundgaraba/clankerbox-sdk$",
-              "^@gjermundgaraba/effect-actions/",
-              "^effect$",
-              "^effect/(cli|http)$",
-            ],
+            allow: ["^\\.\\.?/[a-z-]+(/[a-z-]+)?\\.ts$", ...compositionImports],
             because:
-              "the server reaches a host only over the network: it never loads the host package or a runtime",
+              "server composition assembles the server's own files over Node, Effect, the SDK and serving; it reaches a host only over the network, and another app or a test-only dependency never ships in the server",
           },
         ],
       },
@@ -230,13 +230,8 @@ export default config({
           {
             allow: [
               "^\\.\\.?/[a-z-]+(/[a-z-]+){0,2}\\.ts$",
-              "^node:",
-              "^@effect/platform-node/",
               "^@clankerbox/host-contract$",
-              "^@clankerbox/serving(/callers)?$",
-              "^@gjermundgaraba/clankerbox-sdk$",
-              "^@gjermundgaraba/effect-actions/",
-              "^effect(/[a-z]+)?$",
+              ...compositionImports,
             ],
             because:
               "host composition assembles the host's own files over Node, Effect, the SDK, the host contract and serving; another app or a test-only dependency never ships in the host",
@@ -311,6 +306,25 @@ export default config({
             ],
             because:
               "a command imports effect, the SDK and its siblings; a client knows the control plane's contract, never a host's, and Node and @effect/platform-node are for main.ts",
+          },
+        ],
+      },
+    },
+    {
+      files: ["apps/cli/src/main.ts"],
+      rules: {
+        "fence/allowed-imports": [
+          "error",
+          {
+            allow: [
+              "^\\./[a-z-]+(/[a-z-]+)?\\.ts$",
+              "^node:",
+              "^@effect/platform-node/",
+              "^@gjermundgaraba/clankerbox-sdk$",
+              "^effect(/[a-z]+)?$",
+            ],
+            because:
+              "the CLI's entry runs its commands over Node, Effect and the SDK; the server and other test-only dependencies never ship in the CLI",
           },
         ],
       },

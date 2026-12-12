@@ -1,5 +1,8 @@
+import { globSync } from "node:fs";
+import path from "node:path";
+
 import { RuleTester } from "vite-plus/lint/plugins-dev";
-import { describe, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import repository from "../../../oxlint.config.ts";
 import {
@@ -176,6 +179,28 @@ tester.run("allowed-imports", allowedImportsRule, {
       errors: [{ messageId: "notAllowed" }],
     },
   ].flatMap(onBothDomains),
+});
+
+describe("oxlint.config.ts", () => {
+  it("fences each source file of every app and package under one rule", () => {
+    const fences = (repository.overrides ?? []).filter(
+      ({ rules }) => rules?.["fence/allowed-imports"] !== undefined
+    );
+
+    const fencesOf = (file: string) =>
+      fences.filter(
+        ({ files, excludeFiles = [] }) =>
+          files.some((glob) => path.matchesGlob(file, glob)) &&
+          !excludeFiles.some((glob) => path.matchesGlob(file, glob))
+      ).length;
+
+    const files = globSync("{apps,packages}/*/src/**/*.ts", {
+      cwd: `${import.meta.dirname}/../../..`,
+    });
+
+    expect(files).not.toHaveLength(0);
+    expect(files.filter((file) => fencesOf(file) !== 1)).toStrictEqual([]);
+  });
 });
 
 tester.run("no-impure", noImpureRule, {
