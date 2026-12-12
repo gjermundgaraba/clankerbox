@@ -33,7 +33,7 @@ import {
   Unavailable,
   Unconfirmed,
 } from "./errors.ts";
-import type { ClankerboxError, HostError } from "./errors.ts";
+import type { ClankerboxError } from "./errors.ts";
 import { isTailnetOrLoopback } from "./reach.ts";
 import { version, versionHeader } from "./release.ts";
 import { buildRests, checkpointRests, isResting } from "./resources.ts";
@@ -83,15 +83,6 @@ export type ErrorOf<N extends ServerAction> =
   | Unavailable
   | Internal;
 
-/**
- * What a request of `N` fails with once it waits: its own errors, `Superseded` by a later request,
- * and what its reads find, which is also any error a step leaves on the resource it waits on.
- */
-export type WaitErrorOf<N extends ServerAction> =
-  | ErrorOf<N>
-  | Superseded
-  | HostError;
-
 export interface Options {
   /**
    * How long a mutation may take, its reply and its wait for its machine, checkpoint or build to
@@ -129,7 +120,8 @@ type Waits =
 /**
  * One method per action, named and typed as in the contract, its input optional where each of its
  * fields is. Each request on a machine, checkpoint or build waits until it rests at what it asked,
- * unless `noWait`, and a delete answers whether it found the resource. `execMachine` waits
+ * unless `noWait`, failing also `Superseded` by a later request and with what its reads find, such as
+ * an error a step leaves on the resource, and a delete answers whether it found the resource. `execMachine` waits
  * `timeoutSeconds`, `endTimeout`, `readTimeout` for a step under way on the machine and the reply
  * timeout for the answer, or for as long as the command runs when there is none.
  */
@@ -140,7 +132,7 @@ export type Interface = {
       : [input: Input<N>]
   ) => Effect.Effect<
     N extends Deletes ? Deleted : Success<N>,
-    N extends Waits ? WaitErrorOf<N> : ErrorOf<N>
+    N extends Waits ? ClankerboxError : ErrorOf<N>
   >;
 };
 

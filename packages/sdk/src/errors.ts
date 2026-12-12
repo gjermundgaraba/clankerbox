@@ -272,11 +272,8 @@ const decodeError = Schema.decodeSync(ClankerboxError);
 export function located<E extends ClankerboxError>(error: E, at: Where): E;
 export function located(error: ClankerboxError, at: Where): ClankerboxError {
   return decodeError({
+    ...Record.filter<string, string | undefined>(at, Predicate.isNotUndefined),
     ...encodeError(error),
-    ...Record.filter(
-      Record.map(where, (_, key) => error[key] ?? at[key]),
-      Predicate.isNotUndefined
-    ),
   });
 }
 

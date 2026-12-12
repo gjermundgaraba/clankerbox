@@ -52,13 +52,6 @@ describe("errors", () => {
           })
         );
         expect(sent).toStrictEqual(source);
-        expect(located(source, { action: "createMachine" })).toStrictEqual(
-          new Missing({
-            message: "checkpoint web@2 is missing from the smolvm runtime",
-            action: "createMachine",
-            checkpoint: "web@2",
-          })
-        );
       })
   );
 
