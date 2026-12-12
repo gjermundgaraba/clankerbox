@@ -1045,7 +1045,7 @@ export const make = (
           stopWithin,
           `stop ${machine.name}`
         );
-      }).pipe(Effect.uninterruptible);
+      });
 
     // Kubernetes mounts a claim by name alone:
     // https://kubernetes.io/docs/concepts/storage/persistent-volumes/#claims-as-volumes

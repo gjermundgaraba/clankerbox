@@ -1,11 +1,14 @@
 import { describe, it } from "@effect/vitest";
-import { Duration, Effect, Exit } from "effect";
+import { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { Deferred, Duration, Effect, Exit, Fiber, Redacted } from "effect";
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
 import {
   askedAgain,
   Busy,
+  sender,
   sentUntilHeld,
   Unanswered,
   untilRest,
@@ -92,34 +95,52 @@ describe("a provider's call asked again", () => {
 });
 
 describe("a read until rest", () => {
-  it.effect("reads a poll apart, and answers what it read at rest", () =>
-    Effect.gen(function* () {
-      let reads = 0;
+  it.effect(
+    "reads a poll apart, answers what it read at rest, and fails its late error once its cap passes without rest",
+    () =>
+      Effect.gen(function* () {
+        let reads = 0;
+        const late = new Internal({ message: "late" });
 
-      const resting = yield* Effect.forkChild(
-        untilRest(
-          Effect.sync(() => {
-            reads += 1;
+        const rest = {
+          poll: Duration.seconds(1),
+          within: Duration.seconds(5),
+          late: () => late,
+        };
 
-            return reads;
-          }),
-          (read) => read === 3,
-          Duration.seconds(1)
-        ),
-        { startImmediately: true }
-      );
+        const resting = yield* Effect.forkChild(
+          untilRest(
+            Effect.sync(() => {
+              reads += 1;
 
-      const seen = [reads];
+              return reads;
+            }),
+            (read) => read === 3,
+            rest
+          ),
+          { startImmediately: true }
+        );
 
-      yield* TestClock.adjust("999 millis");
-      seen.push(reads);
-      yield* TestClock.adjust("2 seconds");
+        const moving = yield* Effect.forkChild(
+          untilRest(Effect.succeed(0), (read) => read === 1, rest),
+          { startImmediately: true }
+        );
 
-      expect([seen, resting.pollUnsafe()]).toStrictEqual([
-        [1, 1],
-        Exit.succeed(3),
-      ]);
-    })
+        const seen = [reads];
+
+        yield* TestClock.adjust("999 millis");
+        seen.push(reads);
+        yield* TestClock.adjust("2 seconds");
+        const before = moving.pollUnsafe();
+        yield* TestClock.adjust("3 seconds");
+
+        expect([seen, resting.pollUnsafe(), before]).toStrictEqual([
+          [1, 1],
+          Exit.succeed(3),
+          undefined,
+        ]);
+        expect(moving.pollUnsafe()).toStrictEqual(Exit.fail(late));
+      })
   );
 });
 
@@ -166,6 +187,48 @@ describe("a change sent until it holds", () => {
       );
 
       expect([Exit.isSuccess(ended), lost.sends()]).toStrictEqual([true, 1]);
+    })
+  );
+});
+
+describe("a send to a provider", () => {
+  it.effect("an interrupt in flight ends it only once its answer is read", () =>
+    Effect.gen(function* () {
+      const reached = yield* Deferred.make<undefined>();
+      const answer = yield* Deferred.make<undefined>();
+      let read = false;
+
+      const send = sender<never>(
+        HttpClient.make((request) =>
+          Effect.andThen(
+            Deferred.succeed(reached, undefined),
+            Effect.as(
+              Deferred.await(answer),
+              HttpClientResponse.fromWeb(request, Response.json({}))
+            )
+          )
+        ),
+        "http://provider.test",
+        Effect.succeed(Redacted.make("key")),
+        () => Effect.die("refused")
+      );
+
+      const sending = yield* Effect.forkChild(
+        send(HttpClientRequest.post("/stop"), "change", "once", () =>
+          Effect.sync(() => {
+            read = true;
+          })
+        )
+      );
+
+      yield* Deferred.await(reached);
+      const interrupting = yield* Effect.forkChild(Fiber.interrupt(sending));
+      yield* Effect.yieldNow;
+      const cutBeforeAnswer = interrupting.pollUnsafe();
+      yield* Deferred.succeed(answer, undefined);
+      yield* Fiber.join(interrupting);
+
+      expect([cutBeforeAnswer, read]).toStrictEqual([undefined, true]);
     })
   );
 });

@@ -33,6 +33,7 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
+  timeoutFail,
 } from "../../runtime.ts";
 import type {
   Command,
@@ -51,7 +52,9 @@ import type { HostSettings } from "../../settings.ts";
 import {
   KeyedApiUrl,
   apiKey,
-  bounded,
+  lateAt,
+  restWithin,
+  settling,
   providerErrors,
   sentUntilHeld,
   triesAfterLoss,
@@ -187,7 +190,7 @@ const retryable = (error: { readonly _tag: string }): error is Refused =>
 const oversized = (error: Refused) =>
   error.status === 422 && error.detail.startsWith("machine size exceeds");
 
-const internal = (what: string) => (error: ApiError) =>
+const internal = (what: string) => (error: ApiError | Internal) =>
   new Internal({ message: `${what}: ${error.message}` });
 
 const autoStopSeconds = (account: Api.Account) =>
@@ -316,7 +319,7 @@ export const make = (
       untilRest(
         api.machine(handle),
         (found) => !transitional.has(found.state),
-        poll
+        settling("smol cloud", poll, `machine ${handle}'s move`)
       );
 
     const resized = (machine: Target, asked: Api.Sizes) =>
@@ -388,7 +391,7 @@ export const make = (
       untilRest(
         record(handle),
         (found) => !transitional.has(found?.state ?? "missing"),
-        poll
+        settling("smol cloud", poll, `machine ${handle}'s move`)
       );
 
     const sent = (machine: Target, move: Api.Verb | "delete", state: string) =>
@@ -478,6 +481,10 @@ export const make = (
       );
 
       return settle(machine, goal, stands).pipe(
+        timeoutFail(
+          restWithin,
+          lateAt("smol cloud", `bringing ${machine.name} ${goal}`)
+        ),
         Effect.catchIf(fromApi, refused)
       );
     };
@@ -564,12 +571,6 @@ export const make = (
 
         return yield* new Internal({ message });
       });
-
-    const settled = (machine: Target, goal: Goal) =>
-      bounded(
-        "smol cloud",
-        `bringing ${machine.name} ${goal}`
-      )(toward(machine, goal));
 
     const lenders = new Map<Handle, Semaphore.Semaphore>();
 
@@ -686,13 +687,13 @@ export const make = (
       untilRest(
         api.checkpoint(checkpoint),
         ({ status }) => checkpointEnds.has(status),
-        poll
+        settling("smol cloud", poll, `checkpoint ${checkpoint}'s move`)
       );
 
     const checkpointDeleted = (
       checkpoint: Handle,
       refusedAtRest = 0
-    ): Effect.Effect<void, ApiError> =>
+    ): Effect.Effect<void, ApiError | Internal> =>
       api.deleteCheckpoint(checkpoint).pipe(
         Effect.catchIf(isConflict, (refusal) =>
           Effect.flatMap(api.checkpoint(checkpoint), ({ status }) => {
@@ -711,7 +712,10 @@ export const make = (
                 );
           })
         ),
-        Effect.catchIf(isGone, () => Effect.void)
+        Effect.catchIf(
+          (error) => error._tag !== "Internal" && isGone(error),
+          () => Effect.void
+        )
       );
 
     const checkpointsOf = (machine: Target) =>
@@ -1006,14 +1010,11 @@ export const make = (
           }
 
           return { handle, sizes: sizesOf(found, machine) };
-        }).pipe(bounded("smol cloud", `make ${machine.name}`)),
-      start: (machine) =>
-        toward(machine, "running").pipe(
-          bounded("smol cloud", `start ${machine.name}`)
-        ),
+        }),
+      start: (machine) => toward(machine, "running"),
       stop: (machine) =>
         Effect.mapError(
-          settled(machine, "stopped"),
+          toward(machine, "stopped"),
           (error) => new Internal({ message: error.message })
         ),
       delete: (machine) =>
@@ -1026,7 +1027,6 @@ export const make = (
             })
           ),
           Effect.catchTag("HeldByFork", (held) => heldUp(machine, held)),
-          bounded("smol cloud", `delete ${machine.name}`),
           Effect.mapError((error) => new Internal({ message: error.message }))
         ),
       capture: (machine) =>
@@ -1063,11 +1063,8 @@ export const make = (
 
             return { handle: checkpoint.id };
           })
-        ).pipe(bounded("smol cloud", `capture ${machine.name}`)),
-      resize: (machine, to) =>
-        resizing(machine, to).pipe(
-          bounded("smol cloud", `resize ${machine.name}`)
         ),
+      resize: (machine, to) => resizing(machine, to),
       sizes: (machine) =>
         Effect.map(
           Effect.mapError(
@@ -1089,8 +1086,7 @@ export const make = (
                   message: `smol cloud keeps checkpoint ${checkpoint.name}: ${error.detail}`,
                 })
               : internal(`delete checkpoint ${checkpoint.name}`)(error)
-          ),
-          bounded("smol cloud", `delete checkpoint ${checkpoint.name}`)
+          )
         ),
       exec,
     };

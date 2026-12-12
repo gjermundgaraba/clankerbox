@@ -38,21 +38,7 @@ const answerWithin: Readonly<Record<Asked, Duration.Duration>> = {
   settle: Duration.minutes(5),
 };
 
-export const stepWithin = Duration.minutes(10);
-
-export const bounded =
-  (provider: string, what: string) =>
-  <A, E, R>(step: Effect.Effect<A, E, R>): Effect.Effect<A, E | Internal, R> =>
-    step.pipe(
-      timeoutFail(
-        stepWithin,
-        () =>
-          new Internal({
-            message: `${what} didn't end at ${provider} within ${Duration.format(stepWithin)}`,
-          })
-      ),
-      Effect.uninterruptible
-    );
+export const restWithin = Duration.minutes(10);
 
 export class Unanswered extends Schema.TaggedError<
   Unanswered,
@@ -185,7 +171,8 @@ const exchanged = <A, E>(
   ).pipe(
     Effect.mapError(lost(call)),
     Effect.flatMap(read),
-    within(asked, call)
+    within(asked, call),
+    Effect.uninterruptible
   );
 };
 
@@ -278,23 +265,43 @@ export const sender =
 
 export const triesAfterLoss = 3;
 
+export interface Rest {
+  readonly poll: Duration.Duration;
+  readonly within: Duration.Duration;
+  readonly late: () => Internal;
+}
+
 export function untilRest<A, B extends A, E, R>(
   read: Effect.Effect<A, E, R>,
   rests: (found: A) => found is B,
-  poll: Duration.Duration
-): Effect.Effect<B, E, R>;
+  rest: Rest
+): Effect.Effect<B, E | Internal, R>;
 export function untilRest<A, E, R>(
   read: Effect.Effect<A, E, R>,
   rests: (found: A) => boolean,
-  poll: Duration.Duration
-): Effect.Effect<A, E, R>;
+  rest: Rest
+): Effect.Effect<A, E | Internal, R>;
 export function untilRest<A, E, R>(
   read: Effect.Effect<A, E, R>,
   rests: (found: A) => boolean,
-  poll: Duration.Duration
-): Effect.Effect<A, E, R> {
-  return Effect.repeat(read, { until: rests, schedule: Schedule.spaced(poll) });
+  { poll, within: cap, late }: Rest
+): Effect.Effect<A, E | Internal, R> {
+  return Effect.repeat(read, {
+    until: rests,
+    schedule: Schedule.spaced(poll),
+  }).pipe(timeoutFail(cap, late));
 }
+
+export const lateAt = (provider: string, what: string) => (): Internal =>
+  new Internal({
+    message: `${what} didn't end at ${provider} within ${Duration.format(restWithin)}`,
+  });
+
+export const settling = (
+  provider: string,
+  poll: Duration.Duration,
+  what: string
+): Rest => ({ poll, within: restWithin, late: lateAt(provider, what) });
 
 export interface Change<A, S, E, F, G, R> {
   readonly send: Effect.Effect<S, E | Unanswered, R>;

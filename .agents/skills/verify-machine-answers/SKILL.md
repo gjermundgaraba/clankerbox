@@ -133,9 +133,14 @@ A pass covers this scope, and only it:
 - **The setup script is lost with the control plane's memory**, as in the code.
   A make not yet delivered when the process dies is undone.
 - **The runtime changes the VM only in steps**, each change atomic. A step cut
-  short may make its change or not, and reports `cancelled` only once it ended,
-  which is what Tart's and smolvm's masked stops give. Outside `Drifting.cfg` a
-  VM changes by itself never, and a host's restart leaves it where it is.
+  short may make its change or not, and reports `cancelled` only once it ended.
+  With `CutsLand`, set in every config, a start, stop or remove cut before it
+  changed the VM may still change it once, at any later moment (`LandCut`), as
+  a boat resume answered before the cut goes on at boat. Until it lands the host
+  begins no step, as each boat step first waits for its sandbox to rest; a host
+  that begins one meanwhile breaks `RestTrue` within a minute of `TwoClients.cfg`.
+  Outside `Drifting.cfg` a VM changes by itself never otherwise, and a host's
+  restart leaves it where it is.
 - **`Drifting.cfg`**: one client beside the creator, a step or read that fails,
   a host restart, and nine operations, with `Drifts` and `LandsLate` set. `Drift` stops a
   running VM once, at any moment. `LandLate` makes a VM once, of a make that
@@ -211,6 +216,7 @@ Each model part stands for this code:
 | `Crash`, `Revive`                | a new process: the store stays, `creates` goes; `machines.ts` start-up     |
 | `Drift`                          | a provider stopping a machine unasked; the fake runtime's `drift` hook     |
 | `LandLate`                       | a provider making a machine whose answer was lost; the fake's `landLate` hook |
+| `HostCancel`'s `landing`, `LandCut` | a rented step cut between its sends while its provider still moves the machine; `provider-http.ts` `exchanged`; boat's `rested` before each step |
 | `hostKeepsTombstone`, `AdapterTombstoneSweep` | a rented runtime's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/tombstones.ts` `bury`, `refuse` and its sweep |
 | `Shown`                          | `machine-view.ts` `phaseShown`, in `Machines.get` and `list`               |
 | `Answer`                         | `packages/sdk/src/client.ts` `machineRest`, `following`, `gone`, `kept`, `answerOf` |
