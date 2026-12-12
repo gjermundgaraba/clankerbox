@@ -18,8 +18,7 @@ opportunities separately, and don't commit unless asked.
 
 `apps/host/tests/live/smol-cloud.test.ts` asserts each fact below. Run it as
 AGENTS.md's Tests section says. It writes what the provider said of each item
-still open to its `answers` file (`CLANKERBOX_LIVE_ANSWERS`): check it for the
-key before you keep it.
+still open to its `answers` file (`CLANKERBOX_LIVE_ANSWERS`).
 
 ## Facts the adapter pins
 
