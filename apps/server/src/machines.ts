@@ -81,12 +81,12 @@ import {
 } from "./operations.ts";
 import { placing, unjoinedCopy } from "./placement.ts";
 import { machineStep, refOf } from "./steps.ts";
+import type { Build, Origin } from "./steps.ts";
 import { notFound, readUntil, Store } from "./store.ts";
 import type {
   BuildRow,
   Interface as StoreInterface,
   OperationOn,
-  Source,
   TemplateRow,
 } from "./store.ts";
 import {
@@ -164,7 +164,7 @@ const movesOn = (error: MachineRow["error"]): boolean =>
   error?._tag === "Capacity";
 
 interface CreateHeldInMemory {
-  readonly setup: Setup | undefined;
+  readonly build: Build | undefined;
   readonly untried: readonly string[];
 }
 
@@ -623,7 +623,7 @@ export const make = (
               store,
               found,
               op,
-              creates.get(found.name)?.setup,
+              creates.get(found.name)?.build,
               settings.authorizedKeys,
               {
                 mint,
@@ -659,9 +659,9 @@ export const make = (
     const born = (
       name: string,
       { spec, labels }: Made,
-      source: Source,
+      origin: Origin,
       info: HostInfo,
-      held: CreateHeldInMemory
+      untried: readonly string[]
     ) =>
       Effect.gen(function* () {
         const created: MachineRow = {
@@ -683,7 +683,7 @@ export const make = (
           error: undefined,
           resize: undefined,
           tailnet: spec.tailnet,
-          source,
+          source: origin.kind === "build" ? { kind: "build" } : origin,
           hostKey: undefined,
           pin: info.pin,
           undoneAt: undefined,
@@ -693,7 +693,10 @@ export const make = (
         };
 
         yield* store.insertMachine(created);
-        creates.set(name, held);
+        creates.set(name, {
+          build: origin.kind === "build" ? origin : undefined,
+          untried,
+        });
         yield* drive(name);
 
         return created;
@@ -711,13 +714,20 @@ export const make = (
           : yield* absent(next);
       });
 
-    const copy = (name: string, made: Made, info: HostInfo, source: Source) =>
-      Effect.map(
-        born(name, made, source, info, { setup: undefined, untried: [] }),
-        (created) => shown(created)
+    const copy = (
+      name: string,
+      made: Made,
+      info: HostInfo,
+      origin: Exclude<Origin, { readonly kind: "base" | "build" }>
+    ) =>
+      Effect.map(born(name, made, origin, info, []), (created) =>
+        shown(created)
       );
 
-    const fromBase = (request: BaseCreate, setup?: Setup) =>
+    const fromBase = (
+      request: BaseCreate,
+      origin: Extract<Origin, { readonly kind: "base" | "build" }>
+    ) =>
       Effect.gen(function* () {
         const {
           id: name,
@@ -748,9 +758,9 @@ export const make = (
         return yield* born(
           name,
           { spec, labels },
-          { kind: setup === undefined ? "base" : "build" },
+          origin,
           first,
-          { setup, untried: rest.map(({ id }) => id) }
+          rest.map(({ id }) => id)
         );
       });
 
@@ -803,10 +813,12 @@ export const make = (
     const create: Interface["create"] = (request) =>
       "template" in request
         ? fromTemplate(request)
-        : Effect.map(fromBase(request), (created) => shown(created));
+        : Effect.map(fromBase(request, { kind: "base" }), (created) =>
+            shown(created)
+          );
 
     const build: Interface["build"] = ({ setup, ...request }) =>
-      fromBase(request, setup);
+      fromBase(request, { kind: "build", setup });
 
     const fork = ({ machine: id, name, labels, size }: ForkRequest) =>
       Effect.gen(function* () {
