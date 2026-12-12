@@ -1565,29 +1565,17 @@ describe("a boat make of a type the account's plan no longer offers", () => {
   );
 });
 
-describe("a boat step's bound", () => {
+describe("a boat wait's cap", () => {
   it.effect(
-    "ends a start whose every resume is lost while boat moves the sandbox for minutes, within 10 minutes, failed Internal",
+    "ends a start whose sandbox boat never stops moving, within 10 minutes, failed Internal",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
-          let movingFor = 0;
-
-          const { runtime } = yield* scriptedBoat((route) => {
-            if (route === "POST /sandboxes/bx1/resume") {
-              movingFor = 1100;
-
-              return new Response("<html>bad gateway</html>", { status: 502 });
-            }
-
-            if (route === "GET /sandboxes/bx1") {
-              movingFor = Math.max(0, movingFor - 1);
-
-              return sandboxIn(movingFor > 0 ? "provisioning" : "archived");
-            }
-
-            return undefined;
-          });
+          const { runtime } = yield* scriptedBoat((route) =>
+            route === "GET /sandboxes/bx1"
+              ? sandboxIn("provisioning")
+              : undefined
+          );
 
           const ended = yield* endedWithin(runtime.start(bx1), "10 minutes");
 

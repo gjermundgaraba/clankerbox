@@ -143,10 +143,13 @@ Each line names where the code holds it and how to check it again.
   each goal from each state.)
 - Each request is bounded by `answerWithin` in `platform/provider-http.ts`: 30
   seconds for a read, a minute for a change. A request unanswered by then is
-  one whose answer was lost. Each provider call of a step, a make, start,
-  stop, delete, resize or capture, is `bounded` there, 10 minutes for
-  all its requests and polls, and runs whole: a later request cuts the step
-  short only once it has ended.
+  one whose answer was lost. Each send runs whole (`exchanged`), so a later
+  request cuts a step only between sends, and each wait in `untilRest` fails
+  past its cap, `restWithin` for a sandbox's move.
+- A read straight after boat answers a resume or a stop shows the sandbox
+  moving or `archiving`, never at its old rest, so a step's `rested` wait
+  before it acts sees a cut step's change still landing. Not yet measured
+  live: send a resume, read at once, and expect no `archived`.
 - The apt Tailscale package enables its own `tailscaled` unit on boat's
   systemd guest, which the linux base script disables. (The live suite's
   tailnet findings.)

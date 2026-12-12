@@ -170,8 +170,8 @@ launch a new run. A control plane that is down answers `Unavailable`, exit 1.
 stops it with `TERM`, as its unit's stop does, and `fault.sh <run> start-host <id>`
 starts either again on the same port under a new `boot`. `stop-host` waits for
 the host to exit. A `smol-cloud` or `boat` host exits only once each step in
-flight has ended, which a rented step bounds at 10 minutes, so kill a host that
-holds a capture rather than stop it.
+flight has ended its request to the provider and its cleanup, which can take
+minutes, so kill a host that holds a capture rather than stop it.
 `fault.sh <run> freeze-host <id>` sends `STOP` to a host, so every call to it
 times out while it keeps its machines and steps, and `fault.sh <run> thaw-host
 <id>` sends `CONT`.

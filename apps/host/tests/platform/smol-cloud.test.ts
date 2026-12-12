@@ -1932,7 +1932,7 @@ describe("a smol cloud 429", () => {
   );
 });
 
-describe("a smol cloud step's deadline", () => {
+describe("a smol cloud wait's cap", () => {
   it.effect(
     "ends a read of the account the provider never answers, failed Internal",
     () =>
@@ -1985,10 +1985,10 @@ describe("a smol cloud step's deadline", () => {
   );
 
   it.effect(
-    "ends a make whose retries ran and whose machine never starts in 10 minutes, failed Internal",
+    "ends a make whose machine never leaves starting once its wait for the start has run 10 minutes, failed Internal",
     () =>
       Effect.gen(function* () {
-        const making = yield* scriptedMake(2);
+        const making = yield* scriptedMake(0);
 
         yield* TestClock.adjust("10 minutes");
 

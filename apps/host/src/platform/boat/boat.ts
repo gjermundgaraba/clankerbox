@@ -44,7 +44,7 @@ import type { HostSettings } from "../../settings.ts";
 import {
   KeyedApiUrl,
   apiKey,
-  bounded,
+  restWithin,
   sentUntilHeld,
   triesAfterLoss,
   untilRest,
@@ -346,10 +346,18 @@ export const make = (
         );
 
     const toward = <G extends Goal>(machine: Target, goal: G) =>
-      untilRest(Effect.map(read(machine), heldOf), endsAt(goal), pollEvery);
+      untilRest(Effect.map(read(machine), heldOf), endsAt(goal), {
+        poll: pollEvery,
+        within: restWithin,
+        what: `boat bringing ${machine.name} ${goal}`,
+      });
 
     const rested = (machine: Target) =>
-      untilRest(Effect.map(read(machine), heldOf), rests, pollEvery);
+      untilRest(Effect.map(read(machine), heldOf), rests, {
+        poll: pollEvery,
+        within: restWithin,
+        what: `boat's move of ${machine.name}`,
+      });
 
     const pinned = (machine: Target) =>
       api.sshKey(machine.handle, channel.publicKey).pipe(
@@ -380,7 +388,11 @@ export const make = (
         const { held } = yield* untilRest(
           Effect.map(read(machine), restoringOf),
           restored,
-          pollEvery
+          {
+            poll: pollEvery,
+            within: restWithin,
+            what: `boat's ${what} of ${machine.name}`,
+          }
         );
 
         switch (held) {
@@ -494,8 +506,7 @@ export const make = (
                 found === undefined ? Effect.fail(lost) : Effect.void
               )
             ),
-            Effect.mapError(failure(`${what} ${machine.name}`)),
-            bounded("boat", `${what} ${machine.name}'s save`)
+            Effect.mapError(failure(`${what} ${machine.name}`))
           );
         }
 
@@ -504,15 +515,15 @@ export const make = (
             .saved(name)
             .pipe(Effect.mapError(internal(`couldn't read snapshot ${name}`))),
           (found) => found === undefined || settled.has(found.status),
-          pollEvery
-        ).pipe(
-          timeoutFail(
-            savingWithin,
-            () =>
+          {
+            poll: pollEvery,
+            within: savingWithin,
+            what: `boat's save of ${machine.name} as ${name}`,
+            late: () =>
               new Internal({
                 message: `boat is still saving ${machine.name} as ${name} after ${Duration.format(savingWithin)}, so this ${what} failed though nothing is wrong with the machine: boat's saves of one disk have taken from 11 to 47 minutes. Asking for a ${what} again starts a fresh save, and may succeed. The save left running, ${name}, is billed as a snapshot until ${machine.name}'s next start or delete deletes it, and each ${what} asked again that also runs out leaves another`,
-              })
-          )
+              }),
+          }
         );
 
         if (snapshot?.status !== "ready") {
@@ -685,7 +696,15 @@ export const make = (
             }
           }
         }
-      });
+      }).pipe(
+        timeoutFail(
+          restWithin,
+          () =>
+            new Internal({
+              message: `boat's resize of ${machine.name} didn't end within ${Duration.format(restWithin)}`,
+            })
+        )
+      );
 
     const runtime: Found = {
       traits,
@@ -827,10 +846,11 @@ export const make = (
             }
 
             return { handle, sizes: sizesOf(type) };
-          }).pipe(bounded("boat", `make ${machine.name}`));
+          });
         }),
       start: (machine) =>
         Effect.gen(function* () {
+          yield* rested(machine);
           yield* sentUntilHeld({
             send: api.resume(machine.handle).pipe(
               Effect.catchTag(
@@ -866,19 +886,15 @@ export const make = (
               }),
           });
           yield* ready(machine, "start");
-        }).pipe(bounded("boat", `start ${machine.name}`)),
-      stop: (machine) =>
-        bounded("boat", `stop ${machine.name}`)(stopped(machine)),
+        }),
+      stop: (machine) => Effect.andThen(rested(machine), stopped(machine)),
       delete: (machine) =>
         Effect.gen(function* () {
           yield* api
             .remove(machine.handle)
             .pipe(Effect.mapError(internal(`couldn't delete ${machine.name}`)));
           yield* toward(machine, "gone");
-        }).pipe(
-          bounded("boat", `delete ${machine.name}`),
-          Effect.andThen(Effect.sync(() => pins.delete(machine.handle)))
-        ),
+        }).pipe(Effect.andThen(Effect.sync(() => pins.delete(machine.handle)))),
       checkpointsOf,
       capture: (machine, checkpoint) =>
         Effect.gen(function* () {
@@ -894,7 +910,7 @@ export const make = (
           const type = yield* typeFor(to, machine.name);
 
           yield* retyped(machine, type);
-        }).pipe(bounded("boat", `resize ${machine.name}`)),
+        }),
       sizes: (machine) =>
         Effect.flatMap(read(machine), (sandbox) =>
           Effect.map(sandboxType(machine, sandbox), sizesOf)
@@ -907,8 +923,7 @@ export const make = (
                   message: `boat is still saving ${checkpoint.handle}, and deletes a snapshot only once it is saved`,
                 })
               : internal(`couldn't delete snapshot ${checkpoint.handle}`)(error)
-          ),
-          bounded("boat", `delete checkpoint ${checkpoint.name}`)
+          )
         ),
       exec: (machine, command) =>
         channel.exec(
