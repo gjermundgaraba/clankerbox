@@ -278,6 +278,7 @@ export const migrations: readonly string[] = [
     'ramMib', coalesce(resize ->> 'ramMib', ram_mib),
     'diskGib', coalesce(resize ->> 'diskGib', disk_gib)
   ) WHERE resize IS NOT NULL`,
+  "UPDATE machines SET state = 'made.stepping.joining' WHERE state LIKE 'made.stepping.joining.%'",
 ];
 
 const isSqliteError = (
