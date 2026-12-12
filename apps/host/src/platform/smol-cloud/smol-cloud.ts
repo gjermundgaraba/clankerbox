@@ -33,6 +33,7 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
+  timeoutFail,
 } from "../../runtime.ts";
 import type {
   Command,
@@ -441,7 +442,7 @@ export const make = (
         }
 
         if (move === "wait") {
-          yield* rested(machine.handle);
+          yield* Effect.sleep(poll);
 
           return yield* settle(machine, goal, stands);
         }
@@ -486,6 +487,13 @@ export const make = (
       );
 
       return settle(machine, goal, stands).pipe(
+        timeoutFail(
+          restWithin,
+          () =>
+            new Internal({
+              message: `smol cloud bringing ${machine.name} ${goal} didn't end within ${Duration.format(restWithin)}`,
+            })
+        ),
         Effect.catchIf(fromApi, refused)
       );
     };

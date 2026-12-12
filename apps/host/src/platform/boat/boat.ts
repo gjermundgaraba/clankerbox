@@ -29,6 +29,7 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
+  timeoutFail,
 } from "../../runtime.ts";
 import type {
   Dial,
@@ -648,7 +649,7 @@ export const make = (
 
             case "moving":
             case "stopping": {
-              yield* rested(machine);
+              yield* Effect.sleep(pollEvery);
               break;
             }
 
@@ -695,7 +696,15 @@ export const make = (
             }
           }
         }
-      });
+      }).pipe(
+        timeoutFail(
+          restWithin,
+          () =>
+            new Internal({
+              message: `boat's resize of ${machine.name} didn't end within ${Duration.format(restWithin)}`,
+            })
+        )
+      );
 
     const runtime: Found = {
       traits,
