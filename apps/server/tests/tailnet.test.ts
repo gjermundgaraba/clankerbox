@@ -239,7 +239,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(minted).toStrictEqual(["tskey-auth-build-1"]);
 
-        const created = yield* client.create("box", { template: "web" });
+        const created = yield* client.createMachine({
+          id: "box",
+          template: "web",
+        });
 
         yield* Deferred.await(entered);
 
@@ -281,7 +284,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const { client, hosts, tailnetOf } = yield* served(joining(tailnet));
 
-        yield* client.create("dev", onTailnet("dev"));
+        yield* client.createMachine(onTailnet("dev"));
         yield* tailnetOf();
         yield* client.stopMachine({ id: "dev" });
         yield* client.startMachine({ id: "dev" });
@@ -299,7 +302,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { tailnet } = minting({ refuse: { count: 1 } });
         const { client, tailnetOf } = yield* served(joining(tailnet));
 
-        yield* client.create("dev", onTailnet("dev"));
+        yield* client.createMachine(onTailnet("dev"));
 
         const machine = yield* tailnetOf();
 
@@ -327,7 +330,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           tailscaled: "refuses",
         });
 
-        yield* client.create("dev", onTailnet("dev"));
+        yield* client.createMachine(onTailnet("dev"));
 
         const machine = yield* tailnetOf();
 
@@ -346,7 +349,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         joining(tailnet, { recheck: Duration.millis(100) })
       );
 
-      yield* client.create("dev", onTailnet("dev"));
+      yield* client.createMachine(onTailnet("dev"));
 
       const joined = yield* eventually(
         shown(),
@@ -369,7 +372,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           tailscaled: false,
         });
 
-        yield* client.create("dev", onTailnet("dev"));
+        yield* client.createMachine(onTailnet("dev"));
 
         expect((yield* tailnetOf()).tailnet).toStrictEqual({
           state: "missing",
@@ -404,7 +407,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(built.tailnet).toBe(true);
         expect(minted).toStrictEqual(["tskey-auth-build-1"]);
 
-        yield* client.create("box", { template: "web" });
+        yield* client.createMachine({ id: "box", template: "web" });
 
         expect((yield* tailnetOf("box")).tailnet).toStrictEqual(joinedName);
         expect(minted).toStrictEqual([
@@ -435,7 +438,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           setup: { script: tailnetSetup, timeoutSeconds: 30 },
         });
 
-        const box = yield* client.create("box", { template: "web" });
+        const box = yield* client.createMachine({ id: "box", template: "web" });
 
         yield* Effect.sleep(Duration.millis(300));
 
@@ -463,8 +466,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { tailnet } = minting();
         const { client, shown, tailnetOf } = yield* served(joining(tailnet));
 
-        yield* client.create("dev", onTailnet("dev"));
-        yield* client.create("plain", request("plain"));
+        yield* client.createMachine(onTailnet("dev"));
+        yield* client.createMachine(request("plain"));
         yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
         yield* client.forkMachine({ machine: "plain", name: "plain-copy" });
         yield* client.deleteMachine({ id: "dev" });
@@ -485,7 +488,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           joining(tailnet)
         );
 
-        yield* client.create("dev", onTailnet("dev"));
+        yield* client.createMachine(onTailnet("dev"));
         yield* tailnetOf();
         yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
         yield* client.buildTemplate({
@@ -508,7 +511,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           [
             client.forkMachine({ machine: "dev", name: "forked" }),
             client.restoreMachine({ checkpoint: "snap", name: "restored" }),
-            client.create("clone", { template: "web" }),
+            client.createMachine({ id: "clone", template: "web" }),
           ],
           Effect.flip
         );
@@ -539,10 +542,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           hosts: [{ id: "plain" }, { id: "joins", options: { tailnet: true } }],
         });
 
-        const placed = yield* client.create("dev", onTailnet("dev"));
+        const placed = yield* client.createMachine(onTailnet("dev"));
 
         const refused = yield* Effect.flip(
-          client.create("pinned", { ...onTailnet("pinned"), host: "plain" })
+          client.createMachine({
+            ...onTailnet("pinned"),
+            id: "pinned",
+            host: "plain",
+          })
         );
 
         expect(placed.tailnet).toMatchObject({ state: "pending" });
@@ -567,7 +574,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         const create = yield* Effect.flip(
-          client.create("dev", onTailnet("dev"))
+          client.createMachine(onTailnet("dev"))
         );
 
         const build = yield* Effect.flip(
@@ -596,7 +603,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           joining(tailnet)
         );
 
-        yield* client.create("dev", onTailnet("dev"));
+        yield* client.createMachine(onTailnet("dev"));
         yield* tailnetOf();
 
         for (const held of hosts[0]?.fake.machines.values() ?? []) {
@@ -624,7 +631,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           joining(tailnet)
         );
 
-        yield* asking.create("dev", onTailnet("dev"));
+        yield* asking.createMachine(onTailnet("dev"));
         yield* Deferred.await(entered);
         yield* eventually(
           store.operationOn("machine", "dev"),
@@ -657,7 +664,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           joining(tailnet, { recheck: Duration.millis(100) })
         );
 
-        yield* client.create("dev", onTailnet("dev"));
+        yield* client.createMachine(onTailnet("dev"));
         yield* client.stopMachine({ id: "dev" });
 
         const [host] = hosts;
@@ -685,7 +692,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const first = yield* planned.start();
         const client = yield* clientOf(first.url);
 
-        yield* client.create("dev", onTailnet("dev"));
+        yield* client.createMachine(onTailnet("dev"));
         yield* eventually(
           client.getMachine({ id: "dev" }),
           (machine) => machine.tailnet?.state === "joined"

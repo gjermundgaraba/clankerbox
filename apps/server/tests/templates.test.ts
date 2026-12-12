@@ -207,7 +207,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const current = read.builds.find(({ id }) => id === read.current)!;
 
-        const made = yield* client.create("dev", {
+        const made = yield* client.createMachine({
+          id: "dev",
           template: "web",
           size: current.size!,
         });
@@ -246,7 +247,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* client.buildTemplate(web({ base: "debian" }));
 
         const read = yield* client.getTemplate({ id: "web" });
-        const made = yield* client.create("dev", { template: "web@1" });
+
+        const made = yield* client.createMachine({
+          id: "dev",
+          template: "web@1",
+        });
 
         expect(read.current).toBe("web@2");
         expect(
@@ -272,7 +277,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const client = yield* clientOf(first.url);
 
         yield* client.buildTemplate(web());
-        yield* client.create("dev", { template: "web" });
+        yield* client.createMachine({ id: "dev", template: "web" });
 
         const dev = Option.getOrThrow(yield* first.store.findMachine("dev"));
 
@@ -388,7 +393,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const built = yield* client.buildTemplate(web());
 
         const pinned = yield* Effect.flip(
-          client.create("dev", { template: "web@1" })
+          client.createMachine({ id: "dev", template: "web@1" })
         );
 
         expect(built).toMatchObject({ id: "web@3", phase: "ready" });
@@ -622,7 +627,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         const built = yield* client.buildTemplate(web());
-        const clone = yield* client.create("dev", { template: "web" });
+
+        const clone = yield* client.createMachine({
+          id: "dev",
+          template: "web",
+        });
 
         expect(built).toMatchObject({
           phase: "ready",
@@ -700,7 +709,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const [copy] = yield* served.store.checkpoints;
 
         yield* host.fake.lose(copy?.handle ?? Handle.make("none"));
-        yield* Effect.flip(client.create("dev", { template: "web" }));
+        yield* Effect.flip(
+          client.createMachine({ id: "dev", template: "web" })
+        );
 
         const read = yield* eventually(
           client.getTemplate({ id: "web" }),
@@ -825,7 +836,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { release, entered } = host.fake.holdNext("restore");
 
         const cloning = yield* Effect.forkChild(
-          client.create("copy", { template: "web@1" })
+          client.createMachine({ id: "copy", template: "web@1" })
         );
 
         yield* entered;
@@ -861,7 +872,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, host } = served;
 
         yield* client.buildTemplate(web());
-        yield* client.create("dev", { template: "web" });
+        yield* client.createMachine({ id: "dev", template: "web" });
 
         const deleted = yield* client.deleteTemplate({ id: "web" });
 
@@ -869,7 +880,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(deleted).toBe("deleted");
         expect(yield* client.deleteTemplate({ id: "web" })).toBe("absent");
-        expect(yield* client.templates).toStrictEqual([]);
+        expect(yield* client.listTemplates()).toStrictEqual([]);
         expect(callsTo(host, "deleteCheckpoint")).toHaveLength(1);
         expect(yield* client.getMachine({ id: "dev" })).toMatchObject({
           phase: "settled",
@@ -898,7 +909,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const dying = yield* Effect.forkChild(host.dispose);
 
       yield* eventually(
-        client.hosts,
+        client.listHosts(),
         ([only]) => only?.state === "unreachable"
       );
       yield* loopRead.release;
@@ -1000,7 +1011,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         }).pipe(Effect.provideService(References.MinimumLogLevel, "All"));
 
         yield* client.buildTemplate(web({ setup: { script } }));
-        yield* client.create("kept-6f1c", { template: "web" });
+        yield* client.createMachine({ id: "kept-6f1c", template: "web" });
 
         const failed = yield* Effect.flip(
           client.buildTemplate(web({ setup: { script: `${script}exit 3\n` } }))

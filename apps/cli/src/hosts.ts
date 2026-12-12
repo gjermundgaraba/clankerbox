@@ -78,7 +78,7 @@ export const hosts = listCommand({
   name: "hosts",
   description: `${actionsByName.listHosts.description} Prints whether each answers, with its runtime, versions, bases and the size classes it offers.`,
   key: "hosts",
-  read: (client) => client.hosts,
+  read: (client) => client.listHosts(),
   encode: encodeHost,
   rows: (answers) => hostRows(answers),
 });
@@ -86,7 +86,7 @@ export const hosts = listCommand({
 export const capacity = Command.make("capacity", clientFlags, (flags) =>
   withClient(flags, (client) =>
     Effect.gen(function* () {
-      const report = yield* client.capacity;
+      const report = yield* client.getCapacity();
 
       if (flags.json) {
         return yield* Console.log(JSON.stringify(encodeCapacity(report)));

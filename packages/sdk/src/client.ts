@@ -27,6 +27,7 @@ import { describeIssues } from "./describe.ts";
 import {
   Internal,
   Invalid,
+  located,
   Missing,
   Superseded,
   Unavailable,
@@ -36,21 +37,7 @@ import type { ClankerboxError, HostError } from "./errors.ts";
 import { isTailnetOrLoopback } from "./reach.ts";
 import { version, versionHeader } from "./release.ts";
 import { buildRests, checkpointRests, isResting } from "./resources.ts";
-import type {
-  Build,
-  BuildRequest,
-  CapacityReport,
-  Minted,
-  Token,
-  Checkpoint,
-  Executed,
-  Host,
-  Labels,
-  ListFilter,
-  Machine,
-  MachineSpec,
-  Template,
-} from "./resources.ts";
+import type { Build, Checkpoint, Machine, Template } from "./resources.ts";
 
 const ServerUrl = Schema.String.check(
   Schema.makeFilter(
@@ -124,82 +111,38 @@ export interface Options {
 /** A delete of a resource that is already gone is `absent`: done either way. */
 export type Deleted = "deleted" | "absent";
 
-export interface CreateOptions {
-  readonly labels?: Labels | undefined;
-}
-
 type Reads = "getMachine" | "getCheckpoint" | "getTemplate";
 
-type Lists = "listMachines" | "listCheckpoints";
+type Deletes = Extract<ServerAction, `delete${string}`>;
 
 type Waits =
+  | "createMachine"
   | "startMachine"
   | "stopMachine"
   | "resizeMachine"
   | "forkMachine"
   | "restoreMachine"
-  | "captureCheckpoint";
+  | "captureCheckpoint"
+  | "buildTemplate"
+  | Deletes;
 
 /**
- * One method per read and per request on a resource, named and typed as in the contract. Each
- * request waits until its resource rests at what it asked, unless `noWait`.
+ * One method per action, named and typed as in the contract, its input optional where each of its
+ * fields is. Each request on a machine, checkpoint or build waits until it rests at what it asked,
+ * unless `noWait`, and a delete answers whether it found the resource. `execMachine` waits
+ * `timeoutSeconds`, `endTimeout`, `readTimeout` for a step under way on the machine and the reply
+ * timeout for the answer, or for as long as the command runs when there is none.
  */
-export type Calls = {
-  readonly [N in Reads]: (
-    input: Input<N>
-  ) => Effect.Effect<Success<N>, ErrorOf<N>>;
-} & {
-  readonly [N in Lists]: (
-    filter?: ListFilter
-  ) => Effect.Effect<Success<N>, ErrorOf<N>>;
-} & {
-  readonly [N in Waits]: (
-    input: Input<N>
-  ) => Effect.Effect<Success<N>, WaitErrorOf<N>>;
-};
-
-export interface Interface extends Calls {
-  readonly hosts: Effect.Effect<readonly Host[], ErrorOf<"listHosts">>;
-  readonly capacity: Effect.Effect<CapacityReport, ErrorOf<"getCapacity">>;
-  readonly tokens: Effect.Effect<readonly Token[], ErrorOf<"listTokens">>;
-  readonly mintToken: (
-    input: Input<"mintToken">
-  ) => Effect.Effect<Minted, ErrorOf<"mintToken">>;
-  readonly revokeToken: (
-    input: Input<"revokeToken">
-  ) => Effect.Effect<Token, ErrorOf<"revokeToken">>;
-  readonly templates: Effect.Effect<
-    readonly Template[],
-    ErrorOf<"listTemplates">
+export type Interface = {
+  readonly [N in ServerAction]: (
+    ...input: Record<string, never> extends Input<N>
+      ? [input?: Input<N>]
+      : [input: Input<N>]
+  ) => Effect.Effect<
+    N extends Deletes ? Deleted : Success<N>,
+    N extends Waits ? WaitErrorOf<N> : ErrorOf<N>
   >;
-  /** `createMachine`, then waits for the machine to rest. */
-  readonly create: (
-    name: string,
-    spec: MachineSpec,
-    options?: CreateOptions
-  ) => Effect.Effect<Machine, WaitErrorOf<"createMachine">>;
-  /**
-   * `execMachine`, waiting `timeoutSeconds`, `endTimeout`, `readTimeout` for a step under way on the
-   * machine and the reply timeout for the answer, or for as long as the command runs when there is
-   * none.
-   */
-  readonly execMachine: (
-    input: Input<"execMachine">
-  ) => Effect.Effect<Executed, ErrorOf<"execMachine">>;
-  /** `buildTemplate`, then waits for the build to end. */
-  readonly buildTemplate: (
-    input: BuildRequest
-  ) => Effect.Effect<Build, WaitErrorOf<"buildTemplate">>;
-  readonly deleteTemplate: (
-    input: Input<"deleteTemplate">
-  ) => Effect.Effect<Deleted, WaitErrorOf<"deleteTemplate">>;
-  readonly deleteMachine: (
-    input: Input<"deleteMachine">
-  ) => Effect.Effect<Deleted, WaitErrorOf<"deleteMachine">>;
-  readonly deleteCheckpoint: (
-    input: Input<"deleteCheckpoint">
-  ) => Effect.Effect<Deleted, WaitErrorOf<"deleteCheckpoint">>;
-}
+};
 
 /**
  * The server answers a mutation once it has recorded it, and the client waits by reading. Nothing
@@ -360,7 +303,7 @@ const deleting = <R>(
 const making =
   (name: string) =>
   (error: ClankerboxError): ClankerboxError =>
-    error.located({ made: name });
+    located(error, { made: name });
 
 const mayHaveRun = (error: ClankerboxError): boolean =>
   error._tag === "Unavailable" && !error.readOnly;
@@ -591,7 +534,7 @@ const rested = <A, B>(
   );
 
   return bounded(looked, subject, deadline).pipe(
-    Effect.mapError((error) => error.located({ action, id: subject }))
+    Effect.mapError((error) => located(error, { action, id: subject }))
   );
 };
 
@@ -650,7 +593,9 @@ export const make = (
       sent?: Sent
     ): Effect.Effect<Success<N>, ErrorOf<N>> =>
       call(name, input, subject, sent).pipe(
-        Effect.mapError((error) => error.located({ action: name, id: subject }))
+        Effect.mapError((error) =>
+          located(error, { action: name, id: subject })
+        )
       );
 
     const timeout = options?.timeout;
@@ -780,36 +725,29 @@ export const make = (
       });
 
     return {
-      hosts: send("listHosts", {}),
-      listMachines: (filter) => send("listMachines", filter ?? {}),
-      listCheckpoints: (filter) => send("listCheckpoints", filter ?? {}),
-      capacity: send("getCapacity", {}),
-      tokens: send("listTokens", {}),
+      listHosts: (input) => send("listHosts", input ?? {}),
+      getCapacity: (input) => send("getCapacity", input ?? {}),
+      listTokens: (input) => send("listTokens", input ?? {}),
       mintToken: (input) => send("mintToken", input, input.name),
       revokeToken: (input) => send("revokeToken", input, input.name),
-      templates: send("listTemplates", {}),
+      listTemplates: (input) => send("listTemplates", input ?? {}),
+      listMachines: (input) => send("listMachines", input ?? {}),
+      listCheckpoints: (input) => send("listCheckpoints", input ?? {}),
       getMachine: (input) => send("getMachine", input, input.id),
       getCheckpoint: (input) => send("getCheckpoint", input, input.id),
       getTemplate: (input) => send("getTemplate", input, input.id),
       execMachine,
-      create: bounding(
-        (deadline) =>
-          (name: string, spec: MachineSpec, { labels }: CreateOptions = {}) =>
-            namingWhatMayExist(
-              name,
-              send(
-                "createMachine",
-                {
-                  ...spec,
-                  id: name,
-                  ...(labels === undefined ? {} : { labels }),
-                },
-                name,
-                { made: name, deadline }
-              ),
-              (recorded) =>
-                machineRest(recorded, "running", "createMachine", deadline)
-            )
+      createMachine: bounding(
+        (deadline) => (input) =>
+          namingWhatMayExist(
+            input.id,
+            send("createMachine", input, input.id, {
+              made: input.id,
+              deadline,
+            }),
+            (recorded) =>
+              machineRest(recorded, "running", "createMachine", deadline)
+          )
       ),
       startMachine: bounding(asking("startMachine", "running")),
       stopMachine: bounding(stopMachine),

@@ -179,7 +179,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* Effect.addFinalizer(() => served.crash);
 
-        const listed = yield* (yield* clientOf(served.url, { token })).tokens;
+        const listed = yield* (yield* clientOf(served.url, {
+          token,
+        })).listTokens();
 
         expect(
           listed.map(({ name, mintedBy }) => [name, mintedBy])
@@ -275,9 +277,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(refused.message).toContain("refused this caller");
         expect(
-          (yield* (yield* clientOf(second.url, { token: fresh })).tokens).map(
-            ({ name, revokedAt }) => [name, revokedAt !== undefined]
-          )
+          (yield* (yield* clientOf(second.url, {
+            token: fresh,
+          })).listTokens()).map(({ name, revokedAt }) => [
+            name,
+            revokedAt !== undefined,
+          ])
         ).toStrictEqual([
           ["root", false],
           ["leaked", true],

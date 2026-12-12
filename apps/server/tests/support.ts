@@ -109,7 +109,7 @@ export const createWithLogin = (client: Client.Interface, name: string) =>
       template: "keyed",
       setup: { script: `#!/bin/sh\n${hostKeySetup}`, timeoutSeconds: 30 },
     }),
-    client.create(name, { template: "keyed" })
+    client.createMachine({ id: name, template: "keyed" })
   );
 
 export const at = ({ state, desired, phase }: Machine) => [

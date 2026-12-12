@@ -91,8 +91,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { url } = yield* running();
         const client = yield* clientOf(url);
 
-        const hosts = yield* client.hosts;
-        const made = yield* client.create("dev", spec);
+        const hosts = yield* client.listHosts();
+        const made = yield* client.createMachine({ ...spec, id: "dev" });
         const stopped = yield* client.stopMachine({ id: "dev" });
 
         const resized = yield* client.resizeMachine({
@@ -141,7 +141,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* served.hosts[2]!.dispose;
 
         const client = yield* clientOf(served.url);
-        const [up, draining, down] = yield* client.hosts;
+        const [up, draining, down] = yield* client.listHosts();
 
         expect(up).toMatchObject({
           id: "one",
@@ -186,7 +186,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         const client = yield* clientOf(served.url);
-        const [up, refused, open] = yield* client.hosts;
+        const [up, refused, open] = yield* client.listHosts();
 
         expect(up).toMatchObject({ id: "linux", state: "up" });
         expect(refused).toMatchObject({ id: "mac", state: "unreachable" });
@@ -195,7 +195,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
         expect(open).toMatchObject({ id: "open", state: "up" });
 
-        yield* client.create("dev", { ...spec, host: "linux" });
+        yield* client.createMachine({ ...spec, id: "dev", host: "linux" });
 
         const [machine] = yield* client.listMachines();
 
@@ -213,8 +213,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { url } = yield* running();
         const client = yield* clientOf(url);
 
-        yield* client.create("source", spec);
-        yield* client.create("taken", spec);
+        yield* client.createMachine({ ...spec, id: "source" });
+        yield* client.createMachine({ ...spec, id: "taken" });
 
         const missing = yield* Effect.flip(
           client.restoreMachine({ checkpoint: "gone", name: "fresh" })
@@ -251,20 +251,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const { fake } = served.hosts[0]!;
         const client = yield* clientOf(served.url);
-        const before = yield* client.capacity;
+        const before = yield* client.getCapacity();
 
-        yield* client.create("dev", spec);
+        yield* client.createMachine({ ...spec, id: "dev" });
 
-        const after = yield* client.capacity;
+        const after = yield* client.getCapacity();
 
         fake.failNext(
           "capacity",
           new Internal({ message: "smolvm machine status didn't answer" })
         );
 
-        const unread = yield* client.capacity;
-        const hosts = yield* client.hosts;
-        const placed = yield* client.create("other", spec);
+        const unread = yield* client.getCapacity();
+        const hosts = yield* client.listHosts();
+        const placed = yield* client.createMachine({ ...spec, id: "other" });
 
         expect(before).toStrictEqual({
           usage: [
@@ -299,8 +299,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { url, store } = yield* running();
         const client = yield* clientOf(url);
 
-        yield* client.create("dev", {
+        yield* client.createMachine({
           ...spec,
+          id: "dev",
           runtime: runtimes.smolvm,
         });
 
@@ -497,10 +498,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const errors = yield* Effect.flatMap(Client.make(url), (client) =>
           Effect.all([
-            Effect.flip(client.hosts),
+            Effect.flip(client.listHosts()),
             Effect.flip(client.listMachines()),
             Effect.flip(client.getMachine({ id: "dev" })),
-            Effect.flip(client.create("dev", spec)),
+            Effect.flip(client.createMachine({ ...spec, id: "dev" })),
           ])
         ).pipe(Effect.provide(older));
 
@@ -527,7 +528,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           setup: { script: "#!/bin/sh\n" },
         });
 
-        const listed = yield* client.templates;
+        const listed = yield* client.listTemplates();
         const read = yield* client.getTemplate({ id: "web" });
         const deleted = yield* client.deleteTemplate({ id: "web" });
 
@@ -540,7 +541,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           builds: [{ id: "web@1", base: "ubuntu" }],
         });
         expect(deleted).toBe("deleted");
-        expect(yield* client.templates).toStrictEqual([]);
+        expect(yield* client.listTemplates()).toStrictEqual([]);
       })
   );
 
@@ -564,7 +565,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { release, entered } = host!.fake.holdNext("create");
         const client = yield* clientOf(url);
 
-        const sent = yield* Effect.forkChild(client.create("dev", spec));
+        const sent = yield* Effect.forkChild(
+          client.createMachine({ ...spec, id: "dev" })
+        );
 
         yield* entered;
         yield* Fiber.interrupt(sent);
@@ -748,7 +751,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* laptopClient.mintToken({ name: "phone" });
         yield* rootClient.revokeToken({ name: "deputy" });
 
-        const listed = yield* laptopClient.tokens;
+        const listed = yield* laptopClient.listTokens();
 
         expect(
           listed.map(({ name, mintedBy, revokedAt }) => [
@@ -786,7 +789,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const after = yield* store.tokens;
 
         for (const refused of [
-          yield* Effect.flip(rootClient.tokens),
+          yield* Effect.flip(rootClient.listTokens()),
           yield* Effect.flip(rootClient.mintToken({ name: "more" })),
           yield* Effect.flip(rootClient.revokeToken({ name: "laptop" })),
         ]) {

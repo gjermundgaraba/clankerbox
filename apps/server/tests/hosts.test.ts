@@ -107,11 +107,11 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             throw new Error("a plane without a host");
           }
 
-          yield* client.create("one", request("one"));
-          yield* client.create("two", request("two"));
+          yield* client.createMachine(request("one"));
+          yield* client.createMachine(request("two"));
           yield* host.dispose;
           yield* eventually(
-            client.hosts,
+            client.listHosts(),
             ([only]) => only?.state === "unreachable"
           );
           yield* Effect.sleep(Duration.millis(200));
@@ -148,7 +148,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           const client = yield* clientOf(served.url);
 
-          yield* client.create("dev", request("dev", { host: "smolvm" }));
+          yield* client.createMachine(request("dev", { host: "smolvm" }));
           yield* patched(served.store, "dev", { host: "flaky" });
 
           for (const _ of [1, 2]) {
@@ -157,7 +157,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             );
           }
 
-          yield* client.capacity;
+          yield* client.getCapacity();
           yield* Effect.flip(client.execMachine({ id: "dev", argv: ["true"] }));
 
           expect(
@@ -381,9 +381,9 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             });
 
             const client = yield* clientOf(served.url);
-            const report = yield* client.capacity;
+            const report = yield* client.getCapacity();
 
-            yield* client.create("dev", request("dev", { host: "smolvm" }));
+            yield* client.createMachine(request("dev", { host: "smolvm" }));
             yield* patched(served.store, "dev", { host: "paged" });
 
             const exec = yield* Effect.flip(
@@ -429,7 +429,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           const client = yield* clientOf(served.url);
 
-          yield* client.create("dev", request("dev", { host: "smolvm" }));
+          yield* client.createMachine(request("dev", { host: "smolvm" }));
           yield* patched(served.store, "dev", { host: "stopping" });
 
           const exec = yield* Effect.flip(
@@ -455,8 +455,8 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const began = path.join(host.dir, "began");
           const ran = path.join(host.dir, "ran");
 
-          yield* client.create("dev", request("dev"));
-          yield* client.create("other", request("other"));
+          yield* client.createMachine(request("dev"));
+          yield* client.createMachine(request("other"));
 
           const cut = yield* Effect.forkChild(
             Effect.flip(
@@ -543,7 +543,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           const client = yield* clientOf(served.url);
 
-          yield* client.create("dev", request("dev", { host: "smolvm" }));
+          yield* client.createMachine(request("dev", { host: "smolvm" }));
           yield* patched(served.store, "dev", { host: "ending" });
 
           const executed = yield* client.execMachine({
@@ -572,10 +572,10 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           const client = yield* clientOf(served.url);
 
-          yield* client.create("dev", request("dev", { host: "smolvm" }));
+          yield* client.createMachine(request("dev", { host: "smolvm" }));
           yield* patched(served.store, "dev", { host: "gone" });
 
-          const report = yield* client.capacity;
+          const report = yield* client.getCapacity();
 
           const exec = yield* Effect.flip(
             client.execMachine({ id: "dev", argv: ["true"] })
@@ -626,7 +626,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           });
 
           const client = yield* clientOf(served.url);
-          const [took, report] = yield* Effect.timed(client.capacity);
+          const [took, report] = yield* Effect.timed(client.getCapacity());
 
           expect(
             report.unreported.map(({ host, state }) => [host, state])
@@ -651,10 +651,10 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           const client = yield* clientOf(served.url);
 
-          yield* client.create("dev", request("dev", { host: "smolvm" }));
+          yield* client.createMachine(request("dev", { host: "smolvm" }));
           yield* patched(served.store, "dev", { host: "old" });
 
-          const report = yield* client.capacity;
+          const report = yield* client.getCapacity();
 
           const exec = yield* Effect.flip(
             client.execMachine({ id: "dev", argv: ["true"] })

@@ -96,7 +96,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const first = yield* planned.start();
         const client = yield* clientOf(first.url, { noWait: true });
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         yield* copying.entered;
         yield* first.crash;
         yield* copying.release;
@@ -124,7 +124,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, asking, fake, restart, first } = yield* killedPlane();
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
         yield* eventually(
           client.getCheckpoint({ id: "snap" }),
@@ -168,7 +168,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, asking, fake, restart } = yield* killedPlane();
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         fake.calls.length = 0;
 
         const deleting = fake.holdNext("delete");
@@ -190,7 +190,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const { client, asking, fake, restart } = yield* killedPlane();
 
-      yield* client.create("dev", request("dev"));
+      yield* client.createMachine(request("dev"));
       yield* client.stopMachine({ id: "dev" });
 
       const booting = fake.holdNext("admit");
@@ -218,7 +218,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { asking, fake, restart } = yield* killedPlane();
         const preparing = fake.holdNext("exec");
 
-        yield* asking.create("dev", request("dev"));
+        yield* asking.createMachine(request("dev"));
         yield* preparing.entered;
 
         const second = yield* restart;
@@ -240,8 +240,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, restart } = yield* killedPlane();
 
-        yield* client.create("dev", request("dev"));
-        yield* client.create("other", request("other"));
+        yield* client.createMachine(request("dev"));
+        yield* client.createMachine(request("other"));
         yield* client.stopMachine({ id: "other" });
         fake.calls.length = 0;
 
@@ -271,7 +271,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, first, fake, planned, restart } = yield* killedPlane();
         const [host] = planned.hosts;
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         fake.calls.length = 0;
 
         yield* applying(first.store, "dev", {
@@ -296,7 +296,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, first, fake, planned, restart } = yield* killedPlane();
         const [host] = planned.hosts;
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         yield* client.stopMachine({ id: "dev" });
         fake.calls.length = 0;
 
@@ -333,7 +333,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const client = yield* clientOf(served.url);
         const [host] = served.hosts;
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         yield* client.stopMachine({ id: "dev" });
 
         const resizing = host!.fake.holdNext("resize");
@@ -359,7 +359,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, first, fake, planned, restart } = yield* killedPlane();
         const [host] = planned.hosts;
 
-        yield* client.create("template", request("template"));
+        yield* client.createMachine(request("template"));
         fake.calls.length = 0;
 
         const template = Option.getOrThrow(
@@ -398,7 +398,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, first, fake, planned, restart } = yield* killedPlane();
         const [host] = planned.hosts;
 
-        yield* client.create("template", request("template"));
+        yield* client.createMachine(request("template"));
         fake.calls.length = 0;
 
         const template = Option.getOrThrow(
@@ -431,7 +431,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, first, fake, planned, restart } = yield* killedPlane();
         const [host] = planned.hosts;
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
         fake.calls.length = 0;
 
@@ -485,7 +485,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, first, fake, planned, restart } = yield* killedPlane();
         const [host] = planned.hosts;
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
         fake.calls.length = 0;
 
@@ -544,7 +544,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const [host] = served.hosts;
         const creating = host!.fake.holdNext("create");
 
-        yield* asking.create("dev", request("dev"));
+        yield* asking.createMachine(request("dev"));
         yield* creating.entered;
         yield* restartedHost(host!);
 
@@ -571,7 +571,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const client = yield* clientOf(served.url);
       const [host] = served.hosts;
 
-      yield* client.create("dev", request("dev"));
+      yield* client.createMachine(request("dev"));
 
       const stopping = host!.fake.holdNext("stop");
 
@@ -675,7 +675,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const [host] = served.hosts;
         const lines: string[] = [];
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         yield* restartedHost(host!, { logger: heard(lines) });
         yield* eventually(
           Effect.sync(() => adoptsOf(lines, "dev")),
@@ -701,8 +701,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             Option.getOrUndefined(Option.map(found, ({ handle }) => handle))
           );
 
-        yield* client.create("ok", request("ok"));
-        yield* client.create("broken", request("broken"));
+        yield* client.createMachine(request("ok"));
+        yield* client.createMachine(request("broken"));
 
         const before = [yield* handleOf("ok"), yield* handleOf("broken")];
 
@@ -761,7 +761,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           template: "web",
           setup: { script: "#!/bin/sh\n" },
         });
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
         yield* client.captureCheckpoint({ machine: "dev", name: "gone" });
 
@@ -786,7 +786,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           }
         }
 
-        const created = yield* client.create("fast", { template: "web" });
+        const created = yield* client.createMachine({
+          id: "fast",
+          template: "web",
+        });
 
         const restored = yield* client.restoreMachine({
           checkpoint: "snap",
@@ -818,7 +821,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const [host] = planned.hosts;
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         yield* host!.dispose;
 
         const second = yield* restart;

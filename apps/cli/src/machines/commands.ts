@@ -97,11 +97,11 @@ export const create = Command.make(
         Effect.gen(function* () {
           const spec = yield* flagsSpec("create", flags);
 
-          return yield* client.create(
-            flags.name,
-            spec,
-            yield* labelled(flags.label)
-          );
+          return yield* client.createMachine({
+            ...spec,
+            id: flags.name,
+            ...(yield* labelled(flags.label)),
+          });
         }),
       encode: encodeMachine,
       text: newId,
