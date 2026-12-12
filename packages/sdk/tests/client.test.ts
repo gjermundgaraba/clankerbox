@@ -155,8 +155,8 @@ describe("client", () => {
           Effect.all({
             machines: client.listMachines(),
             checkpoints: client.listCheckpoints(),
-            hosts: client.hosts,
-            capacity: client.capacity,
+            hosts: client.listHosts(),
+            capacity: client.getCapacity(),
           })
         );
 
@@ -178,11 +178,11 @@ describe("client", () => {
 
         yield* withClient(stub, (client) =>
           Effect.gen(function* () {
-            yield* client.hosts;
+            yield* client.listHosts();
             yield* client.listMachines();
             yield* client.listCheckpoints();
-            yield* client.capacity;
-            yield* client.create("dev", spec);
+            yield* client.getCapacity();
+            yield* client.createMachine({ ...spec, id: "dev" });
             yield* client.getMachine({ id: "dev" });
             yield* client.startMachine({ id: "dev" });
             yield* client.stopMachine({ id: "dev" });
@@ -192,9 +192,9 @@ describe("client", () => {
             yield* client.getCheckpoint({ id: "snap" });
             yield* client.restoreMachine({ checkpoint: "snap", name: "again" });
             yield* client.buildTemplate(webBuild);
-            yield* client.templates;
+            yield* client.listTemplates();
             yield* client.getTemplate({ id: "web" });
-            yield* client.create("cloned", { template: "web" });
+            yield* client.createMachine({ id: "cloned", template: "web" });
             yield* client.deleteTemplate({ id: "web" });
             yield* client.deleteCheckpoint({ id: "snap" });
             yield* client.deleteMachine({ id: "dev" });
@@ -213,7 +213,7 @@ describe("client", () => {
           const stub = server({ templates: [template("web")] });
 
           const made = yield* withClient(stub, (client) =>
-            client.create("box", { template: "web", size: "medium" })
+            client.createMachine({ id: "box", template: "web", size: "medium" })
           );
 
           expect(stub.creates).toStrictEqual([
@@ -232,8 +232,8 @@ describe("client", () => {
 
           const seen = yield* withClient(stub, (client) =>
             Effect.gen(function* () {
-              yield* client.create("dev", spec, { labels });
-              yield* client.create("plain", spec);
+              yield* client.createMachine({ ...spec, id: "dev", labels });
+              yield* client.createMachine({ ...spec, id: "plain" });
               yield* client.forkMachine({
                 machine: "dev",
                 name: "copy",
@@ -459,7 +459,8 @@ describe("client", () => {
         Effect.gen(function* () {
           const error = yield* withClient(
             server({ bases: ["macos"] }),
-            (client) => Effect.flip(client.create("dev", spec))
+            (client) =>
+              Effect.flip(client.createMachine({ ...spec, id: "dev" }))
           );
 
           expect(error._tag).toBe("NotOffered");
@@ -528,8 +529,10 @@ describe("client", () => {
 
           const refused = yield* withClient(stub, (client) =>
             Effect.all([
-              Effect.flip(client.create("2dev", { template: "web" })),
-              Effect.flip(client.create("2dev", spec)),
+              Effect.flip(
+                client.createMachine({ id: "2dev", template: "web" })
+              ),
+              Effect.flip(client.createMachine({ ...spec, id: "2dev" })),
             ])
           );
 
@@ -564,7 +567,11 @@ describe("client", () => {
                 })
               ),
               Effect.flip(
-                client.create("new", spec, { labels: { "Bad Key": "x" } })
+                client.createMachine({
+                  ...spec,
+                  id: "new",
+                  labels: { "Bad Key": "x" },
+                })
               ),
               Effect.flip(
                 client.captureCheckpoint({
@@ -634,7 +641,7 @@ describe("client", () => {
           });
 
           const error = yield* withClient(stub, (client) =>
-            Effect.flip(client.create("dev", spec))
+            Effect.flip(client.createMachine({ ...spec, id: "dev" }))
           );
 
           expect(error).toStrictEqual(
@@ -687,7 +694,7 @@ describe("client", () => {
           });
 
           const error = yield* withClient(stub, (client) =>
-            Effect.flip(client.create("dev", spec))
+            Effect.flip(client.createMachine({ ...spec, id: "dev" }))
           );
 
           expect(error._tag).toBe("Conflict");
@@ -728,7 +735,7 @@ describe("client", () => {
           const stub = server();
 
           const error = yield* withClient({ lost: stub }, (client) =>
-            Effect.flip(client.create("dev", spec))
+            Effect.flip(client.createMachine({ ...spec, id: "dev" }))
           );
 
           expect(error._tag).toBe("Unavailable");
@@ -804,7 +811,7 @@ describe("client", () => {
             );
 
             const made = yield* withClient({ gateway }, (client) =>
-              Effect.flip(client.create("dev", spec))
+              Effect.flip(client.createMachine({ ...spec, id: "dev" }))
             );
 
             expect(read._tag, `${gateway}`).toBe("Unavailable");
@@ -861,7 +868,8 @@ describe("client", () => {
             "50 millis",
             withClient(
               silent,
-              (client) => Effect.flip(client.create("dev", spec)),
+              (client) =>
+                Effect.flip(client.createMachine({ ...spec, id: "dev" })),
               { replyTimeout: Duration.millis(50) }
             ),
             silent.reached
@@ -1020,7 +1028,7 @@ describe("client", () => {
           const stub = server();
 
           const made = yield* withClient(stub, (client) =>
-            client.create("dev", spec)
+            client.createMachine({ ...spec, id: "dev" })
           );
 
           expect(made).toMatchObject({
@@ -1216,7 +1224,9 @@ describe("client", () => {
           stub.script("dev", ["waiting", "waiting", "settled"]);
 
           const made = yield* ticking(
-            withClient(stub, (client) => client.create("dev", spec))
+            withClient(stub, (client) =>
+              client.createMachine({ ...spec, id: "dev" })
+            )
           );
 
           expect(made.phase).toBe("settled");
@@ -1233,7 +1243,7 @@ describe("client", () => {
 
           const { answer: error, elapsed } = yield* clocked(
             withClient(stub, (client) =>
-              Effect.flip(client.create("dev", spec))
+              Effect.flip(client.createMachine({ ...spec, id: "dev" }))
             )
           );
 
@@ -1702,7 +1712,7 @@ describe("client", () => {
 
           const { answer: error, elapsed } = yield* clocked(
             withClient(stub, (client) =>
-              Effect.flip(client.create("dev", spec))
+              Effect.flip(client.createMachine({ ...spec, id: "dev" }))
             )
           );
 
@@ -1740,7 +1750,9 @@ describe("client", () => {
         stub.script("dev", [...downs, "creating", ...downs, "settled"]);
 
         const made = yield* ticking(
-          withClient(stub, (client) => client.create("dev", spec)),
+          withClient(stub, (client) =>
+            client.createMachine({ ...spec, id: "dev" })
+          ),
           Duration.seconds(1)
         );
 
@@ -1795,7 +1807,8 @@ describe("client", () => {
           const { answer: error, elapsed } = yield* clocked(
             withClient(
               stub,
-              (client) => Effect.flip(client.create("dev", spec)),
+              (client) =>
+                Effect.flip(client.createMachine({ ...spec, id: "dev" })),
               { timeout: Duration.minutes(5) }
             )
           );
@@ -1826,7 +1839,7 @@ describe("client", () => {
             stub,
             (client) =>
               Effect.all({
-                created: client.create("new", spec),
+                created: client.createMachine({ ...spec, id: "new" }),
                 started: client.startMachine({ id: "dev" }),
                 stopped: client.stopMachine({ id: "dev" }),
                 resized: client.resizeMachine({ id: "dev", size: "medium" }),
@@ -1869,7 +1882,7 @@ describe("client", () => {
     it.effect("a failure of a create names what it makes", () =>
       Effect.gen(function* () {
         const error = yield* withClient(failing(), (client) =>
-          Effect.flip(client.create("new", spec))
+          Effect.flip(client.createMachine({ ...spec, id: "new" }))
         );
 
         expect(error).toMatchObject({

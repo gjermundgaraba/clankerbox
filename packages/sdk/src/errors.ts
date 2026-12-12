@@ -1,26 +1,14 @@
 import { Match, Predicate, Record, Schema } from "effect";
 
-const located = {
+const where = {
   action: Schema.optionalKey(Schema.String),
   id: Schema.optionalKey(Schema.String),
   made: Schema.optionalKey(Schema.String),
 };
 
-export interface Where {
-  readonly action?: string | undefined;
-  readonly id?: string | undefined;
-  readonly made?: string | undefined;
-}
-
-const at = (error: Where, where: Where) =>
-  Record.filter(
-    {
-      action: error.action ?? where.action,
-      id: error.id ?? where.id,
-      made: error.made ?? where.made,
-    },
-    Predicate.isNotUndefined
-  );
+export type Where = {
+  readonly [K in keyof typeof where]?: string | undefined;
+};
 
 /**
  * The request is malformed, or a config or setup file couldn't be read or doesn't hold what it
@@ -33,21 +21,11 @@ export class Invalid extends Schema.TaggedError<
   "Invalid",
   {
     message: Schema.String,
-    ...located,
+    ...where,
     file: Schema.optionalKey(Schema.String),
   },
   { httpApiStatus: 400 }
-) {
-  located(where: Where): Invalid {
-    const { file } = this;
-
-    return new Invalid({
-      ...at(this, where),
-      ...(file === undefined ? {} : { file }),
-      message: this.message,
-    });
-  }
-}
+) {}
 
 /**
  * The machine or checkpoint doesn't exist, or is kept only to say why its create or capture
@@ -57,29 +35,13 @@ export class Invalid extends Schema.TaggedError<
 export class NotFound extends Schema.TaggedError<
   NotFound,
   { readonly brand: unique symbol }
->()(
-  "NotFound",
-  { message: Schema.String, ...located },
-  { httpApiStatus: 404 }
-) {
-  located(where: Where): NotFound {
-    return new NotFound({ ...at(this, where), message: this.message });
-  }
-}
+>()("NotFound", { message: Schema.String, ...where }, { httpApiStatus: 404 }) {}
 
 /** The name is taken. */
 export class Conflict extends Schema.TaggedError<
   Conflict,
   { readonly brand: unique symbol }
->()(
-  "Conflict",
-  { message: Schema.String, ...located },
-  { httpApiStatus: 409 }
-) {
-  located(where: Where): Conflict {
-    return new Conflict({ ...at(this, where), message: this.message });
-  }
-}
+>()("Conflict", { message: Schema.String, ...where }, { httpApiStatus: 409 }) {}
 
 /** What the operator asked a machine to be. */
 export const Desired = Schema.Literals(["running", "stopped", "deleted"]);
@@ -96,17 +58,9 @@ export class Superseded extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("Superseded", {
   message: Schema.String,
-  ...located,
+  ...where,
   by: Desired,
-}) {
-  located(where: Where): Superseded {
-    return new Superseded({
-      ...at(this, where),
-      by: this.by,
-      message: this.message,
-    });
-  }
-}
+}) {}
 
 /** No host offers `base`. */
 export class NotOffered extends Schema.TaggedError<
@@ -114,17 +68,9 @@ export class NotOffered extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()(
   "NotOffered",
-  { message: Schema.String, ...located, base: Schema.String },
+  { message: Schema.String, ...where, base: Schema.String },
   { httpApiStatus: 412 }
-) {
-  located(where: Where): NotOffered {
-    return new NotOffered({
-      ...at(this, where),
-      base: this.base,
-      message: this.message,
-    });
-  }
-}
+) {}
 
 /**
  * `template` has no ready build to clone: no build of it has succeeded, or none is kept of the one
@@ -136,17 +82,9 @@ export class NotBuilt extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()(
   "NotBuilt",
-  { message: Schema.String, ...located, template: Schema.String },
+  { message: Schema.String, ...where, template: Schema.String },
   { httpApiStatus: 412 }
-) {
-  located(where: Where): NotBuilt {
-    return new NotBuilt({
-      ...at(this, where),
-      template: this.template,
-      message: this.message,
-    });
-  }
-}
+) {}
 
 /**
  * What the request needs isn't made yet, which it names: `machine`, whose create or setup still
@@ -160,23 +98,12 @@ export class NotMade extends Schema.TaggedError<
   "NotMade",
   {
     message: Schema.String,
-    ...located,
+    ...where,
     machine: Schema.optionalKey(Schema.String),
     checkpoint: Schema.optionalKey(Schema.String),
   },
   { httpApiStatus: 412 }
-) {
-  located(where: Where): NotMade {
-    const { machine, checkpoint } = this;
-
-    return new NotMade({
-      ...at(this, where),
-      ...(machine === undefined ? {} : { machine }),
-      ...(checkpoint === undefined ? {} : { checkpoint }),
-      message: this.message,
-    });
-  }
-}
+) {}
 
 /**
  * The runtime no longer has what the request needs, which it names: `machine`, which can then only
@@ -190,23 +117,12 @@ export class Missing extends Schema.TaggedError<
   "Missing",
   {
     message: Schema.String,
-    ...located,
+    ...where,
     machine: Schema.optionalKey(Schema.String),
     checkpoint: Schema.optionalKey(Schema.String),
   },
   { httpApiStatus: 412 }
-) {
-  located(where: Where): Missing {
-    const { machine, checkpoint } = this;
-
-    return new Missing({
-      ...at(this, where),
-      ...(machine === undefined ? {} : { machine }),
-      ...(checkpoint === undefined ? {} : { checkpoint }),
-      message: this.message,
-    });
-  }
-}
+) {}
 
 /**
  * The checkpoint `id` holds RAM state saved under another runtime pin than the one the host runs,
@@ -218,13 +134,9 @@ export class PinMismatch extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()(
   "PinMismatch",
-  { message: Schema.String, ...located },
+  { message: Schema.String, ...where },
   { httpApiStatus: 412 }
-) {
-  located(where: Where): PinMismatch {
-    return new PinMismatch({ ...at(this, where), message: this.message });
-  }
-}
+) {}
 
 /** `machine` is in `state`, which the action doesn't act from. */
 export class WrongState extends Schema.TaggedError<
@@ -234,21 +146,12 @@ export class WrongState extends Schema.TaggedError<
   "WrongState",
   {
     message: Schema.String,
-    ...located,
+    ...where,
     machine: Schema.String,
     state: Schema.String,
   },
   { httpApiStatus: 412 }
-) {
-  located(where: Where): WrongState {
-    return new WrongState({
-      ...at(this, where),
-      machine: this.machine,
-      state: this.state,
-      message: this.message,
-    });
-  }
-}
+) {}
 
 /**
  * The runtime can't give the requested sizes, such as a disk below the base's or below the
@@ -259,13 +162,9 @@ export class Unsizable extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()(
   "Unsizable",
-  { message: Schema.String, ...located },
+  { message: Schema.String, ...where },
   { httpApiStatus: 422 }
-) {
-  located(where: Where): Unsizable {
-    return new Unsizable({ ...at(this, where), message: this.message });
-  }
-}
+) {}
 
 /**
  * A guest script exited non-zero or ran past its timeout; the message says which, with its
@@ -279,33 +178,17 @@ export class ScriptFailed extends Schema.TaggedError<
   "ScriptFailed",
   {
     message: Schema.String,
-    ...located,
+    ...where,
     script: Schema.String,
   },
   { httpApiStatus: 422 }
-) {
-  located(where: Where): ScriptFailed {
-    return new ScriptFailed({
-      ...at(this, where),
-      script: this.script,
-      message: this.message,
-    });
-  }
-}
+) {}
 
 /** The host has no room now; room can free up, so a later call may succeed. */
 export class Capacity extends Schema.TaggedError<
   Capacity,
   { readonly brand: unique symbol }
->()(
-  "Capacity",
-  { message: Schema.String, ...located },
-  { httpApiStatus: 503 }
-) {
-  located(where: Where): Capacity {
-    return new Capacity({ ...at(this, where), message: this.message });
-  }
-}
+>()("Capacity", { message: Schema.String, ...where }, { httpApiStatus: 503 }) {}
 
 /**
  * No answer. The client makes it when the control plane gives no reply, or when a wait stops with
@@ -323,18 +206,10 @@ export class Unavailable extends Schema.TaggedError<
   {
     message: Schema.String,
     readOnly: Schema.Boolean,
-    ...located,
+    ...where,
   },
   { httpApiStatus: 503 }
-) {
-  located(where: Where): Unavailable {
-    return new Unavailable({
-      ...at(this, where),
-      readOnly: this.readOnly,
-      message: this.message,
-    });
-  }
-}
+) {}
 
 /**
  * The control plane sent the call on to a host and got no answer it could read, so the call may
@@ -350,15 +225,7 @@ export class Unconfirmed extends Schema.TaggedError<
 export class Internal extends Schema.TaggedError<
   Internal,
   { readonly brand: unique symbol }
->()(
-  "Internal",
-  { message: Schema.String, ...located },
-  { httpApiStatus: 500 }
-) {
-  located(where: Where): Internal {
-    return new Internal({ ...at(this, where), message: this.message });
-  }
-}
+>()("Internal", { message: Schema.String, ...where }, { httpApiStatus: 500 }) {}
 
 export const hostErrors = [
   Invalid,
@@ -396,6 +263,19 @@ export const clankerboxErrors = [...hostErrors, Superseded] as const;
 export const ClankerboxError = Schema.Union(clankerboxErrors);
 
 export type ClankerboxError = typeof ClankerboxError.Type;
+
+const encodeError = Schema.encodeSync(ClankerboxError);
+
+const decodeError = Schema.decodeSync(ClankerboxError);
+
+/** `error` with what `at` names that it doesn't name itself. */
+export function located<E extends ClankerboxError>(error: E, at: Where): E;
+export function located(error: ClankerboxError, at: Where): ClankerboxError {
+  return decodeError({
+    ...Record.filter<string, string | undefined>(at, Predicate.isNotUndefined),
+    ...encodeError(error),
+  });
+}
 
 /**
  * Whether the same call may succeed later: a full host may free up, and a read that got no reply

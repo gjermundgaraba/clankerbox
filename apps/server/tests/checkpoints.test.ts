@@ -65,7 +65,7 @@ const withSource = (options?: Parameters<typeof running>[0]) =>
       }),
       setup: keyed,
     });
-    yield* served.client.create("dev", { template: "keyed" });
+    yield* served.client.createMachine({ id: "dev", template: "keyed" });
     served.host.fake.calls.length = 0;
 
     return served;
@@ -122,8 +122,7 @@ const madeOn = (as: FakeRuntimeName) =>
     const first = yield* planned.start();
     const host = firstHost(planned);
 
-    yield* (yield* clientOf(first.url)).create(
-      "dev",
+    yield* (yield* clientOf(first.url)).createMachine(
       request("dev", { runtime: runtimes[as] })
     );
     yield* first.crash;
@@ -241,13 +240,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           );
 
         yield* entered;
-        yield* client.create("other", request("other"));
+        yield* client.createMachine(request("other"));
 
         const duringFork = booting();
 
         yield* release;
         yield* Fiber.join(fork);
-        yield* client.create("later", request("later"));
+        yield* client.createMachine(request("later"));
 
         expect(duringFork).toStrictEqual({
           dev: false,
@@ -371,7 +370,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const { client, host, machines } = yield* withSource();
 
-      yield* client.create("copy", request("copy"));
+      yield* client.createMachine(request("copy"));
       host.fake.calls.length = 0;
 
       const error = yield* Effect.flip(
@@ -466,7 +465,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { release, entered } = host.fake.holdNext("create");
 
         const create = yield* Effect.forkChild(
-          client.create("dev", request("dev"))
+          client.createMachine(request("dev"))
         );
 
         yield* entered;
@@ -695,8 +694,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           hosts: [{ id: "fixed", as: "fixed" }],
         });
 
-        yield* client.create(
-          "dev",
+        yield* client.createMachine(
           request("dev", { runtime: runtimes.fixed })
         );
         host.fake.calls.length = 0;
@@ -896,7 +894,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const first = yield* planned.start();
         const client = yield* clientOf(first.url);
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
 
         const source = yield* first.checkpoints.capture({
           machine: "dev",
@@ -1019,12 +1017,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const made = yield* planned.start();
         const client = yield* clientOf(made.url);
 
-        yield* client.create(
-          "dev",
+        yield* client.createMachine(
           request("dev", { runtime: runtimes.fixed })
         );
-        yield* client.create(
-          "other",
+        yield* client.createMachine(
           request("other", { runtime: runtimes.fixed })
         );
 
@@ -1477,7 +1473,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const host = firstHost(planned);
         const client = yield* clientOf(first.url);
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
 
         const { release, entered } = host.fake.holdNext("capture");
 
@@ -1503,7 +1499,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const first = yield* planned.start();
         const client = yield* clientOf(first.url);
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
         yield* first.crash;
         yield* seeded(planned, (store) =>
@@ -1536,7 +1532,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const host = firstHost(planned);
         const client = yield* clientOf(first.url);
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
 
         const { release, entered } = host.fake.holdNext("deleteCheckpoint");

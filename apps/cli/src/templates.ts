@@ -120,7 +120,7 @@ export const listTemplates = listCommand({
   name: "list",
   description: `${actionsByName.listTemplates.description} Prints each one's base, current build and state.`,
   key: "templates",
-  read: (client) => client.templates,
+  read: (client) => client.listTemplates(),
   encode: encodeTemplate,
   rows: templateRows,
 });

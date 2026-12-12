@@ -57,8 +57,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const served = yield* onFixed();
 
-      yield* served.client.create(
-        "one",
+      yield* served.client.createMachine(
         request("one", { runtime: runtimes.fixed })
       );
       yield* served.client.stopMachine({ id: "one" });
@@ -87,7 +86,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         (removed) => removed.length > 0
       );
 
-      const created = yield* served.client.create("dev", { template: "web" });
+      const created = yield* served.client.createMachine({
+        id: "dev",
+        template: "web",
+      });
 
       expect(built.phase).toBe("ready");
       expect(builder).toHaveLength(1);
@@ -104,16 +106,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const land = yield* served.host.fake.faults.landLate;
 
         const failed = yield* Effect.exit(
-          served.client.create(
-            "dev",
+          served.client.createMachine(
             request("dev", { runtime: runtimes.fixed })
           )
         );
 
         const [undone] = yield* served.store.machines;
 
-        const replaced = yield* served.client.create(
-          "dev",
+        const replaced = yield* served.client.createMachine(
           request("dev", { runtime: runtimes.fixed })
         );
 
@@ -140,13 +140,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const served = yield* onFixed();
 
-        yield* served.client.create(
-          "old",
+        yield* served.client.createMachine(
           request("old", { runtime: runtimes.fixed })
         );
         yield* served.client.deleteMachine({ id: "old" });
-        yield* served.client.create(
-          "dev",
+        yield* served.client.createMachine(
           request("dev", { runtime: runtimes.fixed })
         );
         yield* served.client.stopMachine({ id: "dev" });
@@ -177,8 +175,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const served = yield* onFixed();
 
-        yield* served.client.create(
-          "dev",
+        yield* served.client.createMachine(
           request("dev", { runtime: runtimes.fixed })
         );
         yield* served.client.stopMachine({ id: "dev" });
@@ -226,8 +223,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const first = yield* planned.start();
         const client = yield* clientOf(first.url);
 
-        yield* client.create(
-          "dev",
+        yield* client.createMachine(
           request("dev", { runtime: runtimes.fixed })
         );
         yield* client.stopMachine({ id: "dev" });
@@ -240,8 +236,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const other = yield* clientOf(second.url);
 
         yield* Effect.addFinalizer(() => second.crash);
-        yield* other.create(
-          "its-own",
+        yield* other.createMachine(
           request("its-own", { runtime: runtimes.fixed })
         );
         yield* other.deleteMachine({ id: "its-own" });
@@ -263,8 +258,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const aside = `${planned.dir}/first-store`;
         const first = yield* planned.start();
 
-        yield* (yield* clientOf(first.url)).create(
-          "dev",
+        yield* (yield* clientOf(first.url)).createMachine(
           request("dev", { runtime: runtimes.fixed })
         );
         yield* first.crash;
@@ -275,8 +269,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const other = yield* planned.start();
         const otherClient = yield* clientOf(other.url);
 
-        yield* otherClient.create(
-          "its-own",
+        yield* otherClient.createMachine(
           request("its-own", { runtime: runtimes.fixed })
         );
         yield* otherClient.deleteMachine({ id: "its-own" });
@@ -309,8 +302,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const backup = `${planned.dir}/backup`;
         const first = yield* planned.start();
 
-        yield* (yield* clientOf(first.url)).create(
-          "old",
+        yield* (yield* clientOf(first.url)).createMachine(
           request("old", { runtime: runtimes.fixed })
         );
         yield* first.crash;
@@ -319,8 +311,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const second = yield* planned.start();
 
-        yield* (yield* clientOf(second.url)).create(
-          "new",
+        yield* (yield* clientOf(second.url)).createMachine(
           request("new", { runtime: runtimes.fixed })
         );
         yield* second.crash;
@@ -332,8 +323,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const client = yield* clientOf(restored.url);
 
         yield* Effect.addFinalizer(() => restored.crash);
-        yield* client.create(
-          "gone",
+        yield* client.createMachine(
           request("gone", { runtime: runtimes.fixed })
         );
         yield* client.deleteMachine({ id: "gone" });

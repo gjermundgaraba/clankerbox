@@ -21,7 +21,7 @@ export const listTokens = listCommand({
   name: "list",
   description: actionsByName.listTokens.description,
   key: "tokens",
-  read: (client) => client.tokens,
+  read: (client) => client.listTokens(),
   encode: encodeToken,
   rows: tokenRows,
 });

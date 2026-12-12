@@ -34,7 +34,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
         const { client } = yield* withClient({ logger: heard(lines) });
 
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
         yield* client.listMachines();
         yield* Effect.flip(client.getMachine({ id: "nope" }));
 
@@ -55,7 +55,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           yield* host.dispose;
 
           const refused = yield* Effect.flip(
-            client.create("dev", request("dev"))
+            client.createMachine(request("dev"))
           );
 
           expect(refused).toMatchObject({ _tag: "Unavailable" });
@@ -78,7 +78,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             async () => await fetch(new URL("/favicon.ico", served.url))
           );
 
-          yield* client.create("dev", request("dev"));
+          yield* client.createMachine(request("dev"));
           yield* Effect.forkChild(
             Effect.exit(client.stopMachine({ id: "dev" }))
           );
@@ -123,7 +123,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const client = yield* clientOf(served.url);
           const stopping = firstHost(served).fake.holdNext("stop");
 
-          yield* client.create("dev", request("dev"));
+          yield* client.createMachine(request("dev"));
           yield* Effect.forkChild(
             Effect.exit(client.stopMachine({ id: "dev" }))
           );
@@ -181,7 +181,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const served = yield* running();
           const client = yield* clientOf(served.url);
 
-          yield* client.create("dev", request("dev"));
+          yield* client.createMachine(request("dev"));
 
           const exec = yield* connection(served.url);
 
@@ -225,7 +225,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const { url, crash } = yield* running();
           const client = yield* clientOf(url);
 
-          yield* client.create("dev", request("dev"));
+          yield* client.createMachine(request("dev"));
 
           const exec = yield* Effect.forkChild(
             Effect.flip(
@@ -258,7 +258,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const client = yield* clientOf(served.url);
           const stopping = firstHost(served).fake.holdNext("stop");
 
-          yield* client.create("dev", request("dev"));
+          yield* client.createMachine(request("dev"));
           yield* Effect.forkChild(
             Effect.exit(client.stopMachine({ id: "dev" }))
           );
@@ -291,7 +291,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const client = yield* clientOf(first.url);
           const stopping = firstHost(planned).fake.holdNext("stop");
 
-          yield* client.create("dev", request("dev"));
+          yield* client.createMachine(request("dev"));
 
           const wait = yield* Effect.forkChild(
             client.stopMachine({ id: "dev" })

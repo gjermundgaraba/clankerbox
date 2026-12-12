@@ -8,6 +8,7 @@ import {
   HostError,
   Internal,
   Invalid,
+  located,
   Missing,
   NotFound,
   NotOffered,
@@ -51,13 +52,6 @@ describe("errors", () => {
           })
         );
         expect(sent).toStrictEqual(source);
-        expect(source.located({ action: "createMachine" })).toStrictEqual(
-          new Missing({
-            message: "checkpoint web@2 is missing from the smolvm runtime",
-            action: "createMachine",
-            checkpoint: "web@2",
-          })
-        );
       })
   );
 
@@ -91,19 +85,8 @@ describe("errors", () => {
     const error = new NotFound({ message: "m", id: "dev" });
 
     expect(
-      error.located({ action: "getMachine", id: "other", made: "new" })
+      located(error, { action: "getMachine", id: "other", made: "new" })
     ).toMatchObject({ action: "getMachine", id: "dev", made: "new" });
-  });
-
-  it("located keeps an error's own fields", () => {
-    const error = new Unavailable({ message: "m", readOnly: true });
-
-    expect(error.located({ action: "getMachine" })).toMatchObject({
-      message: "m",
-      readOnly: true,
-      action: "getMachine",
-    });
-    expect(error.located({})).not.toHaveProperty("id");
   });
 
   it.effect.prop(

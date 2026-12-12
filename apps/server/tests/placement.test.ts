@@ -296,7 +296,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const client = yield* clientOf(served.url);
         const { id: _unused, ...spec } = request("unused");
 
-        yield* client.create("dev", { ...spec, host: "b" });
+        yield* client.createMachine({ ...spec, id: "dev", host: "b" });
 
         const built = yield* client.buildTemplate({
           ...spec,
@@ -305,7 +305,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host: "c",
         });
 
-        yield* client.create("clone", { template: "web" });
+        yield* client.createMachine({ id: "clone", template: "web" });
 
         expect(yield* hostOf(served, "dev")).toStrictEqual(Option.some("b"));
         expect(built.host).toBe("c");
@@ -325,7 +325,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* client.buildTemplate({ ...file, host: "a" });
 
         const refused = yield* Effect.flip(
-          client.create("clone", { template: "web", host: "b" })
+          client.createMachine({ id: "clone", template: "web", host: "b" })
         );
 
         expect(refused).toMatchObject({
@@ -337,7 +337,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* client.buildTemplate({ ...file, host: "b" });
 
-        const clone = yield* client.create("clone", {
+        const clone = yield* client.createMachine({
+          id: "clone",
           template: "web",
           host: "b",
         });
@@ -359,7 +360,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
       const client = yield* clientOf(served.url);
 
-      yield* client.create("dev", request("dev"));
+      yield* client.createMachine(request("dev"));
 
       expect(yield* hostOf(served, "dev")).toStrictEqual(Option.some("b"));
     })
@@ -371,7 +372,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const client = yield* clientOf(served.url);
 
       const error = yield* Effect.flip(
-        client.create("dev", request("dev", { base: "fedora" }))
+        client.createMachine(request("dev", { base: "fedora" }))
       );
 
       expect(error._tag).toBe("NotOffered");
@@ -391,7 +392,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* down?.dispose ?? Effect.void;
 
         const error = yield* Effect.flip(
-          client.create("dev", request("dev", { base: "fedora" }))
+          client.createMachine(request("dev", { base: "fedora" }))
         );
 
         expect(error).toMatchObject({ _tag: "Unavailable", readOnly: true });
@@ -408,7 +409,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* Effect.forEach(served.hosts, ({ dispose }) => dispose);
 
-        const error = yield* Effect.flip(client.create("dev", request("dev")));
+        const error = yield* Effect.flip(client.createMachine(request("dev")));
 
         expect(error).toMatchObject({ _tag: "Unavailable", readOnly: true });
         expect(yield* served.store.machines).toStrictEqual([]);
@@ -424,7 +425,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const [down] = served.hosts;
 
         yield* down?.dispose ?? Effect.void;
-        yield* client.create("dev", request("dev"));
+        yield* client.createMachine(request("dev"));
 
         expect(yield* hostOf(served, "dev")).toStrictEqual(Option.some("b"));
       })
@@ -440,7 +441,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         first?.fake.failNext("admit", new Capacity({ message: "no room" }));
 
-        const machine = yield* client.create("dev", request("dev"));
+        const machine = yield* client.createMachine(request("dev"));
 
         expect([machine.phase, machine.error]).toStrictEqual([
           "settled",
@@ -466,12 +467,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         first?.fake.failNext("admit", new Capacity({ message: "no room" }));
 
-        const moved = yield* client.create("dev", request("dev"));
+        const moved = yield* client.createMachine(request("dev"));
 
         first?.fake.failNext("admit", new Capacity({ message: "no room" }));
         third?.fake.failNext("admit", new Capacity({ message: "still none" }));
 
-        const full = yield* Effect.flip(client.create("big", request("big")));
+        const full = yield* Effect.flip(client.createMachine(request("big")));
 
         expect([moved.runtime, yield* hostOf(served, "dev")]).toStrictEqual([
           "smolvm",
@@ -498,7 +499,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           new Internal({ message: "krun EINVAL" })
         );
 
-        const error = yield* Effect.flip(client.create("dev", request("dev")));
+        const error = yield* Effect.flip(client.createMachine(request("dev")));
 
         expect([error._tag, error.message]).toStrictEqual([
           "Internal",
@@ -520,7 +521,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           fake.failNext("admit", new Capacity({ message: `no room` }));
         }
 
-        const error = yield* Effect.flip(client.create("dev", request("dev")));
+        const error = yield* Effect.flip(client.createMachine(request("dev")));
         const shown = yield* client.getMachine({ id: "dev" });
 
         expect(error._tag).toBe("Capacity");
@@ -542,10 +543,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const client = yield* clientOf(served.url);
 
-        yield* client.create("first", request("first"));
-        yield* client.create("second", request("second"));
+        yield* client.createMachine(request("first"));
+        yield* client.createMachine(request("second"));
         yield* client.deleteMachine({ id: "first" });
-        yield* client.create("third", request("third"));
+        yield* client.createMachine(request("third"));
 
         expect(yield* hostOf(served, "second")).toStrictEqual(Option.some("b"));
         expect(yield* hostOf(served, "third")).toStrictEqual(Option.some("a"));
@@ -578,7 +579,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { served, client } = yield* builtOnSecond;
         const [, second] = served.hosts;
 
-        const machine = yield* client.create("dev", { template: "web" });
+        const machine = yield* client.createMachine({
+          id: "dev",
+          template: "web",
+        });
 
         expect(machine.template).toBe("web@1");
         expect(yield* hostOf(served, "dev")).toStrictEqual(Option.some("b"));
@@ -596,7 +600,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         second?.fake.failNext("admit", new Capacity({ message: "no room" }));
 
         const error = yield* Effect.flip(
-          client.create("dev", { template: "web" })
+          client.createMachine({ id: "dev", template: "web" })
         );
 
         expect(error._tag).toBe("Capacity");
