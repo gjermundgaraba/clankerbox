@@ -325,7 +325,11 @@ export const advancing =
       readonly advance: AdvanceOf<Stated<S["context"], L>, K>;
     }>,
     chart: Chart<S, L, E, K>,
-    refusing?: (found: Stated<S["context"], L>, gone: Lease) => NoInfer<E>
+    refusing?: (
+      found: Stated<S["context"], L>,
+      gone: Lease,
+      event: NoInfer<E>
+    ) => NoInfer<E>
   ) =>
   (name: string, event: E) =>
     store.advance(chart.resource, name, (found, op, gone) =>
@@ -334,7 +338,7 @@ export const advancing =
         found,
         gone === undefined || refusing === undefined
           ? event
-          : refusing(found, gone),
+          : refusing(found, gone, event),
         op
       )
     );

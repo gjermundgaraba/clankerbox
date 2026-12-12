@@ -774,9 +774,7 @@ export const open = (
         const decided = decide(row, op);
 
         const gone = decided.begin?.leases.find(
-          (lease) =>
-            lease.mode === "share" &&
-            tables[lease.resource].select.get(lease.name) === undefined
+          (lease) => tables[lease.resource].select.get(lease.name) === undefined
         );
 
         const { next, begin, finish } =

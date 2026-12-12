@@ -512,6 +512,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             boot: freshBoot(host!.operations.boot),
             id: "unsent-snap",
             awaiting: false,
+            at: DateTime.makeUnsafe(0),
           },
         ] as const) {
           yield* advancing(first.store, checkpointChart)("snap", event);

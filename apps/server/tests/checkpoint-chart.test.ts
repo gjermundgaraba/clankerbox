@@ -64,6 +64,7 @@ const read: CheckpointEvent = {
   boot: freshBoot("fresh"),
   id: "new",
   awaiting: false,
+  at,
 };
 
 const awaited: CheckpointEvent = { ...read, awaiting: true };

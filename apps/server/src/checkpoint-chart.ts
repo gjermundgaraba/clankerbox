@@ -31,6 +31,7 @@ export interface NotDone {
 
 export interface CheckpointRead extends Read {
   readonly awaiting: boolean;
+  readonly at: Done["at"];
 }
 
 const events = {

@@ -1899,6 +1899,7 @@ layer(NodeServices.layer)((it) => {
                     boot: freshBoot("boot-1"),
                     id: name,
                     awaiting: false,
+                    at: DateTime.makeUnsafe(0),
                   })
                 ),
               { discard: true }

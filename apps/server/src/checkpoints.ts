@@ -132,7 +132,18 @@ export const make = (settings: {
         )
       );
 
-    const applying = advancing(store, checkpointChart);
+    const applying = advancing(
+      store,
+      checkpointChart,
+      (_found, gone, event): CheckpointEvent =>
+        event.type === "read"
+          ? {
+              type: "refused",
+              error: notFound(gone.resource, gone.name),
+              at: event.at,
+            }
+          : event
+    );
 
     const following = (
       record: CheckpointRow,
@@ -161,26 +172,15 @@ export const make = (settings: {
         Effect.gen(function* () {
           const { boot } = yield* hosts.read(record.host);
 
-          const read: CheckpointEvent = {
+          return yield* applying(record.name, {
             type: "read",
             boot,
             id: newId(),
             awaiting:
               record.state === "capturing.due" &&
               awaits(yield* store.findMachine(record.machine)),
-          };
-
-          const at = yield* DateTime.now;
-
-          return yield* advancing(
-            store,
-            checkpointChart,
-            (_found, gone): CheckpointEvent => ({
-              type: "refused",
-              error: notFound(gone.resource, gone.name),
-              at,
-            })
-          )(record.name, read);
+            at: yield* DateTime.now,
+          });
         }),
       polling: (record, op) =>
         poll(hosts, op, {
