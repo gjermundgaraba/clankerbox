@@ -12,8 +12,12 @@ import type { CheckpointRow } from "./checkpoint-chart.ts";
 import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { Unsendable } from "./operations.ts";
-import { templateOf } from "./store.ts";
-import type { Endpoint, OperationOn, Interface as Store } from "./store.ts";
+import type {
+  Endpoint,
+  OperationOn,
+  Source,
+  Interface as Store,
+} from "./store.ts";
 
 export const identityOf = ({
   name,
@@ -78,39 +82,71 @@ const others = (store: Store, found: MachineRow) =>
     };
   });
 
-const sourceStep = (store: Store, found: MachineRow, held: Setup | undefined) =>
+export interface Build {
+  readonly kind: "build";
+  readonly setup: Setup;
+}
+
+export type Origin = Exclude<Source, { readonly kind: "build" }> | Build;
+
+const hostnameOf = ({ name }: MachineRow) => `cbx-${name}`;
+
+const fromSource = (
+  store: Store,
+  found: MachineRow,
+  build: Build | undefined,
+  authorizedKeys: string,
+  mintBuild: Joining["mintBuild"]
+) =>
   Effect.gen(function* () {
     const { source } = found;
 
-    if (source.kind === "base") {
-      return { _tag: "base", base: found.base } as const;
-    }
+    switch (source.kind) {
+      case "base": {
+        return { source: { _tag: "base", base: found.base } } as const;
+      }
 
-    if (source.kind === "build") {
-      return held === undefined
-        ? yield* new Unsendable({
+      case "build": {
+        if (build === undefined) {
+          return yield* new Unsendable({
             why: "its setup left with a restart of the control plane",
-          })
-        : ({ _tag: "base", base: found.base, setup: held } as const);
+          });
+        }
+
+        return {
+          source: { _tag: "base", base: found.base, setup: build.setup },
+          authorizedKeys,
+          ...(found.tailnet
+            ? { join: { hostname: hostnameOf(found), key: yield* mintBuild } }
+            : {}),
+        } as const;
+      }
+
+      case "machine": {
+        const from = copyOf(yield* store.findMachine(source.name));
+
+        return from === undefined
+          ? yield* new Unsendable({ why: `its source ${source.name} went` })
+          : ({ source: { _tag: "machine", ...from } } as const);
+      }
+
+      case "checkpoint": {
+        const from = yield* store.findCheckpoint(source.name);
+
+        return Option.isSome(from)
+          ? ({
+              source: {
+                _tag: "checkpoint",
+                checkpoint: checkpointRefOf(from.value),
+                ...pinned(from.value.pin),
+              },
+              ...(source.template === undefined ? {} : { authorizedKeys }),
+            } as const)
+          : yield* new Unsendable({
+              why: `its checkpoint ${source.name} went`,
+            });
+      }
     }
-
-    if (source.kind === "machine") {
-      const from = copyOf(yield* store.findMachine(source.name));
-
-      return from === undefined
-        ? yield* new Unsendable({ why: `its source ${source.name} went` })
-        : ({ _tag: "machine", ...from } as const);
-    }
-
-    const from = yield* store.findCheckpoint(source.name);
-
-    return Option.isSome(from)
-      ? ({
-          _tag: "checkpoint",
-          checkpoint: checkpointRefOf(from.value),
-          ...pinned(from.value.pin),
-        } as const)
-      : yield* new Unsendable({ why: `its checkpoint ${source.name} went` });
   });
 
 export interface Joining {
@@ -123,16 +159,14 @@ export const machineStep = (
   store: Store,
   found: MachineRow,
   op: OperationOn<"machine">,
-  held: Setup | undefined,
+  build: Build | undefined,
   authorizedKeys: string,
   joining: Joining,
   hookTimeoutSeconds: number
 ): Effect.Effect<Step, Internal | Unsendable> =>
   Effect.gen(function* () {
     const ref = refOf(found);
-    const { name } = found;
     const { machines, taken } = yield* others(store, found);
-    const hostname = `cbx-${name}`;
 
     const building = found.source.kind === "build";
 
@@ -154,14 +188,14 @@ export const machineStep = (
         return {
           _tag: "make",
           machine: ref,
-          source: yield* sourceStep(store, found, held),
-          ...(building || templateOf(found.source) !== undefined
-            ? { authorizedKeys }
-            : {}),
+          ...(yield* fromSource(
+            store,
+            found,
+            build,
+            authorizedKeys,
+            joining.mintBuild
+          )),
           ...(found.tailnet ? { tailnet: true } : {}),
-          ...(building && found.tailnet
-            ? { join: { hostname, key: yield* joining.mintBuild } }
-            : {}),
           taken,
           machines,
         };
@@ -194,7 +228,7 @@ export const machineStep = (
         return {
           _tag: "join",
           machine: ref,
-          hostname,
+          hostname: hostnameOf(found),
           ...(joining.keyed ? { key: yield* joining.mint } : {}),
         };
       }
