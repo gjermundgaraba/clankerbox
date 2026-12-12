@@ -134,18 +134,18 @@ export const make = (settings: {
         )
       );
 
-    const applying = advancing(store, checkpointChart);
-
-    const lostWhy = (
-      record: CheckpointRow,
-      op: OperationOn<"checkpoint">,
-      why: string
-    ) =>
-      Effect.map(store.findMachine(record.machine), (source) =>
-        op.kind === "capture" && Option.isNone(source)
-          ? notFound("machine", record.machine)
-          : unreported(op, why)
-      );
+    const applying = advancing(
+      store,
+      checkpointChart,
+      (_found, gone, event): CheckpointEvent =>
+        event.type === "read"
+          ? {
+              type: "refused",
+              error: notFound(gone.resource, gone.name),
+              at: event.at,
+            }
+          : event
+    );
 
     const following = (
       record: CheckpointRow,
@@ -161,7 +161,7 @@ export const make = (settings: {
           record.name,
           heard.at === "ended"
             ? reportedBy(op, heard.report, yield* DateTime.now)
-            : { type: "lost", error: yield* lostWhy(record, op, heard.why) }
+            : { type: "lost", error: unreported(op, heard.why) }
         );
         yield* collect(hosts, op);
       });
@@ -181,6 +181,7 @@ export const make = (settings: {
             awaiting:
               record.state === "capturing.due" &&
               awaits(yield* store.findMachine(record.machine)),
+            at: yield* DateTime.now,
           });
         }),
       polling: (record, op) =>

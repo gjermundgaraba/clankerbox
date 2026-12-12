@@ -232,13 +232,16 @@ export interface Decision<R, O extends Operation> {
   readonly finish: boolean;
 }
 
+export type Decide<R, K extends Lease["resource"]> = (
+  row: R,
+  op: OperationOn<K> | undefined,
+  gone?: Lease
+) => Decision<R, OperationOn<K>>;
+
 export type AdvanceOf<R, K extends Lease["resource"]> = (
   resource: K,
   name: string,
-  decide: (
-    row: R,
-    op: OperationOn<K> | undefined
-  ) => Decision<R, OperationOn<K>>
+  decide: Decide<R, K>
 ) => Effect.Effect<Advanced<R>, Internal>;
 
 export interface Interface {
@@ -256,10 +259,7 @@ export interface Interface {
   readonly advance: <K extends Lease["resource"]>(
     resource: K,
     name: string,
-    decide: (
-      row: Rows[K],
-      op: OperationOn<K> | undefined
-    ) => Decision<Rows[K], OperationOn<K>>
+    decide: Decide<Rows[K], K>
   ) => Effect.Effect<Advanced<Rows[K]>, Internal>;
   readonly expire: (before: DateTime.Utc) => Effect.Effect<void, Internal>;
   readonly checkpoints: Effect.Effect<readonly CheckpointRow[], Internal>;

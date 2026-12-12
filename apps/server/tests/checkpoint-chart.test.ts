@@ -64,6 +64,7 @@ const read: CheckpointEvent = {
   boot: freshBoot("fresh"),
   id: "new",
   awaiting: false,
+  at,
 };
 
 const awaited: CheckpointEvent = { ...read, awaiting: true };
@@ -88,6 +89,8 @@ const cancelled: CheckpointEvent = {
 
 const gone: CheckpointEvent = { type: "lost", error };
 
+const refused: CheckpointEvent = { type: "refused", error, at };
+
 const vanished: CheckpointEvent = {
   type: "missing",
   host: "linux",
@@ -106,6 +109,7 @@ const events = {
   failed,
   cancelled,
   gone,
+  refused,
   vanished,
 };
 
@@ -117,6 +121,7 @@ const names = [
   "failed",
   "cancelled",
   "gone",
+  "refused",
   "vanished",
 ] as const;
 
@@ -128,6 +133,7 @@ const edges: Readonly<
   "capturing.due": {
     removal: "deleting.due",
     read: "capturing.sent",
+    refused: "failed",
   },
   "capturing.sent": {
     removal: "deleting.draining",

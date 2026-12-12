@@ -6,16 +6,15 @@ import {
   templateRef,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
-  Internal,
   NotFound,
   SizeClass,
   Unsizable,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect, Option } from "effect";
+import { Effect } from "effect";
 
 import type { MachineRow } from "./machine-chart.ts";
 import { notFound, templateOf } from "./store.ts";
-import type { Interface as Store } from "./store.ts";
+import type { Lease } from "./store.ts";
 
 export interface Spec {
   readonly base: string;
@@ -43,32 +42,16 @@ export const copied = (
     : Effect.fail(refusal);
 };
 
-export const refusedBySource = (
-  store: Store,
-  found: MachineRow
-): Effect.Effect<NotFound | NotBuilt | undefined, Internal> =>
-  Effect.gen(function* () {
-    const { source } = found;
+export const sourceGone = (
+  found: MachineRow,
+  source: Lease
+): NotFound | NotBuilt => {
+  const template = templateOf(found.source);
 
-    if (source.kind === "base" || source.kind === "build") {
-      return undefined;
-    }
-
-    const exists =
-      source.kind === "machine"
-        ? Option.isSome(yield* store.findMachine(source.name))
-        : Option.isSome(yield* store.findCheckpoint(source.name));
-
-    if (exists) {
-      return undefined;
-    }
-
-    const template = templateOf(source);
-
-    return template === undefined
-      ? notFound(source.kind, source.name)
-      : new NotBuilt({
-          message: `build ${template} went before machine ${found.name} could clone it`,
-          template: templateRef(template).template,
-        });
-  });
+  return template === undefined
+    ? notFound(source.resource, source.name)
+    : new NotBuilt({
+        message: `build ${template} went before machine ${found.name} could clone it`,
+        template: templateRef(template).template,
+      });
+};

@@ -31,6 +31,7 @@ export interface NotDone {
 
 export interface CheckpointRead extends Read {
   readonly awaiting: boolean;
+  readonly at: Done["at"];
 }
 
 const events = {
@@ -38,6 +39,7 @@ const events = {
   read: types<CheckpointRead>(),
   reported: types<Done | NotDone>(),
   lost: types<{ readonly error: HostError }>(),
+  refused: types<{ readonly error: HostError; readonly at: Done["at"] }>(),
   missing: types<{
     readonly host: string;
     readonly error: HostError;
@@ -67,6 +69,10 @@ export const checkpoint = setup({
           on: {
             read: ({ event }) =>
               event.awaiting ? undefined : { target: "sent" },
+            refused: ({ event }) => ({
+              target: "#checkpoint.failed",
+              context: { error: event.error, failedAt: event.at },
+            }),
             delete: { target: "#checkpoint.deleting.due" },
           },
         },

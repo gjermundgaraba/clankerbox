@@ -51,7 +51,7 @@ import type { Duration, Scope } from "effect";
 import { advancing } from "./chart.ts";
 import { checkpointChart, fromBuild, heldCopy } from "./checkpoint-chart.ts";
 import type { CheckpointRow } from "./checkpoint-chart.ts";
-import { copied, refusedBySource } from "./copies.ts";
+import { copied, sourceGone } from "./copies.ts";
 import type { Spec } from "./copies.ts";
 import { driver, hold, recording, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
@@ -367,7 +367,14 @@ export const make = (
         Effect.fromOption(found, () => notFound("machine", name))
       );
 
-    const applying = advancing(store, machineChart);
+    const applying = advancing(
+      store,
+      machineChart,
+      (found, gone): MachineEvent => ({
+        type: "refused",
+        error: sourceGone(found, gone),
+      })
+    );
 
     const shown = (found: MachineRow, seen?: MachineState) =>
       machineOf(found, seen, tailnets.get(found.name)?.status);
@@ -566,16 +573,6 @@ export const make = (
     const looking = (found: MachineRow, sweepAtRest: number | undefined) =>
       Effect.gen(function* () {
         const { name } = found;
-
-        const refused =
-          found.state === "making.due"
-            ? yield* refusedBySource(store, found)
-            : undefined;
-
-        if (refused !== undefined) {
-          return yield* applying(name, { type: "refused", error: refused });
-        }
-
         const swept = sweptSince(found, sweepAtRest);
         const info = swept?.info ?? (yield* hosts.read(found.host));
 
