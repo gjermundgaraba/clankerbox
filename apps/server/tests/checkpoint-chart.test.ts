@@ -398,7 +398,6 @@ describe("the chart", () => {
       host: "linux",
       boot: "fresh",
       leases: [{ resource: "machine", name: "dev", mode: "share" }, self],
-      to: undefined,
     });
     expect(
       clearing.map((state) => {

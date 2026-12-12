@@ -84,35 +84,38 @@ export type Watched = Lease["resource"] | "template";
 export const notFound = (resource: Lease["resource"], name: string): NotFound =>
   new NotFound({ message: `no ${resource} ${name}`, id: name });
 
-const operationSchema = <
+const operationFields = <
   const R extends Lease["resource"],
   const K extends ReadonlyArray<Step["_tag"]>,
 >(
   resource: R,
   kinds: K
-) =>
-  Schema.Struct({
-    id: Schema.String,
-    kind: Schema.Literals(kinds),
-    resource: Schema.Literal(resource),
-    name: Schema.String,
-    host: Schema.String,
-    boot: Schema.String,
-    sequence: Schema.Int,
-    leases: Schema.fromJsonString(Schema.Array(Lease)),
-    to: UndefinedFromNull(Schema.fromJsonString(Sizes)),
-  });
+) => ({
+  id: Schema.String,
+  kind: Schema.Literals(kinds),
+  resource: Schema.Literal(resource),
+  name: Schema.String,
+  host: Schema.String,
+  boot: Schema.String,
+  sequence: Schema.Int,
+  leases: Schema.fromJsonString(Schema.Array(Lease)),
+});
+
+export const Resize = Schema.Struct({
+  ...operationFields("machine", ["resize"]),
+  to: Schema.fromJsonString(Sizes),
+});
 
 export const Operations = {
-  machine: operationSchema("machine", [
-    "make",
-    "start",
-    "stop",
-    "resize",
-    "join",
-    "remove",
+  machine: Schema.Union([
+    Schema.Struct(
+      operationFields("machine", ["make", "start", "stop", "join", "remove"])
+    ),
+    Resize,
   ]),
-  checkpoint: operationSchema("checkpoint", ["capture", "deleteCheckpoint"]),
+  checkpoint: Schema.Struct(
+    operationFields("checkpoint", ["capture", "deleteCheckpoint"])
+  ),
 };
 
 export const Operation = Schema.Union([

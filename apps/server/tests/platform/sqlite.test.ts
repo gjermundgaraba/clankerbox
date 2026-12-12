@@ -289,7 +289,9 @@ let nextOperation = 0;
 
 const operation = (
   name: string,
-  fields?: Partial<Begin<OperationOn<"machine">>>
+  fields?: Partial<
+    Begin<Exclude<OperationOn<"machine">, { readonly kind: "resize" }>>
+  >
 ): Begin<OperationOn<"machine">> => {
   nextOperation += 1;
 
@@ -301,7 +303,6 @@ const operation = (
     host: "linux",
     boot: "boot-1",
     leases: [{ resource: "machine", name, mode: "own" }],
-    to: undefined,
     ...fields,
   };
 };
@@ -1806,10 +1807,11 @@ layer(NodeServices.layer)((it) => {
             );
             yield* store.advance("machine", "dev", (given) => ({
               next: { ...given, resize: undefined },
-              begin: operation("dev", {
+              begin: {
+                ...operation("dev"),
                 kind: "resize",
                 to: sizeClasses.small,
-              }),
+              },
               finish: false,
             }));
 
@@ -1822,9 +1824,10 @@ layer(NodeServices.layer)((it) => {
         );
 
         expect(left.resize).toBeUndefined();
-        expect(Option.map(resizing, ({ to }) => to)).toStrictEqual(
-          Option.some(sizeClasses.small)
-        );
+        expect(Option.getOrUndefined(resizing)).toMatchObject({
+          kind: "resize",
+          to: sizeClasses.small,
+        });
       })
   );
 

@@ -605,7 +605,6 @@ describe("what a write begins and finishes", () => {
       host: "linux",
       boot: "fresh",
       leases: [{ resource: "machine", name: "dev", mode: "own" }],
-      to: undefined,
     });
   });
 
@@ -613,7 +612,7 @@ describe("what a write begins and finishes", () => {
     const row = rowAt("made.observing", { resize: sizeClasses.small });
     const { next: moved, begin } = go(row, read("running"));
 
-    expect(begin?.to).toStrictEqual(sizeClasses.small);
+    expect(begin).toMatchObject({ kind: "resize", to: sizeClasses.small });
     expect(moved).toMatchObject({ resize: undefined });
     expect(after(after(row, read("running")), resizing)).toMatchObject({
       state: "made.stepping.resizing",
