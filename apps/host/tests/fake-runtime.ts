@@ -10,8 +10,7 @@ import {
 import { access, cp, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { sizedBy } from "@clankerbox/host-contract/traits";
-import type { RuntimeTraits, Sizing } from "@clankerbox/host-contract/traits";
+import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import {
   Capacity,
   Internal,
@@ -35,7 +34,13 @@ import { traits as smolvm } from "../src/platform/smolvm/traits.ts";
 import { traits as tart } from "../src/platform/tart/traits.ts";
 import { rented, SweepEvery } from "../src/platform/tombstones.ts";
 import type { MarkedMachine } from "../src/platform/tombstones.ts";
-import { Handle, missing, missingCheckpoint, Runtime } from "../src/runtime.ts";
+import {
+  Handle,
+  missing,
+  missingCheckpoint,
+  Runtime,
+  sizedBy,
+} from "../src/runtime.ts";
 import type {
   Activation,
   Admission,
@@ -48,6 +53,7 @@ import type {
   RoomError,
   RuntimeError,
   Sizes,
+  Sizing,
   Target,
 } from "../src/runtime.ts";
 import { allotted, inUse } from "../src/usage.ts";
@@ -1087,19 +1093,13 @@ export const fakeRuntime = (options: FakeOptions) => {
 
               const partial = partialResizes.shift();
 
-              const given = {
-                cpu: to.cpu ?? had.cpu,
-                ramMib: to.ramMib ?? had.ramMib,
-                diskGib: to.diskGib ?? had.diskGib,
-              };
-
               if (partial !== undefined) {
-                found.sizes = { ...had, ramMib: given.ramMib };
+                found.sizes = { ...had, ramMib: to.ramMib };
 
                 return Effect.fail(partial);
               }
 
-              found.sizes = given;
+              found.sizes = to;
 
               return Effect.void;
             })

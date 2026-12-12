@@ -5,7 +5,6 @@ import {
   formatMib,
   PinMismatch,
   RuntimeName,
-  Size,
   SizeClass,
   Unsizable,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -18,20 +17,6 @@ export const RuntimeTraits = Schema.Struct({
 }).annotate({ identifier: "RuntimeTraits" });
 
 export type RuntimeTraits = typeof RuntimeTraits.Type;
-
-export const Sizing = Schema.Struct({
-  cpu: Schema.optional(Size),
-  ramMib: Schema.optional(Size),
-  diskGib: Schema.optional(Size),
-});
-
-export type Sizing = typeof Sizing.Type;
-
-export const sizedBy = (from: Sizes, sizing: Sizing | undefined): Sizes => ({
-  cpu: sizing?.cpu ?? from.cpu,
-  ramMib: sizing?.ramMib ?? from.ramMib,
-  diskGib: sizing?.diskGib ?? from.diskGib,
-});
 
 export const formatSizes = ({ cpu, ramMib, diskGib }: Sizes): string =>
   `${formatCpu(cpu)}, ${formatMib(ramMib)} of RAM and ${formatGib(diskGib)} of disk`;

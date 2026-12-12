@@ -302,12 +302,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* applying(first.store, "dev", {
           type: "resize",
-          sizing: sizeClasses.medium,
+          sizes: sizeClasses.medium,
         });
         yield* unsent(first.store, host!.operations.boot, "dev", "running");
         yield* applying(first.store, "dev", {
           type: "resize",
-          sizing: sizeClasses.large,
+          sizes: sizeClasses.large,
         });
 
         const second = yield* restart;

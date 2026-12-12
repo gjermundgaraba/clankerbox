@@ -185,12 +185,9 @@ export const machineStep = (
       }
 
       case "resize": {
-        return {
-          _tag: "resize",
-          machine: ref,
-          to: op.to ?? {},
-          ...hook,
-        };
+        return op.to === undefined
+          ? yield* new Unsendable({ why: "it records no sizes" })
+          : { _tag: "resize", machine: ref, to: op.to, ...hook };
       }
 
       case "join": {

@@ -1023,31 +1023,28 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect(
-    "a machine is resized in one machine update, and a resize asking nothing sends none",
-    () =>
-      Effect.gen(function* () {
-        const spawner = scripted(() => {});
-        const runtime = yield* runtimeOf(yield* prepared(), spawner);
+  it.effect("a machine is resized in one machine update", () =>
+    Effect.gen(function* () {
+      const spawner = scripted(() => {});
+      const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-        yield* runtime.resize(machine, { cpu: 4, ramMib: 1024, diskGib: 30 });
-        yield* runtime.resize(machine, {});
+      yield* runtime.resize(machine, { cpu: 4, ramMib: 1024, diskGib: 30 });
 
-        expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          [
-            "machine",
-            "update",
-            "--name",
-            "cbx-dev-01234567",
-            "--cpus",
-            "4",
-            "--mem",
-            "1024",
-            "--storage",
-            "30",
-          ],
-        ]);
-      })
+      expect(smolvmArgs(spawner.calls)).toStrictEqual([
+        [
+          "machine",
+          "update",
+          "--name",
+          "cbx-dev-01234567",
+          "--cpus",
+          "4",
+          "--mem",
+          "1024",
+          "--storage",
+          "30",
+        ],
+      ]);
+    })
   );
 
   it.effect(

@@ -266,6 +266,18 @@ export const migrations: readonly string[] = [
   UPDATE machines SET source = json_set(source, '$.template', template)
     WHERE template IS NOT NULL;
   ALTER TABLE machines DROP COLUMN template`,
+  `UPDATE operations SET "to" = (
+    SELECT json_object(
+      'cpu', coalesce("to" ->> 'cpu', cpu),
+      'ramMib', coalesce("to" ->> 'ramMib', ram_mib),
+      'diskGib', coalesce("to" ->> 'diskGib', disk_gib)
+    ) FROM machines WHERE machines.name = operations.name
+  ) WHERE "to" IS NOT NULL;
+  UPDATE machines SET resize = json_object(
+    'cpu', coalesce(resize ->> 'cpu', cpu),
+    'ramMib', coalesce(resize ->> 'ramMib', ram_mib),
+    'diskGib', coalesce(resize ->> 'diskGib', disk_gib)
+  ) WHERE resize IS NOT NULL`,
 ];
 
 const isSqliteError = (

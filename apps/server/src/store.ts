@@ -1,6 +1,5 @@
 import { Handle } from "@clankerbox/host-contract";
 import type { Step } from "@clankerbox/host-contract";
-import { Sizing } from "@clankerbox/host-contract/traits";
 import {
   Build,
   Desired,
@@ -9,6 +8,7 @@ import {
   NotFound,
   Port,
   RuntimeName,
+  Sizes,
   Unasked,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
@@ -100,7 +100,7 @@ const operationSchema = <
     boot: Schema.String,
     sequence: Schema.Int,
     leases: Schema.fromJsonString(Schema.Array(Lease)),
-    to: UndefinedFromNull(Schema.fromJsonString(Sizing)),
+    to: UndefinedFromNull(Schema.fromJsonString(Sizes)),
   });
 
 export const Operations = {
@@ -152,7 +152,7 @@ export const Facts = Schema.Struct({
   endpoint: UndefinedFromNull(Schema.fromJsonString(Endpoint)),
   desired: Desired.pick(["running", "stopped"]),
   prepared: Schema.BooleanFromBit,
-  resize: UndefinedFromNull(Schema.fromJsonString(Sizing)),
+  resize: UndefinedFromNull(Schema.fromJsonString(Sizes)),
   tailnet: Schema.BooleanFromBit,
   source: Schema.fromJsonString(Source),
   hostKey: UndefinedFromNull(Schema.String),

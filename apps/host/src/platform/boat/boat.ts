@@ -1,4 +1,4 @@
-import { formatSizes, isId, sizedBy } from "@clankerbox/host-contract/traits";
+import { formatSizes, isId } from "@clankerbox/host-contract/traits";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import {
   Capacity,
@@ -972,7 +972,7 @@ export const make = (
         }),
       resize: (machine, to) =>
         Effect.gen(function* () {
-          const type = yield* typeFor(sizedBy(machine, to), machine.name);
+          const type = yield* typeFor(to, machine.name);
 
           yield* retyped(machine, type);
         }).pipe(bounded("boat", `resize ${machine.name}`)),

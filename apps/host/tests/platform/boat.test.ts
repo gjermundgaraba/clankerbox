@@ -2007,10 +2007,7 @@ describe("a boat resize refused as running while boat reads the sandbox archived
           });
 
           const resizing = yield* Effect.forkChild(
-            runtime.resize(
-              { ...bx1, ...sizeClasses.small },
-              { cpu: 4, ramMib: 8192 }
-            )
+            runtime.resize({ ...bx1, ...sizeClasses.small }, sizeClasses.medium)
           );
 
           yield* TestClock.adjust("100 millis");
@@ -2048,10 +2045,7 @@ describe("a boat resize of a sandbox boat moves", () => {
         });
 
         const ended = yield* endedWithin(
-          runtime.resize(
-            { ...bx1, ...sizeClasses.small },
-            { cpu: 4, ramMib: 8192 }
-          ),
+          runtime.resize({ ...bx1, ...sizeClasses.small }, sizeClasses.medium),
           "1 minute"
         );
 

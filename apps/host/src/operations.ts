@@ -14,7 +14,6 @@ import {
   restoreRefusal,
   runningCopyRefusal,
   sizeRefusal,
-  sizedBy,
 } from "@clankerbox/host-contract/traits";
 import {
   Conflict,
@@ -72,6 +71,7 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
+  sizedBy,
   stateIn,
   targetOf,
   timeoutFail,
@@ -676,7 +676,7 @@ export const make = (
     const resized = (progress: Progress, step: Resize) =>
       Effect.gen(function* () {
         const { name } = step.machine;
-        const to = sizedBy(step.machine, step.to);
+        const { to } = step;
         const machine = yield* machineTarget(step.machine);
         const seen = yield* stateNow(machine, "resized");
 
@@ -700,7 +700,7 @@ export const make = (
           yield* runtime.stop(machine);
         }
 
-        const result = yield* Effect.exit(runtime.resize(machine, step.to));
+        const result = yield* Effect.exit(runtime.resize(machine, to));
 
         const given = Exit.isSuccess(result);
         const known = given ? to : machine;

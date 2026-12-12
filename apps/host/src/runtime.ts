@@ -4,7 +4,7 @@ import type {
   MachineState,
   Ref,
 } from "@clankerbox/host-contract";
-import type { RuntimeTraits, Sizing } from "@clankerbox/host-contract/traits";
+import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import { Internal, Missing, readTimeout } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Capacity,
@@ -50,12 +50,20 @@ export const stateIn = (
 
 export type Sizes = Pick<MachineRef, "cpu" | "ramMib" | "diskGib">;
 
+export type Sizing = { readonly [K in keyof Sizes]?: Sizes[K] | undefined };
+
 export type Identity = Pick<Ref, "name" | "instance">;
 
 export const changes = (from: Sizes, to: Sizes): Sizing => ({
   cpu: to.cpu === from.cpu ? undefined : to.cpu,
   ramMib: to.ramMib === from.ramMib ? undefined : to.ramMib,
   diskGib: to.diskGib === from.diskGib ? undefined : to.diskGib,
+});
+
+export const sizedBy = (from: Sizes, sizing: Sizing): Sizes => ({
+  cpu: sizing.cpu ?? from.cpu,
+  ramMib: sizing.ramMib ?? from.ramMib,
+  diskGib: sizing.diskGib ?? from.diskGib,
 });
 
 export const stateReadWait = Duration.subtract(
@@ -218,7 +226,7 @@ export interface Interface {
   ) => Effect.Effect<Captured, RoomError | StateError>;
   readonly resize: (
     machine: Sized,
-    to: Sizing
+    to: Sizes
   ) => Effect.Effect<void, RuntimeError | Unsizable>;
   readonly sizes: (machine: Target) => Effect.Effect<Sizing, RuntimeError>;
   readonly deleteCheckpoint: (

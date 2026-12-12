@@ -1,5 +1,4 @@
 import { formatSizes, idLength, isId } from "@clankerbox/host-contract/traits";
-import type { Sizing } from "@clankerbox/host-contract/traits";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import {
   Capacity,
@@ -45,6 +44,7 @@ import type {
   Observed,
   Origin,
   Sizes,
+  Sizing,
   Target,
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
@@ -221,7 +221,7 @@ const holds = (record: MachineRecord, asked: Api.Sizes) =>
   (asked.memoryMb ?? record.resources.memoryMb) === record.resources.memoryMb &&
   (asked.diskGb ?? record.resources.diskGb) === record.resources.diskGb;
 
-const resourcesOf = (sizes: Sizing): Api.Sizes => ({
+const resourcesOf = (sizes: Sizes): Api.Sizes => ({
   cpus: sizes.cpu,
   memoryMb: sizes.ramMib,
   diskGb: sizes.diskGib,
@@ -335,7 +335,7 @@ export const make = (
           }),
       });
 
-    const resizing = (machine: Target, to: Sizing) =>
+    const resizing = (machine: Target, to: Sizes) =>
       resized(machine, resourcesOf(to)).pipe(
         Effect.catchIf(fromApi, (error) =>
           Effect.fail(

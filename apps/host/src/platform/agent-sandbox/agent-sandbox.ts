@@ -1,4 +1,3 @@
-import { sizedBy } from "@clankerbox/host-contract/traits";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import {
   Capacity,
@@ -27,6 +26,7 @@ import type { HttpClient } from "effect/http";
 
 import {
   CannotStart,
+  changes,
   Handle,
   lastLines,
   missing,
@@ -1444,7 +1444,8 @@ export const make = (
         Effect.gen(function* () {
           const what = `resize ${machine.name}`;
 
-          const { diskGib } = to;
+          const changed = changes(machine, to);
+          const { diskGib } = changed;
 
           if (diskGib !== undefined) {
             const disk = diskName(machine.instance);
@@ -1503,7 +1504,7 @@ export const make = (
             }
           }
 
-          if (to.cpu !== undefined || to.ramMib !== undefined) {
+          if (changed.cpu !== undefined || changed.ramMib !== undefined) {
             const found = yield* read(machine);
 
             if (found === undefined) {
@@ -1514,7 +1515,7 @@ export const make = (
               .patch(machine.handle, found.metadata.uid, {
                 spec: {
                   podTemplate: podTemplateOf(
-                    { ...machine, ...sizedBy(machine, to) },
+                    { ...machine, ...to },
                     found.metadata.labels?.[tailnetLabel] === "true"
                   ),
                 },

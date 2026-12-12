@@ -1,7 +1,6 @@
 import { totalmem } from "node:os";
 import path from "node:path";
 
-import type { Sizing } from "@clankerbox/host-contract/traits";
 import { Internal, WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   HostError,
@@ -41,6 +40,7 @@ import type {
   MachineState,
   Observed,
   Sizes,
+  Sizing,
   StateError,
   Target,
 } from "../../runtime.ts";

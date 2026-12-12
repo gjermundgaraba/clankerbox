@@ -23,8 +23,6 @@ export type Asked = Wish | "deleted";
 
 type HostError = NonNullable<Facts["error"]>;
 
-type Sizing = NonNullable<Facts["resize"]>;
-
 type Sizes = Pick<Facts, "cpu" | "ramMib" | "diskGib">;
 
 type Handle = NonNullable<Facts["handle"]>;
@@ -74,7 +72,7 @@ export interface NotDone {
 
 const events = {
   ask: types<{ readonly desired: Wish }>(),
-  resize: types<{ readonly sizing: Sizing }>(),
+  resize: types<{ readonly sizes: Sizes }>(),
   delete: types<object>(),
   read: types<Read>(),
   refused: types<{ readonly error: HostError }>(),
@@ -124,7 +122,7 @@ const asked = ({ context, event }: On<"ask">) => ({
 });
 
 const owed = ({ event }: On<"resize">) => ({
-  resize: event.sizing,
+  resize: event.sizes,
   error: undefined,
 });
 

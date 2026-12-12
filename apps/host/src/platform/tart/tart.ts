@@ -1,8 +1,6 @@
 import { homedir } from "node:os";
 import path from "node:path";
 
-import { sizedBy } from "@clankerbox/host-contract/traits";
-import type { Sizing } from "@clankerbox/host-contract/traits";
 import {
   Capacity,
   formatGib,
@@ -45,6 +43,7 @@ import type {
   MachineState,
   Observed,
   Sizes,
+  Sizing,
   StateError,
   Target,
 } from "../../runtime.ts";
@@ -922,13 +921,7 @@ export const make = (
         return Effect.as(copied(machine, handle), { handle });
       }),
       resize: Effect.fn("Tart.resize")((machine, to) =>
-        Effect.gen(function* () {
-          const flags = sizeFlags(to);
-
-          if (flags.length > 0) {
-            yield* set(machine, sizedBy(machine, to), flags);
-          }
-        })
+        set(machine, to, sizeFlags(to))
       ),
       sizes: Effect.fn("Tart.sizes")((machine) => {
         const vm = machine.handle;
