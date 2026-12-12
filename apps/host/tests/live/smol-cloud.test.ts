@@ -82,10 +82,12 @@ const answered = (item: string, answer: unknown) => {
     privateFolder(liveLedgers);
   }
 
-  const line = `${item}: ${JSON.stringify(answer)}\n`;
   appendFileSync(
     answers,
-    key === "" ? line : line.replaceAll(key, "<SMOL_MACHINES_API_KEY>"),
+    `${item}: ${JSON.stringify(answer)}\n`.replaceAll(
+      key,
+      "<SMOL_MACHINES_API_KEY>"
+    ),
     { mode: 0o600 }
   );
 };
