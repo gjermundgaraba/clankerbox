@@ -105,7 +105,7 @@ export const capture = Command.make(
 
 export const listCheckpoints = filteredListCommand({
   name: "list",
-  description: "List every checkpoint, or those carrying every --label given.",
+  description: actionsByName.listCheckpoints.description,
   key: "checkpoints",
   read: (client, filter) => client.listCheckpoints(filter),
   encode: encodeCheckpoint,

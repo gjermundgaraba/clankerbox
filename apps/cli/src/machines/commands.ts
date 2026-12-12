@@ -56,8 +56,7 @@ import { encodeMachine, machineFields, machineRows } from "./view.ts";
 
 export const machines = filteredListCommand({
   name: "machines",
-  description:
-    "List every machine, with its age, or those carrying every --label given.",
+  description: `${actionsByName.listMachines.description} Prints each one's age.`,
   key: "machines",
   read: (client, filter) => client.listMachines(filter),
   encode: encodeMachine,
@@ -109,7 +108,7 @@ export const create = Command.make(
     })
 ).pipe(
   Command.withDescription(
-    `${actionsByName.createMachine.description} A create waits until its machine runs, unless --no-wait, and prints the new ID.`
+    `${actionsByName.createMachine.description} Prints the new ID.`
   )
 );
 

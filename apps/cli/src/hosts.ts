@@ -1,4 +1,5 @@
 import {
+  actionsByName,
   CapacityReport,
   Host,
   mibPerGib,
@@ -75,8 +76,7 @@ const encodeCapacity = Schema.encodeSync(CapacityReport);
 
 export const hosts = listCommand({
   name: "hosts",
-  description:
-    "List every host, for an operator: whether it answers, with its runtime, versions, bases and the size classes it offers.",
+  description: `${actionsByName.listHosts.description} Prints whether each answers, with its runtime, versions, bases and the size classes it offers.`,
   key: "hosts",
   read: (client) => client.hosts,
   encode: encodeHost,
@@ -109,6 +109,6 @@ export const capacity = Command.make("capacity", clientFlags, (flags) =>
   )
 ).pipe(
   Command.withDescription(
-    "List every host's resources, how much of each is in use, and its limit, if any, for an operator. A host refuses an action that would pass a limit."
+    `${actionsByName.getCapacity.description} A host refuses an action that would pass a limit.`
   )
 );
