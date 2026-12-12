@@ -745,7 +745,7 @@ const ended = (url: string, id: string) =>
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "a rented step runs whole: a later step of its machine cuts it short only once the provider call it waits on has answered",
+    "a later step of a rented machine cuts its step short only once the provider request in flight has answered",
     () =>
       Effect.gen(function* () {
         const host = yield* startRentedHost(yield* scratch, "smol-cloud-1");

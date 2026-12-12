@@ -1932,7 +1932,7 @@ describe("a smol cloud 429", () => {
   );
 });
 
-describe("a smol cloud step's deadline", () => {
+describe("a smol cloud wait's cap", () => {
   it.effect(
     "ends a read of the account the provider never answers, failed Internal",
     () =>

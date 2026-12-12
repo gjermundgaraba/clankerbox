@@ -146,6 +146,10 @@ Each line names where the code holds it and how to check it again.
   one whose answer was lost. Each send runs whole (`exchanged`), so a later
   request cuts a step only between sends, and each wait in `untilRest` fails
   past its cap, `restWithin` for a sandbox's move.
+- A read straight after boat answers a resume or a stop shows the sandbox
+  moving or `archiving`, never at its old rest, so a step's `rested` wait
+  before it acts sees a cut step's change still landing. Not yet measured
+  live: send a resume, read at once, and expect no `archived`.
 - The apt Tailscale package enables its own `tailscaled` unit on boat's
   systemd guest, which the linux base script disables. (The live suite's
   tailnet findings.)

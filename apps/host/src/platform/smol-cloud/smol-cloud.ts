@@ -33,7 +33,6 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
-  timeoutFail,
 } from "../../runtime.ts";
 import type {
   Command,
@@ -52,9 +51,7 @@ import type { HostSettings } from "../../settings.ts";
 import {
   KeyedApiUrl,
   apiKey,
-  lateAt,
   restWithin,
-  settling,
   providerErrors,
   sentUntilHeld,
   triesAfterLoss,
@@ -178,8 +175,8 @@ const stateOf = (record: MachineRecord | undefined): MachineState => {
   }
 };
 
-const isGone = (error: ApiError) =>
-  error._tag === "Refused" && error.status === 404;
+const isGone = (error: { readonly _tag: string }): boolean =>
+  error instanceof Api.Refused && error.status === 404;
 
 const isConflict = (error: { readonly _tag: string }): error is Refused =>
   error instanceof Api.Refused && error.status === 409;
@@ -319,7 +316,11 @@ export const make = (
       untilRest(
         api.machine(handle),
         (found) => !transitional.has(found.state),
-        settling("smol cloud", poll, `machine ${handle}'s move`)
+        {
+          poll,
+          within: restWithin,
+          what: `smol cloud's move of machine ${handle}`,
+        }
       );
 
     const resized = (machine: Target, asked: Api.Sizes) =>
@@ -391,7 +392,11 @@ export const make = (
       untilRest(
         record(handle),
         (found) => !transitional.has(found?.state ?? "missing"),
-        settling("smol cloud", poll, `machine ${handle}'s move`)
+        {
+          poll,
+          within: restWithin,
+          what: `smol cloud's move of machine ${handle}`,
+        }
       );
 
     const sent = (machine: Target, move: Api.Verb | "delete", state: string) =>
@@ -436,7 +441,7 @@ export const make = (
         }
 
         if (move === "wait") {
-          yield* Effect.sleep(poll);
+          yield* rested(machine.handle);
 
           return yield* settle(machine, goal, stands);
         }
@@ -481,10 +486,6 @@ export const make = (
       );
 
       return settle(machine, goal, stands).pipe(
-        timeoutFail(
-          restWithin,
-          lateAt("smol cloud", `bringing ${machine.name} ${goal}`)
-        ),
         Effect.catchIf(fromApi, refused)
       );
     };
@@ -687,7 +688,11 @@ export const make = (
       untilRest(
         api.checkpoint(checkpoint),
         ({ status }) => checkpointEnds.has(status),
-        settling("smol cloud", poll, `checkpoint ${checkpoint}'s move`)
+        {
+          poll,
+          within: restWithin,
+          what: `smol cloud's move of checkpoint ${checkpoint}`,
+        }
       );
 
     const checkpointDeleted = (
@@ -712,10 +717,7 @@ export const make = (
                 );
           })
         ),
-        Effect.catchIf(
-          (error) => error._tag !== "Internal" && isGone(error),
-          () => Effect.void
-        )
+        Effect.catchIf(isGone, () => Effect.void)
       );
 
     const checkpointsOf = (machine: Target) =>

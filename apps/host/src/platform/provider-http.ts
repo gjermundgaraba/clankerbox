@@ -268,7 +268,8 @@ export const triesAfterLoss = 3;
 export interface Rest {
   readonly poll: Duration.Duration;
   readonly within: Duration.Duration;
-  readonly late: () => Internal;
+  readonly what: string;
+  readonly late?: () => Internal;
 }
 
 export function untilRest<A, B extends A, E, R>(
@@ -284,24 +285,22 @@ export function untilRest<A, E, R>(
 export function untilRest<A, E, R>(
   read: Effect.Effect<A, E, R>,
   rests: (found: A) => boolean,
-  { poll, within: cap, late }: Rest
+  { poll, within: cap, what, late }: Rest
 ): Effect.Effect<A, E | Internal, R> {
   return Effect.repeat(read, {
     until: rests,
     schedule: Schedule.spaced(poll),
-  }).pipe(timeoutFail(cap, late));
+  }).pipe(
+    timeoutFail(
+      cap,
+      late ??
+        (() =>
+          new Internal({
+            message: `${what} didn't end within ${Duration.format(cap)}`,
+          }))
+    )
+  );
 }
-
-export const lateAt = (provider: string, what: string) => (): Internal =>
-  new Internal({
-    message: `${what} didn't end at ${provider} within ${Duration.format(restWithin)}`,
-  });
-
-export const settling = (
-  provider: string,
-  poll: Duration.Duration,
-  what: string
-): Rest => ({ poll, within: restWithin, late: lateAt(provider, what) });
 
 export interface Change<A, S, E, F, G, R> {
   readonly send: Effect.Effect<S, E | Unanswered, R>;

@@ -29,7 +29,6 @@ import {
   missing,
   missingCheckpoint,
   Runtime,
-  timeoutFail,
 } from "../../runtime.ts";
 import type {
   Dial,
@@ -44,9 +43,7 @@ import type { HostSettings } from "../../settings.ts";
 import {
   KeyedApiUrl,
   apiKey,
-  lateAt,
   restWithin,
-  settling,
   sentUntilHeld,
   triesAfterLoss,
   untilRest,
@@ -348,18 +345,18 @@ export const make = (
         );
 
     const toward = <G extends Goal>(machine: Target, goal: G) =>
-      untilRest(
-        Effect.map(read(machine), heldOf),
-        endsAt(goal),
-        settling("boat", pollEvery, `bringing ${machine.name} ${goal}`)
-      );
+      untilRest(Effect.map(read(machine), heldOf), endsAt(goal), {
+        poll: pollEvery,
+        within: restWithin,
+        what: `boat bringing ${machine.name} ${goal}`,
+      });
 
     const rested = (machine: Target) =>
-      untilRest(
-        Effect.map(read(machine), heldOf),
-        rests,
-        settling("boat", pollEvery, `${machine.name}'s move`)
-      );
+      untilRest(Effect.map(read(machine), heldOf), rests, {
+        poll: pollEvery,
+        within: restWithin,
+        what: `boat's move of ${machine.name}`,
+      });
 
     const pinned = (machine: Target) =>
       api.sshKey(machine.handle, channel.publicKey).pipe(
@@ -390,7 +387,11 @@ export const make = (
         const { held } = yield* untilRest(
           Effect.map(read(machine), restoringOf),
           restored,
-          settling("boat", pollEvery, `${what} ${machine.name}`)
+          {
+            poll: pollEvery,
+            within: restWithin,
+            what: `boat's ${what} of ${machine.name}`,
+          }
         );
 
         switch (held) {
@@ -516,6 +517,7 @@ export const make = (
           {
             poll: pollEvery,
             within: savingWithin,
+            what: `boat's save of ${machine.name} as ${name}`,
             late: () =>
               new Internal({
                 message: `boat is still saving ${machine.name} as ${name} after ${Duration.format(savingWithin)}, so this ${what} failed though nothing is wrong with the machine: boat's saves of one disk have taken from 11 to 47 minutes. Asking for a ${what} again starts a fresh save, and may succeed. The save left running, ${name}, is billed as a snapshot until ${machine.name}'s next start or delete deletes it, and each ${what} asked again that also runs out leaves another`,
@@ -646,7 +648,7 @@ export const make = (
 
             case "moving":
             case "stopping": {
-              yield* Effect.sleep(pollEvery);
+              yield* rested(machine);
               break;
             }
 
@@ -693,9 +695,7 @@ export const make = (
             }
           }
         }
-      }).pipe(
-        timeoutFail(restWithin, lateAt("boat", `resize ${machine.name}`))
-      );
+      });
 
     const runtime: Found = {
       traits,

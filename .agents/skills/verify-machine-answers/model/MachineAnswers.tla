@@ -1,7 +1,7 @@
 ---------------------------- MODULE MachineAnswers ----------------------------
 EXTENDS Naturals, FiniteSets, Sequences, Chart
 
-CONSTANTS Clients, Creator, Desires, Drifts, LandsLate, CutsLand,
+CONSTANTS Clients, Creator, Desires, Drifts, LandsLate,
           MaxFaults, MaxCrashes, MaxPartitions, MaxRestarts, MaxDrops, MaxOps
 
 None == "none"
@@ -279,7 +279,7 @@ Lands ==
 
 HostStep ==
   /\ hostOperation.id # 0 /\ hostOperation.status = "running"
-  /\ landing = NoLanding
+  /\ landing = NoLanding \/ hostOperation.kind = "remove"
   /\ LET k == hostOperation.kind IN
      CASE k = "make" /\ hostOperation.pc = "begin" ->
             IF vm = "missing" /\ ~hostKeepsTombstone
@@ -336,7 +336,7 @@ HostCancel ==
   /\ hostOperation.id # 0 /\ hostOperation.status = "running" /\ hostOperation.id \in cancelsInFlight
   /\ hostOperation' = [hostOperation EXCEPT !.status = "cancelled"]
   /\ \/ landing' = landing
-     \/ /\ CutsLand /\ landing = NoLanding
+     \/ /\ landing = NoLanding
         /\ vmChangesPerOp[hostOperation.id] = 0
         /\ \E to \in CutChange(hostOperation) :
              landing' = [id |-> hostOperation.id, to |-> to]

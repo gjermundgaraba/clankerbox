@@ -134,13 +134,13 @@ A pass covers this scope, and only it:
   A make not yet delivered when the process dies is undone.
 - **The runtime changes the VM only in steps**, each change atomic. A step cut
   short may make its change or not, and reports `cancelled` only once it ended.
-  With `CutsLand`, set in every config, a start, stop or remove cut before it
-  changed the VM may still change it once, at any later moment (`LandCut`), as
-  a boat resume answered before the cut goes on at boat. Until it lands the host
-  begins no step, as each boat step first waits for its sandbox to rest; a host
-  that begins one meanwhile breaks `RestTrue` within a minute of `TwoClients.cfg`.
-  Outside `Drifting.cfg` a VM changes by itself never otherwise, and a host's
-  restart leaves it where it is.
+  A start, stop or remove cut before it changed the VM may still change it once,
+  at any later moment (`LandCut`), as a boat resume answered before the cut goes
+  on at boat. Until it lands the host begins no step but a remove, as each boat
+  start, stop, resize and copy first waits for its sandbox to rest; a remove
+  goes ahead, as nothing that lands brings back a VM it removed. Outside
+  `Drifting.cfg` a VM changes by itself never otherwise, and a host's restart
+  leaves it where it is.
 - **`Drifting.cfg`**: one client beside the creator, a step or read that fails,
   a host restart, and nine operations, with `Drifts` and `LandsLate` set. `Drift` stops a
   running VM once, at any moment. `LandLate` makes a VM once, of a make that
@@ -259,6 +259,7 @@ change.
 | `silent-failure`: failing a step records no error                              | chart | `MachineAnswers.cfg` | `FailedSays`         |
 | `report-enters-step`: a report enters a leaf with a step                       | chart | `TwoClients.cfg`     | `OpIsState`          |
 | `no-fence`: the host accepts any delivery, with no sequence or boot fence      | model | `TwoClients.cfg`     | `OnceOnly`           |
+| `steps-while-landing`: the host begins a step while a cut step's change lands  | model | `TwoClients.cfg`     | `RestTrue`           |
 | `answers-unrested`: a client answers without waiting for rest                  | model | `TwoClients.cfg`     | `AnswerTrue`         |
 | `superseded-names-own`: `Superseded` names what the client asked               | model | `TwoClients.cfg`     | `SupersededHonest`   |
 | `make-never-given-up`: a make the host never got is never given up             | model | `MachineAnswers.cfg` | deadlock             |

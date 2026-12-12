@@ -202,6 +202,19 @@ const breaks: readonly Break[] = [
     violated: "OnceOnly",
   },
   {
+    name: "steps-while-landing",
+    config: "TwoClients.cfg",
+    file: answers,
+    edits: [
+      [
+        `  /\\ landing = NoLanding \\/ hostOperation.kind = "remove"
+`,
+        ``,
+      ],
+    ],
+    violated: "RestTrue",
+  },
+  {
     name: "answers-unrested",
     config: "TwoClients.cfg",
     file: answers,
