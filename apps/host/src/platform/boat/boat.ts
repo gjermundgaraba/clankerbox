@@ -2,6 +2,7 @@ import { formatSizes, isId } from "@clankerbox/host-contract/traits";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import {
   Capacity,
+  Conflict,
   Internal,
   Missing,
   Unsizable,
@@ -532,50 +533,27 @@ export const make = (
         found.find((sandbox) => heldOf(sandbox) !== "cancelled")
       );
 
-    const markedMachines = Effect.gen(function* () {
-      const sandboxes = yield* api.sandboxes(mark);
-      const saved = yield* snapshots;
-
-      return sandboxes.flatMap((sandbox): MarkedMachine[] => {
+    const markedMachines = Effect.map(api.sandboxes(mark), (sandboxes) =>
+      sandboxes.flatMap((sandbox): MarkedMachine[] => {
         const instance = sandbox.labels?.[instanceLabel];
 
         return instance === undefined
           ? []
-          : [
-              {
-                instance,
-                handle: Handle.make(sandbox.id),
-                checkpoints: heldBy(saved, sandbox.id),
-              },
-            ];
-      });
-    }).pipe(Effect.mapError(internal("couldn't list what this host marked")));
+          : [{ instance, handle: Handle.make(sandbox.id) }];
+      })
+    ).pipe(Effect.mapError(internal("couldn't list what this host marked")));
 
-    const prune = (machine: Target, keep: ReadonlySet<Handle>) =>
-      Effect.gen(function* () {
-        const saved = yield* snapshots.pipe(
-          Effect.mapError(internal("couldn't list saved snapshots"))
-        );
-
-        const saving: Handle[] = [];
-
-        yield* Effect.forEach(
-          heldBy(saved, machine.handle).filter((handle) => !keep.has(handle)),
-          (handle) =>
-            api.unsave(handle).pipe(
-              Effect.catchIf(
-                (error) =>
-                  error._tag === "Refused" &&
-                  error.code === "snapshot_not_ready",
-                () => Effect.sync(() => saving.push(handle))
-              ),
-              Effect.mapError(internal(`couldn't delete snapshot ${handle}`))
-            ),
-          { discard: true }
-        );
-
-        return saving;
-      });
+    const checkpointsOf = (machine: Target) =>
+      snapshots.pipe(
+        Effect.map((saved) =>
+          heldBy(saved, machine.handle).map((handle): Target => ({
+            name: handle,
+            instance: handle.slice(snapshotPrefix.length),
+            handle,
+          }))
+        ),
+        Effect.mapError(internal("couldn't list saved snapshots"))
+      );
 
     const listed = (machine: Identity) =>
       searched(machine).pipe(
@@ -851,7 +829,7 @@ export const make = (
             return { handle, sizes: sizesOf(type) };
           }).pipe(bounded("boat", `make ${machine.name}`));
         }),
-      start: (machine, keep) =>
+      start: (machine) =>
         Effect.gen(function* () {
           yield* sentUntilHeld({
             send: api.resume(machine.handle).pipe(
@@ -888,79 +866,20 @@ export const make = (
               }),
           });
           yield* ready(machine, "start");
-          yield* prune(machine, keep).pipe(
-            Effect.flatMap((saving) =>
-              saving.length === 0
-                ? Effect.void
-                : Effect.logInfo(
-                    `start ${machine.name}: boat is still saving ${saving.join(", ")}, which it deletes only once saved, so the machine's next start or delete deletes it`
-                  )
-            ),
-            Effect.catch((error) =>
-              Effect.logWarning(
-                `${error.message}, so the machine's next start or delete prunes it`
-              )
-            )
-          );
         }).pipe(bounded("boat", `start ${machine.name}`)),
       stop: (machine) =>
         bounded("boat", `stop ${machine.name}`)(stopped(machine)),
-      delete: (machine, keep) =>
+      delete: (machine) =>
         Effect.gen(function* () {
-          const saving = yield* Effect.gen(function* () {
-            yield* prune(machine, keep);
-            yield* api
-              .remove(machine.handle)
-              .pipe(
-                Effect.mapError(internal(`couldn't delete ${machine.name}`))
-              );
-            yield* toward(machine, "gone");
-
-            return yield* prune(machine, keep);
-          }).pipe(bounded("boat", `delete ${machine.name}`));
-
-          pins.delete(machine.handle);
-
-          if (saving.length === 0) {
-            return;
-          }
-
-          yield* Effect.logInfo(
-            `delete ${machine.name}: boat is still saving ${saving.join(", ")} from it, and deletes a snapshot only once it is saved, so the delete waits for that save`
-          );
-          yield* Effect.forEach(
-            saving,
-            (name) =>
-              untilRest(
-                api
-                  .saved(name)
-                  .pipe(
-                    Effect.mapError(internal(`couldn't read snapshot ${name}`))
-                  ),
-                (found) => found === undefined || settled.has(found.status),
-                pollEvery
-              ),
-            { discard: true }
-          ).pipe(
-            timeoutFail(
-              savingWithin,
-              () =>
-                new Internal({
-                  message: `delete ${machine.name}: boat's save of ${saving.join(", ")} didn't end within ${Duration.format(savingWithin)}, so the snapshot is left until this delete runs again`,
-                })
-            )
-          );
-
-          const left = yield* prune(machine, keep).pipe(
-            bounded("boat", `delete ${machine.name}'s snapshots`)
-          );
-
-          if (left.length > 0) {
-            return yield* new Internal({
-              message: `delete ${machine.name}: boat still holds ${left.join(", ")} as saving after its save ended`,
-            });
-          }
-        }),
+          yield* api
+            .remove(machine.handle)
+            .pipe(Effect.mapError(internal(`couldn't delete ${machine.name}`)));
+          yield* toward(machine, "gone");
+        }).pipe(
+          bounded("boat", `delete ${machine.name}`),
+          Effect.andThen(Effect.sync(() => pins.delete(machine.handle)))
+        ),
+      checkpointsOf,
       capture: (machine, checkpoint) =>
         Effect.gen(function* () {
           const name = snapshotName(checkpoint);
@@ -981,14 +900,16 @@ export const make = (
           Effect.map(sandboxType(machine, sandbox), sizesOf)
         ),
       deleteCheckpoint: (checkpoint) =>
-        api
-          .unsave(checkpoint.handle)
-          .pipe(
-            Effect.mapError(
-              internal(`couldn't delete snapshot ${checkpoint.handle}`)
-            ),
-            bounded("boat", `delete checkpoint ${checkpoint.name}`)
+        api.unsave(checkpoint.handle).pipe(
+          Effect.mapError((error) =>
+            error._tag === "Refused" && error.code === "snapshot_not_ready"
+              ? new Conflict({
+                  message: `boat is still saving ${checkpoint.handle}, and deletes a snapshot only once it is saved`,
+                })
+              : internal(`couldn't delete snapshot ${checkpoint.handle}`)(error)
           ),
+          bounded("boat", `delete checkpoint ${checkpoint.name}`)
+        ),
       exec: (machine, command) =>
         channel.exec(
           machine.handle,

@@ -1155,6 +1155,7 @@ export const make = (
           }
         })
       ),
+      checkpointsOf: () => Effect.succeed([]),
       exec: execIn,
     } satisfies Interface;
   });

@@ -629,7 +629,7 @@ describe.runIf(live)("boat, against the real account", () => {
         }
 
         yield* runtime.stop(ci);
-        yield* runtime.start(ci, new Set());
+        yield* runtime.start(ci);
 
         const warm = yield* prepare(runtime, ci);
         const warmTailnet = yield* tailnet(ci);
@@ -677,7 +677,7 @@ describe.runIf(live)("boat, against the real account", () => {
 
         const resized = yield* runtime.sizes(ci);
 
-        yield* runtime.start(ci, new Set());
+        yield* runtime.start(ci);
 
         const cold = yield* prepare(runtime, ci);
         const coldTailnet = yield* tailnet(ci);
@@ -701,18 +701,24 @@ describe.runIf(live)("boat, against the real account", () => {
 
         yield* finding(`a capture of the stopped machine saved ${snapshot}`);
 
-        yield* runtime.delete(ci, new Set());
-        yield* runtime.delete(ci, new Set());
-        yield* runtime.delete(copy, new Set());
+        yield* runtime.delete(ci);
+        yield* runtime.delete(ci);
+        yield* runtime.delete(copy);
 
         const gone = yield* runtime.find(ci);
+        const left = yield* runtime.checkpointsOf(ci);
+
+        yield* Effect.forEach(left, runtime.deleteCheckpoint, {
+          discard: true,
+        });
 
         const snapshotGone = yield* boat.saved(snapshot);
 
         yield* finding(
-          `after two deletes the machine is ${gone === undefined ? "gone" : "still found"}, and its unkept snapshot is ${snapshotGone === undefined ? "gone" : "still found"}`
+          `after two deletes the machine is ${gone === undefined ? "gone" : "still found"}, its checkpoints list ${left.map(({ handle }) => handle).join(", ") || "nothing"}, and once each is deleted its snapshot is ${snapshotGone === undefined ? "gone" : "still found"}`
         );
         expect(gone).toBeUndefined();
+        expect(left.map(({ handle }) => handle)).toStrictEqual([snapshot]);
         expect(snapshotGone).toBeUndefined();
       }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 30 * 60 * 1000 }
@@ -764,7 +770,7 @@ describe.runIf(live)("boat, against the real account", () => {
         const machine: Target = { ...source, handle: made.handle };
 
         yield* Effect.addFinalizer(() =>
-          Effect.ignore(runtime.delete(machine, new Set()))
+          Effect.ignore(runtime.delete(machine))
         );
 
         expect(yield* endsACutCommand(runtime, machine, finding)).toStrictEqual(

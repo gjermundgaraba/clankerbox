@@ -133,6 +133,80 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
+  it.effect(
+    "a start and a remove delete the machine's checkpoints keep lacks and spare those it holds; a refused prune leaves the start done and fails the remove after its delete, which finishes when sent again",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* runner({ as: "fixed" });
+        const made = yield* finished(host, makes("dev"));
+
+        const handle = yield* Effect.orDie(
+          Effect.fromNullishOr(made.outcome.handle)
+        );
+
+        const dev = ref("dev", { handle });
+
+        const captured = (name: string) =>
+          Effect.flatMap(
+            finished(host, {
+              _tag: "capture",
+              machine: dev,
+              checkpoint: checkpoint(name),
+            }),
+            (report) =>
+              Effect.orDie(Effect.fromNullishOr(report.outcome.handle))
+          );
+
+        const keep = [yield* captured("kept")];
+
+        yield* captured("lost");
+
+        host.fake.failNext(
+          "deleteCheckpoint",
+          new Internal({ message: "refused" })
+        );
+
+        const started = yield* finished(
+          host,
+          { _tag: "start", machine: dev, keep, machines: [] },
+          2
+        );
+
+        const afterStart = yield* stored(host, "lost");
+
+        host.fake.failNext(
+          "deleteCheckpoint",
+          new Internal({ message: "refused" })
+        );
+
+        const refused = yield* finished(
+          host,
+          { _tag: "remove", machine: dev, keep },
+          3
+        );
+
+        const lostAfterRefusal = yield* stored(host, "lost");
+
+        const removed = yield* finished(
+          host,
+          { _tag: "remove", machine: dev, keep },
+          4
+        );
+
+        expect([started.status, afterStart]).toStrictEqual(["done", true]);
+        expect([refused.status, lostAfterRefusal]).toStrictEqual([
+          "failed",
+          true,
+        ]);
+        expect(removed.status).toBe("done");
+        expect(host.fake.machines.has("dev")).toBe(false);
+        expect([
+          yield* stored(host, "kept"),
+          yield* stored(host, "lost"),
+        ]).toStrictEqual([true, false]);
+      })
+  );
+
   it.effect("the same ID returns the same report, and runs once", () =>
     Effect.gen(function* () {
       const host = yield* runner();

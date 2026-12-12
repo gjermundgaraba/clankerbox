@@ -355,6 +355,23 @@ export const make = (
         : runtime.deleteCheckpoint(targetOf(checkpoint, handle));
     };
 
+    const pruned = (machine: Target, keep: ReadonlySet<Handle>) =>
+      runtime.checkpointsOf(machine).pipe(
+        Effect.flatMap((held) =>
+          Effect.forEach(
+            held.filter(({ handle }) => !keep.has(handle)),
+            runtime.deleteCheckpoint,
+            { discard: true }
+          )
+        ),
+        Effect.mapError(
+          (error) =>
+            new Internal({
+              message: `couldn't prune ${machine.name}'s checkpoints that no row keeps: ${error.message}`,
+            })
+        )
+      );
+
     const heldOf = (machine: MachineRef) =>
       found(machine).pipe(
         Effect.map((handle): Held[] =>
@@ -808,7 +825,7 @@ export const make = (
               port === undefined
                 ? Effect.void
                 : relayed(progress, machine, port, taken),
-              runtime.start(machine, keep)
+              runtime.start(machine)
             );
 
             yield* seen === "running"
@@ -821,6 +838,13 @@ export const make = (
                 );
 
             yield* readied(progress, machine);
+            yield* pruned(machine, keep).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning(
+                  `${error.message}, so the machine's next start or delete prunes them`
+                )
+              )
+            );
           });
         }
 
@@ -844,29 +868,29 @@ export const make = (
           const { hook } = step;
           const keep = new Set(step.keep);
 
-          return Effect.andThen(
-            Effect.flatMap(found(step.machine), (handle) => {
-              const { name, instance } = step.machine;
-              const deleted = runtime.delete({ name, instance, handle }, keep);
+          return Effect.gen(function* () {
+            const { name, instance } = step.machine;
+            const handle = yield* found(step.machine);
 
-              if (handle === undefined) {
-                return deleted;
-              }
+            const machine =
+              handle === undefined ? undefined : targetOf(step.machine, handle);
 
-              const machine = targetOf(step.machine, handle);
-
-              return Effect.andThen(
-                beforeLeaving(
-                  machine,
-                  "delete",
-                  hook,
-                  stateNow(machine, "given its delete hook")
-                ),
-                deleted
+            if (machine !== undefined) {
+              yield* beforeLeaving(
+                machine,
+                "delete",
+                hook,
+                stateNow(machine, "given its delete hook")
               );
-            }),
-            reaches.close(step.machine)
-          );
+            }
+
+            yield* runtime.delete({ name, instance, handle });
+            yield* reaches.close(step.machine);
+
+            if (machine !== undefined) {
+              yield* pruned(machine, keep);
+            }
+          });
         }
 
         case "resize": {

@@ -209,7 +209,7 @@ export const hosted = Effect.gen(function* () {
     yield* cluster.claims.create({
       metadata: {
         name: theirClaim,
-        labels: { "cbx-kind": "checkpoint", "cbx-source": theirs.instance },
+        labels: { "cbx-kind": "checkpoint" },
       },
       spec: {
         accessModes: ["ReadWriteOnce"],

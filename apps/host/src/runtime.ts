@@ -212,14 +212,15 @@ export interface Interface {
     requestsTailnet?: boolean
   ) => Effect.Effect<Made, RoomError | StateError | Unsizable | Invalid>;
   readonly start: (
-    machine: Target,
-    keepCheckpoints: ReadonlySet<Handle>
+    machine: Target
   ) => Effect.Effect<void, RoomError | StateError>;
   readonly stop: (machine: Target) => Effect.Effect<void, RuntimeError>;
   readonly delete: (
-    machine: Identity & { readonly handle: Handle | undefined },
-    keepCheckpoints: ReadonlySet<Handle>
+    machine: Identity & { readonly handle: Handle | undefined }
   ) => Effect.Effect<void, RuntimeError>;
+  readonly checkpointsOf: (
+    machine: Target
+  ) => Effect.Effect<readonly Target[], RuntimeError>;
   readonly capture: (
     machine: Target,
     checkpoint: Identity

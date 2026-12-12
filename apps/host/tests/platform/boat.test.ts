@@ -26,6 +26,7 @@ import {
   Logger,
   Option,
   Redacted,
+  Schedule,
   Schema,
   Stream,
 } from "effect";
@@ -317,7 +318,7 @@ describe("the boat runtime over fake boat", () => {
           const warm = boat.calls.length;
 
           yield* runtime.stop(machine);
-          yield* runtime.start(machine, new Set());
+          yield* runtime.start(machine);
 
           expect(startsSince(boat, warm)).toBe(0);
           expect(hostKeyOf(boat, machine.handle)).toBe(key);
@@ -338,7 +339,7 @@ describe("the boat runtime over fake boat", () => {
 
           const cold = boat.calls.length;
 
-          yield* runtime.start(machine, new Set());
+          yield* runtime.start(machine);
 
           expect(startsSince(boat, cold)).toBe(1);
           expect(hostKeyOf(boat, machine.handle)).not.toBe(key);
@@ -475,63 +476,6 @@ describe("the boat runtime over fake boat", () => {
           expect(handle).toBe(name);
           expect(boat.snapshots.get(handle)?.status).toBe("ready");
           expect(posts(boat, "/saved-snapshots")).toStrictEqual([]);
-        })
-      ),
-    30_000
-  );
-
-  it.live(
-    "a delete cut short leaves no snapshot that outlives its sandbox, and the next delete clears both",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const machine = yield* made(runtime, "dev");
-
-          yield* runtime.stop(machine);
-
-          const { handle: checkpoint } = yield* runtime.capture(machine, {
-            name: "snap",
-            instance: instanceOf("snap"),
-          });
-
-          yield* boat.refuseOnce("unsave");
-          yield* Effect.flip(runtime.delete(machine, new Set()));
-
-          expect(boat.sandboxes.has(machine.handle)).toBe(true);
-          expect(boat.snapshots.has(checkpoint)).toBe(true);
-
-          yield* runtime.delete(machine, new Set());
-
-          expect(boat.sandboxes.has(machine.handle)).toBe(false);
-          expect(boat.snapshots.has(checkpoint)).toBe(false);
-        })
-      ),
-    30_000
-  );
-
-  it.live(
-    "a start whose prune is refused still runs the machine, and its next start prunes",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const machine = yield* made(runtime, "dev");
-
-          yield* runtime.stop(machine);
-
-          const { handle: checkpoint } = yield* runtime.capture(machine, {
-            name: "snap",
-            instance: instanceOf("snap"),
-          });
-
-          yield* boat.refuseOnce("unsave");
-          yield* runtime.start(machine, new Set());
-
-          expect(boat.sandboxes.get(machine.handle)?.running).toBe(true);
-          expect(boat.snapshots.has(checkpoint)).toBe(true);
-
-          yield* runtime.start(machine, new Set());
-
-          expect(boat.snapshots.has(checkpoint)).toBe(false);
         })
       ),
     30_000
@@ -682,7 +626,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "a fork of a running machine cut while boat saves ends at once, and its source's delete waits for the save it left, then deletes it",
+    "a fork of a running machine cut while boat saves ends at once, leaving its save among its source's checkpoints, whose delete is a Conflict until the save ends",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -710,13 +654,20 @@ describe("the boat runtime over fake boat", () => {
 
           expect(Date.now() - cutAt).toBeLessThan(1000);
 
-          const deletedAt = Date.now();
+          const [saving] = yield* runtime.checkpointsOf(source);
+          const left = yield* Effect.orDie(Effect.fromNullishOr(saving));
+          const refused = yield* Effect.flip(runtime.deleteCheckpoint(left));
 
-          yield* runtime.delete(source, new Set());
+          yield* runtime.deleteCheckpoint(left).pipe(
+            Effect.retry({
+              schedule: Schedule.spaced("200 millis"),
+              times: 50,
+            })
+          );
 
-          expect(Date.now() - deletedAt).toBeGreaterThanOrEqual(1500);
+          expect(left.handle).toBe(`cbx-${instanceOf("fork")}`);
+          expect(refused._tag).toBe("Conflict");
           expect([...boat.snapshots.keys()]).toStrictEqual([]);
-          expect(boat.sandboxes.size).toBe(0);
         })
       ),
     30_000
@@ -894,7 +845,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "a save that lands while its sandbox is deleted is deleted with it",
+    "a save that lands while its sandbox is deleted is among its checkpoints once the sandbox is gone",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -911,39 +862,13 @@ describe("the boat runtime over fake boat", () => {
 
           expect(boat.snapshots.size).toBe(0);
 
-          yield* runtime.delete(machine, new Set());
+          yield* runtime.delete(machine);
 
           expect(boat.sandboxes.has(machine.handle)).toBe(false);
-          expect([...boat.snapshots.keys()]).toStrictEqual([]);
-        })
-      ),
-    30_000
-  );
-
-  it.live(
-    "a delete whose last prune is refused fails, and the next delete clears the snapshot",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const machine = yield* made(runtime, "dev");
-
-          yield* runtime.stop(machine);
-          yield* boat.landSaveDuringDelete;
-          yield* Effect.flip(
-            runtime.capture(machine, {
-              name: "snap",
-              instance: instanceOf("snap"),
-            })
-          );
-          yield* boat.refuseOnce("unsave");
-          yield* Effect.flip(runtime.delete(machine, new Set()));
-
-          expect(boat.sandboxes.has(machine.handle)).toBe(false);
+          expect(
+            (yield* runtime.checkpointsOf(machine)).map(({ handle }) => handle)
+          ).toStrictEqual([...boat.snapshots.keys()]);
           expect(boat.snapshots.size).toBe(1);
-
-          yield* runtime.delete(machine, new Set());
-
-          expect(boat.snapshots.size).toBe(0);
         })
       ),
     30_000
@@ -957,7 +882,7 @@ describe("the boat runtime over fake boat", () => {
           const machine = yield* made(runtime, "dev");
 
           yield* boat.gatewayOnce("delete");
-          yield* runtime.delete(machine, new Set());
+          yield* runtime.delete(machine);
 
           expect(boat.sandboxes.has(machine.handle)).toBe(false);
           expect(
@@ -1043,7 +968,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "spares a snapshot named cbx- by hand, and asks for saved snapshots by name prefix alone",
+    "lists no snapshot named cbx- by hand among a machine's checkpoints, and asks for saved snapshots by name prefix alone",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -1051,11 +976,8 @@ describe("the boat runtime over fake boat", () => {
 
           yield* runtime.stop(machine);
           yield* boat.saveAs(machine.handle, "cbx-before-upgrade");
-          yield* runtime.delete(machine, new Set());
 
-          expect([...boat.snapshots.keys()]).toStrictEqual([
-            "cbx-before-upgrade",
-          ]);
+          expect(yield* runtime.checkpointsOf(machine)).toStrictEqual([]);
           expect(
             new Set(
               boat.requests.flatMap(({ method, path: at }) =>
@@ -1071,7 +993,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "reads of a saved snapshot only its name and source, and fails a delete's prune on one it can't read only when the mark claims it",
+    "reads of a saved snapshot only its name and source, and fails a list of a machine's checkpoints on one it can't read only when the mark claims it",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -1082,15 +1004,15 @@ describe("the boat runtime over fake boat", () => {
 
           yield* boat.malformedSnapshot(elsewhere, "bx_other");
           yield* boat.malformedSnapshot("cbx-by-hand", 7);
-          yield* runtime.delete(other, new Set());
+
+          const listed = yield* runtime.checkpointsOf(other);
 
           yield* boat.malformedSnapshot(broken, 7);
 
-          const failed = yield* Effect.flip(runtime.delete(machine, new Set()));
+          const failed = yield* Effect.flip(runtime.checkpointsOf(machine));
 
-          expect(boat.sandboxes.has(other.handle)).toBe(false);
+          expect(listed).toStrictEqual([]);
           expect(failed.message).toContain(broken);
-          expect(boat.sandboxes.has(machine.handle)).toBe(true);
         })
       ),
     30_000
@@ -1104,7 +1026,7 @@ describe("the boat runtime over fake boat", () => {
           const machine = yield* made(runtime, "dev");
 
           yield* boat.malformedSnapshot(`cbx-${instanceOf("elsewhere")}`);
-          yield* runtime.delete(machine, new Set());
+          yield* runtime.delete(machine);
 
           expect(boat.sandboxes.has(machine.handle)).toBe(false);
         })
@@ -1212,9 +1134,9 @@ describe("each boat goal from each state boat holds", () => {
                         instance: instanceOf(`${held}-snap`),
                       })
                     ),
-                    start: yield* outcome(runtime.start(start, new Set())),
+                    start: yield* outcome(runtime.start(start)),
                     stop: yield* outcome(runtime.stop(stop)),
-                    delete: yield* outcome(runtime.delete(remove, new Set())),
+                    delete: yield* outcome(runtime.delete(remove)),
                   },
                 ] as const;
               }),
@@ -1299,9 +1221,10 @@ describe("each boat goal from each state boat holds", () => {
               boat.vanishNow(machine.handle);
             };
 
-            expect(
-              yield* Effect.flip(runtime.start(machine, new Set()))
-            ).toMatchObject({ _tag: "Missing", machine: "dev" });
+            expect(yield* Effect.flip(runtime.start(machine))).toMatchObject({
+              _tag: "Missing",
+              machine: "dev",
+            });
           }),
         {
           keepsStoppedFor: "0 millis",
@@ -1334,7 +1257,7 @@ describe("each boat goal from each state boat holds", () => {
           yield* runtime.stop(machine);
           yield* boat.keepStoppedFor(0);
           yield* boat.hydrateNext(6);
-          yield* runtime.start(machine, new Set());
+          yield* runtime.start(machine);
 
           expect(answered(machine.handle)).toBe(true);
         })
@@ -1666,10 +1589,7 @@ describe("a boat step's bound", () => {
             return undefined;
           });
 
-          const ended = yield* endedWithin(
-            runtime.start(bx1, new Set()),
-            "10 minutes"
-          );
+          const ended = yield* endedWithin(runtime.start(bx1), "10 minutes");
 
           expect(ended, "ended within 10 minutes").toBeDefined();
           expect(failureOf(ended)).toMatchObject({ _tag: "Internal" });
@@ -1718,9 +1638,7 @@ describe("a boat refusal that asks to be waited out", () => {
               : undefined;
           });
 
-          const starting = yield* Effect.forkChild(
-            runtime.start(bx1, new Set())
-          );
+          const starting = yield* Effect.forkChild(runtime.start(bx1));
 
           const resumes = () =>
             asked.filter((route) => route === "POST /sandboxes/bx1/resume");
@@ -1813,7 +1731,7 @@ describe("a boat saved-snapshot list holding a record the host can't read", () =
               : undefined;
           });
 
-          yield* Effect.exit(runtime.delete(bx1, new Set())).pipe(
+          yield* Effect.exit(runtime.checkpointsOf(bx1)).pipe(
             Effect.provide(
               Logger.layer([
                 Logger.make(({ message }) => {
@@ -1870,10 +1788,7 @@ const lostStart = (takes: boolean, movingReads = 0) =>
 
     return {
       ...scripted,
-      ended: yield* endedWithin(
-        scripted.runtime.start(bx1, new Set()),
-        "10 minutes"
-      ),
+      ended: yield* endedWithin(scripted.runtime.start(bx1), "10 minutes"),
     };
   });
 
