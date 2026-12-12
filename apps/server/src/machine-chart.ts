@@ -398,32 +398,8 @@ export const machine = setup({
               },
             },
             joining: {
-              initial: "sent",
-              states: {
-                sent: {
-                  meta: { phase: "settled", step: "join", activity: "follow" },
-                  on: {
-                    ask: (args) => ({
-                      target: "asked",
-                      context: asked(args),
-                    }),
-                    resize: (args) => ({
-                      target: "asked",
-                      context: owed(args),
-                    }),
-                    reported: { target: "#machine.made.settled" },
-                    lost: { target: "#machine.made.settled" },
-                  },
-                },
-                asked: {
-                  meta: {
-                    phase: "observing",
-                    step: "join",
-                    activity: "follow",
-                  },
-                  on: { reported: { target: "#machine.made.observing" } },
-                },
-              },
+              meta: { phase: "observing", step: "join", activity: "follow" },
+              on: { reported: { target: "#machine.made.observing" } },
             },
           },
         },

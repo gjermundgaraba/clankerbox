@@ -284,7 +284,7 @@ const decidedBy = (from: Leaf, input: Input, joins: boolean): Leaf => {
   const leaf = decisions[wish][seen][prepared ? 1 : 0];
 
   return joins && leaf === settles && seen === "running"
-    ? "made.stepping.joining.sent"
+    ? "made.stepping.joining"
     : leaf;
 };
 
@@ -338,7 +338,7 @@ describe("a read", () => {
 
     expect(settled.state).toBe("made.settled");
     expect(go(settled, read("running", true)).next).toMatchObject({
-      state: "made.stepping.joining.sent",
+      state: "made.stepping.joining",
     });
   });
 
@@ -728,7 +728,6 @@ describe("a request", () => {
       "made.settled",
       "made.lost",
       "made.failed",
-      "made.stepping.joining.sent",
       "undoing.held",
       "undone",
       "deleting.held",
@@ -767,8 +766,7 @@ const phases: Readonly<Record<Leaf, MachinePhase>> = {
   "made.stepping.starting": "starting",
   "made.stepping.stopping": "stopping",
   "made.stepping.resizing": "resizing",
-  "made.stepping.joining.sent": "settled",
-  "made.stepping.joining.asked": "observing",
+  "made.stepping.joining": "observing",
   "undoing.due": "observing",
   "undoing.sent": "deleting",
   "undoing.held": "failed",
@@ -834,23 +832,9 @@ const edges: Readonly<Record<Leaf, Edges>> = {
   "made.stepping.starting": stepTo("made.stepping.starting"),
   "made.stepping.stopping": stepTo("made.stepping.stopping"),
   "made.stepping.resizing": stepTo("made.stepping.resizing"),
-  "made.stepping.joining.sent": {
-    ask: "made.stepping.joining.asked",
-    resize: "made.stepping.joining.asked",
-    delete: "deleting.draining",
-    done: "made.settled",
-    failed: "made.settled",
-    cancelled: "made.settled",
-    lost: "made.settled",
-  },
-  "made.stepping.joining.asked": {
-    ask: "made.stepping.joining.asked",
-    resize: "made.stepping.joining.asked",
-    delete: "deleting.draining",
-    done: "made.observing",
+  "made.stepping.joining": {
+    ...stepTo("made.stepping.joining"),
     failed: "made.observing",
-    cancelled: "made.observing",
-    lost: "made.observing",
   },
   "undoing.due": { delete: "deleting.due" },
   "undoing.sent": {
@@ -1060,10 +1044,10 @@ const factsWritten: readonly Write[] = [
     { state: "made.observing", ...sizes },
   ],
   [
-    "a join's report writes nothing but the rest, whatever it said",
-    rowAt("made.stepping.joining.sent", prepared),
+    "a join's report has the machine read again, with no error, whatever it said",
+    rowAt("made.stepping.joining", prepared),
     failed,
-    { state: "made.settled" },
+    { state: "made.observing" },
   ],
   [
     "a make that fails says why, and keeps the handle and endpoint it told",
@@ -1348,7 +1332,7 @@ describe("the chart", () => {
     expect(apart).toStrictEqual([]);
     expect(decided).toStrictEqual([
       ["running", false, "made.settled"],
-      ["running", true, "made.stepping.joining.sent"],
+      ["running", true, "made.stepping.joining"],
       ["stopped", false, "made.stepping.stopping"],
       ["stopped", true, "made.stepping.stopping"],
     ]);

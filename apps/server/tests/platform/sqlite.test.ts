@@ -1129,6 +1129,38 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
+    "a store whose machines were joining the tailnet reads on, each still joining",
+    () =>
+      Effect.gen(function* () {
+        const shipped = migrations.findIndex((migration) =>
+          migration.includes("'made.stepping.joining'")
+        );
+
+        const stateDir = yield* stateDirAt(shipped, (db) => {
+          for (const migration of migrations.slice(0, shipped)) {
+            db.exec(migration);
+          }
+
+          const insert =
+            db.prepare(`INSERT INTO machines (name, instance, created_at, base,
+              cpu, ram_mib, disk_gib, host, desired, state, prepared, source, runtime)
+            VALUES (?, 'fedcba9876543210fedcba9876543210', '2026-12-01T00:00:00.000Z', 'ubuntu',
+              1, 1024, 10, 'linux', 'running', ?, 1, '{"kind":"base"}', 'smolvm')`);
+
+          insert.run("sent", "made.stepping.joining.sent");
+          insert.run("asked", "made.stepping.joining.asked");
+        });
+
+        const read = yield* withStore(stateDir, (store) => store.machines);
+
+        expect(read.map(({ name, state }) => [name, state])).toStrictEqual([
+          ["asked", "made.stepping.joining"],
+          ["sent", "made.stepping.joining"],
+        ]);
+      })
+  );
+
+  it.effect(
     "a store that shared builds through a bucket reads on: its fetched copies go to be deleted, unless they end on their own, a published one is ready, and no publish or fetch is left",
     () =>
       Effect.gen(function* () {

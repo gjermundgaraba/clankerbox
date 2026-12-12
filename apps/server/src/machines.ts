@@ -944,11 +944,7 @@ export const make = (
           return true;
         }
 
-        const resting =
-          machineChart.activityOf(found.value.state) !== "follow" &&
-          isResting(machineChart.phaseOf(found.value.state));
-
-        if (!resting) {
+        if (!isResting(machineChart.phaseOf(found.value.state))) {
           return yield* hosts.read(found.value.host).pipe(
             Effect.as(false),
             Effect.mapError(
