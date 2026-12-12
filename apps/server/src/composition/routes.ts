@@ -33,12 +33,13 @@ const app = (tokens: boolean) =>
         forkMachine: machines.fork,
         restoreMachine: machines.restore,
         listCheckpoints: checkpoints.list,
-        getCheckpoint: ({ id }) => checkpoints.get(id),
+        getCheckpoint: ({ id, holdSeconds }) =>
+          checkpoints.get(id, holdSeconds),
         captureCheckpoint: checkpoints.capture,
         deleteCheckpoint: ({ id }) => checkpoints.delete(id),
         buildTemplate: templates.build,
         listTemplates: () => templates.list,
-        getTemplate: ({ id }) => templates.get(id),
+        getTemplate: ({ id, holdSeconds }) => templates.get(id, holdSeconds),
         deleteTemplate: ({ id }) => templates.delete(id),
         listHosts: () =>
           Effect.map(hosts.reachAll, (reached) => reached.map(listed)),

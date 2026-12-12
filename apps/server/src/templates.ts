@@ -1,6 +1,7 @@
 import { newId } from "@clankerbox/host-contract/traits";
 import {
   buildId,
+  buildRests,
   builtFrom,
   Conflict,
   Internal,
@@ -31,7 +32,7 @@ import type { Scope } from "effect";
 import { heldCopy } from "./checkpoint-chart.ts";
 import type { CheckpointRow } from "./checkpoint-chart.ts";
 import { Checkpoints } from "./checkpoints.ts";
-import { apart } from "./driver.ts";
+import { apart, hold } from "./driver.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { Machines } from "./machines.ts";
 import { Store } from "./store.ts";
@@ -40,7 +41,8 @@ import type { BuildRow, TemplateRow } from "./store.ts";
 export interface Interface {
   readonly list: Effect.Effect<readonly Template[], Internal>;
   readonly get: (
-    id: string
+    id: string,
+    holdSeconds?: number
   ) => Effect.Effect<Template, Declared<"getTemplate">>;
   readonly build: (
     request: BuildRequest
@@ -427,7 +429,16 @@ export const make: Effect.Effect<
 
       return rows.map((row) => shown(row, records));
     }).pipe(Effect.withSpan("Templates.list")),
-    get: Effect.fn("Templates.get")(function* (id) {
+    get: Effect.fn("Templates.get")(function* (id, holdSeconds) {
+      yield* hold(
+        store,
+        "template",
+        id,
+        store.findTemplate(id),
+        (found) => found.builds.every(buildRests),
+        holdSeconds
+      );
+
       const found = yield* store.findTemplate(id);
 
       if (Option.isNone(found)) {

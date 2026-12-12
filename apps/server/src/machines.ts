@@ -41,20 +41,19 @@ import {
   Cause,
   Context,
   DateTime,
-  Duration,
   Effect,
   Layer,
   Option,
   Result,
 } from "effect";
-import type { Scope } from "effect";
+import type { Duration, Scope } from "effect";
 
 import { advancing } from "./chart.ts";
 import { checkpointChart, fromBuild, heldCopy } from "./checkpoint-chart.ts";
 import type { CheckpointRow } from "./checkpoint-chart.ts";
 import { copied, refusedBySource } from "./copies.ts";
 import type { Spec } from "./copies.ts";
-import { driver, recording, untilRest } from "./driver.ts";
+import { driver, hold, recording, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
@@ -977,27 +976,6 @@ export const make = (
         return true;
       });
 
-    const held = (id: string, bound: Duration.Duration) =>
-      Effect.gen(function* () {
-        const first = yield* row(id);
-
-        yield* Effect.timeoutOption(
-          readUntil(
-            store,
-            "machine",
-            id,
-            store.findMachine(id),
-            Option.match({
-              onNone: () => true,
-              onSome: (found: MachineRow) =>
-                found.instance !== first.instance ||
-                isResting(machineChart.phaseOf(found.state)),
-            })
-          ),
-          bound
-        );
-      });
-
     const read = (id: string) =>
       Effect.flatMap(row(id), (found) =>
         Effect.map(stateOf(hosts, found), (state) => shown(found, state))
@@ -1070,9 +1048,17 @@ export const make = (
         })
       ),
       get: Effect.fn("Machines.get")((id, holdSeconds) =>
-        holdSeconds === undefined
-          ? read(id)
-          : Effect.andThen(held(id, Duration.seconds(holdSeconds)), read(id))
+        Effect.andThen(
+          hold(
+            store,
+            "machine",
+            id,
+            store.findMachine(id),
+            (found) => isResting(machineChart.phaseOf(found.state)),
+            holdSeconds
+          ),
+          read(id)
+        )
       ),
       create: Effect.fn("Machines.create")(create),
       build: Effect.fn("Machines.build")(build),

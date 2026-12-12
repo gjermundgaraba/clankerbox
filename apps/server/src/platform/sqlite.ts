@@ -38,6 +38,7 @@ import type {
   TemplateRow,
   TokenRow,
   Lease,
+  Watched,
 } from "../store.ts";
 
 export const databaseFile = "server.db";
@@ -721,11 +722,11 @@ export const open = (
     };
 
     const written = yield* PubSub.unbounded<{
-      readonly resource: Lease["resource"];
+      readonly resource: Watched;
       readonly name: string;
     }>();
 
-    const told = (resource: Lease["resource"], name: string) =>
+    const told = (resource: Watched, name: string) =>
       Effect.asVoid(PubSub.publish(written, { resource, name }));
 
     const inserting = (
@@ -918,6 +919,8 @@ export const open = (
           return decided;
         }).pipe(
           Effect.flatMap(Effect.fromResult),
+          Effect.tap(told("template", name)),
+          Effect.uninterruptible,
           Effect.withSpan("Store.advanceTemplate")
         ),
       operationOn: (resource, name) =>

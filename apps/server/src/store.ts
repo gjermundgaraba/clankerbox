@@ -21,10 +21,10 @@ import { Context, Effect, Schema, SchemaGetter } from "effect";
 import type {
   Array as Arr,
   DateTime,
-  Option,
   Result,
   Scope,
   Duration,
+  Option,
 } from "effect";
 
 import type { CheckpointRow } from "./checkpoint-chart.ts";
@@ -78,6 +78,8 @@ export const Lease = Schema.Struct({
 });
 
 export type Lease = typeof Lease.Type;
+
+export type Watched = Lease["resource"] | "template";
 
 export const notFound = (resource: Lease["resource"], name: string): NotFound =>
   new NotFound({ message: `no ${resource} ${name}`, id: name });
@@ -241,7 +243,7 @@ export type AdvanceOf<R, K extends Lease["resource"]> = (
 
 export interface Interface {
   readonly watch: (
-    resource: Lease["resource"],
+    resource: Watched,
     name: string
   ) => Effect.Effect<Effect.Effect<void>, never, Scope.Scope>;
   readonly machines: Effect.Effect<readonly MachineRow[], Internal>;
@@ -305,7 +307,7 @@ export class Store extends Context.Service<Store, Interface>()(
 
 export const readUntil = <A, E>(
   store: Pick<Interface, "watch">,
-  resource: Lease["resource"],
+  resource: Watched,
   name: string,
   read: Effect.Effect<A, E>,
   done: (found: A) => boolean,

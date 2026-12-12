@@ -2,6 +2,7 @@ import type { Report } from "@clankerbox/host-contract";
 import { newId, runningCopyRefusal } from "@clankerbox/host-contract/traits";
 import {
   buildCopyName,
+  checkpointRests,
   isResting,
   labelledWith,
   Unavailable,
@@ -24,7 +25,7 @@ import type { Scope, Duration } from "effect";
 import { advancing, applied } from "./chart.ts";
 import { checkpointChart, fromBuild } from "./checkpoint-chart.ts";
 import type { CheckpointEvent, CheckpointRow } from "./checkpoint-chart.ts";
-import { apart, driver, recording, untilRest } from "./driver.ts";
+import { apart, driver, hold, recording, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { answering, Hosts } from "./hosts.ts";
 import { machineChart } from "./machine-chart.ts";
@@ -41,7 +42,8 @@ export interface Interface {
     filter: ListFilter
   ) => Effect.Effect<readonly Checkpoint[], Internal>;
   readonly get: (
-    id: string
+    id: string,
+    holdSeconds?: number
   ) => Effect.Effect<Checkpoint, Declared<"getCheckpoint">>;
   readonly capture: (
     request: CaptureRequest
@@ -395,7 +397,19 @@ export const make = (settings: {
           )
         )
       ),
-      get: Effect.fn("Checkpoints.get")((id) => Effect.map(row(id), shown)),
+      get: Effect.fn("Checkpoints.get")((id, holdSeconds) =>
+        Effect.andThen(
+          hold(
+            store,
+            "checkpoint",
+            id,
+            store.findCheckpoint(id),
+            (found) => checkpointRests(shown(found)),
+            holdSeconds
+          ),
+          Effect.map(row(id), shown)
+        )
+      ),
       capture: Effect.fn("Checkpoints.capture")(asked),
       stop: Effect.fn("Checkpoints.stop")(stopping),
       delete: Effect.fn("Checkpoints.delete")((id) =>

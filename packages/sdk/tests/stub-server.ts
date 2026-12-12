@@ -20,6 +20,8 @@ import {
   Conflict,
   Http,
   Invalid,
+  buildRests,
+  checkpointRests,
   isResting,
   isUndone,
   labelledWith,
@@ -618,6 +620,26 @@ export const stubServer = (options: StubServerOptions = {}) => {
       return made;
     });
 
+  const holding = <A>(
+    holdSeconds: number | undefined,
+    before: A | undefined,
+    read: Effect.Effect<A, NotFound>,
+    rests: (row: A) => boolean,
+    phase: (row: A) => string
+  ): Effect.Effect<A, NotFound> =>
+    Effect.suspend(() => {
+      holds.push(holdSeconds);
+
+      return Effect.tap(read, (after) =>
+        holdSeconds === undefined ||
+        rests(after) ||
+        before === undefined ||
+        phase(before) !== phase(after)
+          ? Effect.void
+          : Effect.sleep(Duration.seconds(holdSeconds))
+      );
+    });
+
   const host: Host = {
     id: "stub",
     state: "up",
@@ -643,17 +665,13 @@ export const stubServer = (options: StubServerOptions = {}) => {
       recording(
         "getMachine",
         "machine.get",
-        Effect.suspend(() => {
-          const changes = machineScripts.has(id);
-
-          holds.push(holdSeconds);
-
-          return Effect.tap(readMachine(id), ({ phase }) =>
-            holdSeconds === undefined || changes || isResting(phase)
-              ? Effect.void
-              : Effect.sleep(Duration.seconds(holdSeconds))
-          );
-        })
+        holding(
+          holdSeconds,
+          machines.get(id),
+          readMachine(id),
+          ({ phase }) => isResting(phase),
+          ({ phase }) => phase
+        )
       ),
     createMachine: (request) =>
       recording(
@@ -719,8 +737,18 @@ export const stubServer = (options: StubServerOptions = {}) => {
           )
         )
       ),
-    getCheckpoint: ({ id }) =>
-      recording("getCheckpoint", "checkpoint.get", readCheckpoint(id)),
+    getCheckpoint: ({ id, holdSeconds }) =>
+      recording(
+        "getCheckpoint",
+        "checkpoint.get",
+        holding(
+          holdSeconds,
+          checkpoints.get(id),
+          readCheckpoint(id),
+          checkpointRests,
+          ({ phase }) => phase
+        )
+      ),
     captureCheckpoint: ({ machine: source, name, ...fields }) =>
       recording(
         "captureCheckpoint",
@@ -749,8 +777,18 @@ export const stubServer = (options: StubServerOptions = {}) => {
         "template.list",
         Effect.sync(() => [...templates.values()])
       ),
-    getTemplate: ({ id }) =>
-      recording("getTemplate", "template.get", readTemplate(id)),
+    getTemplate: ({ id, holdSeconds }) =>
+      recording(
+        "getTemplate",
+        "template.get",
+        holding(
+          holdSeconds,
+          templates.get(id),
+          readTemplate(id),
+          ({ builds }) => builds.every(buildRests),
+          ({ state }) => state
+        )
+      ),
     deleteTemplate: ({ id }) =>
       recording(
         "deleteTemplate",
