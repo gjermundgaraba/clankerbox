@@ -3,11 +3,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import {
   Client,
-  Conflict,
   Http,
   Internal,
   Invalid,
-  NotFound,
   version,
   versionHeader,
   RuntimeName,
@@ -20,7 +18,7 @@ import { Effect, Exit, Fiber, Layer, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { expect } from "vite-plus/test";
 
-import { clientOf, eventually, plane, running, runtimes } from "../support.ts";
+import { clientOf, eventually, plane, running } from "../support.ts";
 
 const spec: MachineSpec = {
   base: "ubuntu",
@@ -202,41 +200,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a refused restore or fork is about the resource that refused it, and names nothing made",
-    () =>
-      Effect.gen(function* () {
-        const { url } = yield* running();
-        const client = yield* clientOf(url);
-
-        yield* client.createMachine({ ...spec, id: "source" });
-        yield* client.createMachine({ ...spec, id: "taken" });
-
-        const missing = yield* Effect.flip(
-          client.restoreMachine({ checkpoint: "gone", name: "fresh" })
-        );
-
-        const taken = yield* Effect.flip(
-          client.forkMachine({ machine: "source", name: "taken" })
-        );
-
-        expect(missing).toStrictEqual(
-          new NotFound({
-            message: "no checkpoint gone",
-            action: "restoreMachine",
-            id: "gone",
-          })
-        );
-        expect(taken).toStrictEqual(
-          new Conflict({
-            message: "machine taken exists",
-            action: "forkMachine",
-            id: "taken",
-          })
-        );
-      })
-  );
-
-  it.effect(
     "capacity counts each host's machines; a host whose runtime can't be read is named, and still placed on",
     () =>
       Effect.gen(function* () {
@@ -288,63 +251,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "the SDK's client forks, captures, restores and deletes checkpoints on a served control plane",
-    () =>
-      Effect.gen(function* () {
-        const { url, store } = yield* running();
-        const client = yield* clientOf(url);
-
-        yield* client.createMachine({
-          ...spec,
-          id: "dev",
-          runtime: runtimes.smolvm,
-        });
-
-        const copy = yield* client.forkMachine({
-          machine: "dev",
-          name: "copy",
-        });
-
-        const captured = yield* client.captureCheckpoint({
-          machine: "dev",
-          name: "snap",
-        });
-
-        const listed = yield* client.listCheckpoints();
-        const got = yield* client.getCheckpoint({ id: "snap" });
-
-        const restored = yield* client.restoreMachine({
-          checkpoint: "snap",
-          name: "again",
-        });
-
-        const deleted = yield* client.deleteCheckpoint({ id: "snap" });
-        const gone = yield* Effect.flip(client.getCheckpoint({ id: "snap" }));
-
-        expect(copy).toMatchObject({
-          id: "copy",
-          state: "running",
-          phase: "settled",
-        });
-        expect(captured).toMatchObject({
-          id: "snap",
-          machine: "dev",
-          phase: "ready",
-        });
-        expect(listed).toStrictEqual([captured]);
-        expect(got).toStrictEqual(captured);
-        expect(restored).toMatchObject({
-          id: "again",
-          state: "running",
-          phase: "settled",
-        });
-        expect(deleted).toBe("deleted");
-        expect(gone._tag).toBe("NotFound");
-        expect(yield* store.checkpoints).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
     "a raw create whose ID is too long is InvalidInput, and makes nothing",
     () =>
       Effect.gen(function* () {
@@ -355,34 +261,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(tooLong.status).toBe(400);
         expect(tooLong.body).toContain('"_tag":"InvalidInput"');
         expect(yield* store.machines).toStrictEqual([]);
-        expect(hosts[0]!.fake.calls).toStrictEqual(calls);
-      })
-  );
-
-  it.effect(
-    "a raw capture or stop that names its checkpoint as a build's copy is InvalidInput, and captures nothing",
-    () =>
-      Effect.gen(function* () {
-        const { url, hosts, store } = yield* running();
-        const calls = [...hosts[0]!.fake.calls];
-
-        const answers = [
-          yield* post(url, "captureCheckpoint", {
-            machine: "dev",
-            name: "built-0123456789abcdef",
-          }),
-          yield* post(url, "stopMachine", {
-            id: "dev",
-            capture: { name: "built-fedcba9876543210" },
-          }),
-        ];
-
-        for (const answer of answers) {
-          expect(answer.status).toBe(400);
-          expect(answer.body).toContain('"_tag":"InvalidInput"');
-        }
-
-        expect(yield* store.checkpoints).toStrictEqual([]);
         expect(hosts[0]!.fake.calls).toStrictEqual(calls);
       })
   );

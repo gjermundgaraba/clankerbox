@@ -103,7 +103,6 @@ const read = (seen: MachineState): Extract<MachineEvent, { type: "read" }> => ({
   type: "read",
   seen,
   boot: freshBoot("fresh"),
-  pin: "new pin",
   id: "new",
   at,
   stoppedUnasked,
@@ -600,27 +599,17 @@ describe("what a write begins and finishes", () => {
     });
   });
 
-  it("only a start from stopped takes the host's pin", () => {
-    expect([
-      after(rowAt("made.observing"), read("stopped")).pin,
-      after(rowAt("made.observing", { desired: "stopped" }), read("running"))
-        .pin,
-    ]).toStrictEqual(["new pin", "pin"]);
-  });
-
-  it("a make takes the pin of the host it is sent to, which its VM boots under", () => {
-    expect(after(rowAt("making.due"), read("unknown")).pin).toBe("new pin");
-  });
-
   it("a make of a copy shares what it copies", () => {
     expect(
       go(
-        rowAt("making.due", { source: { kind: "checkpoint", name: "snap" } }),
+        rowAt("making.due", {
+          source: { kind: "copy", name: "snap", template: "web@1" },
+        }),
         read("unknown")
       ).begin?.leases
     ).toStrictEqual([
       { resource: "machine", name: "dev", mode: "own" },
-      { resource: "checkpoint", name: "snap", mode: "share" },
+      { resource: "copy", name: "snap", mode: "share" },
     ]);
   });
 
@@ -961,7 +950,7 @@ const factsWritten: readonly Write[] = [
       unasked: { what: "stopped", at },
     }),
     read("stopped"),
-    { state: "made.stepping.starting", pin: "new pin", booting: true },
+    { state: "made.stepping.starting", booting: true },
   ],
   [
     "a machine at rest stopped that runs unasked is recorded so, with its boot, and stopped again",
@@ -1125,10 +1114,10 @@ const factsWritten: readonly Write[] = [
     { state: "undoing.due", error },
   ],
   [
-    "a read of a stopped machine that starts it takes the host's pin, and boots it, which a read after a request records no change unasked",
+    "a stopped machine starts without recording an unasked change",
     rowAt("made.observing"),
     read("stopped"),
-    { state: "made.stepping.starting", pin: "new pin", booting: true },
+    { state: "made.stepping.starting", booting: true },
   ],
 ];
 
@@ -1334,8 +1323,7 @@ describe("the chart", () => {
       host: "other",
       instance: "moved-instance",
       runtime: presets.tart.traits.runtime,
-      pin: "other pin",
-      source: { kind: "checkpoint", name: "built" },
+      source: { kind: "copy", name: "built", template: "web@1" },
     } as const;
 
     expect(

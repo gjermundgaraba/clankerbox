@@ -68,7 +68,6 @@ export interface FakeSnapshot {
   readonly createdAt: string;
   readonly type: Offered;
   readonly root: string;
-  readonly snapshotId: string;
   status: "saving" | "ready";
   readonly readyAt: number;
 }
@@ -280,7 +279,7 @@ const callOf = (
       return "resume";
     }
 
-    return parts.length === 1 || action === "fork" ? "make" : undefined;
+    return parts.length === 1 ? "make" : undefined;
   }
 
   if (collection === "saved-snapshots") {
@@ -581,9 +580,6 @@ export const fakeBoat = (
       sourceSandboxId: snapshot.sourceSandboxId,
       createdAt: snapshot.createdAt,
       type: snapshot.type,
-      ...(snapshot.status === "ready"
-        ? { snapshotId: snapshot.snapshotId }
-        : {}),
     });
 
     const settled = (snapshot: FakeSnapshot) => {
@@ -747,33 +743,6 @@ export const fakeBoat = (
             labels: body.labels ?? {},
             name: body.name,
             copyOf: snapshot?.root,
-          })
-      );
-    };
-
-    const fork = async (
-      source: FakeSandbox,
-      body: MakeBody,
-      key: Keyed | undefined
-    ): Promise<Answer> => {
-      const type = typeIn(body.type, source.type);
-
-      if (type === undefined) {
-        return unoffered(body.type);
-      }
-
-      if (source.dataExpired) {
-        return expired(source);
-      }
-
-      return await make(
-        key,
-        async () =>
-          await born({
-            type,
-            labels: body.labels ?? {},
-            name: `${source.name ?? source.id} fork`,
-            copyOf: source.root,
           })
       );
     };
@@ -1017,7 +986,6 @@ export const fakeBoat = (
         createdAt: new Date().toISOString(),
         type: source.type,
         root,
-        snapshotId: minted("snap"),
         status: before === undefined ? "saving" : "ready",
         readyAt: Date.now() + Duration.toMillis(lasts),
       };
@@ -1235,13 +1203,6 @@ export const fakeBoat = (
           }
 
           return { status: 200, body: { sandbox: sandboxJson(sandbox) } };
-        }
-
-        case "fork": {
-          return await withBody(
-            makeBody(raw),
-            async (body) => await fork(sandbox, body, key)
-          );
         }
 
         case "resume": {

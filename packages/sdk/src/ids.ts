@@ -1,5 +1,4 @@
 import { Schema } from "effect";
-import { Hex } from "effect/encoding";
 
 const hostIdPattern = /^[a-z][a-z0-9-]{0,31}$/u;
 
@@ -32,30 +31,4 @@ export const HostId = Schema.String.check(
 /** Unique per resource type, across every host. A machine's ID is its name. */
 export const Name = Schema.String.check(
   Schema.makeFilter((name: string) => isName(name) || nameRule)
-);
-
-const copyPrefix = "built-";
-
-const copyDigits = 16;
-
-const buildCopyPattern = new RegExp(
-  `^${copyPrefix}[0-9a-f]{${copyDigits}}$`,
-  "u"
-);
-
-export const buildCopyName = (): string =>
-  `${copyPrefix}${Hex.encode(
-    globalThis.crypto.getRandomValues(new Uint8Array(copyDigits / 2))
-  )}`;
-
-export const isBuildCopy = (name: string): boolean =>
-  buildCopyPattern.test(name);
-
-/** A name a client gives a checkpoint, which never begins as a build's copy does. */
-export const CheckpointName = Name.check(
-  Schema.makeFilter(
-    (name: string) =>
-      !name.startsWith(copyPrefix) ||
-      `a checkpoint's name doesn't begin ${copyPrefix}, which names template builds' copies`
-  )
 );

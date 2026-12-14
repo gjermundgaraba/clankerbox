@@ -23,45 +23,48 @@ import {
 import { Argument, Command, Flag } from "effect/cli";
 
 import {
-  checkpointArgument,
   clientFlags,
   deleted,
   Exited,
-  expiresFlag,
-  expiring,
   fail,
-  filteredListCommand,
+  labelFilterFlag,
   labelFlag,
   labelled,
   machineArgument,
   mutationFlags,
-  nameArgument,
   newId,
   parsed,
   parsePairs,
+  printList,
   printResource,
   readStdin,
   table,
   withClient,
 } from "../command.ts";
 import { parseSeconds } from "../units.ts";
-import {
-  copySizeArgument,
-  flagsSpec,
-  sizeFlag,
-  specArguments,
-  withSize,
-} from "./spec.ts";
+import { flagsSpec, sizeFlag, specArguments } from "./spec.ts";
 import { encodeMachine, machineFields, machineRows } from "./view.ts";
 
-export const machines = filteredListCommand({
-  name: "machines",
-  description: `${actionsByName.listMachines.description} Prints each one's age.`,
-  key: "machines",
-  read: (client, filter) => client.listMachines(filter),
-  encode: encodeMachine,
-  rows: machineRows,
-});
+export const machines = Command.make(
+  "machines",
+  { ...clientFlags, label: labelFilterFlag },
+  (flags) =>
+    withClient(flags, (client) =>
+      Effect.gen(function* () {
+        const filter = yield* labelled(flags.label);
+        const answers = yield* client.listMachines(filter);
+        yield* printList(
+          flags.json,
+          { key: "machines", encode: encodeMachine, rows: machineRows },
+          answers
+        );
+      })
+    )
+).pipe(
+  Command.withDescription(
+    `${actionsByName.listMachines.description} Prints each one's age.`
+  )
+);
 
 export const getMachine = Command.make(
   "get",
@@ -130,56 +133,14 @@ export const start = Command.make(
 
 export const stop = Command.make(
   "stop",
-  {
-    ...mutationFlags,
-    capture: Flag.String("capture").pipe(
-      Flag.withMetavar("NAME"),
-      Flag.withDescription(
-        "Capture the machine as checkpoint NAME too, once it has stopped."
-      ),
-      Flag.optional
-    ),
-    label: labelFlag,
-    expires: expiresFlag,
-    machine: machineArgument,
-  },
+  { ...mutationFlags, machine: machineArgument },
   (flags) =>
     printResource(flags, {
-      call: (client) =>
-        Effect.gen(function* () {
-          const capture = Option.getOrUndefined(flags.capture);
-
-          if (
-            capture === undefined &&
-            (flags.label.length > 0 || Option.isSome(flags.expires))
-          ) {
-            return yield* new Invalid({
-              message:
-                "--label and --expires go on the checkpoint --capture makes: give --capture NAME",
-            });
-          }
-
-          return yield* client.stopMachine({
-            id: flags.machine,
-            ...(capture === undefined
-              ? {}
-              : {
-                  capture: {
-                    name: capture,
-                    ...(yield* labelled(flags.label)),
-                    ...(yield* expiring(flags.expires)),
-                  },
-                }),
-          });
-        }),
+      call: (client) => client.stopMachine({ id: flags.machine }),
       encode: encodeMachine,
       text: machineState,
     })
-).pipe(
-  Command.withDescription(
-    `${actionsByName.stopMachine.description} --label and --expires go on the checkpoint --capture makes, and a capture that fails fails the command with its error once the machine has stopped.`
-  )
-);
+).pipe(Command.withDescription(actionsByName.stopMachine.description));
 
 const sized = (machine: Machine) =>
   `${machine.id} ${machine.size ?? "no size class"}: ${formatCpu(machine.cpu)}, ${formatMib(machine.ramMib)} RAM, ${formatGib(machine.diskGib)} disk`;
@@ -220,64 +181,6 @@ export const deleteMachine = Command.make(
 ).pipe(
   Command.withDescription(
     `${actionsByName.deleteMachine.description} A machine that is already gone counts as deleted.`
-  )
-);
-
-export const fork = Command.make(
-  "fork",
-  {
-    ...mutationFlags,
-    ...copySizeArgument,
-    label: labelFlag,
-    machine: machineArgument,
-    name: nameArgument,
-  },
-  (flags) =>
-    printResource(flags, {
-      call: (client) =>
-        Effect.gen(function* () {
-          return yield* client.forkMachine({
-            machine: flags.machine,
-            name: flags.name,
-            ...withSize(flags.size),
-            ...(yield* labelled(flags.label)),
-          });
-        }),
-      encode: encodeMachine,
-      text: newId,
-    })
-).pipe(
-  Command.withDescription(
-    `${actionsByName.forkMachine.description} Prints the new ID.`
-  )
-);
-
-export const restore = Command.make(
-  "restore",
-  {
-    ...mutationFlags,
-    ...copySizeArgument,
-    label: labelFlag,
-    checkpoint: checkpointArgument,
-    name: nameArgument,
-  },
-  (flags) =>
-    printResource(flags, {
-      call: (client) =>
-        Effect.gen(function* () {
-          return yield* client.restoreMachine({
-            checkpoint: flags.checkpoint,
-            name: flags.name,
-            ...withSize(flags.size),
-            ...(yield* labelled(flags.label)),
-          });
-        }),
-      encode: encodeMachine,
-      text: newId,
-    })
-).pipe(
-  Command.withDescription(
-    `${actionsByName.restoreMachine.description} Prints the new ID.`
   )
 );
 

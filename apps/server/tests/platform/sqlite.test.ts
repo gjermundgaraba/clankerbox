@@ -30,8 +30,8 @@ import {
 import { expect } from "vite-plus/test";
 
 import { advancing } from "../../src/chart.ts";
-import { checkpointChart } from "../../src/checkpoint-chart.ts";
-import type { CheckpointRow } from "../../src/checkpoint-chart.ts";
+import { copyChart } from "../../src/copy-chart.ts";
+import type { CopyRow } from "../../src/copy-chart.ts";
 import type { MachineRow } from "../../src/machine-chart.ts";
 import {
   applicationId,
@@ -86,7 +86,6 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   resize: undefined,
   source: { kind: "base" },
   hostKey: undefined,
-  pin: undefined,
   undoneAt: undefined,
   labels: undefined,
   boots: 0,
@@ -95,28 +94,22 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   ...fields,
 });
 
-const checkpoint = (
-  name: string,
-  fields?: Partial<CheckpointRow>
-): CheckpointRow => ({
+const copy = (name: string, fields?: Partial<CopyRow>): CopyRow => ({
   name,
   instance: "fedcba9876543210fedcba9876543210",
   createdAt: DateTime.makeUnsafe("2026-10-04T13:00:00Z"),
   machine: "dev",
   host: "linux",
-  runtime: presets.smolvm.traits.runtime,
-  pin: "smolvm 0.0.0-test linux-x64",
   handle: undefined,
   base: "ubuntu",
   cpu: 1,
   ramMib: 1024,
   diskGib: 10,
-  state: "capturing.due",
+  state: "publishing.due",
   error: undefined,
   failedAt: undefined,
-  labels: undefined,
-  expiresAt: undefined,
-  build: undefined,
+  build: name,
+  builderInstance: "private-builder",
   ...fields,
 });
 
@@ -149,13 +142,8 @@ const beginning = (store: Interface, wanted: Begin<OperationOn<"machine">>) =>
     finish: false,
   }));
 
-const resting = checkpointChart.leaves.filter((state) => state !== "failed");
-
-const beginningCheckpoint = (
-  store: Interface,
-  wanted: Begin<OperationOn<"checkpoint">>
-) =>
-  store.advance("checkpoint", wanted.name, (current) => ({
+const beginningCopy = (store: Interface, wanted: Begin<OperationOn<"copy">>) =>
+  store.advance("copy", wanted.name, (current) => ({
     next: current,
     begin: wanted,
     finish: false,
@@ -167,9 +155,9 @@ const finishing = (store: Interface, { resource, name }: Operation) =>
 const removing = (store: Interface, name: string) =>
   store.advance("machine", name, () => ({ next: "removed", finish: false }));
 
-const starting = (pin: string) => (given: MachineRow) =>
+const starting = (boots: number) => (given: MachineRow) =>
   ({
-    next: { ...given, state: "made.stepping.starting", pin },
+    next: { ...given, state: "made.stepping.starting", boots },
     begin: operation("dev"),
     finish: false,
   }) as const;
@@ -193,10 +181,10 @@ const found = (store: Interface, name: string) =>
 const Generated = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("begin"),
-    subject: Schema.Literals(["machine", "checkpoint"]),
+    subject: Schema.Literals(["machine", "copy"]),
     leases: Schema.Array(
       Schema.Struct({
-        resource: Schema.Literals(["machine", "checkpoint"]),
+        resource: Schema.Literals(["machine", "copy"]),
         name: Schema.Literals(["one", "two"]),
         mode: Schema.Literals(["own", "share"]),
       })
@@ -232,15 +220,13 @@ layer(NodeServices.layer)((it) => {
             error: new Internal({ message: "sshd didn't start" }),
             resize: { cpu: 2, ramMib: 1024, diskGib: 20 },
             source: {
-              kind: "checkpoint",
+              kind: "copy",
               name: "built-0123456789abcdef",
               template: "web@1",
             },
-            pin: "smolvm 0.0.0-test linux-x64",
           }),
           row("copy", {
             createdAt: DateTime.makeUnsafe("2026-10-04T12:01:00Z"),
-            source: { kind: "machine", name: "dev" },
             state: "undone",
             undoneAt: DateTime.makeUnsafe("2026-10-04T12:02:00Z"),
           }),
@@ -260,23 +246,23 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "what a restart needs survives a reopen: leases, sequence numbers, a host's boot, checkpoints",
+    "what a restart needs survives a reopen: leases, sequence numbers, a host's boot, copies",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
-        const snap = checkpoint("snap", { state: "ready" });
+        const snap = copy("snap", { state: "ready" });
 
         const held = yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
             yield* store.insertMachine(row("dev"));
-            yield* store.insertCheckpoint(snap);
+            yield* store.insertCopy(snap);
             yield* store.recordBoot("linux", "boot-1");
 
             return yield* begun(store, operation("dev"));
           })
         );
 
-        const [operations, conflict, later, boot, checkpoints, machine] =
+        const [operations, conflict, later, boot, copies, machine] =
           yield* withStore(stateDir, (store) =>
             Effect.gen(function* () {
               yield* store.insertMachine(row("other"));
@@ -286,7 +272,7 @@ layer(NodeServices.layer)((it) => {
                 yield* beginning(store, operation("dev")),
                 yield* begun(store, operation("other")),
                 yield* store.hostBoot("linux"),
-                yield* store.checkpoints,
+                yield* store.copies,
                 yield* found(store, "dev"),
               ] as const;
             })
@@ -296,7 +282,7 @@ layer(NodeServices.layer)((it) => {
         expect(conflict).toStrictEqual({ at: "busy", by: held });
         expect(later.sequence).toBeGreaterThan(held.sequence);
         expect(boot).toStrictEqual(Option.some("boot-1"));
-        expect(checkpoints).toStrictEqual([snap]);
+        expect(copies).toStrictEqual([snap]);
         expect(machine).toStrictEqual(row("dev"));
       })
   );
@@ -393,25 +379,31 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect("another SQLite database under our file name is refused", () =>
-    Effect.gen(function* () {
-      const other = yield* stateIn;
+  for (const id of [0, 0x63_62_78_75]) {
+    it.effect(
+      `a database with application ID ${id} is refused without erasing it`,
+      () =>
+        Effect.gen(function* () {
+          const other = yield* stateIn;
+          yield* mkdir(other);
+          const file = path.join(other, databaseFile);
+          const foreign = new DatabaseSync(file);
+          foreign.exec(`PRAGMA application_id = ${id}`);
+          foreign.exec("CREATE TABLE other (x); INSERT INTO other VALUES (42)");
+          foreign.close();
 
-      yield* mkdir(other);
+          const error = yield* opening(other);
 
-      const foreign = new DatabaseSync(path.join(other, databaseFile));
-
-      foreign.exec("CREATE TABLE other (x)");
-      foreign.close();
-
-      const error = yield* opening(other);
-
-      expect(error._tag).toBe("CannotStart");
-      expect(error.message).toContain(
-        "isn't a control plane database this clankerbox reads"
-      );
-    })
-  );
+          expect(error._tag).toBe("CannotStart");
+          expect(error.message).toContain(
+            "isn't a control plane database this clankerbox reads"
+          );
+          const kept = new DatabaseSync(file, { readOnly: true });
+          expect(kept.prepare("SELECT x FROM other").get()?.["x"]).toBe(42);
+          kept.close();
+        })
+    );
+  }
 
   it.effect(
     "an empty database file, as a crash during init leaves, is initialized",
@@ -540,7 +532,6 @@ layer(NodeServices.layer)((it) => {
         const stateDir = yield* stateIn;
 
         const before = row("dev", {
-          pin: "fake 1",
           hostKey: "key",
           error: new Internal({ message: "earlier" }),
         });
@@ -563,7 +554,6 @@ layer(NodeServices.layer)((it) => {
                     state: "made.settled",
                     endpoint: { host: "127.0.0.1", port: 10_000 },
                     prepared: true,
-                    pin: undefined,
                     error: undefined,
                   },
                   finish: false,
@@ -583,7 +573,6 @@ layer(NodeServices.layer)((it) => {
           state: "made.settled",
           endpoint: { host: "127.0.0.1", port: 10_000 },
           prepared: true,
-          pin: undefined,
           error: undefined,
         } as const;
 
@@ -622,11 +611,10 @@ layer(NodeServices.layer)((it) => {
         desired: "stopped",
         state: "undoing.held",
         prepared: true,
-        error: new NotFound({ message: "no checkpoint snap", id: "snap" }),
+        error: new NotFound({ message: "no copy snap", id: "snap" }),
         resize: sizeClasses.large,
-        source: { kind: "checkpoint", name: "snap", template: "web@2" },
+        source: { kind: "copy", name: "snap", template: "web@2" },
         hostKey: "key",
-        pin: "fake 1",
         undoneAt: DateTime.makeUnsafe("2026-10-04T12:02:00Z"),
       } as const;
 
@@ -647,7 +635,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a machine or checkpoint stored at an unknown chart leaf cannot be read",
+    "a machine or copy stored at an unknown chart leaf cannot be read",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
@@ -655,7 +643,7 @@ layer(NodeServices.layer)((it) => {
         yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
             yield* store.insertMachine(row("dev"));
-            yield* store.insertCheckpoint(checkpoint("snap"));
+            yield* store.insertCopy(copy("snap"));
           })
         );
 
@@ -663,23 +651,21 @@ layer(NodeServices.layer)((it) => {
           using db = new DatabaseSync(path.join(stateDir, databaseFile));
           db.exec(`
             UPDATE machines SET state = 'made.nowhere' WHERE name = 'dev';
-            UPDATE checkpoints SET state = 'capturing.nowhere' WHERE name = 'snap';
+            UPDATE copies SET state = 'publishing.nowhere' WHERE name = 'snap';
           `);
         }
 
-        const [machineError, checkpointError] = yield* withStore(
-          stateDir,
-          (store) =>
-            Effect.all([
-              Effect.flip(store.findMachine("dev")),
-              Effect.flip(store.findCheckpoint("snap")),
-            ])
+        const [machineError, copyError] = yield* withStore(stateDir, (store) =>
+          Effect.all([
+            Effect.flip(store.findMachine("dev")),
+            Effect.flip(store.findCopy("snap")),
+          ])
         );
 
         expect(machineError._tag).toBe("Internal");
         expect(machineError.message).toContain("read dev");
-        expect(checkpointError._tag).toBe("Internal");
-        expect(checkpointError.message).toContain("read checkpoint snap");
+        expect(copyError._tag).toBe("Internal");
+        expect(copyError.message).toContain("read copy snap");
       })
   );
 
@@ -696,11 +682,11 @@ layer(NodeServices.layer)((it) => {
         const store = yield* open({ stateDir: yield* stateIn });
 
         yield* store.insertMachine(row("subject"));
-        yield* store.insertCheckpoint(checkpoint("subject"));
+        yield* store.insertCopy(copy("subject"));
 
         for (const name of ["one", "two"]) {
           yield* store.insertMachine(row(name));
-          yield* store.insertCheckpoint(checkpoint(name));
+          yield* store.insertCopy(copy(name));
         }
 
         let held: readonly Operation[] = [];
@@ -727,7 +713,7 @@ layer(NodeServices.layer)((it) => {
             const wanted: Begin =
               step.subject === "machine"
                 ? onMachine
-                : { ...onMachine, resource: "checkpoint", kind: "capture" };
+                : { ...onMachine, resource: "copy", kind: "publish" };
 
             const by = held.find(
               ({ leases }) =>
@@ -741,7 +727,7 @@ layer(NodeServices.layer)((it) => {
                     begin: wanted,
                     finish: false,
                   }))
-                : yield* beginningCheckpoint(store, wanted);
+                : yield* beginningCopy(store, wanted);
 
             if (by === undefined) {
               expect(answered.at).toBe("written");
@@ -753,7 +739,7 @@ layer(NodeServices.layer)((it) => {
             }
           }
 
-          for (const resource of ["machine", "checkpoint"] as const) {
+          for (const resource of ["machine", "copy"] as const) {
             expect(yield* store.operationOn(resource, "subject")).toStrictEqual(
               Option.fromUndefinedOr(
                 held.find((op) => op.resource === resource)
@@ -778,23 +764,19 @@ layer(NodeServices.layer)((it) => {
               yield* store.insertMachine(row("dev"));
               yield* store.insertMachine(row("other"));
 
-              const first = yield* store.advance(
-                "machine",
-                "dev",
-                starting("fake 2")
-              );
+              const first = yield* store.advance("machine", "dev", starting(2));
 
               const second = yield* store.advance(
                 "machine",
                 "dev",
-                starting("fake 3")
+                starting(3)
               );
 
               return [
                 first,
                 second,
                 yield* found(store, "dev"),
-                yield* store.advance("machine", "gone", starting("fake 4")),
+                yield* store.advance("machine", "gone", starting(4)),
                 yield* Effect.flip(
                   store.advance("machine", "other", (given) => ({
                     next: { ...given, cpu: 0.5 },
@@ -819,7 +801,7 @@ layer(NodeServices.layer)((it) => {
           by: Option.getOrThrow(devs),
         });
         expect(after).toStrictEqual(
-          row("dev", { state: "made.stepping.starting", pin: "fake 2" })
+          row("dev", { state: "made.stepping.starting", boots: 2 })
         );
         expect(none).toStrictEqual({ at: "absent" });
         expect(broken._tag).toBe("Internal");
@@ -838,7 +820,7 @@ layer(NodeServices.layer)((it) => {
         const stateDir = yield* stateIn;
 
         const source = {
-          resource: "checkpoint",
+          resource: "copy",
           name: "snap",
           mode: "share",
         } as const;
@@ -929,7 +911,7 @@ layer(NodeServices.layer)((it) => {
             return [
               start,
               yield* store.operationOn("machine", "dev"),
-              yield* store.operationOn("checkpoint", "dev"),
+              yield* store.operationOn("copy", "dev"),
               yield* store.operationOn("machine", "other"),
             ] as const;
           })
@@ -1053,31 +1035,29 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a machine goes with its operation, a checkpoint with its own, and a kept row stays as it is",
+    "a machine goes with its operation, a copy with its own, and a kept row stays as it is",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
 
-        const [machines, checkpoints, operations] = yield* withStore(
+        const [machines, copies, operations] = yield* withStore(
           stateDir,
           (store) =>
             Effect.gen(function* () {
               yield* store.insertMachine(row("dev"));
               yield* store.insertMachine(row("kept"));
-              yield* store.insertCheckpoint(checkpoint("snap"));
+              yield* store.insertCopy(copy("snap"));
 
               yield* beginning(store, operation("dev"));
 
               const keeping = yield* begun(store, operation("kept"));
 
-              yield* beginningCheckpoint(store, {
+              yield* beginningCopy(store, {
                 ...operation("snap", {
-                  leases: [
-                    { resource: "checkpoint", name: "snap", mode: "own" },
-                  ],
+                  leases: [{ resource: "copy", name: "snap", mode: "own" }],
                 }),
-                resource: "checkpoint",
-                kind: "deleteCheckpoint",
+                resource: "copy",
+                kind: "deleteCopy",
               });
 
               yield* store.advance("machine", "dev", () => ({
@@ -1085,25 +1065,25 @@ layer(NodeServices.layer)((it) => {
                 finish: true,
               }));
               yield* finishing(store, keeping);
-              yield* store.advance("checkpoint", "snap", () => ({
+              yield* store.advance("copy", "snap", () => ({
                 next: "removed",
                 finish: true,
               }));
 
               return [
                 yield* store.machines,
-                yield* store.checkpoints,
+                yield* store.copies,
                 [
                   yield* store.operationOn("machine", "dev"),
                   yield* store.operationOn("machine", "kept"),
-                  yield* store.operationOn("checkpoint", "snap"),
+                  yield* store.operationOn("copy", "snap"),
                 ],
               ] as const;
             })
         );
 
         expect(machines).toStrictEqual([row("kept")]);
-        expect(checkpoints).toStrictEqual([]);
+        expect(copies).toStrictEqual([]);
         expect(operations).toStrictEqual([
           Option.none(),
           Option.none(),
@@ -1113,26 +1093,25 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a capture's end is decided from the row as it stands, so a delete asked meanwhile stands",
+    "a publication's end is decided from the row as it stands, so a delete asked meanwhile stands",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
 
         const [kept, written] = yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
-            const told = advancing(store, checkpointChart);
+            const told = advancing(store, copyChart);
 
-            yield* store.insertMachine(row(checkpoint("snap").machine));
+            yield* store.insertMachine(row(copy("snap").machine));
             yield* Effect.forEach(
               ["deleted", "snap"],
               (name) =>
                 Effect.andThen(
-                  store.insertCheckpoint(checkpoint(name)),
+                  store.insertCopy(copy(name)),
                   told(name, {
                     type: "read",
                     boot: freshBoot("boot-1"),
                     id: name,
-                    awaiting: false,
                     at: DateTime.makeUnsafe(0),
                   })
                 ),
@@ -1152,8 +1131,8 @@ layer(NodeServices.layer)((it) => {
             );
 
             return [
-              yield* store.findCheckpoint("deleted"),
-              yield* store.findCheckpoint("snap"),
+              yield* store.findCopy("deleted"),
+              yield* store.findCopy("snap"),
             ] as const;
           })
         );
@@ -1164,7 +1143,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "expire takes undone machines and failed checkpoints from before the time it is given, and nothing else",
+    "expire takes undone machines and failed copies from before the time it is given, and nothing else",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
@@ -1175,101 +1154,65 @@ layer(NodeServices.layer)((it) => {
         const failedRow = (name: string, undoneAt: DateTime.Utc) =>
           row(name, { state: "undone", error, undoneAt });
 
-        const failedCheckpoint = (name: string, failedAt: DateTime.Utc) =>
-          checkpoint(name, { state: "failed", error, failedAt });
+        const failedCopy = (name: string, failedAt: DateTime.Utc) =>
+          copy(name, { state: "failed", error, failedAt });
 
-        const [machines, checkpoints] = yield* withStore(stateDir, (store) =>
+        const [machines, copies] = yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
             yield* store.insertMachine(failedRow("old", earlier));
             yield* store.insertMachine(failedRow("at", before));
             yield* store.insertMachine(row("live", { state: "made.failed" }));
-            yield* store.insertCheckpoint(failedCheckpoint("old", earlier));
-            yield* store.insertCheckpoint(failedCheckpoint("at", before));
-            yield* store.insertCheckpoint(
-              checkpoint("ready", { state: "ready" })
-            );
+            yield* store.insertCopy(failedCopy("old", earlier));
+            yield* store.insertCopy(failedCopy("at", before));
+            yield* store.insertCopy(copy("ready", { state: "ready" }));
             yield* store.expire(before);
 
             return [
               (yield* store.machines).map(({ name }) => name),
-              (yield* store.checkpoints).map(({ name }) => name),
+              (yield* store.copies).map(({ name }) => name),
             ] as const;
           })
         );
 
         expect(machines.toSorted()).toStrictEqual(["at", "live"]);
-        expect(checkpoints.toSorted()).toStrictEqual(["at", "ready"]);
+        expect(copies.toSorted()).toStrictEqual(["at", "ready"]);
       })
   );
 
-  it.effect(
-    "checkpoint rows round-trip every leaf, and only a failed one gives way to a capture",
-    () =>
-      Effect.gen(function* () {
-        const stateDir = yield* stateIn;
-        const failedAt = DateTime.makeUnsafe("2026-10-04T14:00:00Z");
-        const error = new Internal({ message: "ENOSPC" });
+  it.effect("a copy survives every leaf and is unique per build and host", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* stateIn;
+      const failedAt = DateTime.makeUnsafe("2026-10-04T14:00:00Z");
+      const error = new Internal({ message: "ENOSPC" });
 
-        const rows = checkpointChart.leaves.map((state) =>
-          checkpoint(state, {
-            state,
-            ...(state === "failed" ? { error, failedAt } : {}),
-            ...(state.startsWith("discarding") ? { error } : {}),
-            ...(state === "ready"
-              ? {
-                  pin: undefined,
-                  runtime: presets.tart.traits.runtime,
-                }
-              : {}),
-            ...(state === "capturing.due" ? { build: "web@1" } : {}),
-          })
-        );
+      const rows = copyChart.leaves.map((state) =>
+        copy(state, {
+          state,
+          ...(state === "failed" ? { error, failedAt } : {}),
+          ...(state.startsWith("discarding") ? { error } : {}),
+        })
+      );
 
-        const [listed, refused, replaced] = yield* withStore(
-          stateDir,
-          (store) =>
-            Effect.gen(function* () {
-              yield* Effect.forEach(rows, store.insertCheckpoint, {
-                discard: true,
-              });
-
-              const read = yield* store.checkpoints;
-
-              const conflicts = yield* Effect.forEach(resting, (name) =>
-                Effect.flip(
-                  store.insertCheckpoint(checkpoint(name, { machine: "other" }))
-                )
-              );
-
-              yield* store.insertCheckpoint(
-                checkpoint("failed", { machine: "other" })
-              );
-
-              return [
-                read,
-                conflicts,
-                yield* store.findCheckpoint("failed"),
-              ] as const;
-            })
-        );
-
-        expect(
-          listed.toSorted((a, b) => a.name.localeCompare(b.name))
-        ).toStrictEqual(rows.toSorted((a, b) => a.name.localeCompare(b.name)));
-        expect(refused).toStrictEqual(
-          resting.map(
-            (name) =>
-              new Conflict({ message: `checkpoint ${name} exists`, id: name })
-          )
-        );
-        expect(replaced).toStrictEqual(
-          Option.some(checkpoint("failed", { machine: "other" }))
-        );
-      })
+      const store = yield* open({ stateDir });
+      yield* Effect.forEach(rows, store.insertCopy, { discard: true });
+      const listed = yield* store.copies;
+      expect(
+        listed.toSorted((a, b) => a.name.localeCompare(b.name))
+      ).toStrictEqual(rows.toSorted((a, b) => a.name.localeCompare(b.name)));
+      const second = copy("second", { build: "ready", host: "other" });
+      yield* store.insertCopy(second);
+      yield* Effect.flip(
+        store.insertCopy(copy("duplicate", { build: "ready" }))
+      );
+      expect(yield* store.findBuildCopy("ready", "other")).toStrictEqual(
+        Option.some(second)
+      );
+      expect(yield* store.findCopy("duplicate")).toStrictEqual(Option.none());
+    })
   );
 
   it.effect(
-    "a checkpoint's advance writes only that checkpoint, and clears with undefined",
+    "a copy's advance writes only that copy, and clears with undefined",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
@@ -1280,16 +1223,16 @@ layer(NodeServices.layer)((it) => {
           stateDir,
           (store) =>
             Effect.gen(function* () {
-              yield* store.insertCheckpoint(checkpoint("snap"));
-              yield* store.insertCheckpoint(checkpoint("other"));
-              yield* store.advance("checkpoint", "snap", (given) => ({
+              yield* store.insertCopy(copy("snap"));
+              yield* store.insertCopy(copy("other"));
+              yield* store.advance("copy", "snap", (given) => ({
                 next: { ...given, state: "failed", error, failedAt },
                 finish: false,
               }));
 
-              const first = yield* store.findCheckpoint("snap");
+              const first = yield* store.findCopy("snap");
 
-              yield* store.advance("checkpoint", "snap", (given) => ({
+              yield* store.advance("copy", "snap", (given) => ({
                 next: {
                   ...given,
                   state: "deleting.due",
@@ -1301,9 +1244,9 @@ layer(NodeServices.layer)((it) => {
 
               return [
                 first,
-                yield* store.findCheckpoint("snap"),
-                yield* store.findCheckpoint("other"),
-                yield* store.advance("checkpoint", "gone", () => ({
+                yield* store.findCopy("snap"),
+                yield* store.findCopy("other"),
+                yield* store.advance("copy", "gone", () => ({
                   next: "removed",
                   finish: false,
                 })),
@@ -1312,12 +1255,12 @@ layer(NodeServices.layer)((it) => {
         );
 
         expect(failed).toStrictEqual(
-          Option.some(checkpoint("snap", { state: "failed", error, failedAt }))
+          Option.some(copy("snap", { state: "failed", error, failedAt }))
         );
         expect(cleared).toStrictEqual(
-          Option.some(checkpoint("snap", { state: "deleting.due" }))
+          Option.some(copy("snap", { state: "deleting.due" }))
         );
-        expect(other).toStrictEqual(Option.some(checkpoint("other")));
+        expect(other).toStrictEqual(Option.some(copy("other")));
         expect(none).toStrictEqual({ at: "absent" });
       })
   );

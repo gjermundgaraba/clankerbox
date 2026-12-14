@@ -128,7 +128,7 @@ const removed = (
   id,
   scope: { resource: "machine", name },
   sequence: 1,
-  step: { _tag: "remove", machine: { name, instance }, keep: [] },
+  step: { _tag: "remove", machine: { name, instance } },
 });
 
 const keptByRuntime = (
@@ -167,7 +167,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           runtimeVersion: "fake",
           bases: ["ubuntu"],
           boot: operations.boot,
-          pin: "fake 1",
         });
       })
   );
@@ -787,7 +786,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* deliver(
           host.url,
-          onDev("op-3", 3, { _tag: "start", machine, keep: [], machines: [] })
+          onDev("op-3", 3, { _tag: "start", machine, machines: [] })
         );
         yield* host.resumed;
         yield* deliver(host.url, onDev("op-4", 4, stop));

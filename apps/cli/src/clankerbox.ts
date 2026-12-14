@@ -2,23 +2,14 @@ import { version } from "@gjermundgaraba/clankerbox-sdk";
 import type { actionsByName } from "@gjermundgaraba/clankerbox-sdk";
 import { Command } from "effect/cli";
 
-import {
-  capture,
-  checkpoint,
-  deleteCheckpoint,
-  getCheckpoint,
-  listCheckpoints,
-} from "./checkpoints.ts";
 import { capacity, hosts } from "./hosts.ts";
 import {
   create,
   deleteMachine,
   exec,
-  fork,
   getMachine,
   machines,
   resize,
-  restore,
   start,
   stop,
 } from "./machines/commands.ts";
@@ -39,12 +30,6 @@ export const actionCommands = {
   stopMachine: stop,
   resizeMachine: resize,
   deleteMachine,
-  forkMachine: fork,
-  restoreMachine: restore,
-  listCheckpoints,
-  getCheckpoint,
-  captureCheckpoint: capture,
-  deleteCheckpoint,
   buildTemplate,
   listTemplates,
   getTemplate,
@@ -67,9 +52,6 @@ export const clankerbox = Command.make("clankerbox").pipe(
     stop,
     resize,
     deleteMachine,
-    fork,
-    checkpoint,
-    restore,
     exec,
     ssh,
     sshProxy,

@@ -134,7 +134,7 @@ it.effect.prop(
 );
 
 it.effect.prop(
-  "a parked base does not take a machine's share of the budget",
+  "an image seed build does not take a machine's share of the budget",
   {
     target: Ram,
     held: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65_536 })),

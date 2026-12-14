@@ -15,7 +15,6 @@ import {
   Capacity,
   Internal,
   RuntimeName,
-  WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Reading } from "@gjermundgaraba/clankerbox-sdk";
 import {
@@ -37,7 +36,7 @@ import { traits as tart } from "../src/platform/tart/traits.ts";
 import {
   Handle,
   missing,
-  missingCheckpoint,
+  missingCopy,
   Runtime,
   sizedBy,
 } from "../src/runtime.ts";
@@ -70,15 +69,12 @@ export type Operation =
   | "sizes"
   | "delete"
   | "exec"
-  | "capture"
-  | "restore"
-  | "fork"
-  | "deleteCheckpoint";
+  | "publish"
+  | "deleteCopy";
 
 export interface Preset {
   readonly traits: RuntimeTraits;
   readonly uname: "Linux" | "Darwin";
-  readonly pin: string | undefined;
   readonly baseImages: Interface["baseImages"];
   readonly admit:
     | ((
@@ -107,7 +103,6 @@ export const presets = {
   smolvm: {
     traits: smolvm,
     uname: "Linux",
-    pin: "fake 1",
     baseImages: "haveLoginUser",
     admit: (activation, observe, ramBudgetMib) =>
       ramBudgetMib === undefined
@@ -125,7 +120,6 @@ export const presets = {
   tart: {
     traits: tart,
     uname: "Darwin",
-    pin: undefined,
     baseImages: "haveLoginUser",
     admit: () => Effect.void,
     capacity: allotted,
@@ -137,7 +131,6 @@ export const presets = {
   fixed: {
     traits: fixed,
     uname: "Linux",
-    pin: undefined,
     baseImages: "lackLoginUser",
     admit: undefined,
     capacity: allotted,
@@ -156,7 +149,6 @@ export interface FakeOptions {
   readonly traits?: RuntimeTraits | undefined;
   readonly owned?: Preset["owned"];
   readonly ramBudgetMib?: number | undefined;
-  readonly pin?: string | undefined;
   readonly relayed?: boolean | undefined;
   readonly onCall?: ((call: string) => void) | undefined;
 }
@@ -281,7 +273,7 @@ interface FakeMachine {
   readonly marked: boolean;
 }
 
-interface FakeCheckpoint {
+interface FakeCopy {
   readonly name: string;
   readonly instance: string;
   readonly of: Handle | undefined;
@@ -324,7 +316,7 @@ type Injections = { readonly [O in Operation]: Array<Injection<O>> };
 
 type Calls = Omit<Interface, "admission"> &
   Admission &
-  Record<"create" | "restore" | "fork", Interface["make"]>;
+  Record<"create", Interface["make"]>;
 
 type FailureOf<O extends Operation> = Calls[O] extends (
   ...args: never
@@ -334,11 +326,6 @@ type FailureOf<O extends Operation> = Calls[O] extends (
 
 const uninterruptibleWrite = <A>(write: () => Promise<A>) =>
   Effect.uninterruptible(Effect.promise(write));
-
-const unknownOutcome = (what: string) =>
-  new Internal({
-    message: `the provider's answer to ${what} was lost, and nothing it holds tells the outcome`,
-  });
 
 class ByName {
   readonly #held: Map<Handle, FakeMachine>;
@@ -392,10 +379,8 @@ export const fakeRuntime = (options: FakeOptions) => {
     sizes: [],
     delete: [],
     exec: [],
-    capture: [],
-    restore: [],
-    fork: [],
-    deleteCheckpoint: [],
+    publish: [],
+    deleteCopy: [],
   };
 
   const observeFailures: Array<RuntimeError | "hang" | "die"> = [];
@@ -416,7 +401,6 @@ export const fakeRuntime = (options: FakeOptions) => {
   const lateMakes = lateLandings();
   const dropped = new Set<Dropped>();
   let quotaOn = false;
-  let pin = options.pin ?? preset.pin;
   const relayed = options.relayed ?? preset.relayed;
   const { admit } = preset;
 
@@ -486,11 +470,11 @@ export const fakeRuntime = (options: FakeOptions) => {
   const machineOf = (target: Target): FakeMachine | undefined =>
     machines.get(target.handle);
 
-  const checkpointsFile = path.join(options.dir, "checkpoints.json");
+  const copiesFile = path.join(options.dir, "copies.json");
 
-  const checkpoints = new Map<Handle, FakeCheckpoint>(
-    existsSync(checkpointsFile)
-      ? decodeKept(readFileSync(checkpointsFile, "utf-8")).map(
+  const copies = new Map<Handle, FakeCopy>(
+    existsSync(copiesFile)
+      ? decodeKept(readFileSync(copiesFile, "utf-8")).map(
           ({ handle, of, ...held }) => [
             handle,
             { ...held, of: of ?? undefined },
@@ -502,9 +486,9 @@ export const fakeRuntime = (options: FakeOptions) => {
   const remembered = () => {
     mkdirSync(options.dir, { recursive: true });
     writeFileSync(
-      checkpointsFile,
+      copiesFile,
       JSON.stringify(
-        [...checkpoints].map(([handle, held]) => ({
+        [...copies].map(([handle, held]) => ({
           handle,
           ...held,
           of: held.of ?? null,
@@ -519,36 +503,31 @@ export const fakeRuntime = (options: FakeOptions) => {
       .find((held) => held.name === ref.name && held.instance === ref.instance)
       ?.handle;
 
-  const derivedCheckpointHandle = (checkpoint: Identity): Handle | undefined =>
+  const derivedCopyHandle = (copy: Identity): Handle | undefined =>
     owned
       ? undefined
-      : Handle.make(
-          `ckpt-${checkpoint.name}-${checkpoint.instance.slice(0, 8)}`
-        );
+      : Handle.make(`copy-${copy.name}-${copy.instance.slice(0, 8)}`);
 
-  const checkpointRoot = ({ instance }: Identity) =>
-    path.join(options.dir, "checkpoints", instance);
+  const copyRoot = ({ instance }: Identity) =>
+    path.join(options.dir, "copies", instance);
 
   const heldBy = (machine: Handle) =>
-    owned ? [...checkpoints].filter(([, held]) => held.of === machine) : [];
+    owned ? [...copies].filter(([, held]) => held.of === machine) : [];
 
-  const heldCheckpoint = (checkpoint: Target) => {
-    const held = checkpoints.get(checkpoint.handle);
+  const heldCopy = (copy: Target) => {
+    const held = copies.get(copy.handle);
 
     return held === undefined
-      ? path.join(options.dir, "checkpoints", `none-${checkpoint.handle}`)
-      : checkpointRoot(held);
+      ? path.join(options.dir, "copies", `none-${copy.handle}`)
+      : copyRoot(held);
   };
 
-  const keptCheckpoint = (
-    checkpoint: Identity,
-    of: Handle | undefined
-  ): Handle => {
-    const handle = derivedCheckpointHandle(checkpoint) ?? minted("ckpt");
+  const keptCopy = (copy: Identity, of: Handle | undefined): Handle => {
+    const handle = derivedCopyHandle(copy) ?? minted("copy");
 
-    checkpoints.set(handle, {
-      name: checkpoint.name,
-      instance: checkpoint.instance,
+    copies.set(handle, {
+      name: copy.name,
+      instance: copy.instance,
       of,
     });
     remembered();
@@ -695,24 +674,6 @@ export const fakeRuntime = (options: FakeOptions) => {
       })
     );
 
-  const copyable = (machine: Target) => {
-    const state = machineOf(machine)?.state ?? "missing";
-
-    if (state === "running" || state === "stopped") {
-      return Effect.void;
-    }
-
-    return Effect.fail(
-      state === "missing"
-        ? missing(traits.runtime, machine)
-        : new WrongState({
-            message: `${machine.name} is ${state}: start or stop it first`,
-            machine: machine.name,
-            state,
-          })
-    );
-  };
-
   const rootOf = (machine: Target) => {
     const found = machineOf(machine);
 
@@ -735,13 +696,17 @@ export const fakeRuntime = (options: FakeOptions) => {
       }
     );
 
-  const madeAgain = (machine: Identity & Sizes, what: string) =>
+  const madeAgain = (machine: Identity & Sizes) =>
     Effect.suspend(() => {
       const handle = kept(machine);
       const held = handle === undefined ? undefined : machines.get(handle);
 
       return held === undefined
-        ? Effect.fail(unknownOutcome(what))
+        ? Effect.fail(
+            new Internal({
+              message: `the provider's answer to create ${machine.name} was lost, and nothing it holds tells the outcome`,
+            })
+          )
         : Effect.succeed<Made>({
             handle: held.handle,
             sizes: sizedBy(machine, held.sizes),
@@ -770,37 +735,22 @@ export const fakeRuntime = (options: FakeOptions) => {
           : Effect.void
       );
 
-      const created = (machine: Identity & Sizes, image: string) =>
-        call(
-          "create",
-          machine,
-          Effect.andThen(
-            room,
-            lost(
-              "make",
-              uninterruptibleWrite(async () => {
-                images.set(machine.name, image);
-                const root = path.join(options.dir, "roots", machine.instance);
+      const fromImage = (machine: Identity & Sizes, image: string) =>
+        uninterruptibleWrite(async () => {
+          images.set(machine.name, image);
+          const root = path.join(options.dir, "roots", machine.instance);
 
-                furnish(root, bin);
+          furnish(root, bin);
 
-                if (preset.uname === "Darwin") {
-                  await writeFile(path.join(root, "etc", "passwd"), macLogin);
-                }
+          if (preset.uname === "Darwin") {
+            await writeFile(path.join(root, "etc", "passwd"), macLogin);
+          }
 
-                return madeOf(machine, root);
-              }),
-              madeAgain(machine, `create ${machine.name}`)
-            )
-          ),
-          leftOf(machine)
-        );
+          return madeOf(machine, root);
+        });
 
       const runtime = Runtime.of({
         version: "fake",
-        get pin() {
-          return pin;
-        },
         baseImages: preset.baseImages,
         reach: relayed
           ? {
@@ -837,7 +787,7 @@ export const fakeRuntime = (options: FakeOptions) => {
               ? Effect.succeed(kept(machine))
               : Effect.fail(failure);
           }),
-        derivedCheckpointHandle,
+        derivedCopyHandle,
         observe,
         capacity,
         make: (machine, origin) => {
@@ -859,54 +809,21 @@ export const fakeRuntime = (options: FakeOptions) => {
             );
           }
 
-          switch (origin._tag) {
-            case "image": {
-              return created(machine, origin.image);
-            }
-
-            case "checkpoint": {
-              const { checkpoint } = origin;
-
-              return checkpoints.has(checkpoint.handle)
-                ? call(
-                    "restore",
-                    machine,
-                    Effect.andThen(
-                      room,
-                      lost(
-                        "make",
-                        copyInto(heldCheckpoint(checkpoint), machine),
-                        madeAgain(machine, `restore ${machine.name}`)
-                      )
-                    ),
-                    leftOf(machine)
-                  )
-                : Effect.fail(missingCheckpoint(traits.runtime, checkpoint));
-            }
-
-            case "machine": {
-              const source = origin.machine;
-
-              return call(
-                "fork",
-                machine,
-                Effect.andThen(
-                  room,
-                  Effect.andThen(
-                    copyable(source),
-                    Effect.flatMap(rootOf(source), (root) =>
-                      lost(
-                        "make",
-                        copyInto(root, machine),
-                        madeAgain(machine, `fork ${machine.name}`)
-                      )
-                    )
-                  )
-                ),
-                leftOf(machine)
-              );
-            }
+          if (origin._tag === "copy" && !copies.has(origin.copy.handle)) {
+            return Effect.fail(missingCopy(traits.runtime, origin.copy));
           }
+
+          const work =
+            origin._tag === "image"
+              ? fromImage(machine, origin.image)
+              : copyInto(heldCopy(origin.copy), machine);
+
+          return call(
+            "create",
+            machine,
+            Effect.andThen(room, lost("make", work, madeAgain(machine))),
+            leftOf(machine)
+          );
         },
         start: (machine) =>
           call(
@@ -1012,35 +929,22 @@ export const fakeRuntime = (options: FakeOptions) => {
             )
           );
         },
-        capture: (machine, checkpoint) =>
+        publish: (machine, copy) =>
           call(
-            "capture",
-            checkpoint,
-            Effect.andThen(
-              copyable(machine),
-              Effect.flatMap(rootOf(machine), (root) => {
-                const ram =
-                  machineOf(machine)?.state === "running" && pin !== undefined
-                    ? { pin }
-                    : {};
+            "publish",
+            copy,
+            Effect.flatMap(rootOf(machine), (root) =>
+              uninterruptibleWrite(async () => {
+                await cp(root, copyRoot(copy), { recursive: true });
 
-                return uninterruptibleWrite(async () => {
-                  await cp(root, checkpointRoot(checkpoint), {
-                    recursive: true,
-                  });
-
-                  return {
-                    handle: keptCheckpoint(checkpoint, machine.handle),
-                    ...ram,
-                  };
-                });
+                return keptCopy(copy, machine.handle);
               })
             ),
             () => {
-              keptCheckpoint(checkpoint, machine.handle);
+              keptCopy(copy, machine.handle);
             }
           ),
-        checkpointsOf: (machine) =>
+        copiesOf: (machine) =>
           Effect.sync(() =>
             heldBy(machine.handle).map(
               ([handle, { name, instance }]): Target => ({
@@ -1050,14 +954,14 @@ export const fakeRuntime = (options: FakeOptions) => {
               })
             )
           ),
-        deleteCheckpoint: (checkpoint) =>
+        deleteCopy: (copy) =>
           call(
-            "deleteCheckpoint",
-            checkpoint,
+            "deleteCopy",
+            copy,
             uninterruptibleWrite(async () => {
-              const root = heldCheckpoint(checkpoint);
+              const root = heldCopy(copy);
 
-              checkpoints.delete(checkpoint.handle);
+              copies.delete(copy.handle);
               remembered();
               await rm(root, { recursive: true, force: true });
             })
@@ -1203,7 +1107,7 @@ export const fakeRuntime = (options: FakeOptions) => {
         handle,
         marked: false,
       });
-      checkpoints.set(minted("ckpt"), {
+      copies.set(minted("copy"), {
         name: instance,
         instance,
         of: owned ? handle : undefined,
@@ -1212,15 +1116,15 @@ export const fakeRuntime = (options: FakeOptions) => {
 
       return Effect.sync(() => machines.has(handle));
     }),
-    lose: (checkpoint: Handle) =>
+    lose: (copy: Handle) =>
       Effect.promise(async () => {
-        const held = checkpoints.get(checkpoint);
+        const held = copies.get(copy);
 
-        checkpoints.delete(checkpoint);
+        copies.delete(copy);
         remembered();
 
         if (held !== undefined) {
-          await rm(checkpointRoot(held), { recursive: true, force: true });
+          await rm(copyRoot(held), { recursive: true, force: true });
         }
       }),
     resizedTo: (name: string, sizing: Sizing) => {
@@ -1241,9 +1145,6 @@ export const fakeRuntime = (options: FakeOptions) => {
     },
     giveOnlyRamThenFailNextResize: (error: RuntimeError) => {
       partialResizes.push(error);
-    },
-    repin: (next: string | undefined) => {
-      pin = next;
     },
     failFind: (name: string, error: RuntimeError) => {
       findFailures.set(name, error);

@@ -32,7 +32,6 @@ export const freePorts: ReadonlyMap<FakeRuntimeName, string> = new Map([
 export interface RunnerOptions {
   readonly fake?: FakeRuntime;
   readonly as?: FakeRuntimeName;
-  readonly pin?: string;
   readonly ramBudgetMib?: number;
   readonly ports?: number;
   readonly binds?: (port: number) => Effect.Effect<boolean, Internal>;
@@ -51,7 +50,6 @@ export const runner = (options?: RunnerOptions) =>
         dir,
         as: faked,
         ramBudgetMib: options?.ramBudgetMib,
-        pin: options?.pin,
         relayed: options?.relayed,
       });
 
@@ -106,8 +104,6 @@ export const ref = (
   ...fields,
 });
 
-export const checkpoint = (name: string) => ref(name);
-
 export const reached = (port: number) => ({ port });
 
 export const portIn = ({ port }: MachineRef) => port ?? 0;
@@ -122,18 +118,17 @@ export const keptByRuntime = (host: Runner, name: string) => {
   });
 };
 
-export const capturingSnap: Step = {
-  _tag: "capture",
+export const publishing: Step = {
+  _tag: "publish",
   machine: ref("dev"),
-  checkpoint: checkpoint("snap"),
-  pin: "fake 1",
+  copy: ref("build"),
 };
 
-export const stored = (host: Runner, name: string, suffix = "") =>
-  exists(path.join(host.dir, "checkpoints", `${name}-instance${suffix}`));
+export const stored = (host: Runner, name: string) =>
+  exists(path.join(host.dir, "copies", `${name}-instance`));
 
-export const ofSnap = (host: Runner) =>
-  host.fake.calls.filter((call) => call.endsWith(" snap"));
+export const ofBuild = (host: Runner) =>
+  host.fake.calls.filter((call) => call.endsWith(" build"));
 
 export const makes = (
   name: string,
@@ -163,8 +158,8 @@ export const makes = (
 let delivered = 0;
 
 export const scopeOf = (step: Step): Operation["scope"] =>
-  "checkpoint" in step
-    ? { resource: "checkpoint", name: step.checkpoint.name }
+  "copy" in step
+    ? { resource: "copy", name: step.copy.name }
     : { resource: "machine", name: step.machine.name };
 
 export const delivery = (step: Step, sequence = 1): Omit<Operation, "boot"> => {

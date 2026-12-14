@@ -19,7 +19,6 @@ import {
   Client,
   Conflict,
   Internal,
-  NotFound,
   readTimeout,
   replyTimeout,
   retryable,
@@ -33,7 +32,6 @@ import type { ExecRequest, MachineSpec } from "../src/index.ts";
 import { elapsing, ticking } from "./clock.ts";
 import {
   build,
-  checkpoint,
   machine,
   Silent,
   stubServer,
@@ -81,23 +79,6 @@ const spec: MachineSpec = {
   size: "small",
 };
 
-const full = {
-  phase: "failed",
-  error: new Capacity({ message: "no room" }),
-} as const;
-
-const failing = () => {
-  const stub = server({
-    machines: [machine("src")],
-    checkpoints: [checkpoint("snap")],
-  });
-
-  stub.script("new", [full]);
-  stub.scriptCheckpoint("new", [full]);
-
-  return stub;
-};
-
 const webBuild = {
   template: "web",
   setup: { script: "#!/bin/sh\n" },
@@ -142,10 +123,6 @@ describe("client", () => {
       Effect.gen(function* () {
         const stub = server({
           machines: [machine("dev")],
-          checkpoints: [
-            checkpoint("snap"),
-            checkpoint("taking", { phase: "capturing" }),
-          ],
           capacity: {
             usage: [{ host: "linux", resource: "cpu", used: 2 }],
             unreported: [
@@ -161,17 +138,12 @@ describe("client", () => {
         const seen = yield* withClient(stub, (client) =>
           Effect.all({
             machines: client.listMachines(),
-            checkpoints: client.listCheckpoints(),
             hosts: client.listHosts(),
             capacity: client.getCapacity(),
           })
         );
 
         expect(seen.machines.map(({ id }) => id)).toStrictEqual(["dev"]);
-        expect(seen.checkpoints.map(({ id }) => id)).toStrictEqual([
-          "snap",
-          "taking",
-        ]);
         expect(seen.hosts).toMatchObject([{ state: "up", bases: ["ubuntu"] }]);
         expect(seen.capacity.unreported).toStrictEqual([
           { host: "mac", state: "unreachable", problem: "host mac: refused" },
@@ -187,23 +159,17 @@ describe("client", () => {
           Effect.gen(function* () {
             yield* client.listHosts();
             yield* client.listMachines();
-            yield* client.listCheckpoints();
             yield* client.getCapacity();
             yield* client.createMachine({ ...spec, id: "dev" });
             yield* client.getMachine({ id: "dev" });
             yield* client.startMachine({ id: "dev" });
             yield* client.stopMachine({ id: "dev" });
             yield* client.resizeMachine({ id: "dev", size: "medium" });
-            yield* client.forkMachine({ machine: "dev", name: "copy" });
-            yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
-            yield* client.getCheckpoint({ id: "snap" });
-            yield* client.restoreMachine({ checkpoint: "snap", name: "again" });
             yield* client.buildTemplate(webBuild);
             yield* client.listTemplates();
             yield* client.getTemplate({ id: "web" });
             yield* client.createMachine({ id: "cloned", template: "web" });
             yield* client.deleteTemplate({ id: "web" });
-            yield* client.deleteCheckpoint({ id: "snap" });
             yield* client.deleteMachine({ id: "dev" });
           })
         );
@@ -230,131 +196,38 @@ describe("client", () => {
         })
     );
 
-    it.effect(
-      "labels go with a create, fork, restore and capture, and a list takes a filter",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ checkpoints: [checkpoint("snap")] });
-          const labels = { app: "web", env: "ci" };
+    it.effect("labels go with a create, and a list takes a filter", () =>
+      Effect.gen(function* () {
+        const stub = server();
+        const labels = { app: "web", env: "ci" };
 
-          const seen = yield* withClient(stub, (client) =>
-            Effect.gen(function* () {
-              yield* client.createMachine({ ...spec, id: "dev", labels });
-              yield* client.createMachine({ ...spec, id: "plain" });
-              yield* client.forkMachine({
-                machine: "dev",
-                name: "copy",
-                labels: { app: "copy" },
-              });
-              yield* client.restoreMachine({
-                checkpoint: "snap",
-                name: "again",
-                labels: { app: "web", env: "dev" },
-              });
-              yield* client.captureCheckpoint({
-                machine: "dev",
-                name: "tagged",
-                labels: { app: "web" },
-              });
+        const seen = yield* withClient(stub, (client) =>
+          Effect.gen(function* () {
+            yield* client.createMachine({ ...spec, id: "dev", labels });
+            yield* client.createMachine({ ...spec, id: "plain" });
 
-              return {
-                web: yield* client.listMachines({ labels: { app: "web" } }),
-                ci: yield* client.listMachines({
-                  labels: { app: "web", env: "ci" },
-                }),
-                all: yield* client.listMachines(),
-                checkpoints: yield* client.listCheckpoints({
-                  labels: { app: "web" },
-                }),
-              };
-            })
-          );
+            return {
+              web: yield* client.listMachines({ labels: { app: "web" } }),
+              prod: yield* client.listMachines({
+                labels: { app: "web", env: "prod" },
+              }),
+              all: yield* client.listMachines(),
+            };
+          })
+        );
 
-          expect(
-            stub.creates.map(({ id, labels: given }) => [id, given])
-          ).toStrictEqual([
-            ["dev", labels],
-            ["plain", undefined],
-          ]);
-          expect(seen.web.map(({ id }) => id)).toStrictEqual(["dev", "again"]);
-          expect(seen.ci.map(({ id }) => id)).toStrictEqual(["dev"]);
-          expect(seen.all.map(({ id }) => id)).toStrictEqual([
-            "dev",
-            "plain",
-            "copy",
-            "again",
-          ]);
-          expect(seen.all[0]?.labels).toStrictEqual(labels);
-          expect(seen.all[1]).not.toHaveProperty("labels");
-          expect(seen.checkpoints.map(({ id }) => id)).toStrictEqual([
-            "tagged",
-          ]);
-        })
-    );
-
-    it.effect(
-      "a stop with a capture records the checkpoint, with its labels and expiry, and rests stopped",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-          const expiresAt = DateTime.makeUnsafe("2026-12-01T00:00:00Z");
-
-          const { stopped, snap } = yield* withClient(stub, (client) =>
-            Effect.gen(function* () {
-              const rested = yield* client.stopMachine({
-                id: "dev",
-                capture: { name: "snap", labels: { app: "web" }, expiresAt },
-              });
-
-              return {
-                stopped: rested,
-                snap: yield* client.getCheckpoint({ id: "snap" }),
-              };
-            })
-          );
-
-          expect([stopped.state, stopped.phase]).toStrictEqual([
-            "stopped",
-            "settled",
-          ]);
-          expect(snap).toMatchObject({
-            machine: "dev",
-            labels: { app: "web" },
-            expiresAt,
-          });
-        })
-    );
-
-    it.effect(
-      "a stop whose capture fails answers the capture's error, once the machine has stopped",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-
-          stub.scriptCheckpoint("snap", [
-            { phase: "failed", error: scriptFailed },
-          ]);
-
-          const { error, dev } = yield* withClient(stub, (client) =>
-            Effect.gen(function* () {
-              const failed = yield* Effect.flip(
-                client.stopMachine({ id: "dev", capture: { name: "snap" } })
-              );
-
-              return {
-                error: failed,
-                dev: yield* client.getMachine({ id: "dev" }),
-              };
-            })
-          );
-
-          expect(error).toMatchObject({
-            _tag: "ScriptFailed",
-            action: "stopMachine",
-            id: "snap",
-          });
-          expect([dev.state, dev.phase]).toStrictEqual(["stopped", "settled"]);
-        })
+        expect(
+          stub.creates.map(({ id, labels: given }) => [id, given])
+        ).toStrictEqual([
+          ["dev", labels],
+          ["plain", undefined],
+        ]);
+        expect(seen.web.map(({ id }) => id)).toStrictEqual(["dev"]);
+        expect(seen.prod).toStrictEqual([]);
+        expect(seen.all.map(({ id }) => id)).toStrictEqual(["dev", "plain"]);
+        expect(seen.all[0]?.labels).toStrictEqual(labels);
+        expect(seen.all[1]).not.toHaveProperty("labels");
+      })
     );
 
     it.effect(
@@ -481,38 +354,6 @@ describe("client", () => {
     );
 
     it.effect(
-      "a checkpoint named as a build's copy is Invalid and sends nothing",
-      () =>
-        Effect.gen(function* () {
-          const stub = server();
-
-          const errors = yield* withClient(stub, (client) =>
-            Effect.all([
-              Effect.flip(
-                client.captureCheckpoint({ machine: "dev", name: "built-x" })
-              ),
-              Effect.flip(
-                client.stopMachine({
-                  id: "dev",
-                  capture: { name: "built-y" },
-                })
-              ),
-            ])
-          );
-
-          expect(errors.map(({ _tag }) => _tag)).toStrictEqual([
-            "Invalid",
-            "Invalid",
-          ]);
-          expect(errors.map(({ action }) => action)).toStrictEqual([
-            "captureCheckpoint",
-            "stopMachine",
-          ]);
-          expect(stub.calls).toStrictEqual([]);
-        })
-    );
-
-    it.effect(
       "a malformed ID is Invalid naming the action and sends nothing",
       () =>
         Effect.gen(function* () {
@@ -580,18 +421,10 @@ describe("client", () => {
                   labels: { "Bad Key": "x" },
                 })
               ),
-              Effect.flip(
-                client.captureCheckpoint({
-                  machine: "dev",
-                  name: "snap",
-                  labels: { "2nd": "x" },
-                })
-              ),
             ])
           );
 
           expect(errors.map(({ _tag }) => _tag)).toStrictEqual([
-            "Invalid",
             "Invalid",
             "Invalid",
             "Invalid",
@@ -600,7 +433,6 @@ describe("client", () => {
             expect.stringContaining('"1BAD"'),
             expect.stringContaining('"A-B"'),
             expect.stringContaining('"Bad Key"'),
-            expect.stringContaining('"2nd"'),
           ]);
           expect(stub.calls).toStrictEqual([]);
         })
@@ -751,28 +583,6 @@ describe("client", () => {
           expect(error.message).toContain("may have run");
           expect(error).toMatchObject({ readOnly: false, made: "dev" });
           expect(stub.calls).toStrictEqual(["machine.create"]);
-        })
-    );
-
-    it.effect(
-      "a fork whose reply is lost is about its source and names the machine it makes",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("src")] });
-
-          const error = yield* withClient({ lost: stub }, (client) =>
-            Effect.flip(client.forkMachine({ machine: "src", name: "copy" }))
-          );
-
-          expect(error._tag).toBe("Unavailable");
-          expect(retryable(error)).toBe(false);
-          expect(error.message).toContain("read copy");
-          expect(error).toMatchObject({
-            action: "forkMachine",
-            id: "src",
-            made: "copy",
-          });
-          expect(stub.calls).toStrictEqual(["machine.fork"]);
         })
     );
 
@@ -929,22 +739,19 @@ describe("client", () => {
       () =>
         Effect.gen(function* () {
           const stub = server({
-            machines: [machine("dev")],
-            answerAfter: { captureCheckpoint: Duration.seconds(10) },
+            answerAfter: { createMachine: Duration.seconds(10) },
           });
 
-          stub.scriptCheckpoint(
-            "snap",
-            Array.from({ length: 10 }, () => "capturing" as const)
+          stub.script(
+            "dev",
+            Array.from({ length: 10 }, () => "starting" as const)
           );
 
           const { answer, elapsed } = yield* clocked(
             withClient(
               stub,
               (client) =>
-                Effect.flip(
-                  client.captureCheckpoint({ machine: "dev", name: "snap" })
-                ),
+                Effect.flip(client.createMachine({ ...spec, id: "dev" })),
               { timeout: Duration.seconds(20) }
             )
           );
@@ -953,7 +760,7 @@ describe("client", () => {
           expect(answer).toMatchObject({
             _tag: "Unavailable",
             readOnly: false,
-            made: "snap",
+            made: "dev",
           });
           expect(answer.message).toContain("didn't rest within 20s");
         })
@@ -967,16 +774,14 @@ describe("client", () => {
             new Silent(),
             (client) =>
               Effect.gen(function* () {
-                const capture = yield* Effect.forkChild(
-                  Effect.flip(
-                    client.captureCheckpoint({ machine: "dev", name: "snap" })
-                  )
+                const create = yield* Effect.forkChild(
+                  Effect.flip(client.createMachine({ ...spec, id: "dev" }))
                 );
 
                 yield* Effect.yieldNow;
                 yield* TestClock.adjust(Duration.seconds(5));
 
-                return yield* Fiber.join(capture);
+                return yield* Fiber.join(create);
               }),
             { timeout: Duration.seconds(5) }
           );
@@ -987,42 +792,11 @@ describe("client", () => {
           expect(error).toMatchObject({
             _tag: "Unavailable",
             readOnly: false,
-            made: "snap",
+            made: "dev",
           });
           expect(error.message).toContain(
             "(its timeout of 5s ran out); the action may have run"
           );
-        })
-    );
-
-    it.effect(
-      "a stop whose capture's wait the timeout cut names the checkpoint it may have made",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-
-          stub.scriptCheckpoint(
-            "snap",
-            Array.from({ length: 10 }, () => "capturing" as const)
-          );
-
-          const error = yield* ticking(
-            withClient(
-              stub,
-              (client) =>
-                Effect.flip(
-                  client.stopMachine({ id: "dev", capture: { name: "snap" } })
-                ),
-              { timeout: Duration.seconds(5) }
-            )
-          );
-
-          expect(error).toMatchObject({
-            _tag: "Unavailable",
-            readOnly: false,
-            made: "snap",
-          });
-          expect(error.message).toContain("didn't rest within 5s");
         })
     );
   });
@@ -1081,7 +855,7 @@ describe("client", () => {
     );
 
     it.effect(
-      "a wait on a machine, a checkpoint or a build holds each of its reads on the server, and reads again as soon as one answers, sleeping for nothing",
+      "a wait on a machine or a build holds each of its reads on the server, and reads again as soon as one answers, sleeping for nothing",
       () =>
         Effect.gen(function* () {
           const stub = server({ machines: [stoppedDev] });
@@ -1091,14 +865,13 @@ describe("client", () => {
           const answers = yield* withClient(stub, (client) =>
             Effect.all([
               client.startMachine({ id: "dev" }),
-              client.captureCheckpoint({ machine: "dev", name: "snap" }),
               client.buildTemplate(webBuild),
             ])
           );
 
           expect([answers.map(({ id }) => id), stub.holds]).toStrictEqual([
-            ["dev", "snap", "web@1"],
-            [5, 5, 5, 5],
+            ["dev", "web@1"],
+            [5, 5, 5],
           ]);
         })
     );
@@ -1413,31 +1186,17 @@ describe("client", () => {
               machine("dev"),
               machine("undone", { state: "missing", phase: "failed" }),
             ],
-            checkpoints: [
-              checkpoint("snap"),
-              checkpoint("broken", { phase: "failed" }),
-            ],
           });
 
           const deleted = yield* withClient(stub, (client) =>
             Effect.all([
               client.deleteMachine({ id: "dev" }),
               client.deleteMachine({ id: "dev" }),
-              client.deleteCheckpoint({ id: "snap" }),
-              client.deleteCheckpoint({ id: "snap" }),
               client.deleteMachine({ id: "undone" }),
-              client.deleteCheckpoint({ id: "broken" }),
             ])
           );
 
-          expect(deleted).toStrictEqual([
-            "deleted",
-            "absent",
-            "deleted",
-            "absent",
-            "deleted",
-            "deleted",
-          ]);
+          expect(deleted).toStrictEqual(["deleted", "absent", "deleted"]);
         })
     );
 
@@ -1527,120 +1286,9 @@ describe("client", () => {
           expect(deleted).toBe("deleted");
         })
     );
-
-    it.effect("a checkpoint's delete waits for it to go", () =>
-      Effect.gen(function* () {
-        const stub = server({ checkpoints: [checkpoint("snap")] });
-
-        stub.scriptCheckpoint("snap", ["deleting", "gone"]);
-
-        const deleted = yield* ticking(
-          withClient(stub, (client) => client.deleteCheckpoint({ id: "snap" }))
-        );
-
-        expect(deleted).toBe("deleted");
-        expect(stub.calls).toStrictEqual([
-          "checkpoint.delete",
-          "checkpoint.get",
-          "checkpoint.get",
-        ]);
-      })
-    );
-
-    it.effect("a checkpoint's failed delete answers its error", () =>
-      Effect.gen(function* () {
-        const stub = server({ checkpoints: [checkpoint("snap")] });
-
-        stub.scriptCheckpoint("snap", [
-          { error: new Internal({ message: "still there" }) },
-        ]);
-
-        const error = yield* withClient(stub, (client) =>
-          Effect.flip(client.deleteCheckpoint({ id: "snap" }))
-        );
-
-        expect(error.message).toBe("still there");
-        expect(error).toMatchObject({
-          action: "deleteCheckpoint",
-          id: "snap",
-        });
-      })
-    );
   });
 
-  describe("the wait on a checkpoint and a template build", () => {
-    it.effect("a capture waits for ready", () =>
-      Effect.gen(function* () {
-        const stub = server({ machines: [machine("dev")] });
-
-        stub.scriptCheckpoint("snap", ["capturing", "ready"]);
-
-        const captured = yield* ticking(
-          withClient(stub, (client) =>
-            client.captureCheckpoint({ machine: "dev", name: "snap" })
-          )
-        );
-
-        expect(captured).toMatchObject({
-          id: "snap",
-          machine: "dev",
-          phase: "ready",
-        });
-        expect(stub.calls).toStrictEqual([
-          "checkpoint.capture",
-          "checkpoint.get",
-          "checkpoint.get",
-        ]);
-      })
-    );
-
-    it.effect(
-      "a capture that fails, or whose checkpoint a delete leaves holding an error, answers its error",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-
-          stub.scriptCheckpoint("snap", ["failed"]);
-          stub.scriptCheckpoint("held", [
-            { phase: "deleting", error: new Internal({ message: "EBUSY" }) },
-          ]);
-
-          const [silent, held] = yield* withClient(stub, (client) =>
-            Effect.forEach(["snap", "held"], (name) =>
-              Effect.flip(client.captureCheckpoint({ machine: "dev", name }))
-            )
-          );
-
-          expect(silent?._tag).toBe("Internal");
-          expect(silent?.message).toContain("checkpoint snap failed");
-          expect(held?.message).toBe("EBUSY");
-        })
-    );
-
-    it.effect(
-      "a checkpoint deleted during a capture's wait is Superseded by the delete",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-
-          stub.scriptCheckpoint("snap", ["gone"]);
-
-          const error = yield* withClient(stub, (client) =>
-            Effect.flip(
-              client.captureCheckpoint({ machine: "dev", name: "snap" })
-            )
-          );
-
-          expect(error).toMatchObject({
-            _tag: "Superseded",
-            by: "deleted",
-            action: "captureCheckpoint",
-            id: "snap",
-            made: "snap",
-          });
-        })
-    );
-
+  describe("the wait on a template build", () => {
     it.effect("a template build waits for the build to end", () =>
       Effect.gen(function* () {
         const stub = server();
@@ -1839,7 +1487,6 @@ describe("client", () => {
         Effect.gen(function* () {
           const stub = server({
             machines: [machine("dev")],
-            checkpoints: [checkpoint("snap")],
           });
 
           const answers = yield* withClient(
@@ -1850,18 +1497,8 @@ describe("client", () => {
                 started: client.startMachine({ id: "dev" }),
                 stopped: client.stopMachine({ id: "dev" }),
                 resized: client.resizeMachine({ id: "dev", size: "medium" }),
-                forked: client.forkMachine({ machine: "dev", name: "copy" }),
-                restored: client.restoreMachine({
-                  checkpoint: "snap",
-                  name: "again",
-                }),
-                captured: client.captureCheckpoint({
-                  machine: "dev",
-                  name: "taken",
-                }),
                 built: client.buildTemplate(webBuild),
                 deleted: client.deleteMachine({ id: "dev" }),
-                discarded: client.deleteCheckpoint({ id: "snap" }),
               }),
             { noWait: true }
           );
@@ -1871,12 +1508,8 @@ describe("client", () => {
             started: { phase: "observing", desired: "running" },
             stopped: { phase: "observing", desired: "stopped" },
             resized: { phase: "observing", cpu: 4 },
-            forked: { phase: "observing" },
-            restored: { phase: "observing" },
-            captured: { phase: "capturing" },
             built: { phase: "building" },
             deleted: "deleted",
-            discarded: "deleted",
           });
           expect(
             stub.calls.filter((call) => call.endsWith(".get"))
@@ -1888,7 +1521,12 @@ describe("client", () => {
   describe("made", () => {
     it.effect("a failure of a create names what it makes", () =>
       Effect.gen(function* () {
-        const error = yield* withClient(failing(), (client) =>
+        const stub = server();
+        stub.script("new", [
+          { phase: "failed", error: new Capacity({ message: "no room" }) },
+        ]);
+
+        const error = yield* withClient(stub, (client) =>
           Effect.flip(client.createMachine({ ...spec, id: "new" }))
         );
 
@@ -1900,93 +1538,6 @@ describe("client", () => {
         });
         expect(retryable(error)).toBe(true);
       })
-    );
-
-    it.effect("a failure of a fork names what it makes", () =>
-      Effect.gen(function* () {
-        const error = yield* withClient(failing(), (client) =>
-          Effect.flip(client.forkMachine({ machine: "src", name: "new" }))
-        );
-
-        expect(error).toMatchObject({
-          _tag: "Capacity",
-          action: "forkMachine",
-          made: "new",
-        });
-      })
-    );
-
-    it.effect("a failure of a restore names what it makes", () =>
-      Effect.gen(function* () {
-        const error = yield* withClient(failing(), (client) =>
-          Effect.flip(
-            client.restoreMachine({ checkpoint: "snap", name: "new" })
-          )
-        );
-
-        expect(error).toMatchObject({
-          _tag: "Capacity",
-          action: "restoreMachine",
-          made: "new",
-        });
-      })
-    );
-
-    it.effect("a failure of a capture names what it makes", () =>
-      Effect.gen(function* () {
-        const error = yield* withClient(failing(), (client) =>
-          Effect.flip(client.captureCheckpoint({ machine: "src", name: "new" }))
-        );
-
-        expect(error).toMatchObject({
-          _tag: "Capacity",
-          action: "captureCheckpoint",
-          made: "new",
-        });
-      })
-    );
-
-    it.effect(
-      "a refusal of a restore is about the checkpoint and names nothing made",
-      () =>
-        Effect.gen(function* () {
-          const error = yield* withClient(server(), (client) =>
-            Effect.flip(
-              client.restoreMachine({ checkpoint: "gone", name: "new" })
-            )
-          );
-
-          expect(error).toMatchObject({
-            _tag: "NotFound",
-            action: "restoreMachine",
-            id: "gone",
-          });
-          expect(error).not.toHaveProperty("made");
-        })
-    );
-
-    it.effect(
-      "a refused capture of a machine that isn't there names nothing made",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({
-            refuse: {
-              captureCheckpoint: new NotFound({
-                message: "no machine",
-                id: "dev",
-              }),
-            },
-          });
-
-          const error = yield* withClient(stub, (client) =>
-            Effect.flip(
-              client.captureCheckpoint({ machine: "dev", name: "new" })
-            )
-          );
-
-          expect(error).toMatchObject({ id: "dev" });
-          expect(error).not.toHaveProperty("made");
-        })
     );
   });
 });

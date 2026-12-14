@@ -62,7 +62,6 @@ const events: ReadonlyArray<readonly [string, MachineEvent]> = [
           type: "read",
           seen,
           boot: freshBoot(""),
-          pin: undefined,
           id: "",
           at: when,
           stoppedUnasked: error,

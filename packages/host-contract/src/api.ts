@@ -49,33 +49,27 @@ export const MachineRef = Schema.Struct({
 
 export type MachineRef = typeof MachineRef.Type;
 
-export const CheckpointRef = Schema.Struct({ ...identity, ...Sizes.fields });
+export const CopyRef = Schema.Struct({ ...identity, ...Sizes.fields });
 
-export type CheckpointRef = typeof CheckpointRef.Type;
+export type CopyRef = typeof CopyRef.Type;
 
 export const MachineState = Machine.fields.state;
 
 export type MachineState = typeof MachineState.Type;
-
-const bootedUnderPin = { pin: Schema.optionalKey(Schema.String) };
 
 export const Source = Schema.Union([
   Schema.TaggedStruct("base", {
     base: Schema.String,
     setup: Schema.optionalKey(Setup),
   }),
-  Schema.TaggedStruct("checkpoint", {
-    checkpoint: CheckpointRef,
-    ...bootedUnderPin,
+  Schema.TaggedStruct("copy", {
+    copy: CopyRef,
   }),
-  Schema.TaggedStruct("machine", { machine: MachineRef, ...bootedUnderPin }),
 ]);
 
 export type Source = typeof Source.Type;
 
 const otherMachinesOnHost = { machines: Schema.Array(MachineRef) };
-
-const keptCheckpoints = { keep: Schema.Array(Handle) };
 
 const hooked = {
   hook: Schema.optionalKey(Schema.Struct({ timeoutSeconds: Size })),
@@ -91,13 +85,12 @@ export const Step = Schema.Union([
   }),
   Schema.TaggedStruct("start", {
     machine: MachineRef,
-    ...keptCheckpoints,
     ...otherMachinesOnHost,
   }),
   Schema.TaggedStruct("stop", { machine: MachineRef, ...hooked }),
   Schema.TaggedStruct("remove", {
     machine: Ref,
-    ...keptCheckpoints,
+    keep: Schema.optionalKey(Schema.Array(Handle)),
     ...hooked,
   }),
   Schema.TaggedStruct("resize", {
@@ -105,18 +98,17 @@ export const Step = Schema.Union([
     to: Sizes,
     ...hooked,
   }),
-  Schema.TaggedStruct("capture", {
+  Schema.TaggedStruct("publish", {
     machine: MachineRef,
-    checkpoint: CheckpointRef,
-    ...bootedUnderPin,
+    copy: Ref,
   }),
-  Schema.TaggedStruct("deleteCheckpoint", { checkpoint: Ref }),
+  Schema.TaggedStruct("deleteCopy", { copy: Ref }),
 ]);
 
 export type Step = typeof Step.Type;
 
 export const Scope = Schema.Struct({
-  resource: Schema.Literals(["machine", "checkpoint"]),
+  resource: Schema.Literals(["machine", "copy"]),
   name: Schema.String,
 });
 
@@ -134,7 +126,6 @@ export type Operation = typeof Operation.Type;
 
 export const Outcome = Schema.Struct({
   handle: Schema.optionalKey(Handle),
-  pin: Schema.optionalKey(Schema.String),
   endpoint: Schema.optionalKey(SshEndpoint),
   hostKey: Schema.optionalKey(Schema.String),
   sizes: Schema.optionalKey(Sizes),
@@ -161,7 +152,6 @@ export const HostInfo = Schema.Struct({
   runtimeVersion: Schema.String,
   bases: Schema.Array(Schema.String),
   boot: Schema.String,
-  pin: Schema.optionalKey(Schema.String),
 }).annotate({ identifier: "HostInfo" });
 
 export type HostInfo = typeof HostInfo.Type;
@@ -266,7 +256,7 @@ export const HostHttp = ActionHttp.make(
     Action.make("execMachine", {
       ...write,
       error: [Invalid, Missing, WrongState, Internal] as const,
-      description: `Run a command in a running machine, once any step in its scope has ended, while a capture of it or a fork from it runs beside it, and answer its exit code and output. It runs as long as the request does, or until its timeout, which also bounds the runtime's attach: either ends the command and what it started in the guest, and a timeout answers exit code ${timedOutExitCode} with the output once the end has finished, which the host waits for at most ${Duration.format(endTimeout)} past it, with mayStillRun saying why when their end couldn't be confirmed, so they may still run. A stop or remove step on the machine first ends it so, before its hook and its runtime call, and it answers WrongState in the phase stopping or deleting. The command's environment can't set \`CLANKERBOX_EXEC\`, the host's mark of what it started. Nothing of it is kept.`,
+      description: `Run a command in a running machine, once any step in its scope has ended, and answer its exit code and output. It runs as long as the request does, or until its timeout, which also bounds the runtime's attach: either ends the command and what it started in the guest, and a timeout answers exit code ${timedOutExitCode} with the output once the end has finished, which the host waits for at most ${Duration.format(endTimeout)} past it, with mayStillRun saying why when their end couldn't be confirmed, so they may still run. A stop or remove step on the machine first ends it so, before its hook and its runtime call, and it answers WrongState in the phase stopping or deleting. The command's environment can't set \`CLANKERBOX_EXEC\`, the host's mark of what it started. Nothing of it is kept.`,
       input: ExecCommand,
       success: Executed,
     }),

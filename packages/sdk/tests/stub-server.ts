@@ -20,7 +20,6 @@ import {
   Conflict,
   Http,
   buildRests,
-  checkpointRests,
   isResting,
   isUndone,
   labelledWith,
@@ -39,7 +38,6 @@ import type {
   Build,
   BuildRequest,
   CapacityReport,
-  Checkpoint,
   Client,
   CreateRequest,
   Answered,
@@ -56,8 +54,6 @@ export type Step<Row, Stage> = Stage | Partial<Row> | "gone" | "down" | "cut";
 
 type MachineStep = Step<Machine, Phase>;
 
-export type CheckpointStep = Step<Checkpoint, Checkpoint["phase"]>;
-
 export type BuildStep = Step<Build, Build["phase"]>;
 
 export type Refusals = {
@@ -70,7 +66,6 @@ export interface StubServerOptions {
   readonly hosts?: readonly Host[];
   readonly capacity?: CapacityReport;
   readonly machines?: readonly Machine[];
-  readonly checkpoints?: readonly Checkpoint[];
   readonly templates?: readonly Template[];
   readonly refuse?: Refusals;
   readonly answerAfter?: {
@@ -95,21 +90,6 @@ export const machine = (id: string, fields?: Partial<Machine>): Machine => ({
   desired: "running",
   phase: "settled",
   boots: 1,
-  ...fields,
-});
-
-export const checkpoint = (
-  id: string,
-  fields?: Partial<Checkpoint>
-): Checkpoint => ({
-  id,
-  createdAt: DateTime.makeUnsafe("2026-10-01T00:00:00Z"),
-  machine: id,
-  phase: "ready",
-  base: "ubuntu",
-  cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
   ...fields,
 });
 
@@ -142,10 +122,7 @@ export const template = (
 
 const nodeAnswerToARequestItsStopCut = 503;
 
-const labelled = <A extends Machine | Checkpoint>(
-  made: A,
-  labels?: Labels
-): A => ({
+const labelled = (made: Machine, labels?: Labels): Machine => ({
   ...made,
   ...(labels === undefined ? {} : { labels }),
 });
@@ -188,19 +165,14 @@ const nextStep = <S>(
 const noMachine = (id: string) =>
   new NotFound({ message: `no machine ${id}`, id });
 
-const noCheckpoint = (id: string) =>
-  new NotFound({ message: `no checkpoint ${id}`, id });
-
 const noTemplate = (id: string) =>
   new NotFound({ message: `no template ${id}`, id });
 
 export const stubServer = (options: StubServerOptions = {}) => {
   const bases = options.bases ?? ["ubuntu"];
   const machines = new Map<string, Machine>();
-  const checkpoints = new Map<string, Checkpoint>();
   const templates = new Map<string, Template>();
   const machineScripts = new Map<string, readonly MachineStep[]>();
-  const checkpointScripts = new Map<string, readonly CheckpointStep[]>();
   const buildScripts = new Map<string, readonly BuildStep[]>();
   const creates: CreateRequest[] = [];
   const execs: ExecRequest[] = [];
@@ -212,10 +184,6 @@ export const stubServer = (options: StubServerOptions = {}) => {
 
   for (const held of options.machines ?? []) {
     machines.set(held.id, held);
-  }
-
-  for (const held of options.checkpoints ?? []) {
-    checkpoints.set(held.id, held);
   }
 
   for (const held of options.templates ?? []) {
@@ -256,22 +224,8 @@ export const stubServer = (options: StubServerOptions = {}) => {
       () => noMachine(id)
     );
 
-  const findCheckpoint = (id: string) => {
-    const found = checkpoints.get(id);
-
-    return found === undefined
-      ? Effect.fail(noCheckpoint(id))
-      : Effect.succeed(found);
-  };
-
   const writeMachine = (row: Machine) => {
     machines.set(row.id, row);
-
-    return row;
-  };
-
-  const writeCheckpoint = (row: Checkpoint) => {
-    checkpoints.set(row.id, row);
 
     return row;
   };
@@ -316,52 +270,6 @@ export const stubServer = (options: StubServerOptions = {}) => {
 
       return Effect.succeed(
         writeMachine(
-          Predicate.isString(step)
-            ? { ...found, phase: step }
-            : { ...found, ...step }
-        )
-      );
-    });
-  };
-
-  const restingCheckpoint = (
-    row: Checkpoint
-  ): Effect.Effect<Checkpoint, NotFound> => {
-    if (row.phase === "capturing") {
-      return Effect.succeed(writeCheckpoint({ ...row, phase: "ready" }));
-    }
-
-    if (row.phase === "deleting") {
-      checkpoints.delete(row.id);
-
-      return Effect.fail(noCheckpoint(row.id));
-    }
-
-    return Effect.succeed(row);
-  };
-
-  const readCheckpoint = (id: string): Effect.Effect<Checkpoint, NotFound> => {
-    const step = nextStep(checkpointScripts, id);
-
-    return Effect.flatMap(findCheckpoint(id), (found) => {
-      if (step === undefined) {
-        return restingCheckpoint(found);
-      }
-
-      if (step === "down" || step === "cut") {
-        replyLost = step;
-
-        return Effect.succeed(found);
-      }
-
-      if (step === "gone") {
-        checkpoints.delete(id);
-
-        return Effect.fail(noCheckpoint(id));
-      }
-
-      return Effect.succeed(
-        writeCheckpoint(
           Predicate.isString(step)
             ? { ...found, phase: step }
             : { ...found, ...step }
@@ -515,68 +423,6 @@ export const stubServer = (options: StubServerOptions = {}) => {
       );
     });
 
-  const recordRestore = (
-    source: string,
-    name: string,
-    size: SizeClass | undefined,
-    labels: Labels | undefined
-  ) =>
-    Effect.flatMap(findCheckpoint(source), (found) =>
-      add(
-        labelled(
-          machine(name, {
-            runtime: stubRuntime,
-            base: found.base,
-            ...sized(found, size),
-            state: "unknown",
-            phase: "observing",
-          }),
-          labels
-        )
-      )
-    );
-
-  const recordCapture = (
-    source: string,
-    name: string,
-    fields: Pick<Checkpoint, "labels" | "expiresAt">
-  ) =>
-    Effect.flatMap(findMade(source), (found) =>
-      checkpoints.has(name)
-        ? Effect.fail(new Conflict({ message: `${name} exists`, id: name }))
-        : Effect.sync(() =>
-            writeCheckpoint(
-              labelled<Checkpoint>(
-                checkpoint(name, {
-                  createdAt: found.createdAt,
-                  machine: found.id,
-                  phase: "capturing",
-                  base: found.base,
-                  cpu: found.cpu,
-                  ramMib: found.ramMib,
-                  diskGib: found.diskGib,
-                  ...(fields.expiresAt === undefined
-                    ? {}
-                    : { expiresAt: fields.expiresAt }),
-                }),
-                fields.labels
-              )
-            )
-          )
-    );
-
-  const recordStop = ({
-    id,
-    capture,
-  }: Parameters<Client.Interface["stopMachine"]>[0]) =>
-    Effect.gen(function* () {
-      if (capture !== undefined) {
-        yield* recordCapture(id, capture.name, capture);
-      }
-
-      return yield* asked(id, "stopped");
-    });
-
   const recordExec = (request: ExecRequest) =>
     Effect.gen(function* () {
       execs.push(request);
@@ -683,8 +529,8 @@ export const stubServer = (options: StubServerOptions = {}) => {
       ),
     startMachine: ({ id }) =>
       recording("startMachine", "machine.start", asked(id, "running")),
-    stopMachine: (request) =>
-      recording("stopMachine", "machine.stop", recordStop(request)),
+    stopMachine: ({ id }) =>
+      recording("stopMachine", "machine.stop", asked(id, "stopped")),
     resizeMachine: ({ id, size }) =>
       recording(
         "resizeMachine",
@@ -699,75 +545,9 @@ export const stubServer = (options: StubServerOptions = {}) => {
       ),
     deleteMachine: ({ id }) =>
       recording("deleteMachine", "machine.delete", deleted(id)),
-    forkMachine: ({ machine: source, name, labels, size }) =>
-      recording(
-        "forkMachine",
-        "machine.fork",
-        Effect.flatMap(findMade(source), (found) =>
-          add(
-            labelled(
-              machine(name, {
-                runtime: found.runtime,
-                base: found.base,
-                ...sized(found, size),
-                state: "unknown",
-                phase: "observing",
-              }),
-              labels
-            )
-          )
-        )
-      ),
-    restoreMachine: ({ checkpoint: source, name, labels, size }) =>
-      recording(
-        "restoreMachine",
-        "machine.restore",
-        recordRestore(source, name, size, labels)
-      ),
     execMachine: (request) =>
       recording("execMachine", "machine.exec", recordExec(request)),
-    listCheckpoints: ({ labels }) =>
-      recording(
-        "listCheckpoints",
-        "checkpoint.list",
-        Effect.sync(() =>
-          [...checkpoints.values()].filter((row) =>
-            labelledWith(row.labels, labels)
-          )
-        )
-      ),
-    getCheckpoint: ({ id, holdSeconds }) =>
-      recording(
-        "getCheckpoint",
-        "checkpoint.get",
-        holding(
-          holdSeconds,
-          checkpoints.get(id),
-          readCheckpoint(id),
-          checkpointRests,
-          ({ phase }) => phase
-        )
-      ),
-    captureCheckpoint: ({ machine: source, name, ...fields }) =>
-      recording(
-        "captureCheckpoint",
-        "checkpoint.capture",
-        recordCapture(source, name, fields)
-      ),
-    deleteCheckpoint: ({ id }) =>
-      recording(
-        "deleteCheckpoint",
-        "checkpoint.delete",
-        Effect.map(findCheckpoint(id), (found) => {
-          if (found.phase === "failed") {
-            checkpoints.delete(id);
 
-            return null;
-          }
-
-          return writeCheckpoint({ ...found, phase: "deleting" });
-        })
-      ),
     buildTemplate: (request) =>
       recording("buildTemplate", "template.build", recordBuild(request)),
     listTemplates: () =>
@@ -828,20 +608,13 @@ export const stubServer = (options: StubServerOptions = {}) => {
     versions,
     authorizations,
     holds,
-    holdCheckpoint: (held: Checkpoint) => {
-      checkpoints.set(held.id, held);
-    },
     script: (id: string, steps: readonly MachineStep[]) => {
       machineScripts.set(id, steps);
-    },
-    scriptCheckpoint: (id: string, steps: readonly CheckpointStep[]) => {
-      checkpointScripts.set(id, steps);
     },
     scriptBuild: (id: string, steps: readonly BuildStep[]) => {
       buildScripts.set(id, steps);
     },
     held: () => [...machines.keys()],
-    heldCheckpoints: () => [...checkpoints.keys()],
     row: (id: string) => machines.get(id),
     routes,
     handler: async (

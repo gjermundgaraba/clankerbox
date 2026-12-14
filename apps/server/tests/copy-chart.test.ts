@@ -4,17 +4,13 @@ import { Internal, Missing } from "@gjermundgaraba/clankerbox-sdk";
 import { adjacencyMapToArray, getAdjacencyMap } from "xstate/graph";
 
 import { applied, leavesOf } from "../src/chart.ts";
-import { checkpoint, checkpointChart } from "../src/checkpoint-chart.ts";
-import type {
-  CheckpointEvent,
-  CheckpointRow,
-  Leaf,
-} from "../src/checkpoint-chart.ts";
+import { copy, copyChart } from "../src/copy-chart.ts";
+import type { CopyEvent, CopyRow, Leaf } from "../src/copy-chart.ts";
 import { Operations } from "../src/store.ts";
-import type { CheckpointFacts, OperationOn, ShownPhase } from "../src/store.ts";
+import type { CopyFacts, OperationOn, ShownPhase } from "../src/store.ts";
 import {
-  checkpointFacts,
-  checkpointFlight,
+  copyFacts,
+  copyFlight,
   failure as error,
   freshBoot,
   when as at,
@@ -22,32 +18,32 @@ import {
 
 const earlier = new Internal({ message: "an earlier failure" });
 
-const rowAt = (state: Leaf, fields?: Partial<CheckpointFacts>) =>
-  ({ ...checkpointFacts(fields), state }) satisfies CheckpointRow;
+const rowAt = (state: Leaf, fields?: Partial<CopyFacts>) =>
+  ({ ...copyFacts(fields), state }) satisfies CopyRow;
 
-const onHost = (state: Leaf, kind?: OperationOn<"checkpoint">["kind"]) => {
-  const { step } = checkpointChart.metaOf(state);
+const onHost = (state: Leaf, kind?: OperationOn<"copy">["kind"]) => {
+  const { step } = copyChart.metaOf(state);
 
   if (step === undefined) {
     return undefined;
   }
 
-  return checkpointFlight(step === "any" ? (kind ?? "capture") : step);
+  return copyFlight(step === "any" ? (kind ?? "publish") : step);
 };
 
 const go = (
-  row: CheckpointRow,
-  event: CheckpointEvent,
-  kind?: OperationOn<"checkpoint">["kind"]
-) => applied(checkpointChart, row, event, onHost(row.state, kind));
+  row: CopyRow,
+  event: CopyEvent,
+  kind?: OperationOn<"copy">["kind"]
+) => applied(copyChart, row, event, onHost(row.state, kind));
 
-const leafOf = (row: CheckpointRow, event: CheckpointEvent) => {
+const leafOf = (row: CopyRow, event: CopyEvent) => {
   const { next } = go(row, event);
 
   return next === "removed" ? "removed" : next.state;
 };
 
-const after = (row: CheckpointRow, event: CheckpointEvent): CheckpointRow => {
+const after = (row: CopyRow, event: CopyEvent): CopyRow => {
   const { next } = go(row, event);
 
   if (next === "removed") {
@@ -57,21 +53,18 @@ const after = (row: CheckpointRow, event: CheckpointEvent): CheckpointRow => {
   return next;
 };
 
-const removal: CheckpointEvent = { type: "delete" };
+const removal: CopyEvent = { type: "delete" };
 
-const read: CheckpointEvent = {
+const read: CopyEvent = {
   type: "read",
   boot: freshBoot("fresh"),
   id: "new",
-  awaiting: false,
   at,
 };
 
-const awaited: CheckpointEvent = { ...read, awaiting: true };
+const done: CopyEvent = { type: "reported", status: "done", at };
 
-const done: CheckpointEvent = { type: "reported", status: "done", at };
-
-const failed: CheckpointEvent = {
+const failed: CopyEvent = {
   type: "reported",
   status: "failed",
   error,
@@ -79,7 +72,7 @@ const failed: CheckpointEvent = {
   cleared: false,
 };
 
-const cancelled: CheckpointEvent = {
+const cancelled: CopyEvent = {
   type: "reported",
   status: "cancelled",
   error,
@@ -87,16 +80,16 @@ const cancelled: CheckpointEvent = {
   cleared: false,
 };
 
-const gone: CheckpointEvent = { type: "lost", error };
+const gone: CopyEvent = { type: "lost", error };
 
-const refused: CheckpointEvent = { type: "refused", error, at };
+const refused: CopyEvent = { type: "refused", error, at };
 
-const vanished: CheckpointEvent = {
+const vanished: CopyEvent = {
   type: "missing",
   host: "linux",
   error: new Missing({
-    message: "checkpoint snap is missing from the smolvm runtime of this host",
-    checkpoint: "snap",
+    message: "copy snap is missing from the smolvm runtime of this host",
+    copy: "snap",
   }),
   at,
 };
@@ -104,7 +97,6 @@ const vanished: CheckpointEvent = {
 const events = {
   removal,
   read,
-  awaited,
   done,
   failed,
   cancelled,
@@ -116,7 +108,6 @@ const events = {
 const names = [
   "removal",
   "read",
-  "awaited",
   "done",
   "failed",
   "cancelled",
@@ -130,12 +121,12 @@ type Edge = (typeof names)[number];
 const edges: Readonly<
   Record<Leaf, Readonly<Partial<Record<Edge, Leaf | "removed">>>>
 > = {
-  "capturing.due": {
+  "publishing.due": {
     removal: "deleting.due",
-    read: "capturing.sent",
+    read: "publishing.sent",
     refused: "failed",
   },
-  "capturing.sent": {
+  "publishing.sent": {
     removal: "deleting.draining",
     done: "ready",
     failed: "discarding.due",
@@ -149,7 +140,6 @@ const edges: Readonly<
   "discarding.due": {
     removal: "deleting.due",
     read: "discarding.sent",
-    awaited: "discarding.sent",
   },
   "discarding.sent": {
     removal: "deleting.sent",
@@ -161,7 +151,6 @@ const edges: Readonly<
   "discarding.held": {
     removal: "deleting.due",
     read: "discarding.sent",
-    awaited: "discarding.sent",
   },
   "deleting.draining": {
     removal: "deleting.draining",
@@ -173,7 +162,6 @@ const edges: Readonly<
   "deleting.due": {
     removal: "deleting.due",
     read: "deleting.sent",
-    awaited: "deleting.sent",
   },
   "deleting.sent": {
     removal: "deleting.sent",
@@ -185,14 +173,13 @@ const edges: Readonly<
   "deleting.held": {
     removal: "deleting.due",
     read: "deleting.sent",
-    awaited: "deleting.sent",
   },
   failed: { removal: "removed" },
 };
 
 const phases: Readonly<Record<Leaf, ShownPhase>> = {
-  "capturing.due": "capturing",
-  "capturing.sent": "capturing",
+  "publishing.due": "publishing",
+  "publishing.sent": "publishing",
   ready: "ready",
   "discarding.due": "failed",
   "discarding.sent": "failed",
@@ -213,11 +200,11 @@ const clearing: readonly Leaf[] = [
   "deleting.held",
 ];
 
-const fixtures = checkpointChart.leaves.flatMap((state) => {
-  const { step } = checkpointChart.metaOf(state);
+const fixtures = copyChart.leaves.flatMap((state) => {
+  const { step } = copyChart.metaOf(state);
 
-  const kinds: ReadonlyArray<OperationOn<"checkpoint">["kind"]> =
-    step === "any" ? Operations.checkpoint.fields.kind.literals : ["capture"];
+  const kinds: ReadonlyArray<OperationOn<"copy">["kind"]> =
+    step === "any" ? Operations.copy.fields.kind.literals : ["publish"];
 
   return [undefined, earlier].flatMap((held) =>
     kinds.map((kind) => ({
@@ -227,9 +214,9 @@ const fixtures = checkpointChart.leaves.flatMap((state) => {
   );
 });
 
-const rowsFromACapture = (): readonly CheckpointRow[] => {
-  const rows = new Map<string, CheckpointRow>();
-  const walking = [rowAt("capturing.due")];
+const rowsFromAPublication = (): readonly CopyRow[] => {
+  const rows = new Map<string, CopyRow>();
+  const walking = [rowAt("publishing.due")];
 
   for (const row of walking) {
     const key = `${row.state} ${row.error === undefined}`;
@@ -251,7 +238,7 @@ const rowsFromACapture = (): readonly CheckpointRow[] => {
 
 describe("the chart", () => {
   it("takes every event from every leaf where its table says, and writes nothing for one the table doesn't name", () => {
-    const table = checkpointChart.leaves.flatMap((state) => {
+    const table = copyChart.leaves.flatMap((state) => {
       const row = rowAt(state);
 
       return names.map((edge) => {
@@ -267,7 +254,7 @@ describe("the chart", () => {
       });
     });
 
-    expect(table).toHaveLength(checkpointChart.leaves.length * names.length);
+    expect(table).toHaveLength(copyChart.leaves.length * names.length);
     expect(table.filter(({ chart, named }) => chart !== named)).toStrictEqual(
       []
     );
@@ -281,9 +268,9 @@ describe("the chart", () => {
 
         const { next } = applied(
           {
-            ...checkpointChart,
+            ...copyChart,
             transition: (before, sent) => {
-              const [moved, ...rest] = checkpointChart.transition(before, sent);
+              const [moved, ...rest] = copyChart.transition(before, sent);
 
               effects = rest.flat();
               same = moved === before;
@@ -314,16 +301,16 @@ describe("the chart", () => {
     ).toStrictEqual([]);
   });
 
-  it("reaches every leaf, with these events from a capture", () => {
+  it("reaches every leaf, with these events from a publication", () => {
     const reached = adjacencyMapToArray(
-      getAdjacencyMap(checkpoint, {
-        input: checkpointFacts(),
+      getAdjacencyMap(copy, {
+        input: copyFacts(),
         events: [...representatives],
       })
     ).map(({ nextState }) => nextState);
 
     expect(
-      checkpointChart.leaves.filter(
+      copyChart.leaves.filter(
         (leaf) => !reached.some((state) => state.matches(leaf))
       )
     ).toStrictEqual([]);
@@ -331,36 +318,34 @@ describe("the chart", () => {
   });
 
   it("has a leaf for each row the table names, and no other", () => {
-    expect([...checkpointChart.leaves].toSorted()).toStrictEqual(
+    expect([...copyChart.leaves].toSorted()).toStrictEqual(
       Object.keys(phases).toSorted()
     );
     expect(
-      leavesOf(checkpoint).filter(
-        (leaf) => !checkpointChart.leaves.some((row) => row === leaf)
+      leavesOf(copy).filter(
+        (leaf) => !copyChart.leaves.some((row) => row === leaf)
       )
     ).toStrictEqual(["gone"]);
   });
 
-  it("every leaf shows the wire's phase its table names, so what a failure still clears reads failed", () => {
+  it("a failure still clearing its disk has the failed phase", () => {
     expect(
-      checkpointChart.leaves.filter(
-        (state) => checkpointChart.phaseOf(state) !== phases[state]
+      copyChart.leaves.filter(
+        (state) => copyChart.phaseOf(state) !== phases[state]
       )
     ).toStrictEqual([]);
   });
 
   it("a leaf is followed exactly when it has a step, and a rest moves to another leaf only by a request, or a ready one to failed by its host saying it holds it no more", () => {
     expect(
-      checkpointChart.leaves.filter(
+      copyChart.leaves.filter(
         (state) =>
-          (checkpointChart.activityOf(state) === "follow") !==
-          (checkpointChart.metaOf(state).step !== undefined)
+          (copyChart.activityOf(state) === "follow") !==
+          (copyChart.metaOf(state).step !== undefined)
       )
     ).toStrictEqual([]);
     expect(
-      checkpointChart.leaves.filter(
-        (state) => checkpointChart.activityOf(state) === "none"
-      )
+      copyChart.leaves.filter((state) => copyChart.activityOf(state) === "none")
     ).toStrictEqual(["ready", "failed"]);
     expect(
       Object.entries(edges).filter(
@@ -374,26 +359,26 @@ describe("the chart", () => {
     ).toStrictEqual([]);
   });
 
-  it("a ready checkpoint its host no longer holds fails with what the host said, and one on another host is kept", () => {
+  it("a ready copy its host no longer holds fails with what the host said, and one on another host is kept", () => {
     const ready = rowAt("ready", { handle: Handle.make("ckpt-1") });
 
     expect(after(ready, vanished)).toMatchObject({
       state: "failed",
-      error: { _tag: "Missing", checkpoint: "snap" },
+      error: { _tag: "Missing", copy: "snap" },
       failedAt: at,
     });
     expect(go(ready, { ...vanished, host: "other" }).next).toBe(ready);
   });
 
-  it("a capture shares its machine and owns the checkpoint, and a delete owns it alone", () => {
-    const self = { resource: "checkpoint", name: "snap", mode: "own" };
+  it("a publication shares its machine and owns the copy, and a delete owns it alone", () => {
+    const self = { resource: "copy", name: "snap", mode: "own" };
 
     expect(
-      applied(checkpointChart, rowAt("capturing.due"), read, undefined).begin
+      applied(copyChart, rowAt("publishing.due"), read, undefined).begin
     ).toStrictEqual({
       id: "new",
-      kind: "capture",
-      resource: "checkpoint",
+      kind: "publish",
+      resource: "copy",
       name: "snap",
       host: "linux",
       boot: "fresh",
@@ -401,23 +386,23 @@ describe("the chart", () => {
     });
     expect(
       clearing.map((state) => {
-        const begun = applied(checkpointChart, rowAt(state), read, undefined);
+        const begun = applied(copyChart, rowAt(state), read, undefined);
 
         return [begun.begin?.kind, begun.begin?.leases];
       })
-    ).toStrictEqual(clearing.map(() => ["deleteCheckpoint", [self]]));
+    ).toStrictEqual(clearing.map(() => ["deleteCopy", [self]]));
   });
 });
 
 describe("a delete", () => {
-  it("during a capture lets the step drain, keeping its operation, then runs the delete whatever it reported", () => {
-    const capture = checkpointFlight("capture");
+  it("during a publication lets the step drain, keeping its operation, then runs the delete whatever it reported", () => {
+    const publish = copyFlight("publish");
 
     const draining = applied(
-      checkpointChart,
-      rowAt("capturing.sent"),
+      copyChart,
+      rowAt("publishing.sent"),
       removal,
-      capture
+      publish
     );
 
     expect(draining).toStrictEqual({
@@ -427,7 +412,7 @@ describe("a delete", () => {
 
     expect(
       [done, failed, cancelled, gone].map((ending) =>
-        applied(checkpointChart, rowAt("deleting.draining"), ending, capture)
+        applied(copyChart, rowAt("deleting.draining"), ending, publish)
       )
     ).toStrictEqual(
       [done, failed, cancelled, gone].map(() => ({
@@ -437,15 +422,15 @@ describe("a delete", () => {
     );
   });
 
-  it("during a capture keeps the handle the capture reported, so the delete removes what it made", () => {
-    const handle = Handle.make("ckpt-made");
+  it("during a publication keeps the handle the publication reported, so the delete removes what it made", () => {
+    const handle = Handle.make("copy-made");
 
     expect(
       applied(
-        checkpointChart,
+        copyChart,
         rowAt("deleting.draining"),
         { ...done, handle },
-        checkpointFlight("capture")
+        copyFlight("publish")
       )
     ).toStrictEqual({
       next: rowAt("deleting.due", { handle }),
@@ -453,11 +438,11 @@ describe("a delete", () => {
     });
   });
 
-  it("while a discard's delete runs takes that delete as its own, and drops the capture's error", () => {
+  it("while a discard's delete runs takes that delete as its own, and drops the publication's error", () => {
     const row = rowAt("discarding.sent", { error: earlier });
-    const running = checkpointFlight("deleteCheckpoint");
+    const running = copyFlight("deleteCopy");
 
-    expect(applied(checkpointChart, row, removal, running)).toStrictEqual({
+    expect(applied(copyChart, row, removal, running)).toStrictEqual({
       next: rowAt("deleting.sent"),
       finish: false,
     });
@@ -477,11 +462,11 @@ describe("a delete", () => {
 
     expect(held).toStrictEqual(rowAt("deleting.held", { error }));
     expect(after(held, read)).toStrictEqual(rowAt("deleting.sent", { error }));
-    expect(checkpointChart.activityOf(held.state)).toBe("recheck");
+    expect(copyChart.activityOf(held.state)).toBe("recheck");
   });
 
   it("asked again while a held delete tries once more drops that delete's error, or a wait on it would end there", () => {
-    const stale = rowsFromACapture().filter(
+    const stale = rowsFromAPublication().filter(
       ({ state, error: left }) =>
         state.startsWith("deleting.") &&
         state !== "deleting.held" &&
@@ -498,16 +483,16 @@ describe("a delete", () => {
   });
 });
 
-describe("a capture", () => {
+describe("a publication", () => {
   it("stores its handle in the write that finishes its operation, so its machine's lease holds until a row has the handle", () => {
-    const handle = Handle.make("ckpt-made");
+    const handle = Handle.make("copy-made");
 
     expect(
       applied(
-        checkpointChart,
-        rowAt("capturing.sent"),
+        copyChart,
+        rowAt("publishing.sent"),
         { ...done, handle },
-        checkpointFlight("capture")
+        copyFlight("publish")
       )
     ).toStrictEqual({ next: rowAt("ready", { handle }), finish: true });
   });
@@ -517,7 +502,7 @@ describe("a capture", () => {
     ["cut short", cancelled],
     ["lost", gone],
   ])("%s keeps its error and clears what it left", (_, ending) => {
-    expect(after(rowAt("capturing.sent"), ending)).toStrictEqual(
+    expect(after(rowAt("publishing.sent"), ending)).toStrictEqual(
       rowAt("discarding.due", { error })
     );
   });
@@ -530,10 +515,10 @@ describe("a capture", () => {
     (_, status) => {
       expect(
         applied(
-          checkpointChart,
-          rowAt("capturing.sent"),
+          copyChart,
+          rowAt("publishing.sent"),
           { type: "reported", status, error, at, cleared: true },
-          checkpointFlight("capture")
+          copyFlight("publish")
         )
       ).toStrictEqual({
         next: rowAt("failed", { error, failedAt: at }),

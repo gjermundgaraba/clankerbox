@@ -28,7 +28,7 @@ import {
   CannotStart,
   Handle,
   missing,
-  missingCheckpoint,
+  missingCopy,
   Runtime,
   timeoutFail,
 } from "../../runtime.ts";
@@ -80,8 +80,8 @@ const snapshotPrefix = "cbx-";
 const snapshotMark = (name: string): boolean =>
   name.startsWith(snapshotPrefix) && isId(name.slice(snapshotPrefix.length));
 
-const snapshotName = (checkpoint: Pick<Identity, "instance">): string =>
-  `${snapshotPrefix}${checkpoint.instance}`;
+const snapshotName = (copy: Pick<Identity, "instance">): string =>
+  `${snapshotPrefix}${copy.instance}`;
 
 const heldBy = (
   snapshots: readonly ListedSnapshot[],
@@ -96,9 +96,9 @@ const running = new Set(["ready", "idle", "running"]);
 /**
  * `cancelled`, `error` and `expired` as https://docs.boat.dev/openapi/boat-v1.yaml's
  * `Sandbox.state` and `dataExpiredAt`, and https://docs.boat.dev/llms-full.txt's "A sandbox is in
- * error", define them: a create or fork that got no machine, read once before a 404; a machine
+ * error", define them: a create that got no machine, read once before a 404; a machine
  * boat lost or failed to start, unbilled, which the docs say a resume recovers; and a sandbox whose
- * data boat deleted after at least 14 days stopped, which no resume or fork can bring back.
+ * data boat deleted after at least 14 days stopped, which no resume can bring back.
  */
 type Held =
   | "running"
@@ -244,9 +244,9 @@ const reading = (
     ? []
     : [{ resource, used: window.used, limit: window.limit }];
 
-const createdFrom = (origin: Exclude<Origin, { _tag: "machine" }>) => {
-  if (origin._tag === "checkpoint") {
-    return { from: origin.checkpoint.handle };
+const createdFrom = (origin: Origin) => {
+  if (origin._tag === "copy") {
+    return { from: origin.copy.handle };
   }
 
   return origin.image === image ? {} : { from: origin.image };
@@ -444,16 +444,13 @@ export const make = (
       [instanceLabel]: machine.instance,
     });
 
-    const copyable = (
-      source: Target
-    ): Effect.Effect<"running" | "stopped", Internal | Missing | WrongState> =>
+    const requireStopped = (source: Target) =>
       Effect.flatMap(
         rested(source),
-        (held): Effect.Effect<"running" | "stopped", Missing | WrongState> => {
+        (held): Effect.Effect<void, Missing | WrongState> => {
           switch (held) {
-            case "running":
             case "stopped": {
-              return Effect.succeed(held);
+              return Effect.void;
             }
 
             case "expired": {
@@ -465,12 +462,13 @@ export const make = (
               return Effect.fail(missing(traits.runtime, source));
             }
 
+            case "running":
             case "error": {
               return Effect.fail(
                 new WrongState({
-                  message: `boat holds ${source.name} in error, which it copies from no snapshot: a start may recover it, or delete it`,
+                  message: `boat holds ${source.name} in ${held}, and publishes only a stopped builder`,
                   machine: source.name,
-                  state: "error",
+                  state: held,
                 })
               );
             }
@@ -478,25 +476,27 @@ export const make = (
         }
       );
 
-    // A save of a running sandbox is a fresh capture, which can run minutes, where a fork reads the
-    // newest automatic snapshot, up to a minute old:
-    // https://docs.boat.dev/snapshots/resume-and-fork
-    // Boat accepted a create from a still-saving snapshot on 2026-11-21.
-    const savedAs = (machine: Target, name: string, what: string) =>
+    const savedAs = (machine: Target, name: string) =>
       Effect.gen(function* () {
         const before = yield* api
           .saved(name)
           .pipe(Effect.mapError(internal(`couldn't read snapshot ${name}`)));
 
-        if (before?.sourceSandboxId !== machine.handle) {
+        if (before !== undefined && before.sourceSandboxId !== machine.handle) {
+          return yield* new Internal({
+            message: `boat snapshot ${name} belongs to another sandbox`,
+          });
+        }
+
+        if (before === undefined) {
           yield* api.save(machine.handle, name).pipe(
             Effect.catchTag("Unanswered", (lost) =>
               Effect.flatMap(api.saved(name), (found) =>
                 found === undefined ? Effect.fail(lost) : Effect.void
               )
             ),
-            Effect.mapError(failure(`${what} ${machine.name}`)),
-            bounded(`${what} ${machine.name}'s save`)
+            Effect.mapError(failure(`publish ${machine.name}`)),
+            bounded(`publish ${machine.name}'s save`)
           );
         }
 
@@ -511,7 +511,7 @@ export const make = (
             savingWithin,
             () =>
               new Internal({
-                message: `boat is still saving ${machine.name} as ${name} after ${Duration.format(savingWithin)}, so this ${what} failed though nothing is wrong with the machine: boat's saves of one disk have taken from 11 to 47 minutes. Asking for a ${what} again starts a fresh save, and may succeed. The save left running, ${name}, is billed as a snapshot until ${machine.name}'s next start or delete deletes it, and each ${what} asked again that also runs out leaves another`,
+                message: `boat is still saving ${machine.name} as ${name} after ${Duration.format(savingWithin)}. The snapshot is billed until deleted.`,
               })
           )
         );
@@ -522,7 +522,14 @@ export const make = (
           });
         }
 
-        return snapshot;
+        if (
+          snapshot.name !== name ||
+          snapshot.sourceSandboxId !== machine.handle
+        ) {
+          return yield* new Internal({
+            message: `boat returned a different snapshot for ${machine.name} as ${name}`,
+          });
+        }
       });
 
     const snapshots = api.savedSnapshots(snapshotPrefix, (name) =>
@@ -544,7 +551,7 @@ export const make = (
       })
     ).pipe(Effect.mapError(internal("couldn't list what this host marked")));
 
-    const checkpointsOf = (machine: Target) =>
+    const copiesOf = (machine: Target) =>
       snapshots.pipe(
         Effect.map((saved) =>
           heldBy(saved, machine.handle).map((handle): Target => ({
@@ -705,7 +712,6 @@ export const make = (
     const runtime: Found = {
       traits,
       version: "api v1",
-      pin: undefined,
       baseImages: "lackLoginUser",
       admission: undefined,
       reach: {
@@ -720,8 +726,7 @@ export const make = (
           ),
           Effect.mapError(internal(`couldn't search for ${machine.name}`))
         ),
-      derivedCheckpointHandle: (checkpoint) =>
-        Handle.make(snapshotName(checkpoint)),
+      derivedCopyHandle: () => undefined,
       observe: (machines) => {
         const [only] = machines;
 
@@ -772,75 +777,40 @@ export const make = (
 
           const key = `${snapshotPrefix}${host.id}-${machine.instance}`;
 
-          const through =
-            origin._tag === "machine" &&
-            (yield* copyable(origin.machine)) === "running"
-              ? snapshotName(machine)
-              : undefined;
+          if (origin._tag === "copy") {
+            const { copy } = origin;
 
-          if (origin._tag === "machine" && through !== undefined) {
-            yield* savedAs(origin.machine, through, "fork");
+            const snapshot = yield* api
+              .saved(copy.handle)
+              .pipe(
+                Effect.mapError(
+                  internal(`couldn't read snapshot ${copy.handle}`)
+                )
+              );
+
+            if (snapshot?.name !== copy.handle || snapshot.status !== "ready") {
+              return yield* missingCopy(traits.runtime, copy);
+            }
           }
 
-          return yield* Effect.gen(function* () {
-            if (origin._tag === "checkpoint") {
-              const { checkpoint } = origin;
+          const sent = api.create(
+            {
+              type,
+              labels,
+              name: machine.name,
+              ...createdFrom(origin),
+            },
+            key
+          );
 
-              const snapshot = yield* api
-                .saved(checkpoint.handle)
-                .pipe(
-                  Effect.mapError(
-                    internal(`couldn't read snapshot ${checkpoint.handle}`)
-                  )
-                );
+          const sandbox = yield* landed(machine, sent);
 
-              if (snapshot === undefined) {
-                return yield* missingCheckpoint(traits.runtime, checkpoint);
-              }
-            }
+          const handle = Handle.make(sandbox.id);
 
-            const fromMachine = (source: Target) =>
-              through === undefined
-                ? api.fork(source.handle, { type, labels }, key)
-                : api.create(
-                    { type, labels, name: machine.name, from: through },
-                    key
-                  );
+          yield* ready({ ...machine, handle }, "make");
 
-            const sent =
-              origin._tag === "machine"
-                ? fromMachine(origin.machine)
-                : api.create(
-                    {
-                      type,
-                      labels,
-                      name: machine.name,
-                      ...createdFrom(origin),
-                    },
-                    key
-                  );
-
-            const sandbox = yield* landed(machine, sent);
-
-            const handle = Handle.make(sandbox.id);
-
-            yield* ready({ ...machine, handle }, "make");
-
-            if (through !== undefined) {
-              yield* api
-                .unsave(through)
-                .pipe(
-                  Effect.catch((error) =>
-                    Effect.logWarning(
-                      `make ${machine.name}: couldn't delete snapshot ${through}, which its source's next start or delete deletes: ${error.message}`
-                    )
-                  )
-                );
-            }
-
-            return { handle, sizes: sizesOf(type) };
-          }).pipe(bounded(`make ${machine.name}`));
-        }),
+          return { handle, sizes: sizesOf(type) };
+        }).pipe(bounded(`make ${machine.name}`)),
       start: (machine) =>
         Effect.gen(function* () {
           for (let attempt = 1; ; attempt += 1) {
@@ -896,15 +866,15 @@ export const make = (
           bounded(`delete ${machine.name}`),
           Effect.andThen(Effect.sync(() => pins.delete(machine.handle)))
         ),
-      checkpointsOf,
-      capture: (machine, checkpoint) =>
+      copiesOf,
+      publish: (machine, copy) =>
         Effect.gen(function* () {
-          const name = snapshotName(checkpoint);
+          const name = snapshotName(copy);
 
-          yield* copyable(machine);
-          yield* savedAs(machine, name, "capture");
+          yield* requireStopped(machine);
+          yield* savedAs(machine, name);
 
-          return { handle: Handle.make(name) };
+          return Handle.make(name);
         }),
       resize: (machine, to) =>
         Effect.gen(function* () {
@@ -916,16 +886,16 @@ export const make = (
         Effect.flatMap(read(machine), (sandbox) =>
           Effect.map(sandboxType(machine, sandbox), sizesOf)
         ),
-      deleteCheckpoint: (checkpoint) =>
-        api.unsave(checkpoint.handle).pipe(
+      deleteCopy: (copy) =>
+        api.unsave(copy.handle).pipe(
           Effect.mapError((error) =>
             error._tag === "Refused" && error.code === "snapshot_not_ready"
               ? new Conflict({
-                  message: `boat is still saving ${checkpoint.handle}, and deletes a snapshot only once it is saved`,
+                  message: `boat is still saving ${copy.handle}, and deletes a snapshot only once it is saved`,
                 })
-              : internal(`couldn't delete snapshot ${checkpoint.handle}`)(error)
+              : internal(`couldn't delete snapshot ${copy.handle}`)(error)
           ),
-          bounded(`delete checkpoint ${checkpoint.name}`)
+          bounded(`delete copy ${copy.name}`)
         ),
       exec: (machine, command) =>
         channel.exec(

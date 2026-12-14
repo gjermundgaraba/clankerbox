@@ -12,7 +12,6 @@ import {
   Capacity,
   Conflict,
   Internal,
-  isBuildCopy,
   RuntimeName,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { BuildRequest } from "@gjermundgaraba/clankerbox-sdk";
@@ -87,10 +86,8 @@ const noMachines = (served: Pick<Started, "store">) =>
   eventually(machineNames(served), (names) => names.length === 0);
 
 const copiesOf = (served: Pick<Started, "store">) =>
-  Effect.map(served.store.checkpoints, (rows) =>
-    rows.flatMap(({ build, state }) =>
-      build === undefined ? [] : [[build, state] as const]
-    )
+  Effect.map(served.store.copies, (rows) =>
+    rows.map(({ build, state }) => [build, state] as const)
   );
 
 const phases = (served: Pick<Started, "templates">) =>
@@ -313,7 +310,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a restart ends a running build failed and deletes its builder",
+    "a restart during publication fails the build and clears its builder and copy",
     () =>
       Effect.gen(function* () {
         const planned = yield* plane();
@@ -323,7 +320,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* client.buildTemplate(web());
 
-        const held = host.fake.holdNext("exec");
+        const held = host.fake.holdNext("publish");
 
         yield* first.templates.build(web());
         yield* held.entered;
@@ -331,6 +328,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const [builder] = yield* machineNames(first);
 
         yield* first.crash;
+        yield* held.release;
         host.fake.calls.length = 0;
 
         const second = yield* planned.start();
@@ -351,7 +349,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "the control plane restarted during build web@2"
         );
         expect(host.fake.calls).toContain(`delete ${builder}`);
-        expect(yield* copiesOf(second)).toStrictEqual([["web@1", "ready"]]);
+        expect(
+          yield* eventually(copiesOf(second), (copies) => copies.length === 1)
+        ).toStrictEqual([["web@1", "ready"]]);
       })
   );
 
@@ -375,7 +375,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ["web@3", "ready"],
         ["web@4", "ready"],
       ]);
-      expect(callsTo(host, "deleteCheckpoint")).toHaveLength(1);
+      expect(callsTo(host, "deleteCopy")).toHaveLength(1);
     })
   );
 
@@ -403,7 +403,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a build captures a copy from a machine of its own, setup and all, records where and from what, and deletes the machine after",
+    "a build publishes a copy from a machine of its own, setup and all, records where and from what, and deletes the machine after",
     () =>
       Effect.gen(function* () {
         const served = yield* withClient();
@@ -413,7 +413,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* noMachines(served);
 
-        const [copy] = yield* store.checkpoints;
+        const [copy] = yield* store.copies;
 
         expect(built).toMatchObject({
           id: "web@1",
@@ -422,9 +422,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
         expect(copy).toMatchObject({
           build: "web@1",
-          runtime: "smolvm",
         });
-        expect(isBuildCopy(copy?.name ?? "")).toBe(true);
         expect(copy?.machine).toMatch(/^building-[0-9a-f]{16}$/u);
         expect(opsOf(host)).toStrictEqual([
           "admit",
@@ -435,35 +433,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "exec",
           "exec",
           "stop",
-          "capture",
+          "publish",
           "delete",
         ]);
-      })
-  );
-
-  it.effect(
-    "a build's copy is no checkpoint a client reaches: it doesn't list, and a read, a restore and a delete of it are NotFound",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* withClient();
-        const { client, store } = served;
-
-        yield* client.buildTemplate(web());
-
-        const [copy] = yield* store.checkpoints;
-        const name = copy?.name ?? "";
-
-        expect(yield* client.listCheckpoints()).toStrictEqual([]);
-        expect(
-          yield* Effect.flip(client.getCheckpoint({ id: name }))
-        ).toMatchObject({ _tag: "NotFound" });
-        expect(
-          yield* Effect.flip(
-            client.restoreMachine({ checkpoint: name, name: "dev" })
-          )
-        ).toMatchObject({ _tag: "NotFound" });
-        expect(yield* client.deleteCheckpoint({ id: name })).toBe("absent");
-        expect(yield* copiesOf(served)).toStrictEqual([["web@1", "ready"]]);
       })
   );
 
@@ -471,18 +443,26 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const served = yield* withClient();
       const { client, host } = served;
-      const { release, entered } = host.fake.holdNext("capture");
+      const { release, entered } = host.fake.holdNext("publish");
       const building = yield* Effect.forkChild(client.buildTemplate(web()));
 
       yield* entered;
 
-      const rows = yield* machineNames(served);
+      const [builder] = yield* served.store.machines;
+      const [copy] = yield* served.store.copies;
       const listed = yield* client.listMachines();
 
       yield* release;
       yield* Fiber.join(building);
 
-      expect(rows).toHaveLength(1);
+      expect(builder).toMatchObject({
+        desired: "stopped",
+        source: { kind: "build" },
+      });
+      expect(copy).toMatchObject({
+        machine: builder?.name,
+        builderInstance: builder?.instance,
+      });
       expect(listed).toStrictEqual([]);
     })
   );
@@ -513,7 +493,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { client, host, templates } = yield* withClient();
-        const { release, entered } = host.fake.holdNext("capture");
+        const { release, entered } = host.fake.holdNext("publish");
         const begun = yield* templates.build(web());
 
         yield* entered;
@@ -554,7 +534,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         const read = yield* client.getTemplate({ id: "web" });
-        const copies = yield* store.checkpoints;
+        const copies = yield* store.copies;
         const latest = read.builds.at(-1);
 
         expect(latest).toMatchObject({
@@ -638,7 +618,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host: "roomy",
         });
         expect(
-          served.hosts.map((host) => callsTo(host, "capture").length)
+          served.hosts.map((host) => callsTo(host, "publish").length)
         ).toStrictEqual([0, 1]);
         expect(clone).toMatchObject({ phase: "settled", template: "web@1" });
       })
@@ -706,7 +686,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* client.buildTemplate(web());
 
-        const [copy] = yield* served.store.checkpoints;
+        const [copy] = yield* served.store.copies;
 
         yield* host.fake.lose(copy?.handle ?? Handle.make("none"));
         yield* Effect.flip(
@@ -724,7 +704,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const expired = yield* client.getTemplate({ id: "web" });
 
-        expect(yield* served.store.checkpoints).toStrictEqual([]);
+        expect(yield* served.store.copies).toStrictEqual([]);
 
         for (const each of [read, expired]) {
           expect(each).toMatchObject({ current: "web@1", state: "failed" });
@@ -774,23 +754,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect(
-    "a build on a runtime that captures from stopped stops its builder before the capture",
-    () =>
-      Effect.gen(function* () {
-        const { client, host } = yield* withClient(on("tart"));
+  it.effect("a Tart build stops its builder before publication", () =>
+    Effect.gen(function* () {
+      const { client, host } = yield* withClient(on("tart"));
 
-        yield* client.buildTemplate(web({ runtime: runtimes.tart }));
+      yield* client.buildTemplate(web({ runtime: runtimes.tart }));
 
-        const ops = opsOf(host);
+      const ops = opsOf(host);
 
-        expect(ops.indexOf("stop")).toBeGreaterThan(-1);
-        expect(ops.indexOf("stop")).toBeLessThan(ops.indexOf("capture"));
-      })
+      expect(ops.indexOf("stop")).toBeGreaterThan(-1);
+      expect(ops.indexOf("stop")).toBeLessThan(ops.indexOf("publish"));
+    })
   );
 
   it.effect(
-    "a rebuild whose capture fails leaves the build before it current, and the next one builds",
+    "a rebuild whose publication fails leaves the build before it current, and the next one builds",
     () =>
       Effect.gen(function* () {
         const served = yield* withClient();
@@ -798,7 +776,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* client.buildTemplate(web());
 
-        host.fake.failNext("capture", new Internal({ message: "ENOSPC" }));
+        host.fake.failNext("publish", new Internal({ message: "ENOSPC" }));
 
         const error = yield* Effect.flip(client.buildTemplate(web()));
 
@@ -833,7 +811,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* client.buildTemplate(web());
         yield* client.buildTemplate(web());
 
-        const { release, entered } = host.fake.holdNext("restore");
+        const { release, entered } = host.fake.holdNext("create");
 
         const cloning = yield* Effect.forkChild(
           client.createMachine({ id: "copy", template: "web@1" })
@@ -850,7 +828,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           )
         );
 
-        const beforeRelease = callsTo(host, "deleteCheckpoint");
+        const beforeRelease = callsTo(host, "deleteCopy");
 
         yield* release;
 
@@ -860,7 +838,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(beforeRelease).toStrictEqual([]);
         expect(copy).toMatchObject({ id: "copy", template: "web@1" });
-        expect(callsTo(host, "deleteCheckpoint")).toHaveLength(1);
+        expect(callsTo(host, "deleteCopy")).toHaveLength(1);
       })
   );
 
@@ -881,7 +859,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(deleted).toBe("deleted");
         expect(yield* client.deleteTemplate({ id: "web" })).toBe("absent");
         expect(yield* client.listTemplates()).toStrictEqual([]);
-        expect(callsTo(host, "deleteCheckpoint")).toHaveLength(1);
+        expect(callsTo(host, "deleteCopy")).toHaveLength(1);
         expect(yield* client.getMachine({ id: "dev" })).toMatchObject({
           phase: "settled",
           template: "web@1",
@@ -970,26 +948,28 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     })
   );
 
-  it.effect("a build ends when its host dies in the middle of a capture", () =>
-    Effect.gen(function* () {
-      const served = yield* withClient({ recheck: Duration.millis(200) });
-      const { client, host } = served;
-      const held = host.fake.holdNext("capture");
+  it.effect(
+    "a build ends when its host dies in the middle of a publication",
+    () =>
+      Effect.gen(function* () {
+        const served = yield* withClient({ recheck: Duration.millis(200) });
+        const { client, host } = served;
+        const held = host.fake.holdNext("publish");
 
-      const built = yield* Effect.forkChild(
-        Effect.flip(client.buildTemplate(web()))
-      );
+        const built = yield* Effect.forkChild(
+          Effect.flip(client.buildTemplate(web()))
+        );
 
-      yield* held.entered;
-      yield* host.dispose;
+        yield* held.entered;
+        yield* host.dispose;
 
-      const error = yield* Fiber.join(built);
+        const error = yield* Fiber.join(built);
 
-      yield* restartedHost(host);
-      yield* noMachines(served);
+        yield* restartedHost(host);
+        yield* noMachines(served);
 
-      expect(error).toMatchObject({ _tag: "Unavailable", readOnly: true });
-    })
+        expect(error).toMatchObject({ _tag: "Unavailable", readOnly: true });
+      })
   );
 
   it.effect(

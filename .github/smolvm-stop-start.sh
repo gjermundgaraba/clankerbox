@@ -3,7 +3,7 @@ set -euo pipefail
 
 prefix=$1
 image=mirror.gcr.io/library/ubuntu@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7
-dir=$RUNNER_TEMP/stop-capture
+dir=$RUNNER_TEMP/stop-start
 node=$(command -v node)
 
 sockets=$(sudo mktemp -d /run/cbx.XXXXXXXX)
@@ -45,13 +45,10 @@ JS
 done
 cb create dev --base ubuntu --runtime smolvm --size small
 cb exec dev -- sh -c 'echo root-marker > /root/marker && mkdir -p /workspace && echo workspace-marker > /workspace/marker && sync'
-cb stop dev --capture snap
+cb stop dev
 cb get dev | tee /dev/stderr | grep -qE '\bstopped\b'
-cb checkpoint get snap | tee /dev/stderr | grep -qE '\bready\b'
-cb restore snap restored
-test "$(cb exec restored -- cat /root/marker /workspace/marker)" = "$(printf 'root-marker\nworkspace-marker')"
+cb start dev
+test "$(cb exec dev -- cat /root/marker /workspace/marker)" = "$(printf 'root-marker\nworkspace-marker')"
 
-cb delete restored
 cb delete dev
-cb checkpoint delete snap
-echo "stop --capture of a running smolvm machine, and its restore, held /root and /workspace"
+echo "stop and start kept /root and /workspace"

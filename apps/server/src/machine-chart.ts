@@ -47,11 +47,10 @@ export const toldNewReach = (row: Facts, told: Reach): boolean =>
     (told.endpoint.host !== row.endpoint?.host ||
       told.endpoint.port !== row.endpoint?.port));
 
-export type Move = Pick<Facts, "host" | "instance" | "pin" | "runtime">;
+export type Move = Pick<Facts, "host" | "instance" | "runtime">;
 
 export interface Read extends Begins {
   readonly seen: MachineState;
-  readonly pin: string | undefined;
   readonly at: Unasked["at"];
   readonly stoppedUnasked: HostError;
 }
@@ -160,7 +159,7 @@ const ended =
 
 const decided = ({ context, event }: On<"read">) => {
   const { desired, prepared, resize } = context;
-  const { seen, pin } = event;
+  const { seen } = event;
 
   if (seen === "unknown") {
     return;
@@ -186,7 +185,7 @@ const decided = ({ context, event }: On<"read">) => {
     return seen === "stopped"
       ? ({
           target: "#machine.made.stepping.starting",
-          context: { pin, booting: true },
+          context: { booting: true },
         } as const)
       : ({ target: "#machine.made.stepping.starting" } as const);
   }
@@ -275,10 +274,7 @@ export const machine = setup({
         due: {
           meta: { phase: "observing", activity: "read" },
           on: {
-            read: ({ event }) => ({
-              target: "sent",
-              context: { pin: event.pin },
-            }),
+            read: { target: "sent" },
             refused: ({ event }) => ({
               target: "#machine.undoing.due",
               context: { error: event.error },

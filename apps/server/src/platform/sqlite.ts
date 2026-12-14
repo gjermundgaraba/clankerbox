@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { StatementSync } from "node:sqlite";
 
+import { Handle } from "@clankerbox/host-contract";
 import { Conflict, Internal } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Array as Arr,
@@ -16,12 +17,12 @@ import {
 } from "effect";
 import type { Scope } from "effect";
 
-import { checkpointChart } from "../checkpoint-chart.ts";
+import { copyChart } from "../copy-chart.ts";
 import { machineChart } from "../machine-chart.ts";
 import {
   BuildRow,
   CannotStart,
-  CheckpointFacts,
+  CopyFacts,
   Facts,
   Operation,
   Operations,
@@ -43,7 +44,7 @@ import type {
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_75;
+export const applicationId = 0x63_62_78_76;
 
 const schema = `CREATE TABLE machines (
     name TEXT PRIMARY KEY,
@@ -63,7 +64,6 @@ const schema = `CREATE TABLE machines (
     resize TEXT,
     source TEXT NOT NULL,
     host_key TEXT,
-    pin TEXT,
     undone_at TEXT,
     labels TEXT,
     runtime TEXT NOT NULL,
@@ -71,13 +71,12 @@ const schema = `CREATE TABLE machines (
     booting INTEGER NOT NULL,
     unasked TEXT
   ) STRICT;
-  CREATE TABLE checkpoints (
+  CREATE TABLE copies (
     name TEXT PRIMARY KEY,
     instance TEXT NOT NULL,
     created_at TEXT NOT NULL,
     machine TEXT NOT NULL,
     host TEXT NOT NULL,
-    pin TEXT,
     base TEXT NOT NULL,
     cpu INTEGER NOT NULL,
     ram_mib INTEGER NOT NULL,
@@ -85,12 +84,12 @@ const schema = `CREATE TABLE machines (
     state TEXT NOT NULL,
     error TEXT,
     failed_at TEXT,
-    labels TEXT,
-    expires_at TEXT,
-    build TEXT,
-    runtime TEXT NOT NULL,
-    handle TEXT
+    builder_instance TEXT NOT NULL,
+    build TEXT NOT NULL,
+    handle TEXT,
+    UNIQUE(build, host)
   ) STRICT;
+  CREATE INDEX copies_by_builder ON copies(builder_instance);
   CREATE TABLE templates (
     name TEXT PRIMARY KEY,
     created_at TEXT NOT NULL
@@ -243,9 +242,9 @@ const StoredMachine = snakeColumns({
   state: Schema.Literals(machineChart.leaves),
 });
 
-const StoredCheckpoint = snakeColumns({
-  ...CheckpointFacts.fields,
-  state: Schema.Literals(checkpointChart.leaves),
+const StoredCopy = snakeColumns({
+  ...CopyFacts.fields,
+  state: Schema.Literals(copyChart.leaves),
 });
 
 const StoredTemplate = snakeColumns(TemplateFacts.fields);
@@ -285,17 +284,18 @@ const updateIn = (
 
 const rowOf = Schema.decodeUnknownSync(StoredMachine);
 
-const checkpointOf = Schema.decodeUnknownSync(StoredCheckpoint);
+const publishedOf = Schema.decodeUnknownSync(Schema.Struct({ handle: Handle }));
+const copyOf = Schema.decodeUnknownSync(StoredCopy);
 
 const operationOf = Schema.decodeUnknownSync(Operation);
 
 const machineOperationOf = Schema.decodeUnknownSync(Operations.machine);
 
-const checkpointOperationOf = Schema.decodeUnknownSync(Operations.checkpoint);
+const copyOperationOf = Schema.decodeUnknownSync(Operations.copy);
 
 const machineColumns = Schema.encodeSync(StoredMachine);
 
-const checkpointColumns = Schema.encodeSync(StoredCheckpoint);
+const copyColumns = Schema.encodeSync(StoredCopy);
 
 const operationColumns = Schema.encodeSync(Operation);
 
@@ -403,32 +403,28 @@ export const open = (
       "DELETE FROM machines WHERE undone_at < ?"
     );
 
-    const selectCheckpoints = yield* prepare(
-      "SELECT * FROM checkpoints ORDER BY created_at, name"
+    const selectCopies = yield* prepare(
+      "SELECT * FROM copies ORDER BY created_at, name"
     );
 
-    const selectCheckpoint = yield* prepare(
-      "SELECT * FROM checkpoints WHERE name = ?"
+    const selectCopy = yield* prepare("SELECT * FROM copies WHERE name = ?");
+
+    const selectPublished = yield* prepare(
+      "SELECT handle FROM copies WHERE builder_instance = ? AND handle IS NOT NULL"
     );
 
-    const deleteFailedCheckpoint = yield* prepare(
-      "DELETE FROM checkpoints WHERE name = ? AND failed_at IS NOT NULL"
+    const selectBuildCopy = yield* prepare(
+      "SELECT * FROM copies WHERE build = ? AND host = ?"
     );
 
-    const insertCheckpoint = yield* prepare(
-      insertInto("checkpoints", StoredCheckpoint.from)
-    );
+    const insertCopy = yield* prepare(insertInto("copies", StoredCopy.from));
 
-    const updateCheckpoint = yield* prepare(
-      updateIn("checkpoints", StoredCheckpoint.from)
-    );
+    const updateCopy = yield* prepare(updateIn("copies", StoredCopy.from));
 
-    const deleteCheckpoint = yield* prepare(
-      "DELETE FROM checkpoints WHERE name = ?"
-    );
+    const deleteCopy = yield* prepare("DELETE FROM copies WHERE name = ?");
 
-    const deleteExpiredCheckpoints = yield* prepare(
-      "DELETE FROM checkpoints WHERE failed_at < ?"
+    const deleteExpiredCopies = yield* prepare(
+      "DELETE FROM copies WHERE failed_at < ?"
     );
 
     const selectOperations = yield* prepare(
@@ -517,13 +513,13 @@ export const open = (
         columns: machineColumns,
         operation: machineOperationOf,
       },
-      checkpoint: {
-        select: selectCheckpoint,
-        update: updateCheckpoint,
-        remove: deleteCheckpoint,
-        decoded: checkpointOf,
-        columns: checkpointColumns,
-        operation: checkpointOperationOf,
+      copy: {
+        select: selectCopy,
+        update: updateCopy,
+        remove: deleteCopy,
+        decoded: copyOf,
+        columns: copyColumns,
+        operation: copyOperationOf,
       },
     };
 
@@ -681,25 +677,34 @@ export const open = (
           const at = DateTime.formatIso(before);
 
           deleteExpired.run(at);
-          deleteExpiredCheckpoints.run(at);
+          deleteExpiredCopies.run(at);
         })
       ),
-      checkpoints: sql("list checkpoints", () =>
-        selectCheckpoints.all().map((raw) => checkpointOf(raw))
-      ).pipe(Effect.withSpan("Store.checkpoints")),
-      findCheckpoint: Effect.fn("Store.findCheckpoint")((name) =>
-        sql(`read checkpoint ${name}`, () => {
-          const row = selectCheckpoint.get(name);
+      copies: sql("list copies", () =>
+        selectCopies.all().map((raw) => copyOf(raw))
+      ).pipe(Effect.withSpan("Store.copies")),
+      publishedBy: Effect.fn("Store.publishedBy")((instance) =>
+        sql(`read disks of builder ${instance}`, () =>
+          selectPublished.all(instance).map((raw) => publishedOf(raw).handle)
+        )
+      ),
+      findCopy: Effect.fn("Store.findCopy")((name) =>
+        sql(`read copy ${name}`, () => {
+          const row = selectCopy.get(name);
 
-          return row === undefined
-            ? Option.none()
-            : Option.some(checkpointOf(row));
+          return row === undefined ? Option.none() : Option.some(copyOf(row));
         })
       ),
-      insertCheckpoint: Effect.fn("Store.insertCheckpoint")((record) =>
-        inserting("checkpoint", record.name, () => {
-          deleteFailedCheckpoint.run(record.name);
-          insertCheckpoint.run(checkpointColumns(record));
+      findBuildCopy: Effect.fn("Store.findBuildCopy")((build, host) =>
+        sql(`read copy of ${build} on ${host}`, () => {
+          const row = selectBuildCopy.get(build, host);
+
+          return row === undefined ? Option.none() : Option.some(copyOf(row));
+        })
+      ),
+      insertCopy: Effect.fn("Store.insertCopy")((record) =>
+        inserting("copy", record.name, () => {
+          insertCopy.run(copyColumns(record));
         })
       ),
       templates: sql("list templates", () =>

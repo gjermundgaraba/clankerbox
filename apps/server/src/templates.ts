@@ -29,9 +29,9 @@ import {
 } from "effect";
 import type { Scope } from "effect";
 
-import { heldCopy } from "./checkpoint-chart.ts";
-import type { CheckpointRow } from "./checkpoint-chart.ts";
-import { Checkpoints } from "./checkpoints.ts";
+import { Copies } from "./copies.ts";
+import { heldCopy } from "./copy-chart.ts";
+import type { CopyRow } from "./copy-chart.ts";
 import { apart, hold } from "./driver.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { Machines } from "./machines.ts";
@@ -62,7 +62,7 @@ const noTemplate = (id: string) =>
 const shownBuild = (
   template: TemplateRow,
   row: BuildRow,
-  records: readonly CheckpointRow[]
+  records: readonly CopyRow[]
 ): Build => {
   const id = buildId(template.name, row.number);
 
@@ -103,10 +103,7 @@ type Facts = Pick<
   | "builder"
 >;
 
-const shown = (
-  row: TemplateRow,
-  records: readonly CheckpointRow[]
-): Template => {
+const shown = (row: TemplateRow, records: readonly CopyRow[]): Template => {
   const builds = row.builds.map((each) => shownBuild(row, each, records));
 
   return {
@@ -188,11 +185,11 @@ const begun =
 export const make: Effect.Effect<
   Interface,
   Internal,
-  Store | Machines | Checkpoints | Scope.Scope
+  Store | Machines | Copies | Scope.Scope
 > = Effect.gen(function* () {
   const store = yield* Store;
   const machines = yield* Machines;
-  const checkpoints = yield* Checkpoints;
+  const copies = yield* Copies;
   const scope = yield* Effect.scope;
 
   const revising = (
@@ -257,7 +254,7 @@ export const make: Effect.Effect<
     );
 
   const tidied = Effect.gen(function* () {
-    const recorded = yield* store.checkpoints;
+    const recorded = yield* store.copies;
 
     const live = new Set(
       (yield* store.templates).flatMap(({ name, builds }) =>
@@ -268,8 +265,8 @@ export const make: Effect.Effect<
     );
 
     for (const { name, build } of recorded) {
-      if (build !== undefined && !live.has(build)) {
-        yield* checkpoints.discard(name);
+      if (!live.has(build)) {
+        yield* copies.discard(name);
       }
     }
   });
@@ -288,11 +285,10 @@ export const make: Effect.Effect<
         )
       );
 
-      yield* atRest;
+      const made = yield* atRest;
       yield* machines.stop(builder);
       yield* atRest;
-
-      yield* checkpoints.copy(builder, id);
+      yield* copies.publish(made, id);
     }).pipe(
       Effect.matchCauseEffect({
         onSuccess: () =>
@@ -420,7 +416,7 @@ export const make: Effect.Effect<
 
   return {
     list: Effect.gen(function* () {
-      const records = yield* store.checkpoints;
+      const records = yield* store.copies;
 
       const rows = yield* Effect.forEach(yield* store.templates, following);
 
@@ -442,7 +438,7 @@ export const make: Effect.Effect<
         return yield* noTemplate(id);
       }
 
-      return shown(yield* following(found.value), yield* store.checkpoints);
+      return shown(yield* following(found.value), yield* store.copies);
     }),
     build: Effect.fn("Templates.build")(build),
     delete: Effect.fn("Templates.delete")(remove),
@@ -452,5 +448,5 @@ export const make: Effect.Effect<
 export const layer: Layer.Layer<
   Templates,
   Internal,
-  Store | Machines | Checkpoints
+  Store | Machines | Copies
 > = Layer.effect(Templates, make);

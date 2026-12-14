@@ -11,7 +11,6 @@ import {
   NotFound,
   NotMade,
   NotOffered,
-  PinMismatch,
   Unconfirmed,
   Unsizable,
   WrongState,
@@ -21,19 +20,14 @@ import {
   Build,
   BuildRequest,
   CapacityReport,
-  CaptureRequest,
-  Checkpoint,
   CreateRequest,
   Executed,
   ExecRequest,
-  ForkRequest,
   Host,
   keptBuilds,
   ListFilter,
   Machine,
-  StopRequest,
   ResizeRequest,
-  RestoreRequest,
   Template,
   timedOutExitCode,
 } from "./resources.ts";
@@ -63,7 +57,7 @@ export const execWait = (
         Duration.sum(endTimeout, readTimeout)
       );
 
-/** The longest a read of a machine, checkpoint or template may be held for it to rest. */
+/** The longest a read of a machine or template may be held for it to rest. */
 export const longestHold = Duration.seconds(5);
 
 const ById = Schema.Struct({ id: Name });
@@ -91,17 +85,6 @@ const listing = [Invalid, Internal] as const;
 
 const reading = [Invalid, NotFound, Internal] as const;
 
-const making = [
-  Invalid,
-  NotFound,
-  NotMade,
-  Unsizable,
-  Conflict,
-  Internal,
-] as const;
-
-const creating = [...making, NotOffered] as const;
-
 export const Http = ActionHttp.make(
   [
     Action.make("listMachines", {
@@ -120,7 +103,14 @@ export const Http = ActionHttp.make(
     }),
     Action.make("createMachine", {
       ...write,
-      error: [...creating, NotBuilt] as const,
+      error: [
+        Invalid,
+        Unsizable,
+        Conflict,
+        Internal,
+        NotOffered,
+        NotBuilt,
+      ] as const,
       description:
         "Create a machine and prepare it: from a template's current build, or the build it pins, cloned on the host that built it at the build's sizes, or in the size class given, which takes at least the build's RAM and disk; or from a base its host's config names, in the size class given, on a host with room of the `runtime` it names. Only a host of that runtime takes a create from a base, and one with no room moves it to the next host of the same runtime, never to another. With `host`, only that host is tried, as if it were the only one, and NotOffered answers a host the control plane doesn't know. NotOffered answers a base no host of the runtime offers, and Unsizable a size class that no host of it offering the base offers, each saying why it passed over each host. A clone whose host can't be read is Unavailable, recording nothing. A create runs no setup: a template's build runs one. NotBuilt answers a template with no ready build, a build whose host no longer holds its copy, or a `host` other than the build's, saying to build the template again, there when `host` is given. A create that fails deletes the VM, again at each recheck while that delete fails, and keeps the row, failed, to say why. A template's clone is prepared as part of its create, so one whose preparation fails goes the same way; a base's preparation that fails keeps the machine.",
       input: CreateRequest,
@@ -136,18 +126,10 @@ export const Http = ActionHttp.make(
     }),
     Action.make("stopMachine", {
       ...write,
-      error: [
-        Invalid,
-        NotFound,
-        NotMade,
-        Conflict,
-        WrongState,
-        PinMismatch,
-        Internal,
-      ] as const,
+      error: reading,
       description:
-        "Ask for a machine to stay stopped: a power-off that keeps its disk and ends its processes; a start boots it fresh. A start under way is cut short; a machine still being made is made first, and its create answers Superseded. With `capture`, a checkpoint of that name is captured too, as captureCheckpoint would, as its host answers now, and a host that can't be read is Unavailable, recording nothing. The stop comes first, and the capture takes the stopped machine it leaves.",
-      input: StopRequest,
+        "Ask for a machine to stay stopped: a power-off that keeps its disk and ends its processes; a start boots it fresh. A start under way is cut short; a machine still being made is made first, and its create answers Superseded.",
+      input: ById,
       success: Machine,
     }),
     Action.make("resizeMachine", {
@@ -166,22 +148,6 @@ export const Http = ActionHttp.make(
       input: ById,
       success: Schema.NullOr(Machine),
     }),
-    Action.make("forkMachine", {
-      ...write,
-      error: [...making, WrongState, PinMismatch] as const,
-      description:
-        "Copy a machine to a new name, at its sizes or in the size class given. A machine is copied running or stopped, as a capture is, and a running one only when its VM booted under the runtime pin its host runs: one whose VM booted under another pin is refused with PinMismatch before anything is recorded. A copy lands on its source's host. A fork whose host can't be read is Unavailable, recording nothing; one still moving is recorded, and its host decides. A size class given must be one its host's runtime offers, with at least the source's RAM and disk, and any vCPUs, else Unsizable. A copy that fails deletes the new VM and keeps its row, failed, to say why. Every copy is of the source's disk, after its guest runs sync when it runs, booted fresh with none of its memory or processes, and the source runs or rests on as it was, though a runtime that copies a stopped machine by starting it boots it for the copy. Writes the guest synced before the call are in the copy; what it writes after may or may not be. A copy takes longer as the disk grows, more so where the runtime copies a whole disk rather than copy-on-write, as smolvm does for a stopped machine.",
-      input: ForkRequest,
-      success: Machine,
-    }),
-    Action.make("restoreMachine", {
-      ...write,
-      error: [...making, PinMismatch] as const,
-      description:
-        "Create a machine from a checkpoint, at its sizes or in the size class given. Only a ready checkpoint is restored: one whose capture still runs is NotMade, and one whose capture failed, or that is being deleted, NotFound, saying so and, of a failed one, why. A checkpoint that holds RAM state is restored only under the runtime pin it was captured under, and one captured under another is refused with PinMismatch before anything is recorded. A size class given follows the rule a fork's does. A restore that fails deletes the new VM and keeps its row, failed, to say why.",
-      input: RestoreRequest,
-      success: Machine,
-    }),
     Action.make("execMachine", {
       ...write,
       error: [
@@ -193,53 +159,14 @@ export const Http = ActionHttp.make(
         Unconfirmed,
         Internal,
       ] as const,
-      description: `Run a command in a running machine, as the user it names or root, with the environment given, and answer its exit code and output once it exits, whatever the code. It waits for a step under way on the machine before it begins, though not for a capture of it or a fork from it, which run beside it, save on smolvm, where smolvm holds it back while a capture saves the machine's RAM, and its timeout counts from then. It runs as long as the request does: ending the request, or its timeout, ends the command and what it started in the guest, and a timeout answers exit code ${timedOutExitCode} with the output once the host's end has finished, which the host waits for at most ${Duration.format(endTimeout)} past it, with mayStillRun saying why when the host couldn't confirm they had ended, so they may still run. A stop or delete of the machine first ends it so, and it answers WrongState in the phase stopping or deleting, its message saying when the command may still run. Nothing of it is stored or logged. A host that isn't sent the command is Unavailable, so it didn't run, and one sent it that gives no answer the control plane can read is Unconfirmed, so it may have run.`,
+      description: `Run a command in a running machine, as the user it names or root, with the environment given, and answer its exit code and output once it exits, whatever the code. It waits for a step under way on the machine before it begins. It runs as long as the request does: ending the request, or its timeout, ends the command and what it started in the guest, and a timeout answers exit code ${timedOutExitCode} with the output once the host's end has finished, which the host waits for at most ${Duration.format(endTimeout)} past it, with mayStillRun saying why when the host couldn't confirm they had ended, so they may still run. A stop or delete of the machine first ends it so, and it answers WrongState in the phase stopping or deleting, its message saying when the command may still run. Nothing of it is stored or logged. A host that isn't sent the command is Unavailable, so it didn't run, and one sent it that gives no answer the control plane can read is Unconfirmed, so it may have run.`,
       input: ExecRequest,
       success: Executed,
-    }),
-    Action.make("listCheckpoints", {
-      ...read,
-      error: listing,
-      description:
-        "List every checkpoint, or those carrying every label given, in any phase, as getCheckpoint reads each: one capturing, ready, failed with its error, or deleting. Only a `ready` one can be restored.",
-      input: ListFilter,
-      success: Schema.Array(Checkpoint),
-    }),
-    Action.make("getCheckpoint", {
-      ...read,
-      error: reading,
-      description: "Read one checkpoint.",
-      input: HeldRead,
-      success: Checkpoint,
-    }),
-    Action.make("captureCheckpoint", {
-      ...write,
-      error: [
-        Invalid,
-        NotFound,
-        Conflict,
-        NotMade,
-        WrongState,
-        PinMismatch,
-        Internal,
-      ] as const,
-      description:
-        "Capture a checkpoint of a machine, a copy of its disk as a fork takes one. A machine is captured running or stopped, and a running one only when its VM booted under the runtime pin its host runs: one whose VM booted under another runtime pin than its host runs is refused with PinMismatch before anything is recorded; one its host can't read, or that is still moving, is recorded, and a capture its host then refuses ends `failed`, its `error` saying why. One given `expiresAt` is deleted once that time has passed.",
-      input: CaptureRequest,
-      success: Checkpoint,
-    }),
-    Action.make("deleteCheckpoint", {
-      ...write,
-      error: reading,
-      description:
-        "Delete a checkpoint, once the restores that read it are done, and answer its row as the delete recorded it, or null when the delete removed the row at once, as it does a failed one's.",
-      input: ById,
-      success: Schema.NullOr(Checkpoint),
     }),
     Action.make("buildTemplate", {
       ...write,
       error: [Invalid, Conflict, NotOffered, Unsizable, Internal] as const,
-      description: `Build a template: a machine made from its base on the \`runtime\` the build names, its setup run, then copied and deleted. Only a host of that runtime takes the build, one with no room moving it to the next host of the same runtime. Its copy stays on the host that built it, where each clone of it runs. Each build gives the base, the runtime and the size class, whose sizes the template then shows, and a setup without a timeout takes the host's. With \`host\`, only that host is tried, as if it were the only one, and NotOffered answers a host the control plane doesn't know. NotOffered answers a base no host of the runtime offers, and Unsizable a size class no host of it that offers the base offers, each saying why it passed over each host. The template's current build moves to this one only once its setup has run, and it keeps its last ${keptBuilds} ready builds. Conflict refuses a build of a template whose build still runs.`,
+      description: `Build a template: make a private machine from its base on the \`runtime\` the build names, run its setup, stop it, copy its disk and delete the machine. Only a host of that runtime takes the build, one with no room moving it to the next host of the same runtime. Its copy stays on the host that built it, where each clone of it runs. Each build gives the base, the runtime and the size class, whose sizes the template then shows, and a setup without a timeout takes the host's. With \`host\`, only that host is tried, as if it were the only one, and NotOffered answers a host the control plane doesn't know. NotOffered answers a base no host of the runtime offers, and Unsizable a size class no host of it that offers the base offers, each saying why it passed over each host. The template's current build moves to this one only once its disk is ready, and it keeps its last ${keptBuilds} ready builds. Conflict refuses a build of a template whose build still runs.`,
       input: BuildRequest,
       success: Build,
     }),

@@ -4,7 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { RuntimeName } from "@gjermundgaraba/clankerbox-sdk";
 import type { BuildRequest } from "@gjermundgaraba/clankerbox-sdk";
-import { Duration, Effect, Fiber } from "effect";
+import { Duration, Effect } from "effect";
 import { expect } from "vite-plus/test";
 
 import {
@@ -53,29 +53,6 @@ const web: BuildRequest = {
 };
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-  it.effect("a start spares each checkpoint a row of its host keeps", () =>
-    Effect.gen(function* () {
-      const served = yield* onFixed();
-
-      yield* served.client.createMachine(
-        request("one", { runtime: runtimes.fixed })
-      );
-      yield* served.client.stopMachine({ id: "one" });
-      yield* served.client.captureCheckpoint({
-        machine: "one",
-        name: "one-snap",
-      });
-      yield* served.client.startMachine({ id: "one" });
-
-      const restored = yield* served.client.restoreMachine({
-        checkpoint: "one-snap",
-        name: "copy",
-      });
-
-      expect(restored.phase).toBe("settled");
-    })
-  );
-
   it.effect("a build's copy outlives the delete of its builder", () =>
     Effect.gen(function* () {
       const served = yield* onFixed();
@@ -134,85 +111,25 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect(
-    "a host's sweep keeps a machine a row wants, and a checkpoint made after, beside one it deleted",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* onFixed();
+  it.effect("a host sweep keeps a machine made after a deletion", () =>
+    Effect.gen(function* () {
+      const served = yield* onFixed();
 
-        yield* served.client.createMachine(
-          request("old", { runtime: runtimes.fixed })
-        );
-        yield* served.client.deleteMachine({ id: "old" });
-        yield* served.client.createMachine(
-          request("dev", { runtime: runtimes.fixed })
-        );
-        yield* served.client.stopMachine({ id: "dev" });
-        yield* served.client.captureCheckpoint({
-          machine: "dev",
-          name: "snap",
-        });
-        yield* eventually(
-          Effect.sync(() => callsTo(served.host, "marked")),
-          (lists) => lists.length >= 2
-        );
+      yield* served.client.createMachine(
+        request("old", { runtime: runtimes.fixed })
+      );
+      yield* served.client.deleteMachine({ id: "old" });
+      yield* served.client.createMachine(
+        request("dev", { runtime: runtimes.fixed })
+      );
+      yield* eventually(
+        Effect.sync(() => callsTo(served.host, "marked")),
+        (lists) => lists.length >= 2
+      );
 
-        const restored = yield* served.client.restoreMachine({
-          checkpoint: "snap",
-          name: "copy",
-        });
-
-        expect(callsTo(served.host, "deleteCheckpoint")).toStrictEqual([]);
-        expect(callsTo(served.host, "delete")).toStrictEqual(["delete old"]);
-        expect(served.host.fake.machines.has("dev")).toBe(true);
-        expect(restored.phase).toBe("settled");
-      })
-  );
-
-  it.effect(
-    "a remove asked during a capture runs once the capture's handle is stored, and keeps it",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* onFixed();
-
-        yield* served.client.createMachine(
-          request("dev", { runtime: runtimes.fixed })
-        );
-        yield* served.client.stopMachine({ id: "dev" });
-
-        const held = served.host.fake.holdNext("capture");
-
-        const capture = yield* Effect.forkChild(
-          served.client.captureCheckpoint({ machine: "dev", name: "snap" })
-        );
-
-        yield* held.entered;
-
-        const removal = yield* Effect.forkChild(
-          Effect.exit(served.client.deleteMachine({ id: "dev" }))
-        );
-
-        yield* Effect.sleep(Duration.millis(500));
-
-        const whileHeld = served.host.fake.removals.length;
-
-        yield* held.release;
-        yield* Fiber.join(capture);
-        yield* Fiber.join(removal);
-
-        if (served.host.fake.removals.length === 0) {
-          yield* served.client.deleteMachine({ id: "dev" });
-        }
-
-        const restored = yield* served.client.restoreMachine({
-          checkpoint: "snap",
-          name: "copy",
-        });
-
-        expect(whileHeld).toBe(0);
-        expect(served.host.fake.removals).toStrictEqual(["dev"]);
-        expect(restored.phase).toBe("settled");
-      })
+      expect(callsTo(served.host, "delete")).toStrictEqual(["delete old"]);
+      expect(served.host.fake.machines.has("dev")).toBe(true);
+    })
   );
 
   it.effect(
@@ -227,7 +144,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           request("dev", { runtime: runtimes.fixed })
         );
         yield* client.stopMachine({ id: "dev" });
-        yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
+        yield* client.buildTemplate(web);
+        yield* eventually(first.store.machines, (rows) => rows.length === 1);
+        planned.host.fake.calls.length = 0;
         yield* first.crash;
 
         rmSync(planned.stateDir, { recursive: true, force: true });
@@ -242,7 +161,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* other.deleteMachine({ id: "its-own" });
         yield* Effect.sleep(Duration.seconds(1));
 
-        expect(callsTo(planned.host, "deleteCheckpoint")).toStrictEqual([]);
+        expect(callsTo(planned.host, "deleteCopy")).toStrictEqual([]);
         expect(callsTo(planned.host, "delete")).toStrictEqual([
           "delete its-own",
         ]);

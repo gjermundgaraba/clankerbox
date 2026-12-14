@@ -70,11 +70,10 @@ const onHost = Effect.gen(function* () {
 
 describe.runIf(live)("the smolvm runtime on a host, live", () => {
   it.live(
-    "makes, forks running and stopped, grows running by a stop, captures running and stopped, and restores a machine, each copy holding its source's /root and /workspace",
+    "a stopped builder publishes /root and /workspace in a pack that boots after the builder is deleted",
     () =>
       Effect.gen(function* () {
         const { runtime, operations } = yield* onHost;
-        const pinned = runtime.pin === undefined ? {} : { pin: runtime.pin };
         const held = new Map<string, Handle>();
         const kept = new Map<string, Handle>();
         let sequence = 0;
@@ -83,7 +82,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
           Effect.gen(function* () {
             for (const [name, handle] of kept) {
               yield* Effect.ignore(
-                runtime.deleteCheckpoint({
+                runtime.deleteCopy({
                   name,
                   instance: instanceOf(name),
                   handle,
@@ -109,8 +108,8 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
             const id = `${name}-${sequence}`;
 
             const resource =
-              body._tag === "capture" || body._tag === "deleteCheckpoint"
-                ? "checkpoint"
+              body._tag === "publish" || body._tag === "deleteCopy"
+                ? "copy"
                 : "machine";
 
             yield* operations.run({
@@ -174,12 +173,13 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
 
         const made = (
           name: string,
-          source: Extract<Operation["step"], { _tag: "make" }>["source"]
+          source: Extract<Operation["step"], { _tag: "make" }>["source"],
+          sizes = sized
         ) =>
           Effect.gen(function* () {
             const report = yield* step(name, {
               _tag: "make",
-              machine: refOf(name),
+              machine: refOf(name, undefined, sizes),
               source,
               taken: [],
               machines: others(),
@@ -194,8 +194,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
             if (report.outcome.prepared !== true) {
               yield* step(name, {
                 _tag: "start",
-                machine: refOf(name, handle),
-                keep: [],
+                machine: refOf(name, handle, sizes),
                 machines: others(),
               });
             }
@@ -203,12 +202,12 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
             expect(yield* stateOf(name)).toBe("running");
           });
 
-        const removed = (name: string) =>
+        const removed = (name: string, keep?: readonly Handle[]) =>
           Effect.gen(function* () {
             yield* step(name, {
               _tag: "remove",
               machine: refOf(name, held.get(name)),
-              keep: [],
+              ...(keep === undefined ? {} : { keep }),
             });
             expect(
               yield* Effect.orDie(runtime.find(target(name)))
@@ -225,104 +224,59 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
 
         const grown = sizeClasses.medium;
 
-        const captured = (
-          name: string,
-          machine: string,
-          pin: string | undefined
-        ) =>
-          Effect.gen(function* () {
-            const report = yield* step(name, {
-              _tag: "capture",
-              machine: refOf(machine, held.get(machine), grown),
-              checkpoint: refOf(name, undefined, grown),
-              ...pinned,
-            });
-
-            kept.set(
-              name,
-              yield* Effect.orDie(Effect.fromNullishOr(report.outcome.handle))
-            );
-            expect(report.outcome.pin, `${name}'s pin`).toBe(pin);
-          });
-
-        yield* made("dev", { _tag: "base", base: "ubuntu" });
+        yield* made("builder", { _tag: "base", base: "ubuntu" });
         yield* shell(
-          "dev",
+          "builder",
           "echo root-marker > /root/marker && mkdir -p /workspace && echo workspace-marker > /workspace/marker && sync"
         );
 
-        yield* made("fork-running", {
-          _tag: "machine",
-          machine: refOf("dev", held.get("dev")),
-          ...pinned,
-        });
-        yield* holdsMarkers("fork-running");
-        yield* removed("fork-running");
-
-        yield* step("dev", {
+        yield* step("builder", {
           _tag: "resize",
-          machine: refOf("dev", held.get("dev")),
+          machine: refOf("builder", held.get("builder")),
           to: grown,
         });
 
-        const sizes = yield* Effect.orDie(runtime.sizes(target("dev")));
+        const sizes = yield* Effect.orDie(runtime.sizes(target("builder")));
 
         expect(sizes.ramMib, "the grown RAM").toBe(grown.ramMib);
-        expect(yield* stateOf("dev"), "the resize stopped it").toBe("stopped");
-
-        yield* step("dev", {
-          _tag: "start",
-          machine: refOf("dev", held.get("dev"), grown),
-          keep: [],
-          machines: others(),
-        });
-        yield* holdsMarkers("dev");
-
-        yield* captured("snap-running", "dev", runtime.pin);
-
-        yield* step("dev", {
-          _tag: "stop",
-          machine: refOf("dev", held.get("dev"), grown),
-        });
-        expect(yield* stateOf("dev")).toBe("stopped");
-
-        yield* made("fork-stopped", {
-          _tag: "machine",
-          machine: refOf("dev", held.get("dev"), grown),
-        });
-        yield* holdsMarkers("fork-stopped");
-        yield* removed("fork-stopped");
-
-        yield* captured("snap-stopped", "dev", undefined);
-
-        for (const [checkpoint, saved] of [
-          ["snap-stopped", {}],
-          ["snap-running", pinned],
-        ] as const) {
-          const copy = `from-${checkpoint}`;
-
-          yield* made(copy, {
-            _tag: "checkpoint",
-            checkpoint: refOf(checkpoint, kept.get(checkpoint), grown),
-            ...saved,
-          });
-          yield* holdsMarkers(copy);
-          yield* removed(copy);
-        }
-
-        expect(yield* stateOf("dev"), "the stopped source never booted").toBe(
+        expect(yield* stateOf("builder"), "the resize stopped it").toBe(
           "stopped"
         );
 
-        for (const name of kept.keys()) {
-          yield* step(name, {
-            _tag: "deleteCheckpoint",
-            checkpoint: refOf(name, kept.get(name), grown),
-          });
-          kept.delete(name);
-        }
+        yield* step("builder", {
+          _tag: "start",
+          machine: refOf("builder", held.get("builder"), grown),
+          machines: others(),
+        });
+        yield* holdsMarkers("builder");
 
-        yield* removed("dev");
+        yield* step("builder", {
+          _tag: "stop",
+          machine: refOf("builder", held.get("builder"), grown),
+        });
+        expect(yield* stateOf("builder")).toBe("stopped");
+
+        const build = "build";
+
+        const report = yield* step(build, {
+          _tag: "publish",
+          machine: refOf("builder", held.get("builder"), grown),
+          copy: refOf(build, undefined, grown),
+        });
+
+        const handle = yield* Effect.orDie(
+          Effect.fromNullishOr(report.outcome.handle)
+        );
+
+        kept.set(build, handle);
+        expect(yield* stateOf("builder")).toBe("stopped");
+        yield* removed("builder", [handle]);
+        const copy = refOf(build, handle, grown);
+        yield* made("working", { _tag: "copy", copy }, grown);
+        yield* holdsMarkers("working");
+        yield* removed("working");
+        yield* step(build, { _tag: "deleteCopy", copy });
+        kept.delete(build);
       }).pipe(Effect.scoped),
     { timeout: 60 * 60 * 1000 }
   );

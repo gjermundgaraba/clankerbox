@@ -10,11 +10,7 @@ import type {
   Source,
   Step,
 } from "@clankerbox/host-contract";
-import {
-  restoreRefusal,
-  runningCopyRefusal,
-  sizeRefusal,
-} from "@clankerbox/host-contract/traits";
+import { sizeRefusal } from "@clankerbox/host-contract/traits";
 import {
   Conflict,
   Internal,
@@ -27,7 +23,6 @@ import type {
   HostError,
   Invalid,
   Missing,
-  PinMismatch,
   Sizes,
 } from "@gjermundgaraba/clankerbox-sdk";
 import {
@@ -49,7 +44,6 @@ import { Hex } from "effect/encoding";
 import { runCommand } from "./exec.ts";
 import type { Leaving } from "./exec.ts";
 import {
-  flush,
   identify,
   addMissingKeys,
   leave,
@@ -63,7 +57,7 @@ import {
   lastLines,
   inTime,
   missing,
-  missingCheckpoint,
+  missingCopy,
   Runtime,
   sizedBy,
   stateIn,
@@ -105,16 +99,7 @@ export class Operations extends Context.Service<Operations, Interface>()(
   "@clankerbox/host/Operations"
 ) {}
 
-const refused = (refusal: PinMismatch | undefined) =>
-  refusal === undefined ? Effect.void : Effect.fail(refusal);
-
 const reportWait = Duration.seconds(5);
-
-const booted = {
-  base: "createMachine",
-  checkpoint: "restoreMachine",
-  machine: "forkMachine",
-} satisfies Record<Source["_tag"], Booting>;
 
 const keyOf = ({ resource, name }: Resource) => `${resource} ${name}`;
 
@@ -219,8 +204,8 @@ const instanceLeftBy = (step: Step): string | undefined => {
     }
 
     case "remove":
-    case "capture":
-    case "deleteCheckpoint": {
+    case "publish":
+    case "deleteCopy": {
       return undefined;
     }
   }
@@ -241,8 +226,8 @@ const leftBy = (
 
     case "make":
     case "start":
-    case "capture":
-    case "deleteCheckpoint": {
+    case "publish":
+    case "deleteCopy": {
       return undefined;
     }
   }
@@ -287,8 +272,8 @@ export const make = (
             )
         : Effect.succeed(machine.handle);
 
-    const checkpointHandle = (checkpoint: Ref) =>
-      checkpoint.handle ?? runtime.derivedCheckpointHandle(checkpoint);
+    const copyHandle = (copy: Ref) =>
+      copy.handle ?? runtime.derivedCopyHandle(copy);
 
     const machineTarget = (machine: MachineRef) =>
       Effect.flatMap(found(machine), (handle) =>
@@ -297,35 +282,27 @@ export const make = (
           : Effect.succeed(sizedOf(machine, handle))
       );
 
-    const checkpointTarget = (checkpoint: Ref) => {
-      const handle = checkpointHandle(checkpoint);
-
-      return handle === undefined
-        ? Effect.fail(missingCheckpoint(traits.runtime, checkpoint))
-        : Effect.succeed(targetOf(checkpoint, handle));
-    };
-
-    const checkpointDeleted = (checkpoint: Ref) => {
-      const handle = checkpointHandle(checkpoint);
+    const copyDeleted = (copy: Ref) => {
+      const handle = copyHandle(copy);
 
       return handle === undefined
         ? Effect.void
-        : runtime.deleteCheckpoint(targetOf(checkpoint, handle));
+        : runtime.deleteCopy(targetOf(copy, handle));
     };
 
     const pruned = (machine: Target, keep: ReadonlySet<Handle>) =>
-      runtime.checkpointsOf(machine).pipe(
+      runtime.copiesOf(machine).pipe(
         Effect.flatMap((held) =>
           Effect.forEach(
             held.filter(({ handle }) => !keep.has(handle)),
-            runtime.deleteCheckpoint,
+            runtime.deleteCopy,
             { discard: true }
           )
         ),
         Effect.mapError(
           (error) =>
             new Internal({
-              message: `couldn't prune ${machine.name}'s checkpoints that no row keeps: ${error.message}`,
+              message: `couldn't prune ${machine.name}'s copies that no row keeps: ${error.message}`,
             })
         )
       );
@@ -416,11 +393,6 @@ export const make = (
         return seen;
       });
 
-    const copiedPinned = (machine: Target, pin: string | undefined) =>
-      Effect.flatMap(stateNow(machine, "copied"), (seen) =>
-        refused(runningCopyRefusal(machine.name, seen, pin, runtime.pin))
-      );
-
     const originOf = (source: Source): Effect.Effect<Origin, HostError> =>
       Effect.gen(function* () {
         if (source._tag === "base") {
@@ -436,30 +408,35 @@ export const make = (
           return { _tag: "image", image } as const;
         }
 
-        if (source._tag === "checkpoint") {
-          const { checkpoint, pin } = source;
+        const { copy } = source;
+        const handle = copyHandle(copy);
 
-          yield* refused(restoreRefusal(checkpoint.name, pin, runtime.pin));
-
-          const { handle } = yield* checkpointTarget(checkpoint);
-
-          return {
-            _tag: "checkpoint",
-            checkpoint: sizedOf(checkpoint, handle),
-          } as const;
+        if (handle === undefined) {
+          return yield* missingCopy(traits.runtime, copy);
         }
 
-        const machine = yield* machineTarget(source.machine);
-
-        yield* copiedPinned(machine, source.pin);
-
-        return { _tag: "machine", machine } as const;
+        return { _tag: "copy", copy: sizedOf(copy, handle) } as const;
       });
 
-    const flushed = (machine: Target) =>
-      Effect.flatMap(stateNow(machine, "copied"), (seen) =>
-        seen === "running" ? flush(runtime, machine) : Effect.void
-      );
+    const stoppedBuilder = (ref: MachineRef) =>
+      Effect.gen(function* () {
+        const machine = yield* machineTarget(ref);
+        const seen = yield* stateNow(machine, "copied");
+
+        if (seen === "missing") {
+          return yield* missing(traits.runtime, machine);
+        }
+
+        if (seen !== "stopped") {
+          return yield* new WrongState({
+            message: `builder ${machine.name} is ${seen}; only a stopped builder can be published`,
+            machine: machine.name,
+            state: seen,
+          });
+        }
+
+        return machine;
+      });
 
     const withRoom = (
       action: Booting,
@@ -608,13 +585,9 @@ export const make = (
 
         const origin = yield* originOf(source);
 
-        if (origin._tag === "machine") {
-          yield* flushed(origin.machine);
-        }
-
         const { handle, sizes } = yield* Effect.scoped(
           Effect.andThen(
-            admitted(booted[source._tag], machine, machines),
+            admitted("createMachine", machine, machines),
             runtime.make(machine, origin, port)
           )
         );
@@ -655,7 +628,6 @@ export const make = (
       switch (step._tag) {
         case "start": {
           const { machines } = step;
-          const keep = new Set(step.keep);
 
           return Effect.gen(function* () {
             const machine = yield* machineTarget(step.machine);
@@ -690,13 +662,6 @@ export const make = (
                 );
 
             yield* readied(progress, machine);
-            yield* pruned(machine, keep).pipe(
-              Effect.catch((error) =>
-                Effect.logWarning(
-                  `${error.message}, so the machine's next start or delete prunes them`
-                )
-              )
-            );
           });
         }
 
@@ -718,7 +683,6 @@ export const make = (
 
         case "remove": {
           const { hook } = step;
-          const keep = new Set(step.keep);
 
           return Effect.gen(function* () {
             const { name, instance } = step.machine;
@@ -739,8 +703,8 @@ export const make = (
             yield* runtime.delete({ name, instance, handle });
             yield* reaches.close(step.machine);
 
-            if (machine !== undefined) {
-              yield* pruned(machine, keep);
+            if (machine !== undefined && step.keep !== undefined) {
+              yield* pruned(machine, new Set(step.keep));
             }
           });
         }
@@ -749,32 +713,29 @@ export const make = (
           return resized(progress, step);
         }
 
-        case "capture": {
-          const { checkpoint, pin } = step;
+        case "publish": {
+          const { copy } = step;
 
-          const discarded = Effect.andThen(
-            checkpointDeleted(checkpoint),
-            cleared
-          ).pipe(Effect.ignore);
+          const discarded = Effect.andThen(copyDeleted(copy), cleared).pipe(
+            Effect.ignore
+          );
 
           return Effect.gen(function* () {
             const machine = yield* Effect.tapError(
-              Effect.tap(machineTarget(step.machine), (target) =>
-                Effect.andThen(copiedPinned(target, pin), flushed(target))
-              ),
+              stoppedBuilder(step.machine),
               () => cleared
             );
 
-            const captured = yield* runtime
-              .capture(machine, checkpoint)
+            const handle = yield* runtime
+              .publish(machine, copy)
               .pipe(Effect.onError(() => discarded));
 
-            progress.outcome = { ...progress.outcome, ...captured };
+            progress.outcome = { ...progress.outcome, handle };
           });
         }
 
-        case "deleteCheckpoint": {
-          return checkpointDeleted(step.checkpoint);
+        case "deleteCopy": {
+          return copyDeleted(step.copy);
         }
       }
     };

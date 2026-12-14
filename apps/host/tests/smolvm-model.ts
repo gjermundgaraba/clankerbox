@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -15,7 +15,6 @@ import type { Call, Reply } from "./scripted.ts";
 
 export interface Vm {
   state: string;
-  readonly parent?: string | undefined;
   forwards: readonly string[];
   sizes?: Readonly<Record<SizeFlag, number | undefined>> | undefined;
   readonly unpacked?: string | undefined;
@@ -36,42 +35,11 @@ const valuesOf = (args: readonly string[], flag: string) =>
     arg === flag && args[at + 1] !== undefined ? [args[at + 1] ?? ""] : []
   );
 
-const indexIn = (directory: string) => path.join(directory, "checkpoint.json");
-
-const decodeIndex = Schema.decodeUnknownSync(
-  Schema.fromJsonString(
-    Schema.Struct({
-      manifest: Schema.Struct({
-        checkpoint: Schema.Struct({
-          network: Schema.Struct({
-            ports: Schema.Array(
-              Schema.Struct({ host: Schema.Int, guest: Schema.Int })
-            ),
-          }),
-        }),
-      }),
-    })
-  )
-);
-
 const decodePack = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({ vm: Schema.String, workspace: Schema.Boolean })
   )
 );
-
-const forwardsIn = (directory: string): readonly string[] =>
-  decodeIndex(
-    readFileSync(indexIn(directory), "utf8")
-  ).manifest.checkpoint.network.ports.map(
-    ({ host, guest }) => `${host}:${guest}`
-  );
-
-const guestPorts = (forwards: readonly string[]) =>
-  forwards
-    .map((forward) => Number(forward.split(":")[1]))
-    .toSorted((one, other) => one - other)
-    .join(",");
 
 const hostPort = (forward: string) => Number(forward.split(":")[0]);
 
@@ -88,7 +56,6 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
   const record = (name: string, vm: Vm) => ({
     name,
     state: vm.state,
-    parent_machine: vm.parent ?? null,
     cpus: vm.sizes?.["--cpus"] ?? 2,
     memory_mib: vm.sizes?.["--mem"] ?? 2048,
     storage_gb: vm.sizes?.["--storage"] ?? null,
@@ -157,23 +124,9 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
       return {};
     }
 
-    const captured = from === undefined ? [] : forwardsIn(from);
-
-    if (
-      from !== undefined &&
-      given.length > 0 &&
-      guestPorts(given) !== guestPorts(captured)
-    ) {
-      return {
-        exitCode: 1,
-        stderr:
-          "Error: ports cannot be set when restoring a live checkpoint: a restore may move the host side of the captured guest ports, but must keep the same guest ports\n",
-      };
-    }
-
     vms.set(name, {
       state: "created",
-      forwards: from === undefined || given.length > 0 ? given : captured,
+      forwards: given,
     });
 
     return {};
@@ -205,46 +158,7 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
   };
 
   const remove = (name: string): Reply => {
-    const children = [...vms].flatMap(([child, vm]) =>
-      vm.parent === name ? [child] : []
-    );
-
-    if (children.length > 0) {
-      return {
-        exitCode: 1,
-        stderr: `Error: machine '${name}' is the fork base for ${children.length} clone(s) (${children.join(", ")}); delete the clones first or use --cascade to remove them too\n`,
-      };
-    }
-
     vms.delete(name);
-
-    return {};
-  };
-
-  const checkpoint = (vm: Vm, args: readonly string[]): Reply => {
-    const [output = ""] = valuesOf(args, "--output");
-
-    mkdirSync(output, { recursive: true });
-    writeFileSync(
-      indexIn(output),
-      JSON.stringify({
-        version: 1,
-        manifest: {
-          smolvm_version: minimumVersion,
-          checkpoint: {
-            network: {
-              enabled: true,
-              ports: vm.forwards.map((forward) => {
-                const [host, guest] = forward.split(":").map(Number);
-
-                return { host, guest };
-              }),
-            },
-          },
-        },
-        files: [],
-      })
-    );
 
     return {};
   };
@@ -312,10 +226,6 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
       return create(name, args);
     }
 
-    if (command === "checkpoint-prune") {
-      return {};
-    }
-
     if (vm === undefined) {
       return {
         exitCode: 1,
@@ -350,10 +260,6 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
 
       case "delete": {
         return remove(name);
-      }
-
-      case "checkpoint": {
-        return checkpoint(vm, args);
       }
 
       case "exec": {

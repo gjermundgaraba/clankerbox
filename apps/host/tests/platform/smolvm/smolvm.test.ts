@@ -1,4 +1,3 @@
-import { mkdirSync } from "node:fs";
 import path from "node:path";
 
 import type { MachineRef } from "@clankerbox/host-contract";
@@ -6,10 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { Name } from "@gjermundgaraba/clankerbox-sdk";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
-import {
-  mkdir,
-  readDirectory,
-} from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { readDirectory } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   Context,
   Duration,
@@ -31,7 +27,7 @@ import {
   environment,
   make,
   minimumVersion,
-  checkpointName,
+  copyName,
   machineName,
   observeEach,
   pathsIn,
@@ -59,11 +55,6 @@ const failure = (error: HostError) => [error._tag, error.message];
 
 const image = "registry.example/ubuntu@sha256:00";
 
-const notFound = (native: string): Reply => ({
-  exitCode: 1,
-  stderr: `Error: vm not found: ${native}\n`,
-});
-
 const scripted = (reply: (call: Call) => Reply | undefined) =>
   scriptedSpawner((call) => {
     const answer = reply(call);
@@ -80,13 +71,8 @@ const scripted = (reply: (call: Call) => Reply | undefined) =>
       return { stdout: "[]" };
     }
 
-    return call.args[1] === "status" &&
-      call.args[3]?.startsWith("base_") === true
-      ? notFound(call.args[3])
-      : undefined;
+    return undefined;
   });
-
-const listing = ["machine", "ls", "--json"];
 
 const callsEnded: Probes = {
   uid: 0,
@@ -104,17 +90,6 @@ const runtimeOf = (
   box = callsEnded
 ) =>
   make(settings, box).pipe(
-    Effect.tap(() =>
-      Effect.repeat(
-        Effect.andThen(
-          Effect.yieldNow,
-          Effect.sync(() =>
-            spawner.calls.some(({ args }) => args[1] === listing[1])
-          )
-        ),
-        { until: Boolean, times: 10_000 }
-      )
-    ),
     Effect.provide(Layer.merge(NodeServices.layer, spawner.layer))
   );
 
@@ -133,26 +108,16 @@ const sized = (ref: Identity & Sizes): Sized => ({
   handle: machineName(ref),
 });
 
-const checkpointRef = (ref: Identity & Sizes): Sized => ({
+const copyRef = (ref: Identity & Sizes): Sized => ({
   ...ref,
-  handle: checkpointName(ref),
+  handle: copyName(ref),
 });
 
 const fromImage: Origin = { _tag: "image", image };
 
-const fromCheckpoint = (checkpoint: Sized): Origin => ({
-  _tag: "checkpoint",
-  checkpoint,
-});
-
-const holdingSnap = (settings: { readonly stateDir: string }) =>
-  mkdir(
-    path.join(settings.stateDir, "checkpoints", "snap-fedcba98.checkpoint")
-  );
-
-const fromMachine = (source: Sized): Origin => ({
-  _tag: "machine",
-  machine: source,
+const fromCopy = (copy: Sized): Origin => ({
+  _tag: "copy",
+  copy,
 });
 
 const machine = sized({
@@ -165,7 +130,7 @@ const machine = sized({
 
 const smolvmArgs = (calls: readonly Call[]) =>
   calls
-    .slice(2)
+    .slice(1)
     .map((call) =>
       call.file.endsWith("/smolvm") ? call.args : [call.file, ...call.args]
     );
@@ -210,9 +175,6 @@ const stillHeld: Reply = {
     "2026-11-29T16:05:48.510123Z  WARN machine 'cbx-dev-01234567' is stopped, but process 4242 is still present after SIGKILL: its thread 4243 (state D) is blocked inside the kernel and cannot be killed. The kernel is holding it; it goes away when that kernel call returns or when the host is rebooted\n",
 };
 
-const readStopped = (call: Call): Reply | undefined =>
-  call.args[1] === "status" ? status("stopped") : undefined;
-
 const inTurn =
   (...replies: Reply[]) =>
   (): Reply | undefined =>
@@ -232,7 +194,7 @@ const timed = <A, E>(effect: Effect.Effect<A, E>) =>
     return { value: yield* Fiber.join(fiber), waited };
   });
 
-const buildRef = checkpointRef({
+const buildRef = copyRef({
   name: "built-0123456789abcdef",
   instance: "fedcba9876543210fedcba9876543210",
   cpu: 2,
@@ -240,34 +202,7 @@ const buildRef = checkpointRef({
   diskGib: 20,
 });
 
-const baseOf = (checkpoint: Identity, bootId = "b00710ad") =>
-  `base_${bootId}_${checkpointName(checkpoint)}`;
-
-const childOf = (name: string) =>
-  sized({ ...machine, name, instance: "abcdefabcdefabcdefabcdefabcdefab" });
-
-const waitFor = <A, E>(
-  read: Effect.Effect<A, E>,
-  done: (value: A) => boolean
-) => TestClock.withLive(eventually(read, done));
-
 const locked: Reply = { exitCode: 1, stderr: "Error: database is locked\n" };
-
-const parkedByOlderHost = (
-  model: ReturnType<typeof smolvmModel>,
-  child: Sized
-) => {
-  const base = baseOf(buildRef);
-
-  model.vms.set(base, { state: "frozen", forwards: [] });
-  model.vms.set(machineName(child), {
-    state: "running",
-    parent: base,
-    forwards: ["10001:22"],
-  });
-
-  return base;
-};
 
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/data/mod.rs#L58
 const smolvmAccepts = (name: string): boolean =>
@@ -277,16 +212,14 @@ const smolvmAccepts = (name: string): boolean =>
   !name.endsWith("-");
 
 layer(NodeServices.layer)((it) => {
-  it("smolvm accepts the VM and checkpoint names of every valid Name", () => {
+  it("smolvm accepts the VM and copy names of every valid Name", () => {
     const isName = Schema.is(Name);
     const instance = "0f3a9c1e".padEnd(32, "0");
 
     for (const name of ["dev", "a-b", "Dev-2", "a".repeat(62)]) {
       expect(isName(name), name).toBe(true);
       expect(smolvmAccepts(machineName({ name, instance })), name).toBe(true);
-      expect(smolvmAccepts(checkpointName({ name, instance })), name).toBe(
-        true
-      );
+      expect(smolvmAccepts(copyName({ name, instance })), name).toBe(true);
     }
   });
 
@@ -307,7 +240,7 @@ layer(NodeServices.layer)((it) => {
 
         expect(runtime.version).toBe(minimumVersion);
         expect(spawner.calls).toStrictEqual(
-          [["--version"], listing].map((args) => ({
+          [["--version"]].map((args) => ({
             file: path.join(settings.prefix, "smolvm"),
             args,
             env: {
@@ -318,7 +251,6 @@ layer(NodeServices.layer)((it) => {
                 settings.prefix,
                 ".local/share/smolvm/agent-rootfs"
               ),
-              SMOLVM_RESTORE_TMPFS: "0",
               SMOLVM_VM_USE_SCOPE: "1",
               SMOLVM_OOM_VICTIM_ORDER: "0",
               SMOLVM_USAGE: "0",
@@ -412,7 +344,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a smolvm host refuses a prefix whose agent rootfs carries POSIX ACLs, which break every fork, before any smolvm call",
+    "a smolvm host refuses a prefix whose agent rootfs carries POSIX ACLs, which break pack creation, before any smolvm call",
     () =>
       Effect.gen(function* () {
         const settings = yield* prepared();
@@ -437,7 +369,7 @@ layer(NodeServices.layer)((it) => {
         expect(asked).toStrictEqual([rootfs]);
         expect(error._tag).toBe("CannotStart");
         expect(error.message).toBe(
-          `smolvm prefix ${settings.prefix} carries POSIX ACLs, as on ${rootfs}/mnt, which smolvm's guest kernel can't copy up, so every fork, and every capture of a stopped machine, would fail "Not supported": strip them with setfacl -bR ${settings.prefix}`
+          `smolvm prefix ${settings.prefix} carries POSIX ACLs, as on ${rootfs}/mnt, which smolvm's guest kernel can't copy up, so publishing a builder would fail "Not supported": strip them with setfacl -bR ${settings.prefix}`
         );
         expect(spawner.calls).toStrictEqual([]);
       })
@@ -535,7 +467,7 @@ layer(NodeServices.layer)((it) => {
           "cbx-gone-01234567",
         ])
       );
-      expect(spawner.calls).toHaveLength(6);
+      expect(spawner.calls).toHaveLength(5);
     })
   );
 
@@ -615,7 +547,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "create makes the machine with its sizes and published port, then boots it branchable",
+    "create makes the machine with its sizes and published port, then boots it",
     () =>
       Effect.gen(function* () {
         const spawner = scripted(() => {});
@@ -643,7 +575,7 @@ layer(NodeServices.layer)((it) => {
             "--storage",
             "20",
           ],
-          ["machine", "start", "--name", "cbx-dev-01234567", "--branchable"],
+          ["machine", "start", "--name", "cbx-dev-01234567"],
         ]);
       })
   );
@@ -677,7 +609,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "start reads the status, then boots a stopped machine branchable, and stop reads it, then is machine stop, its failure returned as it is",
+    "start reads the status, then boots a stopped machine, and stop reads it, then is machine stop, its failure returned as it is",
     () =>
       Effect.gen(function* () {
         let booted = false;
@@ -710,7 +642,7 @@ layer(NodeServices.layer)((it) => {
         );
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
           ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
-          ["machine", "start", "--name", "cbx-dev-01234567", "--branchable"],
+          ["machine", "start", "--name", "cbx-dev-01234567"],
           ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
           ["machine", "stop", "--name", "cbx-dev-01234567"],
           ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
@@ -1104,7 +1036,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "delete of a machine smolvm doesn't know changes nothing native, and only reads for bases to retire",
+    "delete of a machine smolvm doesn't know changes nothing native",
     () =>
       Effect.gen(function* () {
         const spawner = scripted((call) =>
@@ -1117,7 +1049,6 @@ layer(NodeServices.layer)((it) => {
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
           ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
-          ["machine", "ls", "--json"],
         ]);
       })
   );
@@ -1480,49 +1411,6 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect(
-    "a host that starts beside a base an older host parked counts its memory",
-    () =>
-      Effect.gen(function* () {
-        const model = smolvmModel(1024 * 1024 * 1024);
-        const runtime = yield* runtimeOf(yield* prepared(), model.spawner);
-
-        const target = sized({
-          ...machine,
-          name: "next",
-          ramMib: 4096 - 1024 + 1,
-        });
-
-        model.vms.set("base_b00710ad_built-0123456789abcdef-fedcba98", {
-          state: "frozen",
-          forwards: [],
-        });
-
-        const refused = yield* Effect.flip(
-          admitOn(runtime)({
-            action: "createMachine",
-            machine: target,
-            machines: [{ _tag: "booting", machine: target }],
-          })
-        );
-
-        expect(refused._tag).toBe("Capacity");
-      })
-  );
-
-  const ramCheckpoint = checkpointRef({
-    name: "snap",
-    instance: "fedcba9876543210fedcba9876543210",
-    cpu: 2,
-    ramMib: 2048,
-    diskGib: 20,
-  });
-
-  const unknownCopy: Reply = {
-    exitCode: 1,
-    stderr: "Error: vm not found: cbx-copy-abcdefab\n",
-  };
-
   const copy = sized({
     ...machine,
     name: "copy",
@@ -1531,182 +1419,63 @@ layer(NodeServices.layer)((it) => {
 
   const copyPort = 10_001;
 
-  it.effect(
-    "a later smolvm release starts, and the runtime pins the release it reports",
-    () =>
-      Effect.gen(function* () {
-        const runtime = yield* runtimeOf(
-          yield* prepared(),
-          scripted((call) =>
-            call.args[0] === "--version"
-              ? { stdout: "smolvm 1.40.2\n" }
-              : undefined
-          )
-        );
+  it.effect("a later smolvm release starts and reports its version", () =>
+    Effect.gen(function* () {
+      const runtime = yield* runtimeOf(
+        yield* prepared(),
+        scripted((call) =>
+          call.args[0] === "--version"
+            ? { stdout: "smolvm 1.40.2\n" }
+            : undefined
+        )
+      );
 
-        expect(runtime.version).toBe("1.40.2");
-        expect(runtime.pin).toBe(
-          `smolvm 1.40.2 ${process.platform}-${process.arch}`
-        );
-      })
+      expect(runtime.version).toBe("1.40.2");
+    })
   );
 
-  it.effect(
-    "a smolvm runtime empties the forks area and makes its directories as it is made",
-    () =>
-      Effect.gen(function* () {
-        const settings = yield* prepared();
-        const paths = pathsIn(settings.stateDir);
+  it.effect("only a stopped builder can be published", () =>
+    Effect.gen(function* () {
+      let reply = unknown;
 
-        yield* mkdir(
-          path.join(paths.forks, "old-01234567", "old-01234567.checkpoint")
-        );
-        yield* runtimeOf(
-          settings,
-          scripted(() => {})
-        );
+      const spawner = scripted((call) =>
+        call.args[1] === "status" ? reply : undefined
+      );
 
-        expect(yield* readDirectory(paths.forks)).toStrictEqual([]);
-        expect(
-          (yield* readDirectory(settings.stateDir)).toSorted()
-        ).toStrictEqual(["checkpoints", "forks"]);
-      })
-  );
+      const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-  it.effect(
-    "a capture or a fork of a machine smolvm reads neither running nor stopped is refused before anything native",
-    () =>
-      Effect.gen(function* () {
-        let reply = unknown;
+      const missing = yield* Effect.flip(runtime.publish(machine, buildRef));
 
-        const spawner = scripted((call) =>
-          call.args[1] === "status" ? reply : undefined
-        );
+      reply = status("unreachable");
 
-        const runtime = yield* runtimeOf(yield* prepared(), spawner);
+      const unreachable = yield* Effect.flip(
+        runtime.publish(machine, buildRef)
+      );
 
-        const missing = yield* Effect.flip(
-          runtime.capture(machine, ramCheckpoint)
-        );
+      reply = status("frozen");
 
-        reply = status("unreachable");
+      const frozen = yield* Effect.flip(runtime.publish(machine, buildRef));
 
-        const unreachable = yield* Effect.flip(
-          runtime.make(copy, fromMachine(machine), copyPort)
-        );
-
-        reply = status("frozen");
-
-        const frozen = yield* Effect.flip(
-          runtime.capture(machine, ramCheckpoint)
-        );
-
-        expect([missing, unreachable, frozen].map(failure)).toStrictEqual([
-          [
-            "Missing",
-            "machine dev is missing from the smolvm runtime; delete it",
-          ],
-          [
-            "WrongState",
-            "smolvm reads machine dev unreachable: its VM runs, but its agent doesn't answer; start it to boot it again",
-          ],
-          [
-            "WrongState",
-            "smolvm reads machine dev frozen, and copies only a running or stopped machine",
-          ],
-        ]);
-        expect(smolvmArgs(spawner.calls).map((args) => args[1])).toStrictEqual([
-          "status",
-          "status",
-          "status",
-        ]);
-      })
-  );
-
-  it.effect(
-    "a ram capture goes into the host's one store, with no history",
-    () =>
-      Effect.gen(function* () {
-        const settings = yield* prepared();
-
-        const spawner = scripted((call) =>
-          call.args[1] === "status" ? status("running") : undefined
-        );
-
-        const runtime = yield* runtimeOf(settings, spawner);
-        const store = path.join(settings.stateDir, "checkpoints");
-
-        yield* runtime.capture(machine, ramCheckpoint);
-
-        expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
-          [
-            "machine",
-            "checkpoint",
-            "--name",
-            "cbx-dev-01234567",
-            "--store",
-            store,
-            "--output",
-            path.join(store, "snap-fedcba98.checkpoint"),
-            "--history",
-            "0",
-          ],
-        ]);
-      })
-  );
-
-  it.effect(
-    "find answers the handle a make gave its instance and none for another instance of its name",
-    () =>
-      Effect.gen(function* () {
-        const model = smolvmModel();
-        const runtime = yield* runtimeOf(yield* prepared(), model.spawner);
-        const later = { ...machine, instance: "76543210".repeat(4) };
-        const { handle } = yield* runtime.make(machine, fromImage, 10_000);
-
-        expect({
-          machine: yield* runtime.find(machine),
-          later: yield* runtime.find(later),
-        }).toStrictEqual({ machine: handle, later: undefined });
-      })
-  );
-
-  it.effect(
-    "a restore of a ram checkpoint creates from the store with no restore cache, its port moved, boots, then boots again, so it holds its source's disk and none of its memory",
-    () =>
-      Effect.gen(function* () {
-        const settings = yield* prepared();
-
-        yield* holdingSnap(settings);
-        const spawner = scripted(readStopped);
-        const runtime = yield* runtimeOf(settings, spawner);
-
-        yield* runtime.make(copy, fromCheckpoint(ramCheckpoint), copyPort);
-
-        expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          [
-            "machine",
-            "create",
-            "--name",
-            "cbx-copy-abcdefab",
-            "--from",
-            path.join(
-              settings.stateDir,
-              "checkpoints",
-              "snap-fedcba98.checkpoint"
-            ),
-            "-p",
-            "10001:22",
-            "--restore-cache-entries",
-            "0",
-          ],
-          ["machine", "start", "--name", "cbx-copy-abcdefab", "--branchable"],
-          ["machine", "stop", "--name", "cbx-copy-abcdefab"],
-          ["machine", "status", "--name", "cbx-copy-abcdefab", "--json"],
-          ["machine", "start", "--name", "cbx-copy-abcdefab", "--branchable"],
-        ]);
-      })
+      expect([missing, unreachable, frozen].map(failure)).toStrictEqual([
+        [
+          "Missing",
+          "machine dev is missing from the smolvm runtime; delete it",
+        ],
+        [
+          "WrongState",
+          "smolvm reads machine dev unreachable, and publishes only a stopped builder",
+        ],
+        [
+          "WrongState",
+          "smolvm reads machine dev frozen, and publishes only a stopped builder",
+        ],
+      ]);
+      expect(smolvmArgs(spawner.calls).map((args) => args[1])).toStrictEqual([
+        "status",
+        "status",
+        "status",
+      ]);
+    })
   );
 
   it.effect(
@@ -1755,361 +1524,32 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a base an older host parked outlives a host's start while a copy branched from it is left, and goes with its last copy",
-    () =>
-      Effect.gen(function* () {
-        const model = smolvmModel();
-        const child = childOf("web-1");
-        const base = parkedByOlderHost(model, child);
-        const lone = baseOf({ ...buildRef, name: "built-fedcba9876543210" });
-
-        model.vms.set(lone, { state: "frozen", forwards: [] });
-
-        const runtime = yield* runtimeOf(yield* prepared(), model.spawner);
-        yield* waitFor(
-          Effect.sync(() => model.vms.has(lone)),
-          (left) => !left
-        );
-
-        const kept = model.vms.get(base)?.state;
-
-        yield* runtime.delete(child);
-
-        expect(kept).toBe("frozen");
-        expect([...model.vms.keys()]).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "a copy's delete that can't retire its base still succeeds, and a delete again retires it",
-    () =>
-      Effect.gen(function* () {
-        const model = smolvmModel();
-        const runtime = yield* runtimeOf(yield* prepared(), model.spawner);
-        const child = childOf("web-1");
-        const base = parkedByOlderHost(model, child);
-
-        model.faults.reply = ({ args }) =>
-          args[1] === "delete" && args.includes(base) ? locked : undefined;
-
-        yield* runtime.delete(child);
-
-        const kept = model.vms.has(base);
-
-        model.faults.reply = undefined;
-
-        yield* runtime.delete(child);
-
-        expect(kept).toBe(true);
-        expect([...model.vms.keys()]).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "a base a copy's delete couldn't retire goes at the host's next start",
-    () =>
-      Effect.gen(function* () {
-        const model = smolvmModel();
-        const settings = yield* prepared();
-        const runtime = yield* runtimeOf(settings, model.spawner);
-        const child = childOf("web-1");
-        const base = parkedByOlderHost(model, child);
-
-        model.faults.reply = ({ args }) =>
-          args[1] === "delete" && args.includes(base) ? locked : undefined;
-
-        yield* runtime.delete(child);
-
-        const kept = model.vms.has(base);
-
-        model.faults.reply = undefined;
-
-        yield* runtimeOf(settings, model.spawner);
-
-        yield* waitFor(
-          Effect.sync(() => model.vms.has(base)),
-          (left) => !left
-        );
-
-        expect(kept).toBe(true);
-        expect([...model.vms.keys()]).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "a restore of a ram checkpoint or a fork of a running machine given other sizes than its source's sets them while the copy is stopped between its boots",
-    () =>
-      Effect.gen(function* () {
-        const spawner = scripted((call) =>
-          call.args[1] === "status" ? status("running") : undefined
-        );
-
-        const settings = yield* prepared();
-        const runtime = yield* runtimeOf(settings, spawner);
-
-        yield* holdingSnap(settings);
-
-        const larger = {
-          ...copy,
-          cpu: 4,
-          ramMib: 4096,
-          diskGib: 30,
-        };
-
-        yield* runtime.make(larger, fromCheckpoint(ramCheckpoint), 10_000);
-        yield* runtime.make(
-          { ...larger, cpu: 2, ramMib: 1024 },
-          fromMachine(machine),
-          10_000
-        );
-
-        const update = (...flags: readonly string[]) => [
-          "machine",
-          "update",
-          "--name",
-          machineName(copy),
-          ...flags,
-        ];
-
-        expect(
-          smolvmArgs(spawner.calls).filter((args) => args[1] === "update")
-        ).toStrictEqual([
-          update("--cpus", "4", "--mem", "4096", "--storage", "30"),
-          update("--mem", "1024", "--storage", "30"),
-        ]);
-        expect(
-          smolvmArgs(spawner.calls)
-            .slice(0, 6)
-            .map((args) => args[1])
-        ).toStrictEqual([
-          "create",
-          "start",
-          "stop",
-          "status",
-          "update",
-          "start",
-        ]);
-      })
-  );
-
-  it.effect(
-    "a restore whose create, boot or resize fails returns its error, and leaves its VM to delete",
-    () =>
-      Effect.gen(function* () {
-        const larger = { ...copy, ramMib: 4096 };
-
-        for (const failing of ["create", "start", "update"]) {
-          const spawner = scripted((call) =>
-            call.args[1] === failing
-              ? { exitCode: 1, stderr: "Error: database is locked\n" }
-              : readStopped(call)
-          );
-
-          const settings = yield* prepared();
-          const runtime = yield* runtimeOf(settings, spawner);
-
-          yield* holdingSnap(settings);
-
-          const error = yield* Effect.flip(
-            runtime.make(larger, fromCheckpoint(ramCheckpoint), copyPort)
-          );
-
-          const steps = ["create", "start", "stop", "status", "update"];
-
-          expect(error.message).toBe(
-            `smolvm machine ${failing} cbx-copy-abcdefab exited 1: Error: database is locked`
-          );
-          expect(
-            smolvmArgs(spawner.calls).map((args) => args[1])
-          ).toStrictEqual(steps.slice(0, steps.indexOf(failing) + 1));
-        }
-      })
-  );
-
-  const forking = (create: Reply) =>
-    scripted((call) => {
-      if (call.args[1] === "checkpoint") {
-        mkdirSync(call.args[call.args.indexOf("--output") + 1] ?? "", {
-          recursive: true,
-        });
-
-        return {};
-      }
-
-      if (call.args[1] === "status") {
-        return call.args[3] === "cbx-dev-01234567"
-          ? status("running")
-          : unknownCopy;
-      }
-
-      return call.args[1] === "create" ? create : undefined;
-    });
-
-  it.effect(
-    "a fork of a running machine captures it into a store of its own, restores from it, boots the copy again, and removes the store",
-    () =>
-      Effect.gen(function* () {
-        const settings = yield* prepared();
-        const spawner = forking({});
-        const runtime = yield* runtimeOf(settings, spawner);
-
-        const store = path.join(
-          settings.stateDir,
-          "forks",
-          "cbx-copy-abcdefab"
-        );
-
-        yield* runtime.make(copy, fromMachine(machine), copyPort);
-
-        expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
-          [
-            "machine",
-            "checkpoint",
-            "--name",
-            "cbx-dev-01234567",
-            "--store",
-            store,
-            "--output",
-            path.join(store, "cbx-copy-abcdefab.checkpoint"),
-            "--history",
-            "0",
-          ],
-          [
-            "machine",
-            "create",
-            "--name",
-            "cbx-copy-abcdefab",
-            "--from",
-            path.join(store, "cbx-copy-abcdefab.checkpoint"),
-            "-p",
-            "10001:22",
-            "--restore-cache-entries",
-            "0",
-          ],
-          ["machine", "start", "--name", "cbx-copy-abcdefab", "--branchable"],
-          ["machine", "stop", "--name", "cbx-copy-abcdefab"],
-          ["machine", "status", "--name", "cbx-copy-abcdefab", "--json"],
-          ["machine", "start", "--name", "cbx-copy-abcdefab", "--branchable"],
-        ]);
-        expect(
-          yield* readDirectory(path.join(settings.stateDir, "forks"))
-        ).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "a fork of a stopped machine packs it with its /workspace into a store of its own, never booting it, creates the copy from the pack at its own sizes and port, boots it, and removes the store",
+    "a stopped builder packs its workspace without booting, and a new machine boots from the pack at its own sizes and port",
     () =>
       Effect.gen(function* () {
         const model = smolvmModel();
         const settings = yield* prepared();
         const runtime = yield* runtimeOf(settings, model.spawner);
 
-        const store = path.join(
-          settings.stateDir,
-          "forks",
-          "cbx-copy-abcdefab"
-        );
-
-        const smaller = { ...copy, cpu: 1, ramMib: 1024, diskGib: 30 };
+        const held = path.join(settings.stateDir, "copies", buildRef.handle);
 
         model.vms.set(machineName(machine), {
           state: "stopped",
           forwards: ["10000:22"],
         });
 
-        const before = model.spawner.calls.length;
-
-        yield* runtime.make(smaller, fromMachine(machine), copyPort);
-
-        expect(
-          model.spawner.calls
-            .slice(before)
-            .map(({ args }) => args.slice(0, 2).join(" "))
-        ).toStrictEqual([
-          "machine status",
-          "pack create",
-          "machine create",
-          "machine start",
-        ]);
-        expect(
-          model.spawner.calls.find(({ args }) => args[0] === "pack")?.args
-        ).toStrictEqual([
-          "pack",
-          "create",
-          "--from-vm",
-          "cbx-dev-01234567",
-          "--include-workspace",
-          "-o",
-          path.join(store, "machine"),
-        ]);
-        expect(model.vms.get(machineName(machine))?.state).toBe("stopped");
-        expect(model.vms.get(machineName(copy))).toStrictEqual({
-          state: "running",
-          forwards: ["10001:22"],
-          sizes: { "--cpus": 1, "--mem": 1024, "--storage": 30 },
-          unpacked: "cbx-dev-01234567",
-        });
-        expect(
-          yield* readDirectory(path.join(settings.stateDir, "forks"))
-        ).toStrictEqual([]);
-      })
-  );
-
-  it.effect("a fork that fails still removes its store", () =>
-    Effect.gen(function* () {
-      const settings = yield* prepared();
-
-      const runtime = yield* runtimeOf(
-        settings,
-        forking({ exitCode: 1, stderr: "Error: no space\n" })
-      );
-
-      const error = yield* Effect.flip(
-        runtime.make(copy, fromMachine(machine), copyPort)
-      );
-
-      expect(error.message).toBe(
-        "smolvm machine create cbx-copy-abcdefab exited 1: Error: no space"
-      );
-      expect(
-        yield* readDirectory(path.join(settings.stateDir, "forks"))
-      ).toStrictEqual([]);
-    })
-  );
-
-  it.effect(
-    "a capture of a stopped machine packs it with its /workspace into its checkpoint, never booting it, and a restore of that creates the copy from the pack at its own sizes and port and boots it once",
-    () =>
-      Effect.gen(function* () {
-        const model = smolvmModel();
-        const settings = yield* prepared();
-        const runtime = yield* runtimeOf(settings, model.spawner);
-
-        const held = path.join(
-          settings.stateDir,
-          "checkpoints",
-          "snap-fedcba98.checkpoint"
-        );
-
-        model.vms.set(machineName(machine), {
-          state: "stopped",
-          forwards: ["10000:22"],
-        });
-
-        const { handle } = yield* runtime.capture(machine, ramCheckpoint);
-        const captured = yield* readDirectory(held);
+        const handle = yield* runtime.publish(machine, buildRef);
+        const packed = yield* readDirectory(held);
         const before = model.spawner.calls.length;
 
         yield* runtime.make(
           { ...copy, ramMib: 1024 },
-          fromCheckpoint({ ...ramCheckpoint, handle }),
+          fromCopy({ ...buildRef, handle }),
           copyPort
         );
 
-        expect(handle).toBe("snap-fedcba98");
-        expect(captured).toStrictEqual(["machine.smolmachine"]);
+        expect(handle).toBe(buildRef.handle);
+        expect(packed).toStrictEqual(["machine.smolmachine"]);
         expect(model.packs).toStrictEqual(["cbx-dev-01234567"]);
         expect(model.vms.get(machineName(machine))?.state).toBe("stopped");
         expect(
@@ -2123,91 +1563,32 @@ layer(NodeServices.layer)((it) => {
           sizes: { "--cpus": 2, "--mem": 1024, "--storage": 20 },
           unpacked: "cbx-dev-01234567",
         });
-      })
-  );
-
-  it.effect(
-    "a capture of a stopped machine whose pack fails leaves no checkpoint behind",
-    () =>
-      Effect.gen(function* () {
-        const model = smolvmModel();
-        const settings = yield* prepared();
-        const runtime = yield* runtimeOf(settings, model.spawner);
-
-        model.vms.set(machineName(machine), { state: "stopped", forwards: [] });
-        model.faults.reply = ({ args }) =>
-          args[0] === "pack" ? locked : undefined;
-
-        const error = yield* Effect.flip(
-          runtime.capture(machine, ramCheckpoint)
-        );
-
-        expect(error.message).toBe(
-          "smolvm pack create cbx-dev-01234567 exited 1: Error: database is locked"
-        );
+        yield* runtime.deleteCopy(buildRef);
         expect(
-          yield* readDirectory(path.join(settings.stateDir, "checkpoints"))
+          yield* readDirectory(pathsIn(settings.stateDir).store)
         ).toStrictEqual([]);
       })
   );
 
-  it.effect(
-    "deleting a checkpoint removes its directory, then prunes the store",
-    () =>
-      Effect.gen(function* () {
-        const settings = yield* prepared();
-        const spawner = scripted(() => {});
-        const store = path.join(settings.stateDir, "checkpoints");
-        const prune = ["machine", "checkpoint-prune", "--store", store];
+  it.effect("a failed pack leaves no copy behind", () =>
+    Effect.gen(function* () {
+      const model = smolvmModel();
+      const settings = yield* prepared();
+      const runtime = yield* runtimeOf(settings, model.spawner);
 
-        yield* mkdir(path.join(store, "snap-fedcba98.checkpoint", "objects"));
-        yield* mkdir(path.join(store, "objects"));
+      model.vms.set(machineName(machine), { state: "stopped", forwards: [] });
+      model.faults.reply = ({ args }) =>
+        args[0] === "pack" ? locked : undefined;
 
-        const runtime = yield* runtimeOf(settings, spawner);
+      const error = yield* Effect.flip(runtime.publish(machine, buildRef));
 
-        yield* waitFor(
-          Effect.sync(() => smolvmArgs(spawner.calls)),
-          (calls) => calls.length === 1
-        );
-        yield* runtime.deleteCheckpoint(ramCheckpoint);
-
-        expect(yield* readDirectory(store)).toStrictEqual(["objects"]);
-        expect(smolvmArgs(spawner.calls)).toStrictEqual([prune, prune]);
-      })
-  );
-
-  it.effect(
-    "deleting a checkpoint from a store no capture has written prunes nothing",
-    () =>
-      Effect.gen(function* () {
-        const settings = yield* prepared();
-        const spawner = scripted(() => {});
-        const runtime = yield* runtimeOf(settings, spawner);
-
-        yield* runtime.deleteCheckpoint(ramCheckpoint);
-
-        expect(smolvmArgs(spawner.calls)).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "a host's start prunes a store that has objects, so what a delete cut short before its prune left goes",
-    () =>
-      Effect.gen(function* () {
-        const settings = yield* prepared();
-        const spawner = scripted(() => {});
-        const store = path.join(settings.stateDir, "checkpoints");
-        const prune = ["machine", "checkpoint-prune", "--store", store];
-
-        yield* mkdir(path.join(store, "objects"));
-        yield* runtimeOf(settings, spawner);
-        yield* waitFor(
-          Effect.sync(() => smolvmArgs(spawner.calls)),
-          (calls) => calls.some((call) => call[1] === prune[1])
-        );
-
-        expect(smolvmArgs(spawner.calls)).toStrictEqual([prune]);
-      })
+      expect(error.message).toBe(
+        "smolvm pack create cbx-dev-01234567 exited 1: Error: database is locked"
+      );
+      expect(
+        yield* readDirectory(path.join(settings.stateDir, "copies"))
+      ).toStrictEqual([]);
+    })
   );
 });
 

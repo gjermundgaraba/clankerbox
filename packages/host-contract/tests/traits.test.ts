@@ -3,12 +3,7 @@ import { sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Schema } from "effect";
 import { expect } from "vite-plus/test";
 
-import {
-  restoreRefusal,
-  runningCopyRefusal,
-  RuntimeTraits,
-  sizeRefusal,
-} from "../src/traits.ts";
+import { RuntimeTraits, sizeRefusal } from "../src/traits.ts";
 
 const Sizes = Schema.Struct({
   cpu: Schema.Literals([1, 2, 4, 8, 16]),
@@ -50,47 +45,6 @@ describe("sizeRefusal", () => {
 
         if (refusal !== undefined) {
           expect(refusal.message).toContain("dev");
-        }
-      })
-  );
-});
-
-describe("runningCopyRefusal and restoreRefusal", () => {
-  const Pin = Schema.UndefinedOr(
-    Schema.Literals(["smolvm 1 linux-x64", "smolvm 2 linux-x64"])
-  );
-
-  const Of = Schema.Union([
-    Schema.Struct({ copyOf: Schema.Literals(["running", "stopped"]) }),
-    Schema.Struct({ restore: Schema.Literal(true) }),
-  ]);
-
-  it.effect.prop(
-    "what was made under one pin is refused under any other, naming both, and taken under its own, while a stopped machine copies and a checkpoint with no pin restores under any",
-    { of: Of, under: Pin, runs: Pin },
-    ({ of, under, runs }) =>
-      Effect.sync(() => {
-        const refusal =
-          "copyOf" in of
-            ? runningCopyRefusal("dev", of.copyOf, under, runs)
-            : restoreRefusal("dev", under, runs);
-
-        const taken =
-          under === runs ||
-          ("copyOf" in of ? of.copyOf === "stopped" : under === undefined);
-
-        if (taken) {
-          expect(refusal).toBeUndefined();
-        } else {
-          expect(refusal?._tag).toBe("PinMismatch");
-          expect(refusal?.message).toContain("dev");
-          expect(refusal?.message).toContain(
-            `this host runs ${runs ?? "no pin"}`
-          );
-
-          if (under !== undefined) {
-            expect(refusal?.message).toContain(under);
-          }
         }
       })
   );

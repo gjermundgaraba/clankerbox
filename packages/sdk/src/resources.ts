@@ -9,7 +9,7 @@ import {
 } from "effect";
 
 import { Desired, HostError } from "./errors.ts";
-import { CheckpointName, HostId, Name, RuntimeName } from "./ids.ts";
+import { HostId, Name, RuntimeName } from "./ids.ts";
 import { isBareIPAddress } from "./reach.ts";
 import { Size, SizeClass, Sizes } from "./sizes.ts";
 
@@ -46,7 +46,7 @@ const recordKeyedBy = <V extends Schema.Top>(
 };
 
 /**
- * What a caller tags a machine or checkpoint with, to find it again: at most `maxLabels` pairs,
+ * What a caller tags a machine with, to find it again: at most `maxLabels` pairs,
  * each key a name and each value at most 63 characters. Set when the resource is made, and never
  * changed after.
  */
@@ -64,10 +64,6 @@ export const Labels = recordKeyedBy(
 export type Labels = typeof Labels.Type;
 
 const labelled = { labels: Schema.optionalKey(Labels) };
-
-const expiring = {
-  expiresAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
-};
 
 /** `labels` that each resource listed must carry, with those values. */
 export const ListFilter = Schema.Struct(labelled);
@@ -88,8 +84,8 @@ export const labelledWith = (
  * intact. Start the same machine to keep its disk. `lost` means the runtime no longer has the
  * machine and it can only be deleted. `waiting` is no rest: the
  * control plane can't read the machine's host, so it tells nothing of a request, which stays saved
- * and acts when it can, and a wait reads on through it as through an outage. `creating` makes or
- * copies the machine, and a machine whose create fails is deleted, its row kept `failed` to say
+ * and acts when it can, and a wait reads on through it as through an outage. `creating` makes the machine
+ * from a base or a ready build, and a machine whose create fails is deleted, its row kept `failed` to say
  * why. `starting` starts the machine, also when it runs already, and prepares it.
  */
 export const Phase = Schema.Literals([
@@ -202,9 +198,7 @@ export type Unasked = typeof Unasked.Type;
  * control plane knows of: its first, each start that booted it from stopped, and each read that
  * found it running while asked to stay stopped. No runtime reports a reboot in place, or a stop and
  * start it made by itself between two reads, so an unchanged count doesn't prove the machine's
- * memory and processes survived. A boot a host makes inside another step
- * that leaves the machine stopped, as a fork may, counts none, as nothing ran in it for the
- * machine's owner. A copy counts its own from its first.
+ * memory and processes survived.
  * `unasked` is the last change no request asked for, kept until another replaces it. `size` is the
  * class its sizes are, if they are one.
  */
@@ -251,38 +245,11 @@ export const stateLabel = ({ state, desired, phase }: Machine): string => {
     : `${state}, wants ${desired} (${phase})`;
 };
 
-/**
- * A copy of a machine's disk that may also hold memory. A client waits on `phase`: a checkpoint
- * is usable only when `ready`. A capture that failed stays `failed` to say why, holding no copy.
- * The control plane deletes a checkpoint with `expiresAt` once that time has passed.
- */
-export const Checkpoint = Schema.Struct({
-  id: Name,
-  createdAt: Schema.DateTimeUtcFromString,
-  machine: Name,
-  phase: Schema.Literals(["capturing", "ready", "deleting", "failed"]),
-  error: Schema.optionalKey(HostError),
-  base: Schema.String,
-  ...labelled,
-  ...expiring,
-  ...Sizes.fields,
-  size: Schema.optionalKey(SizeClass),
-}).annotate({ identifier: "Checkpoint" });
-
-export type Checkpoint = typeof Checkpoint.Type;
-
-/** Where a held read of a checkpoint answers and a capture's wait ends: ready, failed, or holding an error, as a failed delete does until it is tried again. */
-export const checkpointRests = ({
-  phase,
-  error,
-}: Pick<Checkpoint, "phase" | "error">): boolean =>
-  error !== undefined || phase === "ready" || phase === "failed";
-
 const BuildPhase = Schema.Literals(["building", "ready", "failed"]);
 
 /**
  * One build of a template: a machine made from `base` on `host` in the size class given, its setup
- * run within `setupTimeoutSeconds`, copied and deleted. The copy
+ * run within `setupTimeoutSeconds`, then stopped and deleted after its disk is copied. The copy
  * stays on `host`, and every machine cloned from the build runs there.
  * A create clones a build only `ready`, at its sizes, or in a
  * class with at least its RAM and disk. A failed build, including one cut short by a control plane
@@ -569,49 +536,6 @@ export const CreateRequest = Schema.Record(Schema.String, Schema.Unknown).pipe(
 );
 
 export type CreateRequest = typeof CreateRequest.Type;
-
-/** A copy of a machine, `machine`, to a new `name`, of the size class given or at its source's sizes. */
-export const ForkRequest = Schema.Struct({
-  machine: Name,
-  name: Name,
-  size: Schema.optionalKey(SizeClass),
-  ...labelled,
-});
-
-export type ForkRequest = typeof ForkRequest.Type;
-
-/** A machine `name` made from a checkpoint, of the size class given or at the checkpoint's sizes. */
-export const RestoreRequest = Schema.Struct({
-  checkpoint: Name,
-  name: Name,
-  size: Schema.optionalKey(SizeClass),
-  ...labelled,
-});
-
-export type RestoreRequest = typeof RestoreRequest.Type;
-
-/** A checkpoint `name` of `machine`, deleted once `expiresAt` has passed, if given. */
-export const CaptureRequest = Schema.Struct({
-  machine: Name,
-  name: CheckpointName,
-  ...labelled,
-  ...expiring,
-});
-
-export type CaptureRequest = typeof CaptureRequest.Type;
-
-/**
- * A stop of machine `id`. With `capture`, a checkpoint of that name is captured too, once the
- * machine has stopped.
- */
-export const StopRequest = Schema.Struct({
-  id: Name,
-  capture: Schema.optionalKey(
-    Schema.Struct({ name: CheckpointName, ...labelled, ...expiring })
-  ),
-});
-
-export type StopRequest = typeof StopRequest.Type;
 
 const ArgumentText = Schema.String.check(
   Schema.makeFilter(

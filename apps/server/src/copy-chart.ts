@@ -3,22 +3,16 @@ import type { InferEvents } from "xstate";
 
 import { chartOf, deletingRegion, undoingRegion } from "./chart.ts";
 import type { LeafMeta, LeafOf, Read, Stated } from "./chart.ts";
-import type {
-  CheckpointFacts,
-  Lease,
-  OperationOn,
-  ShownPhase,
-} from "./store.ts";
+import type { CopyFacts, Lease, OperationOn, ShownPhase } from "./store.ts";
 
-type HostError = NonNullable<CheckpointFacts["error"]>;
+type HostError = NonNullable<CopyFacts["error"]>;
 
-type Handle = NonNullable<CheckpointFacts["handle"]>;
+type Handle = NonNullable<CopyFacts["handle"]>;
 
 export interface Done {
   readonly status: "done";
-  readonly at: NonNullable<CheckpointFacts["failedAt"]>;
+  readonly at: NonNullable<CopyFacts["failedAt"]>;
   readonly handle?: Handle;
-  readonly pin?: NonNullable<CheckpointFacts["pin"]>;
 }
 
 export interface NotDone {
@@ -29,14 +23,13 @@ export interface NotDone {
   readonly cleared: boolean;
 }
 
-export interface CheckpointRead extends Read {
-  readonly awaiting: boolean;
+export interface CopyRead extends Read {
   readonly at: Done["at"];
 }
 
 const events = {
   delete: types<object>(),
-  read: types<CheckpointRead>(),
+  read: types<CopyRead>(),
   reported: types<Done | NotDone>(),
   lost: types<{ readonly error: HostError }>(),
   refused: types<{ readonly error: HostError; readonly at: Done["at"] }>(),
@@ -47,45 +40,44 @@ const events = {
   }>(),
 };
 
-export type CheckpointEvent = InferEvents<typeof events>;
+export type CopyEvent = InferEvents<typeof events>;
 
-export const checkpoint = setup({
+export const copy = setup({
   schemas: {
-    context: types<CheckpointFacts>(),
-    input: types<CheckpointFacts>(),
-    meta: types<LeafMeta<ShownPhase, "checkpoint">>(),
+    context: types<CopyFacts>(),
+    input: types<CopyFacts>(),
+    meta: types<LeafMeta<ShownPhase, "copy">>(),
     events,
   },
 }).createMachine({
-  id: "checkpoint",
+  id: "copy",
   context: ({ input }) => input,
-  initial: "capturing",
+  initial: "publishing",
   states: {
-    capturing: {
+    publishing: {
       initial: "due",
       states: {
         due: {
-          meta: { phase: "capturing", activity: "read" },
+          meta: { phase: "publishing", activity: "read" },
           on: {
-            read: ({ event }) =>
-              event.awaiting ? undefined : { target: "sent" },
+            read: { target: "sent" },
             refused: ({ event }) => ({
-              target: "#checkpoint.failed",
+              target: "#copy.failed",
               context: { error: event.error, failedAt: event.at },
             }),
-            delete: { target: "#checkpoint.deleting.due" },
+            delete: { target: "#copy.deleting.due" },
           },
         },
         sent: {
-          meta: { phase: "capturing", step: "capture", activity: "follow" },
+          meta: { phase: "publishing", step: "publish", activity: "follow" },
           on: {
             reported: ({ context, event }) => {
               const handle = event.handle ?? context.handle;
 
               if (event.status === "done") {
                 return {
-                  target: "#checkpoint.ready",
-                  context: { handle, pin: event.pin ?? context.pin },
+                  target: "#copy.ready",
+                  context: { handle },
                 };
               }
 
@@ -93,19 +85,19 @@ export const checkpoint = setup({
 
               return cleared
                 ? {
-                    target: "#checkpoint.failed",
+                    target: "#copy.failed",
                     context: { error, failedAt: at },
                   }
                 : {
-                    target: "#checkpoint.discarding.due",
+                    target: "#copy.discarding.due",
                     context: { error, handle },
                   };
             },
             lost: ({ event }) => ({
-              target: "#checkpoint.discarding.due",
+              target: "#copy.discarding.due",
               context: { error: event.error },
             }),
-            delete: { target: "#checkpoint.deleting.draining" },
+            delete: { target: "#copy.deleting.draining" },
           },
         },
       },
@@ -113,33 +105,33 @@ export const checkpoint = setup({
     ready: {
       meta: { phase: "ready", activity: "none" },
       on: {
-        delete: { target: "#checkpoint.deleting.due" },
+        delete: { target: "#copy.deleting.due" },
         missing: ({ context, event }) =>
           event.host === context.host
             ? {
-                target: "#checkpoint.failed",
+                target: "#copy.failed",
                 context: { error: event.error, failedAt: event.at },
               }
             : undefined,
       },
     },
     discarding: undoingRegion(
-      "checkpoint",
-      "deleteCheckpoint",
+      "copy",
+      "deleteCopy",
       { due: "failed", sent: "failed", held: "failed" },
       ({ at }: Done) =>
-        ({ target: "#checkpoint.failed", context: { failedAt: at } }) as const
+        ({ target: "#copy.failed", context: { failedAt: at } }) as const
     ),
     deleting: deletingRegion(
-      "checkpoint",
-      "deleteCheckpoint",
+      "copy",
+      "deleteCopy",
       { due: "deleting", held: "deleting" },
       {
         reported: ({
           context,
           event,
         }: {
-          readonly context: CheckpointFacts;
+          readonly context: CopyFacts;
           readonly event: Done | NotDone;
         }) =>
           ({
@@ -156,43 +148,36 @@ export const checkpoint = setup({
   },
 });
 
-export type Leaf = LeafOf<typeof checkpoint>;
+export type Leaf = LeafOf<typeof copy>;
 
-export type CheckpointRow = Stated<CheckpointFacts, Leaf>;
-
-export const fromBuild = ({ build }: Pick<CheckpointRow, "build">): boolean =>
-  build !== undefined;
+export type CopyRow = Stated<CopyFacts, Leaf>;
 
 export const heldCopy = (
-  records: readonly CheckpointRow[],
+  records: readonly CopyRow[],
   build: string,
   host: string
-): CheckpointRow | undefined =>
+): CopyRow | undefined =>
   records.find((record) => record.build === build && record.host === host);
 
 const leasesOf = (
-  row: CheckpointRow,
-  kind: OperationOn<"checkpoint">["kind"]
+  row: CopyRow,
+  kind: OperationOn<"copy">["kind"]
 ): readonly Lease[] => {
-  const self: Lease = { resource: "checkpoint", name: row.name, mode: "own" };
+  const self: Lease = { resource: "copy", name: row.name, mode: "own" };
 
-  if (kind === "capture") {
+  if (kind === "publish") {
     return [{ resource: "machine", name: row.machine, mode: "share" }, self];
   }
 
   return [self];
 };
 
-export const checkpointChart = chartOf(
-  checkpoint,
-  "checkpoint",
-  (row, kind, { id, boot }) => ({
-    id,
-    kind,
-    resource: "checkpoint",
-    name: row.name,
-    host: row.host,
-    boot,
-    leases: leasesOf(row, kind),
-  })
-);
+export const copyChart = chartOf(copy, "copy", (row, kind, { id, boot }) => ({
+  id,
+  kind,
+  resource: "copy",
+  name: row.name,
+  host: row.host,
+  boot,
+  leases: leasesOf(row, kind),
+}));

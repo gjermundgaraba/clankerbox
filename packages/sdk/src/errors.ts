@@ -28,7 +28,7 @@ export class Invalid extends Schema.TaggedError<
 ) {}
 
 /**
- * The machine or checkpoint doesn't exist, or is kept only to say why its create or capture
+ * The machine doesn't exist, or is kept only to say why its create
  * failed, which the message gives with that error, or is being deleted. A `delete` that meets it
  * is done.
  */
@@ -86,11 +86,7 @@ export class NotBuilt extends Schema.TaggedError<
   { httpApiStatus: 412 }
 ) {}
 
-/**
- * What the request needs isn't made yet, which it names: `machine`, whose create or setup still
- * runs, so it can't be copied or captured, or `checkpoint`, whose capture still runs, so it can't
- * be restored.
- */
+/** The create or setup of `machine` is still running. */
 export class NotMade extends Schema.TaggedError<
   NotMade,
   { readonly brand: unique symbol }
@@ -99,16 +95,14 @@ export class NotMade extends Schema.TaggedError<
   {
     message: Schema.String,
     ...where,
-    machine: Schema.optionalKey(Schema.String),
-    checkpoint: Schema.optionalKey(Schema.String),
+    machine: Schema.String,
   },
   { httpApiStatus: 412 }
 ) {}
 
 /**
  * The runtime no longer has what the request needs, which it names: `machine`, which can then only
- * be deleted, or `checkpoint`, the source a create, restore or a template's build asked for, which
- * the host no longer holds.
+ * be deleted, or `copy`, the build disk a create asked for.
  */
 export class Missing extends Schema.TaggedError<
   Missing,
@@ -119,22 +113,8 @@ export class Missing extends Schema.TaggedError<
     message: Schema.String,
     ...where,
     machine: Schema.optionalKey(Schema.String),
-    checkpoint: Schema.optionalKey(Schema.String),
+    copy: Schema.optionalKey(Schema.String),
   },
-  { httpApiStatus: 412 }
-) {}
-
-/**
- * The checkpoint `id` holds RAM state saved under another runtime pin than the one the host runs,
- * and restores only under that one; or machine `id` runs a VM booted under another one, and is
- * captured or forked only once stopped, or running again after a start.
- */
-export class PinMismatch extends Schema.TaggedError<
-  PinMismatch,
-  { readonly brand: unique symbol }
->()(
-  "PinMismatch",
-  { message: Schema.String, ...where },
   { httpApiStatus: 412 }
 ) {}
 
@@ -235,7 +215,6 @@ export const hostErrors = [
   NotBuilt,
   NotMade,
   Missing,
-  PinMismatch,
   WrongState,
   Unsizable,
   ScriptFailed,
@@ -254,11 +233,11 @@ export const clankerboxErrors = [...hostErrors, Superseded] as const;
  * What a client's call fails with: what the control plane answers, and `Superseded`, which the
  * client makes. Each carries, where known: `action`, which the client sets; `id`, the resource the
  * error is about, which the control plane sets on `NotFound` and `Conflict` and the client sets to
- * the call's subject otherwise; and `made`, the resource a create, fork, restore or capture made
+ * the call's subject otherwise; and `made`, the machine a create made
  * or may have made: set on a failure after the control plane recorded the request, and on an
  * `Unavailable` whose answer was lost, which may leave it behind, but never on a refusal, which
- * made nothing. A machine whose copy or setup fails is deleted, again at each recheck while that
- * delete fails, and one whose preparation fails is kept.
+ * made nothing. A failed create deletes the machine, retrying at each recheck until it succeeds.
+ * A machine made from a base is kept if only its preparation fails.
  */
 export const ClankerboxError = Schema.Union(clankerboxErrors);
 
@@ -292,7 +271,6 @@ export const retryable = (error: ClankerboxError): boolean =>
       NotBuilt: () => false,
       NotMade: () => false,
       Missing: () => false,
-      PinMismatch: () => false,
       WrongState: () => false,
       Unsizable: () => false,
       ScriptFailed: () => false,

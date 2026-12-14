@@ -5,8 +5,6 @@ import { Internal, sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime, Duration, Effect, Logger, Option, Schedule } from "effect";
 import { expect } from "vite-plus/test";
 
-import { advancing } from "../src/chart.ts";
-import { checkpointChart } from "../src/checkpoint-chart.ts";
 import { machineChart } from "../src/machine-chart.ts";
 import { freshBoot } from "./chart-rows.ts";
 import {
@@ -78,7 +76,7 @@ const unsent = (
     type: "read",
     seen,
     boot: freshBoot(boot),
-    pin: undefined,
+
     id: `unsent-${name}`,
     at: DateTime.makeUnsafe(0),
     stoppedUnasked: new Internal({ message: "stopped unasked" }),
@@ -123,16 +121,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, asking, fake, restart, first } = yield* killedPlane();
 
-        yield* client.createMachine(request("dev"));
-        yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
-        yield* eventually(
-          client.getCheckpoint({ id: "snap" }),
-          ({ phase }) => phase === "ready"
-        );
+        yield* createWithLogin(client, "dev");
 
         const preparing = fake.holdNext("exec");
 
-        yield* asking.restoreMachine({ checkpoint: "snap", name: "copy" });
+        yield* asking.createMachine({ id: "copy", template: "keyed" });
         yield* preparing.entered;
 
         const told = yield* first.store.findMachine("copy").pipe(
@@ -157,7 +150,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(Option.map(rested, ({ handle }) => handle)).toStrictEqual(
           Option.map(told, ({ handle }) => handle)
         );
-        expect(counted(fake.calls, "restore copy")).toBe(1);
+        expect(counted(fake.calls, "create copy")).toBe(1);
       })
   );
 
@@ -424,14 +417,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a restore recorded but never sent copies its checkpoint, though a delete of the checkpoint came between",
+    "a create leased before template deletion can still clone its build after a restart",
     () =>
       Effect.gen(function* () {
         const { client, first, fake, planned, restart } = yield* killedPlane();
         const [host] = planned.hosts;
 
-        yield* client.createMachine(request("dev"));
-        yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
+        yield* createWithLogin(client, "dev");
         fake.calls.length = 0;
 
         const template = Option.getOrThrow(
@@ -447,12 +439,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           state: "making.due",
           prepared: false,
           hostKey: undefined,
-          source: { kind: "checkpoint", name: "snap" },
         });
         yield* unsent(first.store, host!.operations.boot, "copy", "unknown");
-        yield* advancing(first.store, checkpointChart)("snap", {
-          type: "delete",
-        });
+        yield* client.deleteTemplate({ id: "keyed" });
 
         const second = yield* restart;
 
@@ -461,7 +450,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ({ phase }) => ["settled", "failed"].includes(phase)
         );
 
-        yield* eventually(second.store.findCheckpoint("snap"), Option.isNone);
+        yield* eventually(second.store.copies, (copies) => copies.length === 0);
 
         expect([...at(copy), copy.error]).toStrictEqual([
           "running",
@@ -470,66 +459,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           undefined,
         ]);
         expect(
-          fake.calls.filter((call) =>
-            ["restore copy", "deleteCheckpoint snap"].includes(call)
+          fake.calls.filter(
+            (call) => call === "create copy" || call.startsWith("deleteCopy ")
           )
-        ).toStrictEqual(["restore copy", "deleteCheckpoint snap"]);
-      })
-  );
-
-  it.effect(
-    "a restore whose checkpoint a delete took first fails as NotFound, naming the checkpoint",
-    () =>
-      Effect.gen(function* () {
-        const { client, first, fake, planned, restart } = yield* killedPlane();
-        const [host] = planned.hosts;
-
-        yield* client.createMachine(request("dev"));
-        yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
-        fake.calls.length = 0;
-
-        const template = Option.getOrThrow(
-          yield* first.store.findMachine("dev")
-        );
-
-        yield* first.store.insertMachine({
-          ...template,
-          name: "copy",
-          instance: "unsent",
-          handle: undefined,
-          endpoint: undefined,
-          state: "making.due",
-          prepared: false,
-          hostKey: undefined,
-          source: { kind: "checkpoint", name: "snap" },
-        });
-
-        for (const event of [
-          { type: "delete" },
-          {
-            type: "read",
-            boot: freshBoot(host!.operations.boot),
-            id: "unsent-snap",
-            awaiting: false,
-            at: DateTime.makeUnsafe(0),
-          },
-        ] as const) {
-          yield* advancing(first.store, checkpointChart)("snap", event);
-        }
-
-        const second = yield* restart;
-
-        const copy = yield* eventually(
-          second.client.getMachine({ id: "copy" }),
-          ({ phase }) => ["settled", "failed"].includes(phase)
-        );
-
-        expect([
-          copy.phase,
-          copy.error?._tag,
-          copy.error?.message,
-        ]).toStrictEqual(["failed", "NotFound", "no checkpoint snap"]);
-        expect(fake.calls).not.toContain("restore copy");
+        ).toStrictEqual([
+          "create copy",
+          expect.stringMatching(/^deleteCopy /u),
+        ]);
       })
   );
 

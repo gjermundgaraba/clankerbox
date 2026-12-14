@@ -16,7 +16,7 @@ import type { Heard, Resource } from "../src/driver.ts";
 import { Unanswered } from "../src/hosts.ts";
 import type { Polled } from "../src/operations.ts";
 import type { Advanced, Lease, Operation, OperationOn } from "../src/store.ts";
-import { checkpointFlight, flight } from "./chart-rows.ts";
+import { copyFlight, flight } from "./chart-rows.ts";
 
 type State = "reading" | "following" | "rechecking" | "resting";
 
@@ -509,18 +509,18 @@ describe("a loop", () => {
           state: "reading",
         });
 
-        const capture = checkpointFlight("capture", { id: "capture" });
+        const publish = copyFlight("publish", { id: "publish" });
 
         const holding = { now: true };
 
         hooks.looking = (row) =>
           Effect.sync(() =>
-            holding.now ? { at: "busy", by: capture } : written(row, false)
+            holding.now ? { at: "busy", by: publish } : written(row, false)
           );
         hooks.operationOn = (resource, name) =>
           Effect.sync(() =>
-            holding.now && resource === "checkpoint" && name === "snap"
-              ? Option.some(capture)
+            holding.now && resource === "copy" && name === "snap"
+              ? Option.some(publish)
               : Option.none()
           );
 
@@ -547,10 +547,10 @@ describe("a loop", () => {
   it.effect("a wake cuts short a wait on a lease", () =>
     Effect.gen(function* () {
       const { counts, hooks, drive } = yield* harness({ state: "reading" });
-      const capture = checkpointFlight("capture", { id: "capture" });
+      const publish = copyFlight("publish", { id: "publish" });
 
-      hooks.looking = () => Effect.succeed({ at: "busy", by: capture });
-      hooks.operationOn = () => Effect.succeedSome(capture);
+      hooks.looking = () => Effect.succeed({ at: "busy", by: publish });
+      hooks.operationOn = () => Effect.succeedSome(publish);
 
       yield* drive("dev");
       yield* settled;

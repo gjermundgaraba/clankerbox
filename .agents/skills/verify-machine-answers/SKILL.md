@@ -102,7 +102,7 @@ table.
 
 A pass covers this scope, and only it:
 
-- **One machine**, created once. Copies (fork, restore, capture) and resize
+- **One machine**, created once. Build copies and resize
   are out, so a resize operation's `to`, a resize's stop and
   start of a running machine, and a failing step giving way to a resize owed,
   rest on `apps/server/tests`. A make's report may
@@ -175,16 +175,16 @@ A pass says nothing of these, which rest on tests or on nothing:
 
 - **One store and one control plane.** A second control plane over the same
   hosts, a wiped store and a restored backup are out. See README's leftovers.
-- **One machine, one host, one instance.** Copies, checkpoints, templates and
+- **One machine, one host, one instance.** Templates and
   their builds, resize, placement and a move on `Capacity`,
   a host of another release or contract, and every other machine's loop are
   out.
 - **No clock.** The two minutes a wait reads on before `Unavailable`, a failed
-  row's day, a tombstone's day and an expiry are out: the model's faults end,
+  row's day and a tombstone's day are out: the model's faults end,
   and its fairness answers every request.
 - **Drift and a late make only on `Drifting.cfg`,** without a crash, a
   partition or a lost delivery, and each at most once.
-- **The host's own rules beyond the fence:** the RAM budget, a pin, a hook, a
+- **The host's own rules beyond the fence:** the RAM budget, a hook, a
   guest's preparation, and what a runtime does to a VM inside a step.
 
 ## Coverage and sync
