@@ -726,7 +726,7 @@ export const make = (
           ),
           Effect.mapError(internal(`couldn't search for ${machine.name}`))
         ),
-      derivedCopyHandle: (copy) => Handle.make(snapshotName(copy)),
+      derivedCopyHandle: () => undefined,
       observe: (machines) => {
         const [only] = machines;
 

@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { StatementSync } from "node:sqlite";
 
+import { Handle } from "@clankerbox/host-contract";
 import { Conflict, Internal } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Array as Arr,
@@ -88,6 +89,7 @@ const schema = `CREATE TABLE machines (
     handle TEXT,
     UNIQUE(build, host)
   ) STRICT;
+  CREATE INDEX copies_by_builder ON copies(builder_instance);
   CREATE TABLE templates (
     name TEXT PRIMARY KEY,
     created_at TEXT NOT NULL
@@ -282,6 +284,7 @@ const updateIn = (
 
 const rowOf = Schema.decodeUnknownSync(StoredMachine);
 
+const publishedOf = Schema.decodeUnknownSync(Schema.Struct({ handle: Handle }));
 const copyOf = Schema.decodeUnknownSync(StoredCopy);
 
 const operationOf = Schema.decodeUnknownSync(Operation);
@@ -405,6 +408,10 @@ export const open = (
     );
 
     const selectCopy = yield* prepare("SELECT * FROM copies WHERE name = ?");
+
+    const selectPublished = yield* prepare(
+      "SELECT handle FROM copies WHERE builder_instance = ? AND handle IS NOT NULL"
+    );
 
     const selectBuildCopy = yield* prepare(
       "SELECT * FROM copies WHERE build = ? AND host = ?"
@@ -676,6 +683,11 @@ export const open = (
       copies: sql("list copies", () =>
         selectCopies.all().map((raw) => copyOf(raw))
       ).pipe(Effect.withSpan("Store.copies")),
+      publishedBy: Effect.fn("Store.publishedBy")((instance) =>
+        sql(`read disks of builder ${instance}`, () =>
+          selectPublished.all(instance).map((raw) => publishedOf(raw).handle)
+        )
+      ),
       findCopy: Effect.fn("Store.findCopy")((name) =>
         sql(`read copy ${name}`, () => {
           const row = selectCopy.get(name);

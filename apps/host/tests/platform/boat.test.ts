@@ -49,6 +49,7 @@ import type { Interface, RuntimeError, Target } from "../../src/runtime.ts";
 import { fakeBoat } from "../fake-boat.ts";
 import type { FakeBoat, FakeBoatOptions } from "../fake-boat.ts";
 import { cutAndLeftRunning } from "../guest-processes.ts";
+import { finished, runner } from "../operations-kit.ts";
 import { runtimeContract } from "../runtime-contract.ts";
 import { stallingHttp } from "../stalling-http.ts";
 
@@ -477,8 +478,20 @@ describe("the boat runtime over fake boat", () => {
           expect(boat.snapshots.get(handle)?.status).toBe("ready");
           const other = yield* made(runtime, "other");
           yield* runtime.stop(other);
-          expect((yield* Effect.flip(runtime.publish(other, copy)))._tag).toBe(
-            "Internal"
+
+          const host = yield* runner({ runtime: () => runtime }).pipe(
+            Effect.provide(NodeServices.layer)
+          );
+
+          const refused = yield* finished(host, {
+            _tag: "publish",
+            machine: other,
+            copy,
+          });
+
+          expect(refused.error?._tag).toBe("Internal");
+          expect(boat.snapshots.get(handle)?.sourceSandboxId).toBe(
+            machine.handle
           );
           expect(posts(boat, "/saved-snapshots")).toStrictEqual([]);
         })
@@ -487,7 +500,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "a machine boots once with the builder’s disk and a host key of its own",
+    "builder removal prunes a late save but preserves the disk a new machine boots with a key of its own",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -508,6 +521,37 @@ describe("the boat runtime over fake boat", () => {
           const build = { name: "build", instance: instanceOf("build") };
           const handle = yield* runtime.publish(source, build);
 
+          const key = hostKeyOf(boat, source.handle);
+
+          const host = yield* runner({ runtime: () => runtime }).pipe(
+            Effect.provide(NodeServices.layer)
+          );
+
+          yield* boat.landSaveDuringDelete;
+
+          const late = yield* finished(host, {
+            _tag: "publish",
+            machine: source,
+            copy: { name: "late", instance: instanceOf("late") },
+          });
+
+          expect(late.status).toBe("failed");
+
+          const removed = yield* finished(host, {
+            _tag: "remove",
+            machine: source,
+            keep: [handle],
+          });
+
+          expect(removed.status).toBe("done");
+          expect(boat.sandboxes.has(source.handle)).toBe(false);
+          expect([...boat.snapshots.keys()]).toStrictEqual([handle]);
+
+          const restarted = Context.get(
+            yield* Layer.build(Layer.provide(boat.layer, services)),
+            Runtime
+          );
+
           const origin = {
             _tag: "copy",
             copy: { ...build, ...sizeClasses.small, handle },
@@ -522,18 +566,16 @@ describe("the boat runtime over fake boat", () => {
             ...sizeClasses.medium,
           };
 
-          const copy = yield* runtime.make(machine, origin, 10_022);
+          const copy = yield* restarted.make(machine, origin, 10_022);
 
           expect(startsSince(boat, from)).toBe(1);
           expect(
-            yield* runtime.sizes({ ...machine, handle: copy.handle })
+            yield* restarted.sizes({ ...machine, handle: copy.handle })
           ).toStrictEqual(sizeClasses.medium);
           expect(
             readFileSync(path.join(rootOf(boat, copy.handle), "marker"), "utf8")
           ).toBe("kept\n");
-          expect(hostKeyOf(boat, copy.handle)).not.toBe(
-            hostKeyOf(boat, source.handle)
-          );
+          expect(hostKeyOf(boat, copy.handle)).not.toBe(key);
         })
       ),
     30_000
@@ -707,36 +749,6 @@ describe("the boat runtime over fake boat", () => {
             boat.calls.filter((line) => line.includes("/resume"))
           ).toHaveLength(3);
           expect(boat.starts() - from).toBe(0);
-        })
-      ),
-    30_000
-  );
-
-  it.live(
-    "a save that lands while its sandbox is deleted is among its copies once the sandbox is gone",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const machine = yield* made(runtime, "dev");
-
-          yield* runtime.stop(machine);
-          yield* boat.landSaveDuringDelete;
-          yield* Effect.flip(
-            runtime.publish(machine, {
-              name: "snap",
-              instance: instanceOf("snap"),
-            })
-          );
-
-          expect(boat.snapshots.size).toBe(0);
-
-          yield* runtime.delete(machine);
-
-          expect(boat.sandboxes.has(machine.handle)).toBe(false);
-          expect(
-            (yield* runtime.copiesOf(machine)).map(({ handle }) => handle)
-          ).toStrictEqual([...boat.snapshots.keys()]);
-          expect(boat.snapshots.size).toBe(1);
         })
       ),
     30_000

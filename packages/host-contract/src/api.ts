@@ -100,7 +100,7 @@ export const Step = Schema.Union([
   }),
   Schema.TaggedStruct("publish", {
     machine: MachineRef,
-    copy: CopyRef,
+    copy: Ref,
   }),
   Schema.TaggedStruct("deleteCopy", { copy: Ref }),
 ]);

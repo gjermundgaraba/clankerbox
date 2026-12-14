@@ -45,15 +45,6 @@ export const hasEndpoint = (
 export const mayHoldVm = (row: MachineRow): boolean =>
   machineChart.stageOf(row.state) !== "undone";
 
-const keptBy = (store: Store, builder: MachineRow) =>
-  Effect.map(store.copies, (rows) =>
-    rows.flatMap((row) =>
-      row.builderInstance === builder.instance && row.handle !== undefined
-        ? [row.handle]
-        : []
-    )
-  );
-
 const others = (store: Store, found: MachineRow) =>
   Effect.map(store.machines, (rows) => {
     const onHost = rows.filter(
@@ -141,7 +132,9 @@ export const machineStep = (
         return {
           _tag: "remove",
           machine: identityOf(found),
-          ...(building ? { keep: yield* keptBy(store, found) } : {}),
+          ...(building
+            ? { keep: yield* store.publishedBy(found.instance) }
+            : {}),
           ...hook,
         };
       }
@@ -204,7 +197,7 @@ export const copyStep = (
 
         return {
           _tag: "publish",
-          copy: copyRefOf(record),
+          copy: identityOf(record),
           machine: refOf(builder.value),
         };
       }

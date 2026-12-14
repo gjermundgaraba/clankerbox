@@ -234,6 +234,9 @@ export interface Interface {
   ) => Effect.Effect<Advanced<Rows[K]>, Internal>;
   readonly expire: (before: DateTime.Utc) => Effect.Effect<void, Internal>;
   readonly copies: Effect.Effect<readonly CopyRow[], Internal>;
+  readonly publishedBy: (
+    builderInstance: string
+  ) => Effect.Effect<readonly Handle[], Internal>;
   readonly findCopy: (
     name: string
   ) => Effect.Effect<Option.Option<CopyRow>, Internal>;
