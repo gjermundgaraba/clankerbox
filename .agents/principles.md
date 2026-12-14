@@ -10,13 +10,13 @@ Each principle quotes what Gjermund actually said, with the decision that showed
 
    > "I want this repo to become simpler so I don't want to add complexity."
 
-2. **General, composable modules designed for the future.** Avoid unnecessary complexity but design for the future, with general modules that don't hardcode rules, fallbacks and convoluted logic to fit a narrow set of use cases. Put guidance and multi-step judgement in agent instructions and skills instead of rigid code (see the `architecture` skill). Check the design against the open issues in the Linear project "clankerbox repo" and what Gjermund has said is coming, and say which ones each choice was checked against. When a simple option fits them all, take it, and build no speculative generality ahead of need. When the simple option would force one of those issues into a redesign, the fuller general design is the simple one.
+2. **General, composable modules designed for the future.** Avoid unnecessary complexity but design for the future, with general modules that don't hardcode rules, fallbacks and convoluted logic to fit a narrow set of use cases. Put guidance and multi-step judgement in agent instructions and skills instead of rigid code (see the `architecture` skill). Check the design against the open issues for this repository and what Gjermund has said is coming, and say which ones each choice was checked against. When a simple option fits them all, take it, and build no speculative generality ahead of need. When the simple option would force one of those issues into a redesign, the fuller general design is the simple one.
 
    > "Is this the correct way to do this for a generalized system that matches future needs that have been discussed and that are in the backlog/progress/etc?"
 
    > "The workflow concept was never meant to be a hardcoded complex web of perfect execution... it was meant to be generic so you could easily compose them and rely mostly on skills and agent instructions."
 
-   In Loom, on a chat redesign, he accepted leaving out a general adapter for every channel until a later channel needs it.
+   On a chat redesign, he accepted leaving out a general adapter for every channel until a later channel needs it.
 
 3. **No special handling for unlikely corner cases.** Accept what the simplest design does on a rare race or edge case. The rule and its one exception, a hard boundary, are in the `architecture` skill.
 
@@ -28,7 +28,7 @@ Each principle quotes what Gjermund actually said, with the decision that showed
 
    > "churn and breaking changes are fine."
 
-   In Loom, to get rid of a checkpoint migration, he cancelled the runs waiting on the old checkpoint versions instead of keeping code for them.
+   To get rid of a checkpoint migration, he cancelled the runs waiting on the old checkpoint versions instead of keeping code for them.
 
 5. **The change can include the refactor.** A change can include the refactoring that makes the design simpler. Put that refactor in the spec instead of bolting the feature onto the old shape.
 

@@ -1,6 +1,6 @@
 ---
 name: no-comments
-description: "Strip code comments down to what AGENTS.md's comment rule keeps: spawn Comment Sicko, fix accepted findings, and offer encodings for claimed constraints. Use when asked to remove comments from a diff or files, and for landing-a-change's comment pass."
+description: "Strip code comments down to what AGENTS.md's comment rule keeps: get an independent review, fix accepted findings and offer to enforce constraints. Use when asked to remove comments from a diff or files, and for landing-a-change's comment pass."
 license: MIT
 metadata:
   upstream-source: "https://github.com/cursor/plugins"
@@ -41,19 +41,17 @@ metadata:
 
 # No comments
 
-Spawn Comment Sicko. Act on accepted findings.
+Use the caller's files or diff, otherwise the branch's committed diff against its base, normally `main`. Include every comment on a declaration or block the diff adds, moves or changes, even when the comment predates the diff.
 
-Defer to Comment Sicko's fresh perspective.
+## Independent review
 
-## Scope
+Give a fresh, read-only reviewer the exact scope, base, paths and [review brief](references/comment-sicko.md). Include any in-scope uncommitted changes in the material it can read. Keep unrelated edits intact. The reviewer needs no conversation history.
 
-Use the caller's files or diff, else the branch's committed diff against the base branch, default `main`. A diff's scope is every comment on a declaration or block it adds, moves or changes, whether the comment is new, moved or old.
+If you can't get an independent review, say which check is missing and why. Continue the other checks and leave the independent pass open.
 
-## Steps
+## Act on the findings
 
-1. Start on a clean working tree, so `git diff` shows only the subagent's edits; if it isn't clean, stop and ask the caller to commit first. Invoking this skill is a request to delegate the review, so spawn a subagent for it and never follow `references/comment-sicko.md` yourself. Use the host's subagent tool that can edit files and starts without this conversation's history, such as a new agent rather than a fork in Claude Code, or `spawn_agent` with `fork_turns: "none"` in Codex. Brief it with `Read <path> and follow it.`, where `<path>` is the absolute path of `references/comment-sicko.md` in this skill's folder, pass the scope as this skill's Scope section defines it, with a diff's base and its paths relative to the repository root, and do not restate its rules. If the host cannot spawn a subagent, stop and fail `/no-comments`.
-2. Inspect its report and its edits with `git diff`. Reject application-code edits, scope escapes, exception-protected deletions, misstated `MUST KILL` reasons, and flags that treat kept intentional code as guilty. Reshape flags on our-code surprises stay actionable. Do not restore those comments. A keep survives only with proof that a keep-list exception applies. Audit missed scoped lint and type-checker suppressions. Correctness or safety suppressions stay actionable `MUST KILL`s, except one AGENTS.md's comment rule keeps. Restore deletions only with exact exceptions and scoped proof. Before accepting thin `IMPORTANT` or `do not remove` kills or keeps, trace their symbol or trace their rationale per [references/rationale.md](references/rationale.md). If a kill is ambiguous, do not restore. If a keep is refuted or still ambiguous, delete it. Undo each edit you reject.
-3. Fix trivial accepted flags directly by deleting a dead path, dropping a parameter, or using the real API. If any fix needs a shape, sketch it once for the accepted set and surrounding code. Trace every system the change touches, then sketch two different shapes (types, signatures, module boundaries) and pick the one the `architecture` skill favours. Stop at the sketch. The sketch shapes. Step 4 implements.
-4. Fix the root cause as the `architecture` skill says, without leaving the scope: where that fix reaches beyond it, land the smallest in-scope fix and report the rest open. Remove every named workaround.
-5. Constraint comments say `do not remove`, `do not change wording`, or `talk to X before changing`. Leave keeps about things we cannot change. Offer the cheapest in-scope type, runtime, test, or CI lint. Wait for interactive approval. Unattended runs require caller pre-approval. If approved, encode then delete. Otherwise delete, report the constraint open, and sketch out-of-scope work.
-6. Report the deletion count, restored comments, design sketch, fixes, encoding offers, encodings, unenforced constraints, and other open work.
+1. Check each finding and any missed suppressions against AGENTS.md's comment rule. Reject out-of-scope findings and keep comments with a verified exception. Trace disputed claims through the code and [its history](references/rationale.md).
+2. Set aside constraint comments for step 3. Remove other comments that lack an exception. When a comment explains a surprise in our code, fix the cause as the `architecture` skill says. Stay within scope and report any work that falls outside it.
+3. For a constraint our code could enforce, offer the cheapest in-scope type, runtime check, test or lint rule. Get approval before encoding it. An unattended run needs the caller's pre-approval. If approved, encode it before deleting the comment. Otherwise remove the unsupported comment and report the open constraint.
+4. Check the resulting diff against the starting files. Summarize removals, disputed findings and their evidence, code fixes and any open decisions or missing checks. Omit empty categories.

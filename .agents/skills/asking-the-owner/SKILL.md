@@ -8,7 +8,7 @@ description: "How to ask a person a question when work waits on their answer or 
 Ask a person a question only when work waits on their answer or yes. Ask through the route your brief or your host gives for questions, so the answer comes back to you; when there is none, or the person is the one prompting you, ask in your reply. Never ask in a report or a post, where nobody answers.
 
 - Ask in plain words and say what changes in practice, not what changes in the code: a person who doesn't read the code can't answer a question put in its terms.
-- Ask one question for each decision you wait on. A yes on a spec is one question that lists the spec's choices. Give with it what they need to read, such as the spec and the background, the answers they are likely to give, and your recommendation and why.
+- Ask one question for each decision you wait on. Put the question and your recommendation in the first one or two lines. Follow with two or three short options and their practical tradeoffs, then only the links or background needed to decide. A yes on a spec is one question that lists the spec's choices.
 - Keep working on everything the answer doesn't change.
 
 ## Reviews by a person

@@ -1,6 +1,6 @@
 ---
 name: correct
-description: "Find the mistakes agents keep repeating in this repo and make each one impossible. Try architecture first, then types, then a lint whose error names the fix, then a test, and write docs last. Prove each check fails on a real past mistake. Repeat this each time the operator corrects you. Use for /correct."
+description: "Use when the same mistake recurs. Check the evidence, prevent the repeated mistake and prove the check catches a real past example."
 license: MIT
 metadata:
   upstream-source: "https://github.com/cursor/plugins"
@@ -14,13 +14,13 @@ metadata:
 
 # Correct
 
-The operator keeps correcting agents in this repo for the same mistakes. Change the repo so the next agent can't make them.
+Check a correction against the code and the requested outcome. Fix a verified mistake now. If the evidence still supports the original choice, explain why. An explicit standing decision follows AGENTS.md's Standing rules.
 
 Assume every contributor is an agent that sees only the files it opened, copies the nearest example, and takes the shortest path that compiles. Design the repo so a change that looks right from one file is right for the whole repo.
 
 ## Find the mistake classes
 
-First, read recent commits, reverts, review comments, agent instruction files, and comments that explain workarounds. Group the mistakes into classes. A class counts once it has happened twice.
+Look for the same mistake in commits, reverts, review comments and workarounds. Group mistakes by cause. Require two distinct occurrences before adding a general rule. Several comments on one mistake count once.
 
 ## Fix each class at the highest level that works
 
@@ -31,10 +31,10 @@ First, read recent commits, reverts, review comments, agent instruction files, a
 
 ## Fix and prove
 
-Then fix the most frequent classes now, one commit each. Prove each new check fails on a real past mistake. Run the same command locally and in CI. Exceptions take the form AGENTS.md's Enforced rules give them.
+Then fix the most frequent classes now, one commit each. Prove each new check fails on a real past mistake. Run the same command locally and in CI.
 
 ## Keep the rule table
 
-Last, keep a table in `AGENTS.md` that pairs each rule with what enforces it. When the operator corrects you, fix the mistake and add the rule. If the rule was already there and nothing enforces it, that's a repeat, so fix it at the highest level in the same change. Drop a rule once its mistake can't happen.
+For each recurring mistake that can still happen, pair its rule with what enforces it in `AGENTS.md` under Enforced rules. If a rule already exists, address the gap in its enforcement. Drop the row once the mistake can't happen.
 
-**Reply:** each class with its evidence, the level you picked, and why a higher level didn't work.
+**Reply:** one bullet per class naming the mistake, its evidence, and the enforcement added: commit, type, lint or test. Note why a higher level didn't work only when it isn't obvious.

@@ -9,37 +9,44 @@ Load the `review-findings` skill with this one.
 
 ## The order
 
+Run the checks that apply to the change. Start with the verification skill's readiness check. If a check fails or cannot run, give the command and error. A check you didn't try is unfinished work.
+
+A change with no issue, such as one asked for directly, skips each step about its issue, here and in the report `.agents/handoff.md` describes, and takes the requester's outcome wherever a step names the issue's "Done when".
+
 1. Commit the change and run the `no-comments` skill on the branch. This step pre-approves encoding each constraint comment as the cheapest in-scope type, runtime check, test or lint rule. Commit what you accept.
-2. Run the verify command AGENTS.md names, then check the change by hand with the project's verification skill, end to end where the skill can run it. Say in your report what you ran and what you could not run. When the project has no verification skill yet, write one with the `create-verification-skill` skill; when the skill no longer matches the app, fix it with `maintain-verification-skill`.
+2. Run `vp run ready`. For a change to the CLI, SDK, server or host, exercise it with `verify-clankerbox`. Run `verify-machine-answers` for changes its scope covers. For skills or documentation, check the instructions and links against the checkout.
 3. Push the branch.
-4. Start a subagent to review the pushed branch. Its prompt is the text below, word for word, with SCOPE/DIFF replaced by the repository and the branch and OUTCOME by the issue's "Done when", or the requester's outcome when there is no issue, followed only by the requester's words, quoted:
+4. Start a subagent to review the pushed branch. Its prompt is the text below, word for word, with SCOPE/DIFF replaced by the repository and the branch and OUTCOME by the issue's "Done when", or the requester's outcome when there is no issue, followed by PROOF, each check from step 2 with its result, and then only the requester's words, quoted:
 
-   > Use the deslop and architecture skills to review SCOPE/DIFF for correctness and worthwhile simplifications in code and architecture. The change exists to reach this outcome: OUTCOME. Judge the branch against that outcome, not against its own mechanism, and question every part of it: could it reach the outcome with fewer pieces? Identify concrete opportunities to improve maintainability, reduce hand-rolled solutions, cut special handling for unlikely corner cases, and remove product or code constraints that are unnecessarily restrictive (including agent behavior better left to prompts or skills). Do not assume all requirements and special cases need to be maintained, especially if removing them opens up opportunities. Do not edit files.
+   > Use the deslop and architecture skills to review SCOPE/DIFF for correctness and worthwhile simplifications in code and architecture. The change exists to reach this outcome: OUTCOME. Judge the branch against that outcome, not against its own mechanism, and question every part of it: could it reach the outcome with fewer pieces? Identify concrete opportunities to improve maintainability, reduce hand-rolled solutions, cut special handling for unlikely corner cases, and remove product or code constraints that are unnecessarily restrictive (including agent behavior better left to prompts or skills). Do not assume all requirements and special cases need to be maintained, especially if removing them opens up opportunities. Then check the proof below: a product change needs an end-to-end run of `verify-clankerbox`, and a check that didn't run needs the command that failed and its error. Name each check that is missing. Do not edit files.
 
-   Unless the change is small as `ticket-spec` says, start a second subagent in the same turn, so both run at once, with this prompt, filled the same way and followed by the spec's link when there is one and the requester's words, quoted:
+   In the same turn, start one more subagent for each review that applies:
 
-   > Use the long-term-review and architecture skills to review SCOPE/DIFF. The change exists to reach this outcome: OUTCOME. Do not edit files.
+   - `long-term-review` unless the change is small as `ticket-spec` says.
+   - `database-review` if the branch changes the database schema, stored data or how the application reads or writes it, even for a small change like calling an existing query in a loop.
+
+   Fill this prompt the same way, replacing SKILL with the review skill. Follow it with the spec's link when there is one and the requester's words, quoted:
+
+   > Use the SKILL and architecture skills to review SCOPE/DIFF. The change exists to reach this outcome: OUTCOME. Do not edit files.
 
 5. Handle their findings with the `review-findings` skill, and push again.
-6. Open the PR as "The pull request" says, set the issue In Review as `issue-tracking` says, and ask for a person's review of the PR as the `asking-the-owner` skill's "Reviews by a person" says. An approval on the PR counts as their yes. Wait for the PR's checks, comments and that review, with whatever your host offers to wake you on them.
+6. Open the PR as "The pull request" says, link it to the issue as `issue-tracking` says, and ask for a person's review of the PR as the `asking-the-owner` skill's "Reviews by a person" says. An approval on the PR counts as their yes. Wait for the PR's checks, comments and that review, with whatever your host offers to wake you on them.
 
 When a PR was opened without steps 1 to 5, run them now. New comments on a PR don't restart them: handle those as "Ready to merge" says.
 
 ## The pull request
 
-The title says in plain words what changes for the people who use the project. The description is for a reviewer who hasn't seen the ticket, in this order:
+The title says in plain words what changes for the people who use the project. Keep the description a briefing a reviewer can read in under a minute, and apply the `unslop` skill. Use this order:
 
-- **Why:** the problem or request the change answers, with a link to the issue or spec.
+- **Why:** follow the [requester’s reason](../technical-writing/SKILL.md#the-requesters-reason) and link the issue or spec when there is one.
 - **How:** the approach in a few lines, in the design's own terms, not a list of files.
 - **Database:** each change to a database's schema or stored data, with the reason for it. Leave it out when no database changes.
 - **Watch for:** each thing a reviewer must know before merging, such as a breaking change, a behaviour that changes, a migration, a choice you made by yourself, or a check you could not run. Leave it out when there is none.
-- **Proof:** each check from step 2 with the result that settles it, such as the command and its decisive output, or what the end-to-end run did and showed. When users can see the change, show it: each state it changes as one row of a table with the columns State, Before and After, so the two screenshots sit side by side, and a recording from the run in step 2 of each interaction it changes, such as a dialog opening, a form refusing input or a page scrolling.
+- **Proof:** one short line per check from step 2 naming what ran and its decisive result. Put raw command output or long verification logs inside a collapsible `<details>` block only when helpful, and never paste verbose passing logs inline. For CLI changes, include the command and the relevant output. Remove credentials and personal data from all evidence.
 
-The before screenshots are the ones `ticket-spec` has you take before your first edit. If you have none, run the base commit in a git worktree beside your branch and take them there. Leave a before out only for a state that is new, or when the base won't run, and say why in its Before cell.
+For a visual change, show the same states before and after, with a recording of changed interactions. Inspect every frame for private data before sharing. Use the host’s attachment uploader when available.
 
-Stop each recording before the browser or app closes, or the file can be empty, and convert it to an H.264 MP4 with ffmpeg. Look at every file before it leaves your machine, each recording as ffmpeg frame strips that cover all of it, since an image viewer shows only a video's first frame. No key, token, cookie, connection string or personal data may show in it, nor in the text: crop it, re-record it, or leave it out and say why.
-
-Upload the files with `--attach` on `gh pr create` or `gh pr edit`, run with the classic `repo`-scope token AGENTS.md names, so GitHub shows images inline and plays video. Write each file in the description as `![<state>](./<file>)`, a recording alone in its paragraph: `gh` replaces only those, so check with `gh pr view --json body` that no local path is left.
+Otherwise upload the files with `--attach` on `gh pr create` or `gh pr edit`, run with the classic `repo`-scope token AGENTS.md names, so GitHub shows images inline and plays video. Write each file in the description as `![<state>](./<file>)`, a recording alone in its paragraph: `gh` replaces only those, so check with `gh pr view --json body` that no local path is left.
 
 Without such a token, push the files in a commit no branch holds to `refs/evidence/<branch>`, on top of it when it exists, embed images by their `blob/<commit>/<file>?raw=true` URL, and for a recording embed a GIF of it and link the MP4.
 
@@ -53,4 +60,4 @@ A PR is fully ready once every CI check on its head commit is green or skipped, 
 - Keep the bot loop short. Handle the bots' comments with the `review-findings` skill in one push, and answer each one you don't act on, on the PR, with a reason. Don't wait for the bots to review again or resolve their comments. When a later bot round names a real bug or a design problem, fix it; answer anything else and merge.
 - Human comments always get fixed or answered.
 
-Merge it once it is fully ready. Merging may only add it to a merge queue: it has merged once it is on main, and when the queue drops it, fix why and queue it again. Then check the deploy with the project's live-check skill if it has one; that skill says how to tell the change is live, since a check before the rollout sees the old version, and how to tell the service is healthy. Check first that the service is healthy since the deploy, then that the change works the way its users use it. Set the issue Done once the PR merges, or, when the project has a live-check skill, once that check passes. Report as `.agents/handoff.md` says.
+Merge it once it is fully ready. Merging may only add it to a merge queue: it has merged once it is on main, and when the queue drops it, fix why and queue it again. Close the issue as `issue-tracking` says and report as `.agents/handoff.md` says.
