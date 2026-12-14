@@ -3,7 +3,7 @@ import { HostId } from "@gjermundgaraba/clankerbox-sdk";
 import { Schema } from "effect";
 import { expect } from "vite-plus/test";
 
-import { liveHostId, liveRun, runOfLabel, runOfName } from "./marks.ts";
+import { liveHostId, liveRun, runOfLabel } from "./marks.ts";
 
 describe("the live suites' run marks", () => {
   it("are their runs' host IDs, and no real host's", () => {
@@ -31,8 +31,6 @@ describe("the live suites' run marks", () => {
 });
 
 describe("what a listed resource says of its live run", () => {
-  const instance = "0123456789abcdef0123456789abcdef";
-
   it("is the run a boat sandbox's host label names, and none for any other label", () => {
     expect(
       [
@@ -47,30 +45,6 @@ describe("what a listed resource says of its live run", () => {
     ).toStrictEqual([
       "0live-a1b2c3",
       undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ]);
-  });
-
-  it("is the run a smol cloud machine's name carries, and none for any other name", () => {
-    expect(
-      [
-        `cbx-0live-a1b2c3-${instance}`,
-        `cbx-0live-a1b2c3-${instance}-x`,
-        "cbx-0live-a1b2c3-src",
-        `cbx-0live--${instance}`,
-        `cbx-prod-${instance}`,
-        `0live-a1b2c3-${instance}`,
-        null,
-        undefined,
-      ].map(runOfName)
-    ).toStrictEqual([
-      "0live-a1b2c3",
-      "0live-a1b2c3",
-      "0live-a1b2c3",
       undefined,
       undefined,
       undefined,

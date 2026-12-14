@@ -93,9 +93,9 @@ One app per program: `clankerbox`, `clankerbox-server` and `clankerbox-host`
 publish from `apps/`, at the SDK's version. The CLI imports the SDK; the server
 and the host import the SDK, the host contract (`packages/host-contract`) and
 the guarded server each listens with (`packages/serving`), and the server never
-imports the host, which it reaches only over the network;
+imports the host, which it reaches only through the host API;
 the SDK imports none of them. A client never reaches a host's API: it knows
-one URL, and hosts only as the operator's views `hosts` and `capacity`. Each
+one control plane endpoint, and hosts only as the operator's views `hosts` and `capacity`. Each
 package's `package.json` dependencies hold that boundary, since pnpm resolves
 nothing else. Its dev dependencies resolve in `src` as well, so the lint fence
 keeps an app's `src` off the apps its tests take. Tests are the one place apps
@@ -118,15 +118,12 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   own, since test files run at once and a port one file's machine frees is
   free for another's to take.
 - Each runtime passes `apps/host/tests/runtime-contract.ts` over its own fake
-  provider. agent-sandbox's runs over a real kind cluster instead:
-  `vp run test:kind` in `apps/host` makes the cluster with the agent-sandbox
-  controller through `tests/kind/cluster.sh`, and CI runs it as shards of
-  `tests/kind` by file, each on its own cluster.
-- `vp run test:live` in `apps/host`, with `SMOL_MACHINES_API_KEY` or
-  `BOAT_API_KEY` (and `BOAT_ENVIRONMENT` for a key limited to one environment) set, checks the real accounts. It
-  never runs in CI. It spends money on the operator's account. To check one
-  account, run its suite alone, `CLANKERBOX_LIVE=1 vp test
-  tests/live/<runtime>.test.ts`, in a shell that loads the key for that
+  provider.
+- `vp run test:live` in `apps/host`, with
+  `BOAT_API_KEY` (and `BOAT_ENVIRONMENT` for a key limited to one environment) set, checks the real account. It
+  never runs in CI. It spends money on the operator's account. Run
+  `CLANKERBOX_LIVE=1 vp test
+  tests/live/boat.test.ts`, in a shell that loads the key for that
   command alone and never with `set -x`. After a killed run,
   `CLANKERBOX_LIVE_LIST_ONLY=1` shows what the next sweep would take.
 - `tests/live/smolvm.test.ts` drives the real smolvm runtime, as root, with
@@ -194,9 +191,9 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   finds of the row's instance, never on a VM by its name alone.
 - **A delete answers for its instance for good.** Once a runtime's `delete`
   has answered for an instance, anything of that instance that appears later is
-  deleted, and the control plane never makes that instance again. The rented
-  runtimes keep that with a tombstone of each instance in their `stateDir`
-  (`platform/tombstones.ts`). Nothing else deletes for want of a claim, so a
+  deleted, and the control plane never makes that instance again. A boat
+  host keeps a tombstone of each instance in its `stateDir`
+  (`platform/boat/tombstones.ts`). Nothing else deletes for want of a claim, so a
   wiped or second store deletes nothing of another store's. The README's
   Leftovers at a provider says what that leaves.
 - **Leases are rows.** They are the `operations` table, taken in the write that
@@ -207,7 +204,7 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   closes before its command exits runs `endScript` through the runtime's own
   `exec` before the close goes on. A stop or remove step first ends its
   machine's execs in flight. Smolvm's agent ends a cut command too; a Tart
-  guest, boat, smol cloud and agent-sandbox leave it running, measured on each,
+  guest and boat leave it running, measured on each,
   and the fake runtime's `cut` models each.
 - **Setup scripts stay in memory, on both sides, but for a macOS guest's
   disk.** They may carry secrets, and are never stored or logged. A make that

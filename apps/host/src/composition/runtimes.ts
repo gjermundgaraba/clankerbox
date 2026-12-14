@@ -3,9 +3,7 @@ import type { FileSystem, Layer, Path, Schema } from "effect";
 import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 
-import * as AgentSandbox from "../platform/agent-sandbox/agent-sandbox.ts";
 import * as Boat from "../platform/boat/boat.ts";
-import * as SmolCloud from "../platform/smol-cloud/smol-cloud.ts";
 import * as Smolvm from "../platform/smolvm/smolvm.ts";
 import * as Tart from "../platform/tart/tart.ts";
 import type { CannotStart, Runtime } from "../runtime.ts";
@@ -21,17 +19,9 @@ type RuntimeLayer = Layer.Layer<
 >;
 
 export const runtimes = {
-  "agent-sandbox": {
-    settings: AgentSandbox.AgentSandboxSettings,
-    layer: AgentSandbox.layer,
-  },
   boat: { settings: Boat.BoatSettings, layer: Boat.layer },
   smolvm: { settings: Smolvm.SmolvmSettings, layer: Smolvm.layer },
   tart: { settings: Tart.TartSettings, layer: Tart.layer },
-  "smol-cloud": {
-    settings: SmolCloud.SmolCloudSettings,
-    layer: SmolCloud.layer,
-  },
 };
 
 export type RuntimeKey = keyof typeof runtimes;

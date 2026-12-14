@@ -1,20 +1,35 @@
 import { createServer } from "node:net";
 import path from "node:path";
 
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { version, versionHeader } from "@gjermundgaraba/clankerbox-sdk";
 import {
+  sizeClasses,
+  version,
+  versionHeader,
+} from "@gjermundgaraba/clankerbox-sdk";
+import {
+  chmod,
   read,
   scratch,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Duration, Effect, Fiber, Option, Schedule, Schema } from "effect";
+import {
+  Duration,
+  Effect,
+  Fiber,
+  Option,
+  Layer,
+  Schedule,
+  Schema,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
-import { fakeSmolCloud } from "./fake-smol-cloud.ts";
-import { image } from "./support.ts";
+import { image } from "../src/platform/boat/boat.ts";
+import { Runtime } from "../src/runtime.ts";
+import { fakeBoat } from "./fake-boat.ts";
 
 const installed = process.env["CLANKERBOX_HOST_PROGRAM"];
 
@@ -22,8 +37,6 @@ const program =
   installed === undefined || installed === ""
     ? ["vpx", path.join(import.meta.dirname, "..", "src", "main.ts")]
     : [installed];
-
-const key = "program-test-key";
 
 const stopBound = Duration.seconds(3);
 
@@ -44,24 +57,6 @@ const freePort = Effect.callback<number>((resume) => {
     });
   });
 });
-
-const decodeMade = Schema.decodeUnknownSync(
-  Schema.fromJsonString(Schema.Struct({ id: Schema.String }))
-);
-
-const cloud = (api: string, route: string, body: unknown) =>
-  Effect.promise(async () => {
-    const response = await fetch(`${api}/v1/${route}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify(body),
-    });
-
-    return await response.text();
-  });
 
 const post = (url: string, action: string, body: unknown) =>
   Effect.promise(
@@ -85,10 +80,34 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const dir = yield* scratch;
 
-        const fake = yield* fakeSmolCloud({
-          dir: path.join(dir, "cloud"),
-          key,
-        });
+        const fake = yield* fakeBoat({ dir: path.join(dir, "boat") });
+
+        const machine = {
+          name: "dev",
+          instance: "1".repeat(32),
+          ...sizeClasses.small,
+        };
+
+        const { handle } = yield* Effect.flatMap(Runtime, (runtime) =>
+          runtime.make(machine, { _tag: "image", image }, 10_022)
+        ).pipe(
+          Effect.provide(
+            fake.layer.pipe(Layer.provide(NodeHttpClient.layerNodeHttp))
+          )
+        );
+
+        const ssh = path.join(dir, "ssh");
+        yield* write(
+          ssh,
+          [
+            "#!/bin/sh",
+            'export CLANKERBOX_ROOT="${0%/*}"',
+            "for remote; do :; done",
+            'sudo() { shift 2; exec "$@"; }',
+            'eval "$remote"',
+          ].join("\n")
+        );
+        yield* chmod(ssh, 0o700);
 
         const port = yield* freePort;
         const url = `http://127.0.0.1:${port}`;
@@ -96,26 +115,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const began = path.join(dir, "began");
         const termed = path.join(dir, "termed");
 
-        const { id: handle } = decodeMade(
-          yield* cloud(fake.url, "machines", {
-            name: "cbx-smol-1-dev-11111111",
-            source: { reference: image },
-            resources: { cpus: 1, memoryMb: 1024, diskGb: 10 },
-          })
-        );
-
-        yield* cloud(fake.url, `machines/${handle}/start`, {});
-
-        yield* write(path.join(dir, "key"), `${key}\n`);
+        yield* write(path.join(dir, "key"), `${fake.apiKey}\n`);
         yield* write(
           config,
           JSON.stringify({
-            id: "smol-1",
+            id: "boat",
             listen: { address: "127.0.0.1", port },
             stateDir: "state",
             bases: { ubuntu: image },
             runtime: {
-              "smol-cloud": {
+              boat: {
                 apiKeyFile: path.join(dir, "key"),
                 api: fake.url,
               },
@@ -128,6 +137,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const host = yield* spawner.spawn(
           ChildProcess.make(command, [...args, "--config", config], {
+            env: { PATH: `${dir}:${process.env["PATH"]}` },
+            extendEnv: true,
             forceKillAfter: stopBound,
           })
         );
@@ -145,14 +156,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const exec = yield* Effect.forkChild(
           post(url, "execMachine", {
-            machine: {
-              name: "dev",
-              instance: "1".repeat(32),
-              cpu: 1,
-              ramMib: 1024,
-              diskGib: 10,
-              handle,
-            },
+            machine: { ...machine, handle },
             argv: [
               "/bin/sh",
               "-c",

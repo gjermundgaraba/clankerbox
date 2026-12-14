@@ -64,7 +64,7 @@ Each line names where the code holds it and how to check it again.
   account on 2026-11-14).
   A start whose answer was lost reads the sandbox until it rests and sends
   the resume again only while boat holds it stopped, three sends in all.
-  (`api.ts`'s `resume`, `boat.ts`'s `start` over `provider-http.ts`'s
+  (`api.ts`'s `resume`, `boat.ts`'s `start` over `http.ts`'s
   `sentUntilHeld`; live suite.)
 - A delete sent twice answers 202 both times; only a read answers 404.
   (`boat.ts`'s `delete` polls the read; live suite.)
@@ -107,8 +107,7 @@ Each line names where the code holds it and how to check it again.
   a sandbox holding 85G of written data on `large` onto `small`, so the
   adapter maps no such refusal: one fails the resize `Internal` with boat's
   code. A `/sshkey` 503 was never provoked either: `/sshkey` answered 200
-  right after a create's answer. (`api.ts`'s `noRoom` and `asksToWait`,
-  `provider-http.ts`'s `askedAgain`; grep the YAML for each code.)
+  right after a create's answer. (`http.ts`'s `noRoom`, `asksToWait` and `askedAgain`; grep the YAML for each code.)
 - A second save of a name boat is still saving answers 409
   `save_in_progress` and leaves the first saving until it ends `ready`, about
   5 seconds later; a save over a ready name answers 202 `saving` while the
@@ -141,7 +140,7 @@ Each line names where the code holds it and how to check it again.
   `heldOf`, `readAs` and `ends`, one table each run through; the fake's
   `fail`, `cancel`, `vanish`, `archiveSlowly` and `expire`, and the test of
   each goal from each state.)
-- Each request is bounded by `answerWithin` in `platform/provider-http.ts`: 30
+- Each request is bounded by `answerWithin` in `platform/boat/http.ts`: 30
   seconds for a read, a minute for a change. A request unanswered by then is
   one whose answer was lost. Each provider call of a step, a make, start,
   stop, delete, resize or capture, is `bounded` there, 10 minutes for

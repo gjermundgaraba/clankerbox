@@ -850,7 +850,6 @@ export const make = (
         ),
       },
       traits,
-      kernel: "ownPerMachine",
       find: Effect.fn("Tart.find")(function* (machine) {
         const handle = vmOf(machine);
 

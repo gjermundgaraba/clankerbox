@@ -43,7 +43,7 @@ import {
   image,
   make,
 } from "../../src/platform/boat/boat.ts";
-import { SweepEvery } from "../../src/platform/tombstones.ts";
+import { SweepEvery } from "../../src/platform/boat/tombstones.ts";
 import { Handle, Runtime, stateIn } from "../../src/runtime.ts";
 import type { Interface, RuntimeError, Target } from "../../src/runtime.ts";
 import { fakeBoat } from "../fake-boat.ts";

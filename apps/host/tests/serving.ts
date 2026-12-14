@@ -5,7 +5,6 @@ import path from "node:path";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
 import {
   mkdir,
   scratch,
@@ -33,11 +32,10 @@ import {
   HttpServer,
   HttpServerResponse,
 } from "effect/http";
-import type { ChildProcessSpawner } from "effect/process";
 
 import { hostLayer } from "../src/composition/host.ts";
-import type { CannotStart, Runtime } from "../src/runtime.ts";
-import type { HostSettings } from "../src/settings.ts";
+import * as Boat from "../src/platform/boat/boat.ts";
+import { fakeBoat, fakeBoatSsh } from "./fake-boat.ts";
 import type { Faults } from "./runtime-contract.ts";
 import { hostConfig, loopbackServer } from "./support.ts";
 
@@ -227,79 +225,47 @@ export const runServe = <E>(
   );
 };
 
-export interface LoggedRequest {
-  readonly method: string;
-  readonly path: string;
-  readonly body: string;
-}
-
-export interface Recorder {
-  readonly call: (line: string) => void;
-  readonly request: (logged: LoggedRequest) => void;
-}
-
-export interface FakeApi<F> extends Omit<Faulted, "name" | "sweeps"> {
-  readonly fake: F;
-  readonly url: string;
-  readonly key: string;
-}
-
-export interface Provider<F = unknown> {
-  readonly name: "smol-cloud" | "boat";
-  readonly image: string;
-  readonly fake: (
-    dir: string,
-    record: Recorder | undefined
-  ) => Effect.Effect<FakeApi<F>, never, Scope.Scope>;
-  readonly layer: (
-    api: {
-      readonly url: string;
-      readonly key: string;
-      readonly keyFile: string;
-    },
-    host: HostSettings
-  ) => Layer.Layer<
-    Runtime,
-    HostError | CannotStart,
-    | ChildProcessSpawner.ChildProcessSpawner
-    | FileSystem.FileSystem
-    | HttpClient.HttpClient
-  >;
-}
-
-const filesOf = (run: string, provider: Provider) => {
-  const home = path.join(run, provider.name);
+const filesOf = (run: string) => {
+  const home = path.join(run, "boat");
 
   return {
     home,
     url: path.join(home, "url"),
     control: path.join(home, "control"),
     key: path.join(home, "key"),
-    pid: path.join(run, "hosts", `${provider.name}-api.pid`),
-    log: path.join(run, "evidence", `${provider.name}-api.log`),
-    calls: path.join(run, "evidence", `${provider.name}-calls.txt`),
-    requests: path.join(run, "evidence", `${provider.name}-requests.jsonl`),
+    pid: path.join(run, "hosts", "boat-api.pid"),
+    log: path.join(run, "evidence", "boat-api.log"),
+    calls: path.join(run, "evidence", "boat-calls.txt"),
+    requests: path.join(run, "evidence", "boat-requests.jsonl"),
   };
 };
 
-const fakeApi = (run: string, provider: Provider) =>
+const fakeApi = (run: string, keepsStoppedFor: Duration.Duration | undefined) =>
   Effect.gen(function* () {
-    const files = filesOf(run, provider);
+    const files = filesOf(run);
 
     yield* mkdir(files.home);
 
-    const fake = yield* provider.fake(path.join(files.home, "api"), {
-      call: (line) => {
+    const fake = yield* fakeBoat({
+      dir: path.join(files.home, "api"),
+      keepsStoppedFor,
+      onCall: (line, request) => {
         appendFileSync(files.calls, `${line}\n`);
-      },
-      request: (logged) => {
-        appendFileSync(files.requests, `${JSON.stringify(logged)}\n`);
+        appendFileSync(files.requests, `${JSON.stringify(request)}\n`);
       },
     });
 
     const take = taking({
-      ...fake,
-      name: `the fake ${provider.name} API`,
+      name: "the fake boat API",
+      faults: fake.faults,
+      holdCapture: undefined,
+      drift: {
+        _tag: "by-name",
+        running: (machine) =>
+          [...fake.sandboxes.values()].find(
+            ({ name, running }) => name === machine && running
+          )?.labels[Boat.instanceLabel],
+      },
       sweeps: true,
     });
 
@@ -318,7 +284,7 @@ const fakeApi = (run: string, provider: Provider) =>
       ).pipe(Layer.provideMerge(loopbackServer()))
     );
 
-    yield* write(files.key, `${fake.key}\n`);
+    yield* write(files.key, `${fake.apiKey}\n`);
     yield* published(
       files.control,
       HttpServer.formatAddress(
@@ -327,7 +293,7 @@ const fakeApi = (run: string, provider: Provider) =>
     );
     yield* published(files.url, fake.url);
     yield* write(files.pid, `${process.pid}\n`);
-    yield* Console.log(`ready fake ${provider.name} API at ${fake.url}`);
+    yield* Console.log(`ready fake boat API at ${fake.url}`);
 
     return yield* Effect.never;
   });
@@ -343,9 +309,9 @@ const alive = (pid: number) =>
     }
   });
 
-const apiOf = (run: string, provider: Provider, program: string) =>
+const apiOf = (run: string, program: string) =>
   Effect.gen(function* () {
-    const files = filesOf(run, provider);
+    const files = filesOf(run);
     const fs = yield* FileSystem.FileSystem;
 
     const running = (yield* fs.exists(files.pid))
@@ -382,10 +348,9 @@ const apiOf = (run: string, provider: Provider, program: string) =>
     };
   });
 
-const providerHost = (
+const boatHost = (
   run: string,
   id: string,
-  provider: Provider,
   program: string,
   budget: string | undefined
 ) =>
@@ -397,18 +362,20 @@ const providerHost = (
         );
       }
 
-      const api = yield* apiOf(run, provider, program);
+      const api = yield* apiOf(run, program);
       const dir = path.join(yield* scratch, "host");
 
       const config = {
         ...hostConfig(path.join(dir, "state"), undefined, id),
-        bases: new Map([["ubuntu", provider.image]]),
+        bases: new Map([["ubuntu", Boat.image]]),
       };
 
       const context = yield* Layer.build(
         hostLayer(
           config,
-          provider.layer(api, config),
+          Boat.layer({ apiKeyFile: api.keyFile, api: api.url }, config).pipe(
+            Layer.provide(fakeBoatSsh(api.url, api.key))
+          ),
           loopbackServer(port)
         ).pipe(
           Layer.provideMerge(NodeHttpClient.layerNodeHttp),
@@ -431,9 +398,7 @@ const providerHost = (
             Effect.flatMap(HttpClientResponse.schemaBodyJson(Answer)),
             Effect.catch((error) =>
               Effect.succeed(
-                refused(
-                  `the fake ${provider.name} API didn't answer: ${error.message}`
-                )
+                refused(`the fake boat API didn't answer: ${error.message}`)
               )
             )
           );
@@ -442,28 +407,31 @@ const providerHost = (
         url: HttpServer.formatAddress(
           Context.get(context, HttpServer.HttpServer).address
         ),
-        runtime: provider.name,
+        runtime: "boat",
         take,
       };
     })
   );
 
-export const serveProvider = (provider: Provider, program: string) => {
+export const serveBoat = (
+  program: string,
+  keepsStoppedFor?: Duration.Duration
+) => {
   const [runArg, second, , budget] = process.argv.slice(2);
 
   runServe(
     Effect.gen(function* () {
       if (runArg === undefined || second === undefined) {
         return yield* Effect.die(
-          `usage: serve.ts <run-dir> <host-id> [${provider.name}] [ram-budget-mib], or serve.ts <run-dir> --api`
+          `usage: serve.ts <run-dir> <host-id> [boat] [ram-budget-mib], or serve.ts <run-dir> --api`
         );
       }
 
       const run = path.resolve(runArg);
 
       return yield* second === "--api"
-        ? fakeApi(run, provider)
-        : providerHost(run, second, provider, program, budget);
+        ? fakeApi(run, keepsStoppedFor)
+        : boatHost(run, second, program, budget);
     })
   );
 };

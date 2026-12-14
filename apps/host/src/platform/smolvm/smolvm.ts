@@ -1010,7 +1010,6 @@ export const make = (
         ),
       },
       traits,
-      kernel: "ownPerMachine",
       find: Effect.fn("Smolvm.find")((machine) => {
         const handle = machineName(machine);
 

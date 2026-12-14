@@ -209,7 +209,7 @@ Each model part stands for this code:
 | `Crash`, `Revive`                | a new process: the store stays, `creates` goes; `machines.ts` start-up     |
 | `Drift`                          | a provider stopping a machine unasked; the fake runtime's `drift` hook     |
 | `LandLate`                       | a provider making a machine whose answer was lost; the fake's `landLate` hook |
-| `hostKeepsTombstone`, `AdapterTombstoneSweep` | a rented runtime's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/tombstones.ts` `bury`, `refuse` and its sweep |
+| `hostKeepsTombstone`, `AdapterTombstoneSweep` | boat's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/boat/tombstones.ts` `bury`, `refuse` and its sweep |
 | `Shown`                          | `machine-view.ts` `phaseShown`, in `Machines.get` and `list`               |
 | `Answer`                         | `packages/sdk/src/client.ts` `machineRest`, `following`, `gone`, `kept`, `answerOf` |
 

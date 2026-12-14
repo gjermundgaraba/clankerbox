@@ -153,8 +153,8 @@ as it is.
   builder's scope names are fixed (`build_seed`). Ours: a new prefix pulls
   once per distinct `diskGib` below 20, and once for the rest.
 - The registry parser accepts a tag plus a digest and drops the tag
-  (`Reference::parse`, src/registry.rs). smolvm's own `docker.io` mirror
-  setting rewrites the reference before the pull, and the guest caches the
+  (`Reference::parse`, src/registry.rs). A configured mirror for `docker.io`
+  rewrites the reference before the pull, and the guest caches the
   image under the original one (`cache_as` in the pull, `get_mirror`,
   `rewrite_image_registry`, src/agent/client.rs). Neither was tried live. The
   seed key hashes the reference as written, so `x:tag@d` and `x@d` seed
@@ -587,14 +587,14 @@ as it is.
   every boot of it but a running resize's (`checkPort`, `reach.ts`),
   answering `Capacity` with no smolvm call where another program holds it.
 - Setting `SMOLVM_PUBLISH_ADDR` makes the egress floor strict by default; the
-  values are `strict`, `metadata` and `off` (`floor_mode`,
+  available modes are `strict`, `metadata` and `off` (`floor_mode`,
   crates/smolvm-network/src/egress.rs), and no per-machine flag weakens strict
   (`with_private_floor`). Strict refuses loopback, link-local, private ranges,
   100.64.0.0/10, multicast and 240.0.0.0/4 (`is_reserved_v4`), fc00::/7 (its
   `0xfc00` test) and ff00::/8 (`is_floored`), but not the host's public
   addresses; every mode refuses the clouds' IPv6 metadata addresses. A flow to
-  the gateway, which `host.docker.internal` names, is held to the policy at
-  the host loopback address it reaches too (`host_connect_addr`,
+  the gateway (`host.docker.internal`) must also satisfy the policy for
+  the host loopback address it reaches (`host_connect_addr`,
   `allows_flow`). With neither `SMOLVM_PUBLISH_ADDR` nor
   `SMOLVM_EGRESS_FLOOR` set, the floor leaves host loopback open
   (`SMOLVM_ALLOW_HOST_LOOPBACK`, true by default, which strict ignores;

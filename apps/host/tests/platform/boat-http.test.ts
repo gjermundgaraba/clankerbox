@@ -9,7 +9,7 @@ import {
   sentUntilHeld,
   Unanswered,
   untilRest,
-} from "../../src/platform/provider-http.ts";
+} from "../../src/platform/boat/http.ts";
 
 const counted = <E>(failure: () => E) => {
   let sends = 0;

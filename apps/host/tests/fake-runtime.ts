@@ -29,11 +29,11 @@ import {
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { rented, SweepEvery } from "../src/platform/boat/tombstones.ts";
+import type { MarkedMachine } from "../src/platform/boat/tombstones.ts";
 import { budgeted, checkRamBudget } from "../src/platform/smolvm/admission.ts";
 import { traits as smolvm } from "../src/platform/smolvm/traits.ts";
 import { traits as tart } from "../src/platform/tart/traits.ts";
-import { rented, SweepEvery } from "../src/platform/tombstones.ts";
-import type { MarkedMachine } from "../src/platform/tombstones.ts";
 import {
   Handle,
   missing,
@@ -827,7 +827,6 @@ export const fakeRuntime = (options: FakeOptions) => {
                   ),
               },
         traits,
-        kernel: "ownPerMachine",
         find: (machine) =>
           Effect.suspend(() => {
             searches.push(machine.name);

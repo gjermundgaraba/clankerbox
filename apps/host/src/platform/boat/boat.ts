@@ -41,20 +41,22 @@ import type {
   Target,
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
+import * as Api from "./api.ts";
+import type { ListedSnapshot, Sandbox, SshKey } from "./api.ts";
 import {
+  noRoom,
   KeyedApiUrl,
   apiKey,
   bounded,
   sentUntilHeld,
   triesAfterLoss,
   untilRest,
-} from "../provider-http.ts";
-import { rented } from "../tombstones.ts";
-import type { Found, MarkedMachine } from "../tombstones.ts";
-import * as Api from "./api.ts";
-import type { ApiError, ListedSnapshot, Sandbox, SshKey } from "./api.ts";
+} from "./http.ts";
+import type { ApiError, Refused } from "./http.ts";
 import * as Ssh from "./ssh.ts";
 import type { Pin } from "./ssh.ts";
+import { rented } from "./tombstones.ts";
+import type { Found, MarkedMachine } from "./tombstones.ts";
 import { sizesOf, traits as traitsOf, typeOf } from "./traits.ts";
 
 export const BoatSettings = Schema.Struct({
@@ -219,7 +221,7 @@ const internal =
 const failure =
   (what: string) =>
   (error: ApiError): Internal | Capacity =>
-    error._tag === "Refused" && Api.noRoom.has(error.code)
+    error._tag === "Refused" && noRoom.has(error.code)
       ? new Capacity({
           message: `boat refused ${what}: ${error.code}: ${error.message}`,
         })
@@ -313,7 +315,7 @@ export const make = (
   Effect.gen(function* () {
     const api = yield* Api.make(
       settings.api ?? defaultApi,
-      yield* apiKey("boat", settings.apiKeyFile),
+      yield* apiKey(settings.apiKeyFile),
       settings.environment
     );
 
@@ -494,7 +496,7 @@ export const make = (
               )
             ),
             Effect.mapError(failure(`${what} ${machine.name}`)),
-            bounded("boat", `${what} ${machine.name}'s save`)
+            bounded(`${what} ${machine.name}'s save`)
           );
         }
 
@@ -575,7 +577,7 @@ export const make = (
         unheld: (_, last) => last,
       }).pipe(
         Effect.catchIf(
-          (error): error is Api.Refused =>
+          (error): error is Refused =>
             error._tag === "Refused" &&
             error.code === "idempotency_in_progress",
           (inProgress) =>
@@ -688,7 +690,6 @@ export const make = (
 
     const runtime: Found = {
       traits,
-      kernel: "ownPerMachine",
       version: "api v1",
       pin: undefined,
       baseImages: "lackLoginUser",
@@ -826,7 +827,7 @@ export const make = (
             }
 
             return { handle, sizes: sizesOf(type) };
-          }).pipe(bounded("boat", `make ${machine.name}`));
+          }).pipe(bounded(`make ${machine.name}`));
         }),
       start: (machine) =>
         Effect.gen(function* () {
@@ -865,9 +866,8 @@ export const make = (
               }),
           });
           yield* ready(machine, "start");
-        }).pipe(bounded("boat", `start ${machine.name}`)),
-      stop: (machine) =>
-        bounded("boat", `stop ${machine.name}`)(stopped(machine)),
+        }).pipe(bounded(`start ${machine.name}`)),
+      stop: (machine) => bounded(`stop ${machine.name}`)(stopped(machine)),
       delete: (machine) =>
         Effect.gen(function* () {
           yield* api
@@ -875,7 +875,7 @@ export const make = (
             .pipe(Effect.mapError(internal(`couldn't delete ${machine.name}`)));
           yield* toward(machine, "gone");
         }).pipe(
-          bounded("boat", `delete ${machine.name}`),
+          bounded(`delete ${machine.name}`),
           Effect.andThen(Effect.sync(() => pins.delete(machine.handle)))
         ),
       checkpointsOf,
@@ -893,7 +893,7 @@ export const make = (
           const type = yield* typeFor(to, machine.name);
 
           yield* retyped(machine, type);
-        }).pipe(bounded("boat", `resize ${machine.name}`)),
+        }).pipe(bounded(`resize ${machine.name}`)),
       sizes: (machine) =>
         Effect.flatMap(read(machine), (sandbox) =>
           Effect.map(sandboxType(machine, sandbox), sizesOf)
@@ -907,7 +907,7 @@ export const make = (
                 })
               : internal(`couldn't delete snapshot ${checkpoint.handle}`)(error)
           ),
-          bounded("boat", `delete checkpoint ${checkpoint.name}`)
+          bounded(`delete checkpoint ${checkpoint.name}`)
         ),
       exec: (machine, command) =>
         channel.exec(

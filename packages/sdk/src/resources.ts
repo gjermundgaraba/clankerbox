@@ -85,7 +85,7 @@ export const labelledWith = (
 /**
  * What the control plane is doing about a machine. A client waits for a rest:
  * `settled`, at rest with what was asked; `failed`, after a step failed or its runtime stopped a
- * machine asked to run (`Machine.unasked`). An idle stop on boat or smol cloud leaves the disk
+ * machine asked to run (`Machine.unasked`). An idle stop on boat leaves the disk
  * intact. Start the same machine to keep its disk. `lost` means the runtime no longer has the
  * machine and it can only be deleted. `waiting` is no rest: the
  * control plane can't read the machine's host, so it tells nothing of a request, which stays saved
@@ -179,11 +179,6 @@ export const templateRef = (
  *   until a request asks it to run, and a start boots it cold.
  * - `started`: one asked to stay stopped that runs, which the control plane stops again.
  * - `lost`: one its runtime no longer has, which can only be deleted.
- *
- * A disk its runtime put back to older files, or a `/workspace` it emptied, as smol cloud may to a
- * machine that loses its node, is none of these, and nothing detects it: a machine the loss left
- * stopped where it ran records `stopped` alone, and one that comes back running records nothing at
- * all.
  *
  * `at` is the read that found it, so the change came at or before it.
  */

@@ -13,8 +13,8 @@ import {
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
-import { tombstoned } from "../../src/platform/tombstones.ts";
-import type { MarkedMachine } from "../../src/platform/tombstones.ts";
+import { tombstoned } from "../../src/platform/boat/tombstones.ts";
+import type { MarkedMachine } from "../../src/platform/boat/tombstones.ts";
 import { Handle } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
 

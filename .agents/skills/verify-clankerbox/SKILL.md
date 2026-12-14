@@ -59,12 +59,10 @@ fleet's order and are named `<runtime>-<n>`, numbered per runtime: `fixed-1`,
   checkpoints, machines that stop unasked, and machines that carry the host's
   mark, so that at each recheck the host deletes what it marked whose instance
   the control plane retired and no step it holds names. Its base is `ubuntu`;
-- `smol-cloud` and `boat`, which are no fake runtimes: each is the real
-  adapter over a fake of its provider's API, `fake-smol-cloud.ts` or
+- `boat` runs the real adapter over a fake API,
   `fake-boat.ts`, that runs as its own process so it outlives a host
   `fault.sh` kills, shared by every host of that runtime in the run. Its base
-  is `ubuntu`, and it takes no budget. On `smol-cloud`, `drift` is refused, as a
-  smol cloud host isn't told a machine's instance by its name. On `boat`, each
+  is `ubuntu`, and it takes no budget. Each
   sandbox's SSH is a relay the fake opens, and the host's `ssh` runs the command
   on this machine once the fake admits its key, host key alias and `--`; it offers
   the size classes of boat's types `small`, `default` and `large`, which are
@@ -74,10 +72,7 @@ fleet's order and are named `<runtime>-<n>`, numbered per runtime: `fixed-1`,
   otherwise.
 
 A host runs `apps/host/tests/<runtime>/serve.ts` where its runtime has one, and
-`apps/host/tests/serve.ts` otherwise. Each is a thin entry over
-`apps/host/tests/serving.ts`, which serves a host for the run's protocol and, for
-a provider, its fake API and the faults it takes, with the fake and the adapter's
-layer `apps/host/tests/providers.ts` defines for each provider.
+`apps/host/tests/serve.ts` otherwise.
 
 Each serve program reads its settings from the environment `launch.sh` and
 `fault.sh start-host` run it in. A fake runtime's host reads `CLANKERBOX_FAKE_PIN`, the
@@ -105,9 +100,9 @@ outlives its host as a real runtime's does) and `evidence/`.
 | `host-<id>.log`     | that host's log                                                       |
 | `runtime-calls.txt` | one line per runtime call as it happens, such as `capture snap`; `find <name>` each time the host searches its runtime for a machine whose handle it wasn't given; and on `tart`, whose fake is relayed as Tart is, `relay <name>` each time a relay opens |
 | `transcript.txt`    | each `cb.sh` command as a JSON argv, its output and `[exit N]`, and each fault |
-| `<provider>-calls.txt` | on `smol-cloud` or `boat`, one line per call the fake API answers, `METHOD /path STATUS` with no body, and on `boat` `dropped` where `drop-answer` lost the answer |
+| `boat-calls.txt` | on `boat`, one line per call the fake API answers, `METHOD /path STATUS` with no body, and `dropped` where `drop-answer` lost the answer |
 | `boat-requests.jsonl` | on `boat`, the same calls, each with its JSON body, so a proof can show what reached the provider and what didn't |
-| `<provider>-api.log` | the fake API's own log                                         |
+| `boat-api.log` | the fake API's own log                                         |
 
 The control plane's authorized keys are `server-keys.pub`, read at each start.
 It holds the test operator key and is kept across restarts: append a key, then
@@ -130,7 +125,7 @@ another. A create runs no setup. `$RUN/recipes/web` writes `$RUN/recipe-ran`.
 `$S/cb.sh "$RUN" hosts --json` is the one check to run first, and again when
 anything looks off. It's healthy with exit 0 and each host `up`, with
 `runtimeVersion` `fake` on a fake runtime, and its adapter's API version on
-`smol-cloud` and `boat`. Exit 3 is `cb.sh` refusing: launch a new run.
+`boat`. Exit 3 is `cb.sh` refusing: launch a new run.
 
 ## Drive
 
@@ -161,7 +156,7 @@ launch a new run. A control plane that is down answers `Unavailable`, exit 1.
 `fault.sh <run> kill-host <id>` kills a host, `fault.sh <run> stop-host <id>`
 stops it with `TERM`, as its unit's stop does, and `fault.sh <run> start-host <id>`
 starts either again on the same port under a new `boot`. `stop-host` waits for
-the host to exit. A `smol-cloud` or `boat` host exits only once each step in
+the host to exit. A `boat` host exits only once each step in
 flight has ended, which a rented step bounds at 10 minutes, so kill a host that
 holds a capture rather than stop it.
 `fault.sh <run> freeze-host <id>` sends `STOP` to a host, so every call to it
@@ -197,9 +192,8 @@ seconds for its answer, `hosts/<id>.fault.ok` or `hosts/<id>.fault.refused`. The
 host logs the answer as a `fault:` line in `host-<id>.log`, with its time, and
 `fault.sh` writes it to the transcript. A refusal also goes to stderr, with exit
 1: `smolvm` and `tart`, whose fakes keep their machines running, refuse
-`drift`, as does `smol-cloud`, which isn't told a machine's instance by its
-name, and any host with no running machine of that name; one whose fake marks nothing refuses `land-late`, since nothing would
-sweep what landed; and `boat` refuses `hold-capture`, and `smol-cloud` and `boat` refuse `repin`. A fake runtime's host started with `CLANKERBOX_FAKE_FAIL_FIND` set to
+`drift`, as does any host with no running machine of that name. A host whose fake marks nothing refuses `land-late`, since nothing would
+sweep what landed; and `boat` refuses `hold-capture` and `repin`. A fake runtime's host started with `CLANKERBOX_FAKE_FAIL_FIND` set to
 names, comma-separated, as by `start-host`, fails each search
 for a machine of those names, as smolvm does when its database is locked.
 
@@ -219,7 +213,7 @@ So does what a restarted host held:
 
 | What the host held when it died     | Where it must end                                                               |
 | ----------------------------------- | ------------------------------------------------------------------------------- |
-| A capture                           | `capturing` while the host is down, then `failed` with its error: the row went `discarding`, which a client reads as `failed`, and the restarted host deletes the checkpoint its runtime names for that instance, which holds nothing: `deleteCheckpoint <name>` in `runtime-calls.txt` on `smolvm` and `tart`, and nothing on `fixed` and `smol-cloud`, whose runtimes derive no checkpoint's handle. On `smol-cloud` the fake API made the checkpoint before it held the answer, and it stays until the machine's next start or delete, each of which deletes the machine's checkpoints that no row keeps |
+| A capture                           | `capturing` while the host is down, then `failed` with its error: the row went `discarding`, which a client reads as `failed`, and the restarted host deletes the checkpoint its runtime names for that instance, which holds nothing: `deleteCheckpoint <name>` in `runtime-calls.txt` on `smolvm` and `tart`, and nothing on `fixed`, which derives no checkpoint handle. |
 | A delete of a checkpoint            | `deleting` while the host is down, then `NotFound`                              |
 
 Run them with `hold-capture <id>`, then `checkpoint capture <machine> <name>
@@ -253,7 +247,7 @@ reported the evidence.
 The fake stands in for the VM, so this proves none of:
 
 - a VM's boot or stop under smolvm or Tart, or its pin;
-- what smol cloud's or boat's real API answers, which only its live suite under
+- what boat's real API answers, which only its live suite under
   `apps/host/tests/live/` shows, on the operator's account;
 - what a capture, fork or restore copies;
 - setup and preparation in a real guest;
@@ -263,7 +257,7 @@ The fake stands in for the VM, so this proves none of:
   `missing`, where a real runtime keeps its VMs. It keeps every checkpoint the
   host's runtime held, in `runtimes/<id>`, as a real runtime keeps them on disk,
   so a create from a template build after a restart restores from it. On
-  `smol-cloud` and `boat` the fake API
+  `boat` the fake API
   is its own process and outlives the host, so the restarted host finds its
   machines there and each reads as it was, such as `running`.
 

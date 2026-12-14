@@ -54,9 +54,7 @@ export interface Subject {
   readonly lacks?: Readonly<Partial<Record<Fault, string>>>;
   readonly runsNoGuest?: string | undefined;
   readonly ownDisk?: string | undefined;
-  readonly stallTimeout?: number | undefined;
   readonly fixture: Effect.Effect<Fixture, never, Scope.Scope>;
-  readonly part?: { readonly index: number; readonly of: number };
 }
 
 const given = <A>(fault: A | undefined) =>
@@ -186,41 +184,8 @@ export const runtimeContract = (subject: Subject): void => {
       ({ handle }): Sized => ({ ...sized(name, instance), handle })
     );
 
-  let cases = 0;
-
-  const inThisPart = () => {
-    cases += 1;
-
-    return (
-      subject.part === undefined ||
-      (cases - 1) % subject.part.of === subject.part.index - 1
-    );
-  };
-
-  const live = Object.assign(
-    (...args: Parameters<typeof it.live>) => {
-      if (inThisPart()) {
-        it.live(...args);
-      }
-    },
-    {
-      skipIf:
-        (condition: unknown) =>
-        (...args: Parameters<typeof it.live>) => {
-          if (inThisPart()) {
-            it.live.skipIf(condition)(...args);
-          }
-        },
-    }
-  );
-
-  const part =
-    subject.part === undefined
-      ? ""
-      : `, part ${subject.part.index} of ${subject.part.of}`;
-
-  describe(`the ${subject.name} runtime${part}`, () => {
-    live(
+  describe(`the ${subject.name} runtime`, () => {
+    it.live(
       "makes a running machine of sizes it gives, finds it by instance, and nothing once it is deleted",
       () =>
         withFixture(({ runtime }) =>
@@ -243,7 +208,7 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live("keeps two instances of one name apart", () =>
+    it.live("keeps two instances of one name apart", () =>
       withFixture(({ runtime }) =>
         Effect.gen(function* () {
           const older = yield* made(runtime, "dev", first);
@@ -264,7 +229,7 @@ export const runtimeContract = (subject: Subject): void => {
       )
     );
 
-    live("stops a machine, again once it is stopped, and starts it", () =>
+    it.live("stops a machine, again once it is stopped, and starts it", () =>
       withFixture(({ runtime }) =>
         Effect.gen(function* () {
           const machine = yield* made(runtime, "dev");
@@ -284,7 +249,7 @@ export const runtimeContract = (subject: Subject): void => {
       )
     );
 
-    live(
+    it.live(
       "captures a stopped machine, leaving it stopped, and makes a machine of the checkpoint",
       () =>
         withFixture(({ runtime }) =>
@@ -320,7 +285,7 @@ export const runtimeContract = (subject: Subject): void => {
 
     const guestRuns = subject.runsNoGuest === undefined;
 
-    live.skipIf(!guestRuns)(
+    it.live.skipIf(!guestRuns)(
       `forks a running and a stopped machine, and restores its checkpoint, into machines booted from a copy of its disk at larger sizes where the runtime takes them, holding none of its memory, leaving the source as it was${guestRuns ? "" : `: ${subject.runsNoGuest}`}`,
       () =>
         withFixture(({ runtime }) =>
@@ -439,7 +404,7 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live(
+    it.live(
       "answers a capture with the handle it derives from the checkpoint's identity, where it derives one, and a delete of a derived one it doesn't hold is done",
       () =>
         withFixture(({ runtime }) =>
@@ -464,7 +429,7 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live(
+    it.live(
       "refuses a make from a checkpoint it no longer holds as Missing, naming the checkpoint, and makes nothing",
       () =>
         withFixture(({ runtime }) =>
@@ -496,7 +461,7 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live("resizes a stopped machine, and reads back the sizes it gave", () =>
+    it.live("resizes a stopped machine, and reads back the sizes it gave", () =>
       withFixture(({ runtime }) =>
         Effect.gen(function* () {
           const from = subject.sizes;
@@ -528,7 +493,7 @@ export const runtimeContract = (subject: Subject): void => {
       )
     );
 
-    live.skipIf(subject.runsNoGuest !== undefined)(
+    it.live.skipIf(subject.runsNoGuest !== undefined)(
       `ends in the guest, with what it started, a command whose exec is cut short, and not one beside it${subject.runsNoGuest === undefined ? "" : `: ${subject.runsNoGuest}`}`,
       () =>
         withFixture(({ runtime }) =>
@@ -587,7 +552,7 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live.skipIf(subject.runsNoGuest !== undefined)(
+    it.live.skipIf(subject.runsNoGuest !== undefined)(
       `runs a command in the guest as root, so its launcher can switch to any user${subject.runsNoGuest === undefined ? "" : `: ${subject.runsNoGuest}`}`,
       () =>
         withFixture(({ runtime }) =>
@@ -605,7 +570,7 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live("runs a command in the guest with its stdin as text", () =>
+    it.live("runs a command in the guest with its stdin as text", () =>
       withFixture(({ runtime }) =>
         Effect.gen(function* () {
           const machine = yield* made(runtime, "dev");
@@ -623,7 +588,7 @@ export const runtimeContract = (subject: Subject): void => {
       )
     );
 
-    live(
+    it.live(
       "finds each checkpoint captured from a machine by its row's name or among the machine's checkpoints, which list only its own, after its delete too, and deletes each it lists",
       () =>
         withFixture(({ runtime }) =>
@@ -681,7 +646,7 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live.skipIf(!rented)(
+    it.live.skipIf(!rented)(
       ifRented(
         "deletes what lands of an instance after its delete answered, refuses a make of it, and deletes nothing that lacks its mark"
       ),
@@ -717,7 +682,7 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live.skipIf(lacks("dropAnswer"))(
+    it.live.skipIf(lacks("dropAnswer"))(
       needing(
         "dropAnswer",
         "answers a make whose answer was lost with the machine its instance finds, and makes no second one"
@@ -736,7 +701,7 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live.skipIf(lacks("quota"))(
+    it.live.skipIf(lacks("quota"))(
       needing(
         "quota",
         "refuses a make for want of room as Capacity, and the undo that follows leaves nothing"
@@ -764,7 +729,7 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live.skipIf(lacks("drift"))(
+    it.live.skipIf(lacks("drift"))(
       needing("drift", "reads a machine that stopped on its own as stopped"),
       () =>
         withFixture(({ runtime, faults }) =>
@@ -780,7 +745,7 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live.skipIf(!rented)(
+    it.live.skipIf(!rented)(
       ifRented(
         "finds a machine its make failed to answer once the provider makes it"
       ),
@@ -801,7 +766,7 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live.skipIf(lacks("dropAnswer"))(
+    it.live.skipIf(lacks("dropAnswer"))(
       needing("dropAnswer", "deletes a machine whose delete's answer was lost"),
       () =>
         withFixture(({ runtime, faults }) =>
@@ -817,7 +782,7 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    live.skipIf(lacks("stall"))(
+    it.live.skipIf(lacks("stall"))(
       needing(
         "stall",
         "leaves a make cut short at any of its provider calls found, so its delete clears it, or not begun, so a make of it again makes it"
@@ -858,10 +823,10 @@ export const runtimeContract = (subject: Subject): void => {
             }
           })
         ),
-      subject.stallTimeout ?? stallCaseTimeout
+      stallCaseTimeout
     );
 
-    live.skipIf(lacks("stall"))(
+    it.live.skipIf(lacks("stall"))(
       needing(
         "stall",
         "stops a machine whose last stop was cut short at any of its provider calls"
@@ -896,10 +861,10 @@ export const runtimeContract = (subject: Subject): void => {
             }
           })
         ),
-      subject.stallTimeout ?? stallCaseTimeout
+      stallCaseTimeout
     );
 
-    live.skipIf(lacks("stall"))(
+    it.live.skipIf(lacks("stall"))(
       needing(
         "stall",
         "deletes a machine whose last delete was cut short at any of its provider calls"
@@ -937,7 +902,7 @@ export const runtimeContract = (subject: Subject): void => {
             }
           })
         ),
-      subject.stallTimeout ?? stallCaseTimeout
+      stallCaseTimeout
     );
   });
 };

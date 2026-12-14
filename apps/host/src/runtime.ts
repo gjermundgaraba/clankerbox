@@ -187,7 +187,6 @@ export interface Captured {
 
 export interface Interface {
   readonly traits: RuntimeTraits;
-  readonly kernel: "ownPerMachine" | "sharedWithNode";
   readonly version: string;
   readonly pin: string | undefined;
   readonly reach: Reach;

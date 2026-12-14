@@ -13,8 +13,8 @@ import {
 import { Headers, HttpClientRequest } from "effect/http";
 import type { HttpClient, HttpClientResponse } from "effect/http";
 
-import { CannotStart, timeoutFail } from "../runtime.ts";
-import { describe } from "./process.ts";
+import { CannotStart, timeoutFail } from "../../runtime.ts";
+import { describe } from "../process.ts";
 
 const loopback = /^(?:localhost|\[::1\]|127(?:\.\d{1,3}){3})$/u;
 
@@ -30,25 +30,24 @@ export const KeyedApiUrl = Schema.String.check(
   })
 );
 
-export type Asked = "read" | "change" | "settle";
+type Asked = "read" | "change";
 
 const answerWithin: Readonly<Record<Asked, Duration.Duration>> = {
   read: Duration.seconds(30),
   change: Duration.minutes(1),
-  settle: Duration.minutes(5),
 };
 
-export const stepWithin = Duration.minutes(10);
+const stepWithin = Duration.minutes(10);
 
 export const bounded =
-  (provider: string, what: string) =>
+  (what: string) =>
   <A, E, R>(step: Effect.Effect<A, E, R>): Effect.Effect<A, E | Internal, R> =>
     step.pipe(
       timeoutFail(
         stepWithin,
         () =>
           new Internal({
-            message: `${what} didn't end at ${provider} within ${Duration.format(stepWithin)}`,
+            message: `${what} didn't end at boat within ${Duration.format(stepWithin)}`,
           })
       ),
       Effect.uninterruptible
@@ -76,11 +75,16 @@ export class Unreadable extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-export const providerErrors = [Unanswered, Busy, Unreadable] as const;
+export class Refused extends Schema.TaggedError<
+  Refused,
+  { readonly brand: unique symbol }
+>()("Refused", {
+  status: Schema.Int,
+  code: Schema.String,
+  message: Schema.String,
+}) {}
 
-export type ProviderError<Refused> =
-  | Refused
-  | InstanceType<(typeof providerErrors)[number]>;
+export type ApiError = Refused | Busy | Unanswered | Unreadable;
 
 const lost =
   (call: string) =>
@@ -100,20 +104,9 @@ const within =
       )
     );
 
-const fromGateway = (
-  call: string,
-  status: number,
-  answered: boolean
-): Unanswered | undefined =>
-  status >= 500 && !answered
-    ? new Unanswered({
-        message: `${call}: HTTP ${status} with no answer of the provider's, as a gateway gives`,
-      })
-    : undefined;
-
 const waits = { minimum: Duration.seconds(1), maximum: Duration.seconds(30) };
 
-export const retryAfter = (
+const retryAfter = (
   response: HttpClientResponse.HttpClientResponse
 ): Effect.Effect<Duration.Duration> =>
   Effect.map(Clock.currentTimeMillis, (now) =>
@@ -130,7 +123,7 @@ export const retryAfter = (
     )
   );
 
-export const tooManyRequests = 429;
+const tooManyRequests = 429;
 
 const askedToWait = (
   call: string,
@@ -147,7 +140,6 @@ const askedToWait = (
   );
 
 export const apiKey = (
-  provider: string,
   file: string
 ): Effect.Effect<Redacted.Redacted, CannotStart, FileSystem.FileSystem> =>
   Effect.gen(function* () {
@@ -158,36 +150,11 @@ export const apiKey = (
       Effect.mapError(
         (error) =>
           new CannotStart({
-            message: `couldn't read ${provider}'s API key from ${file}: ${describe(error)}`,
+            message: `couldn't read boat's API key from ${file}: ${describe(error)}`,
           })
       )
     );
   });
-
-const exchanged = <A, E>(
-  http: HttpClient.HttpClient,
-  url: string,
-  key: Effect.Effect<Redacted.Redacted, Unanswered>,
-  request: HttpClientRequest.HttpClientRequest,
-  asked: Asked,
-  read: (response: HttpClientResponse.HttpClientResponse) => Effect.Effect<A, E>
-): Effect.Effect<A, E | Unanswered> => {
-  const call = `${request.method} ${request.url}`;
-
-  return Effect.flatMap(key, (bearer) =>
-    http.execute(
-      request.pipe(
-        HttpClientRequest.prependUrl(url),
-        HttpClientRequest.bearerToken(bearer),
-        HttpClientRequest.acceptJson
-      )
-    )
-  ).pipe(
-    Effect.mapError(lost(call)),
-    Effect.flatMap(read),
-    within(asked, call)
-  );
-};
 
 const triesPerCall = 6;
 
@@ -223,57 +190,117 @@ export const askedAgain =
       )
     );
 
-export interface Refusal<Refused> {
-  readonly own: boolean;
-  readonly waits: string | undefined;
-  readonly refused: Refused;
+const Envelope = Schema.Struct({
+  code: Schema.optionalKey(Schema.String),
+  message: Schema.optionalKey(Schema.String),
+  error: Schema.optionalKey(
+    Schema.Struct({
+      code: Schema.optionalKey(Schema.String),
+      message: Schema.optionalKey(Schema.String),
+    })
+  ),
+});
+
+export const noRoom: ReadonlySet<string> = new Set([
+  "limit_reached",
+  "machine_class_plan_required",
+  "rate_limited",
+  "out_of_capacity",
+  "no_ready_machine",
+]);
+
+const asksToWait = new Set([
+  "IP_RATE_LIMIT_EXCEEDED",
+  "sandbox_starting",
+  "sandbox_stopping",
+  "save_in_progress",
+  "ssh_host_key_unavailable",
+]);
+
+interface Answer<A> {
+  readonly status: number;
+  readonly body: A;
 }
 
+const refusalOf = (status: number, body: unknown) => {
+  const envelope = Option.getOrUndefined(
+    Schema.decodeUnknownOption(Envelope)(body)
+  );
+
+  return new Refused({
+    status,
+    code: envelope?.error?.code ?? envelope?.code ?? `http_${status}`,
+    message:
+      envelope?.error?.message ??
+      envelope?.message ??
+      `boat answered HTTP ${status}`,
+  });
+};
+
+const refusal = (
+  call: string,
+  response: HttpClientResponse.HttpClientResponse
+): Effect.Effect<never, Refused | Unanswered | Busy> =>
+  Effect.gen(function* () {
+    const { status } = response;
+
+    const refused = refusalOf(
+      status,
+      yield* Effect.orElseSucceed(response.json, () => undefined)
+    );
+
+    if (status >= 500 && refused.code === `http_${status}`) {
+      return yield* new Unanswered({
+        message: `${call}: HTTP ${status} with no answer of boat's, as a gateway gives`,
+      });
+    }
+
+    if (
+      asksToWait.has(refused.code) ||
+      (status === tooManyRequests && !noRoom.has(refused.code))
+    ) {
+      return yield* askedToWait(call, response, refused.code);
+    }
+
+    return yield* refused;
+  });
+
 export const sender =
-  <Refused>(
-    http: HttpClient.HttpClient,
-    url: string,
-    key: Effect.Effect<Redacted.Redacted, Unanswered>,
-    refusal: (
-      response: HttpClientResponse.HttpClientResponse,
-      asked: Asked,
-      call: string
-    ) => Effect.Effect<Refusal<Refused>>
-  ) =>
+  (http: HttpClient.HttpClient, url: string, key: Redacted.Redacted) =>
   <A>(
     request: HttpClientRequest.HttpClientRequest,
-    asked: Asked,
-    repeats: Repeats,
-    answered: (
-      response: HttpClientResponse.HttpClientResponse
-    ) => Effect.Effect<A, Unanswered>
-  ): Effect.Effect<A, Refused | Unanswered | Busy> => {
+    decode: Schema.Decoder<A>,
+    repeats: Repeats = "idempotent"
+  ): Effect.Effect<Answer<A>, ApiError> => {
     const call = `${request.method} ${request.url}`;
 
-    const refused = (
-      response: HttpClientResponse.HttpClientResponse,
-      read: Refusal<Refused>
-    ): Effect.Effect<never, Refused | Unanswered | Busy> => {
-      const gateway = fromGateway(call, response.status, read.own);
-
-      if (gateway !== undefined) {
-        return Effect.fail(gateway);
-      }
-
-      return read.waits === undefined
-        ? Effect.fail(read.refused)
-        : askedToWait(call, response, read.waits);
-    };
-
-    return askedAgain(repeats)(
-      exchanged(http, url, key, request, asked, (response) =>
-        response.status < 400
-          ? answered(response)
-          : Effect.flatMap(refusal(response, asked, call), (read) =>
-              refused(response, read)
-            )
+    return http
+      .execute(
+        request.pipe(
+          HttpClientRequest.prependUrl(url),
+          HttpClientRequest.bearerToken(key),
+          HttpClientRequest.acceptJson
+        )
       )
-    );
+      .pipe(
+        Effect.mapError(lost(call)),
+        Effect.flatMap((response): Effect.Effect<Answer<A>, ApiError> =>
+          response.status >= 400
+            ? refusal(call, response)
+            : response.json.pipe(
+                Effect.flatMap(Schema.decodeEffect(decode)),
+                Effect.map((body) => ({ status: response.status, body })),
+                Effect.mapError(
+                  (error) =>
+                    new Unanswered({
+                      message: `${call}: an answer it couldn't read: ${error.message}`,
+                    })
+                )
+              )
+        ),
+        within(request.method === "GET" ? "read" : "change", call),
+        askedAgain(repeats)
+      );
   };
 
 export const triesAfterLoss = 3;
@@ -296,12 +323,11 @@ export function untilRest<A, E, R>(
   return Effect.repeat(read, { until: rests, schedule: Schedule.spaced(poll) });
 }
 
-export interface Change<A, S, E, F, G, R> {
+interface Change<A, S, E, F, G, R> {
   readonly send: Effect.Effect<S, E | Unanswered, R>;
-  readonly lost?: ((error: E) => boolean) | undefined;
   readonly rested: Effect.Effect<A, F, R>;
   readonly holds: (rested: A) => boolean;
-  readonly unheld: (rested: A, last: E | Unanswered) => G;
+  readonly unheld: (rested: A, last: Unanswered) => G;
 }
 
 export function sentUntilHeld<A, H extends A, S, E, F, G, R>(
@@ -316,7 +342,7 @@ export function sentUntilHeld<A, S, E, F, G, R>(
   change: Change<A, S, E, F, G, R>
 ): Effect.Effect<S | A, E | F | G, R> {
   const sent = (tries: number): Effect.Effect<S | A, E | F | G, R> => {
-    const read = (last: E | Unanswered) =>
+    const read = (last: Unanswered) =>
       Effect.filterOrElse(change.rested, change.holds, (found) =>
         tries > 1 ? sent(tries - 1) : Effect.fail(change.unheld(found, last))
       );
@@ -324,61 +350,9 @@ export function sentUntilHeld<A, S, E, F, G, R>(
     return Effect.catchIf(
       change.send,
       (error): error is Unanswered => error instanceof Unanswered,
-      read,
-      (refused) =>
-        change.lost?.(refused) === true ? read(refused) : Effect.fail(refused)
+      read
     );
   };
 
   return sent(triesAfterLoss);
 }
-
-export interface Records<A> {
-  readonly call: string;
-  readonly what: string;
-  readonly read: (record: unknown) => Option.Option<A>;
-  readonly ours: (record: unknown) => boolean;
-  readonly label: (record: unknown) => string;
-}
-
-export const recordReader = () => {
-  const skipped = new Set<string>();
-
-  return <A>(
-    records: readonly unknown[],
-    list: Records<A>
-  ): Effect.Effect<A[], Unreadable> =>
-    Effect.map(
-      Effect.forEach(records, (record): Effect.Effect<A[], Unreadable> => {
-        const read = list.read(record);
-
-        if (Option.isSome(read)) {
-          return Effect.succeed([read.value]);
-        }
-
-        const label = list.label(record);
-
-        if (list.ours(record)) {
-          return Effect.fail(
-            new Unreadable({
-              message: `${list.call} answered ${list.what} ${label}, which is this host's and couldn't be read`,
-            })
-          );
-        }
-
-        if (skipped.has(label)) {
-          return Effect.succeed([]);
-        }
-
-        skipped.add(label);
-
-        return Effect.as(
-          Effect.logWarning(
-            `${list.call} answered ${list.what} ${label}, which couldn't be read and isn't this host's, so its lists skip it`
-          ),
-          []
-        );
-      }),
-      (kept) => kept.flat()
-    );
-};

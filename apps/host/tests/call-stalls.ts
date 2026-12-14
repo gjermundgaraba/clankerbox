@@ -54,9 +54,9 @@ export const callStalls = () => {
           ),
         };
       }),
-    next: (counted = true) =>
+    next: () =>
       Effect.map(UnderTest, (tested) => {
-        if (armed === undefined || !counted || !tested) {
+        if (armed === undefined || !tested) {
           return held(undefined);
         }
 

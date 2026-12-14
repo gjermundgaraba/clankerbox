@@ -1,15 +1,9 @@
 import { Effect, Option, Schema } from "effect";
 import type { Redacted } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import type { HttpClientResponse } from "effect/http";
 
-import {
-  recordReader,
-  sender,
-  tooManyRequests,
-  Unanswered,
-} from "../provider-http.ts";
-import type { ProviderError, Refusal, Repeats } from "../provider-http.ts";
+import { sender, Unanswered, Unreadable } from "./http.ts";
+import type { ApiError, Repeats } from "./http.ts";
 
 export const BoatType = Schema.Literals([
   "small",
@@ -101,49 +95,6 @@ const nameOf = (record: unknown): Option.Option<string> =>
 
 const SavedOne = Schema.Struct({ snapshot: SavedSnapshot });
 
-const Envelope = Schema.Struct({
-  code: Schema.optionalKey(Schema.String),
-  message: Schema.optionalKey(Schema.String),
-  error: Schema.optionalKey(
-    Schema.Struct({
-      code: Schema.optionalKey(Schema.String),
-      message: Schema.optionalKey(Schema.String),
-    })
-  ),
-});
-
-export class Refused extends Schema.TaggedError<
-  Refused,
-  { readonly brand: unique symbol }
->()("Refused", {
-  status: Schema.Int,
-  code: Schema.String,
-  message: Schema.String,
-}) {}
-
-export type ApiError = ProviderError<Refused>;
-
-export const noRoom: ReadonlySet<string> = new Set([
-  "limit_reached",
-  "machine_class_plan_required",
-  "rate_limited",
-  "out_of_capacity",
-  "no_ready_machine",
-]);
-
-const asksToWait = new Set([
-  "IP_RATE_LIMIT_EXCEEDED",
-  "sandbox_starting",
-  "sandbox_stopping",
-  "save_in_progress",
-  "ssh_host_key_unavailable",
-]);
-
-interface Answer<A> {
-  readonly status: number;
-  readonly body: A;
-}
-
 export interface Body {
   readonly type?: BoatType | undefined;
   readonly labels?: Readonly<Record<string, string>> | undefined;
@@ -153,41 +104,6 @@ export interface Body {
 }
 
 const sealed = { noEnv: true, monitoring: false, ttlSeconds: null };
-
-const refusalOf = (status: number, body: unknown) => {
-  const envelope = Option.getOrUndefined(
-    Schema.decodeUnknownOption(Envelope)(body)
-  );
-
-  return new Refused({
-    status,
-    code: envelope?.error?.code ?? envelope?.code ?? `http_${status}`,
-    message:
-      envelope?.error?.message ??
-      envelope?.message ??
-      `boat answered HTTP ${status}`,
-  });
-};
-
-const refusal = (
-  response: HttpClientResponse.HttpClientResponse
-): Effect.Effect<Refusal<Refused>> =>
-  Effect.map(
-    Effect.orElseSucceed(response.json, () => undefined),
-    (body) => {
-      const refused = refusalOf(response.status, body);
-
-      return {
-        own: refused.code !== `http_${response.status}`,
-        waits:
-          asksToWait.has(refused.code) ||
-          (response.status === tooManyRequests && !noRoom.has(refused.code))
-            ? refused.code
-            : undefined,
-        refused,
-      };
-    }
-  );
 
 const keyed = (path: string, body: Body, idempotencyKey: string) =>
   HttpClientRequest.post(path).pipe(
@@ -213,29 +129,7 @@ export const make = (
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient;
 
-    const sent = sender(http, url, Effect.succeed(key), refusal);
-
-    const call = <A>(
-      request: HttpClientRequest.HttpClientRequest,
-      decode: Schema.Decoder<A>,
-      repeats: Repeats = "idempotent"
-    ): Effect.Effect<Answer<A>, ApiError> =>
-      sent(
-        request,
-        request.method === "GET" ? "read" : "change",
-        repeats,
-        (response) =>
-          response.json.pipe(
-            Effect.flatMap(Schema.decodeEffect(decode)),
-            Effect.map((body) => ({ status: response.status, body })),
-            Effect.mapError(
-              (error) =>
-                new Unanswered({
-                  message: `${request.method} ${request.url}: an answer it couldn't read: ${error.message}`,
-                })
-            )
-          )
-      );
+    const call = sender(http, url, key);
 
     const done = <A>(
       request: HttpClientRequest.HttpClientRequest,
@@ -254,7 +148,42 @@ export const make = (
         )
       );
 
-    const readRecords = recordReader();
+    const skipped = new Set<string>();
+
+    const readSnapshot =
+      (ours: (name: string) => boolean) =>
+      (record: unknown): Effect.Effect<ListedSnapshot[], Unreadable> => {
+        const read = Schema.decodeUnknownOption(ListedSnapshot)(record);
+
+        if (Option.isSome(read)) {
+          return Effect.succeed([read.value]);
+        }
+
+        const name = nameOf(record);
+        const label = Option.getOrElse(name, () => "a record with no name");
+        const message = `GET /saved-snapshots answered saved snapshot ${label}`;
+
+        if (Option.exists(name, ours)) {
+          return Effect.fail(
+            new Unreadable({
+              message: `${message}, which is this host's and couldn't be read`,
+            })
+          );
+        }
+
+        if (skipped.has(label)) {
+          return Effect.succeed([]);
+        }
+
+        skipped.add(label);
+
+        return Effect.as(
+          Effect.logWarning(
+            `${message}, which couldn't be read and isn't this host's, so its lists skip it`
+          ),
+          []
+        );
+      };
 
     const list = (labels: Readonly<Record<string, string>>) =>
       Effect.gen(function* () {
@@ -381,14 +310,9 @@ export const make = (
             SavedList
           ),
           ({ snapshots }) =>
-            readRecords(snapshots, {
-              call: "GET /saved-snapshots",
-              what: "saved snapshot",
-              read: Schema.decodeUnknownOption(ListedSnapshot),
-              ours: (record) => Option.exists(nameOf(record), ours),
-              label: (record) =>
-                Option.getOrElse(nameOf(record), () => "a record with no name"),
-            })
+            Effect.map(Effect.forEach(snapshots, readSnapshot(ours)), (kept) =>
+              kept.flat()
+            )
         ),
       unsave: (name: string) =>
         Effect.asVoid(

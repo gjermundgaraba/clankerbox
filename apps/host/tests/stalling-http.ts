@@ -1,20 +1,18 @@
 import { Effect, Layer } from "effect";
 import { HttpClient } from "effect/http";
-import type { HttpClientRequest } from "effect/http";
 
 import { callStalls } from "./call-stalls.ts";
 
 export const stallingHttp = <E, R>(
-  base: Layer.Layer<HttpClient.HttpClient, E, R>,
-  counts?: (request: HttpClientRequest.HttpClientRequest) => boolean
+  base: Layer.Layer<HttpClient.HttpClient, E, R>
 ) => {
   const stalls = callStalls();
 
   const layer = Layer.effect(
     HttpClient.HttpClient,
     Effect.map(HttpClient.HttpClient, (client) =>
-      HttpClient.transform(client, (response, request) =>
-        Effect.flatMap(stalls.next(counts?.(request)), (held) =>
+      HttpClient.transform(client, (response) =>
+        Effect.flatMap(stalls.next(), (held) =>
           Effect.andThen(
             held("start"),
             Effect.tap(response, () => held("end"))

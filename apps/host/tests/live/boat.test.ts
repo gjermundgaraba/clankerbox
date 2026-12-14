@@ -18,18 +18,13 @@ import { expect } from "vite-plus/test";
 import { runCommand } from "../../src/exec.ts";
 import { identify, prepare, prepareBase } from "../../src/guest.ts";
 import * as Api from "../../src/platform/boat/api.ts";
-import type {
-  BoatType,
-  ListedSnapshot,
-  Sandbox,
-  SshKey,
-} from "../../src/platform/boat/api.ts";
+import type { BoatType, Sandbox, SshKey } from "../../src/platform/boat/api.ts";
 import * as Boat from "../../src/platform/boat/boat.ts";
-import { apiKey } from "../../src/platform/provider-http.ts";
+import { apiKey } from "../../src/platform/boat/http.ts";
 import { Runtime } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
 import { ended, endsACutCommand } from "./cut.ts";
-import { runOfLabel } from "./marks.ts";
+import { liveHostId } from "./marks.ts";
 import {
   ledgerOf,
   listOnly,
@@ -59,14 +54,13 @@ const settings = (dir: string) => ({
   ...(environment === undefined ? {} : { environment }),
 });
 
-const minted = (prefix: string) =>
-  `${prefix}-${Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(6)))}`;
+const nonce = () =>
+  Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(6)));
 
-const host = minted("0live");
+const minted = (prefix: string) => `${prefix}-${nonce()}`;
+const host = liveHostId(nonce());
 
-const suite = "boat";
-
-const ledger = ledgerOf(liveLedgers, suite, host);
+const ledger = ledgerOf(liveLedgers, host);
 
 const note = (kind: "sandbox" | "snapshot", id: string) => {
   if (kind === "sandbox") {
@@ -92,8 +86,6 @@ const finding = (text: string) =>
 
 const ofTheRun = (sandbox: Sandbox) => sandbox.labels?.["cbx-host"] === host;
 
-const runOf = (sandbox: Sandbox) => runOfLabel(sandbox.labels?.["cbx-host"]);
-
 const labels = (instance: string) => ({
   "cbx-host": host,
   "cbx-instance": instance,
@@ -114,7 +106,7 @@ const client = Effect.gen(function* () {
   yield* fs.writeFileString(file, key ?? "", { mode: 0o600 });
 
   return {
-    api: yield* Api.make(api, yield* apiKey("boat", file), environment),
+    api: yield* Api.make(api, yield* apiKey(file), environment),
     dir,
   };
 });
@@ -133,14 +125,10 @@ const leftovers = (boat: Api.Api) =>
       run: host,
       over: (each) => over(each, thisHost),
       named: namedOver,
-      runOf,
-      idOf: ({ id }) => id,
-      keyOf: ({ name }) => name,
-      sourceOf: ({ sourceSandboxId }) => sourceSandboxId,
     }
   );
 
-const described = ({ machines, copies }: Found<Sandbox, ListedSnapshot>) =>
+const described = ({ machines, copies }: Found) =>
   [
     ...machines.map(
       ({ labels: marks }) =>
@@ -149,7 +137,7 @@ const described = ({ machines, copies }: Found<Sandbox, ListedSnapshot>) =>
     ...copies.map(({ name }) => `snapshot ${name}`),
   ].join(", ") || "nothing";
 
-const emptied = (found: Found<Sandbox, ListedSnapshot>) =>
+const emptied = (found: Found) =>
   found.machines.length === 0 && found.copies.length === 0;
 
 const swept = (boat: Api.Api) =>
@@ -194,7 +182,7 @@ const swept = (boat: Api.Api) =>
     const after = yield* leftovers(boat);
 
     yield* Effect.sync(() => {
-      retiredOver(liveLedgers, suite, after);
+      retiredOver(liveLedgers, after);
     });
 
     return after;
@@ -753,7 +741,7 @@ describe.runIf(live)("boat, against the real account", () => {
         );
         expect(left.swept).toStrictEqual({ machines: [], copies: [] });
         yield* Effect.sync(() => {
-          retired(liveLedgers, suite, host);
+          retired(liveLedgers, host);
         });
       }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 5 * 60 * 1000 }

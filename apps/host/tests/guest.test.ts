@@ -60,14 +60,7 @@ const prepare = (
   Effect.map(
     outputOf(
       "/bin/sh",
-      [
-        "-c",
-        `${identityScript}\n${startScript}`,
-        "prepare",
-        instance,
-        "dev",
-        "ownPerMachine",
-      ],
+      ["-c", `${identityScript}\n${startScript}`, "prepare", instance, "dev"],
       {
         env: { CLANKERBOX_ROOT: where.root, PATH: "/nowhere" },
         extendEnv: true,
