@@ -5,7 +5,7 @@ description: Prove a clankerbox change the way a user sees it, by driving the bu
 
 # Verify clankerbox
 
-The user's surface is the `clankerbox` CLI talking to a control plane over HTTP.
+The user's surface is the `clankerbox` CLI talking to a control plane over a private Unix socket.
 `apps/host/tests/serve.ts` serves a real host (operations, routes, HTTP) over the
 fake runtime the host's tests use, and `apps/server/tests/serve.ts` a real
 control plane (store, loops, routes, HTTP) over those hosts, with real HTTP
@@ -35,11 +35,11 @@ $S/cleanup.sh "$RUN"
 `launch.sh [fleet] [ram-budget-mib] [hosts]` records the tree of the sources
 it builds, builds the CLI, makes a fresh run directory under `$TMPDIR`,
 starts the hosts and the control plane in the background and waits until they
-serve. It prints the control plane's URL on stderr and the run directory on
+serve. It prints the control plane's socket path on stderr and the run directory on
 stdout. A build that fails prints its log and the evidence directory, and a
 host or control plane that exits before it serves prints its log.
 Each launch is a new run: runs never share a directory, a host's or the
-control plane's port, machines' SSH ports, or evidence: each host takes its
+control plane's socket, machines' SSH ports, or evidence: each host takes its
 machines' ports from a slot of test ports its process claims. A smolvm
 machine's port is free while it is stopped, so a program outside the run can
 still take it, and the start then answers `Capacity` naming the port, as it
@@ -86,7 +86,7 @@ the file at each placement and each `hosts` read.
 
 While it serves, the run directory holds `runtime` (the first host's runtime,
 whose base the recipes name), `server.ready` and `server.url` (the control
-plane's URL), `server.pid`, `hosts/<id>.url`, `hosts/<id>.pid` and
+plane's socket path), `server.pid`, `hosts/<id>.url`, `hosts/<id>.pid` and
 `hosts/<id>.runtime`, `home` (the path of the scratch HOME), `recipes/`,
 `server-state`, `runtimes/<id>` (what a fake runtime keeps on disk, which
 outlives its host as a real runtime's does) and `evidence/`.
@@ -152,10 +152,10 @@ launch a new run. A control plane that is down answers `Unavailable`, exit 1.
 ## Faults
 
 `fault.sh <run> kill-server` sends `KILL` to the control plane and
-`fault.sh <run> start-server` starts it again on the same port and state.
+`fault.sh <run> start-server` starts it again with the same socket path and state.
 `fault.sh <run> kill-host <id>` kills a host, `fault.sh <run> stop-host <id>`
 stops it with `TERM`, as its unit's stop does, and `fault.sh <run> start-host <id>`
-starts either again on the same port under a new `boot`. `stop-host` waits for
+starts either again at the same address under a new `boot`. `stop-host` waits for
 the host to exit. A `boat` host exits only once each step in
 flight has ended, which a rented step bounds at 10 minutes, so kill a host that
 holds a capture rather than stop it.

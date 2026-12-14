@@ -429,7 +429,7 @@ Each: what Tart does, where, and what of ours depends on it.
   `stop` calls `/sbin/shutdown` by its path, and the guest scripts set their
   own `PATH`.
 - Registry credentials are looked up only on an auth challenge, and a failed
-  lookup only prints a warning (`auth(response:)`, `lookupCredentials`,
+  lookup warns but continues (`auth(response:)`, `lookupCredentials`,
   OCI/Registry.swift). Ours: no `HOME=<root>` for tart; the job
   gets the user's `HOME`.
 - Ours: every tart call and every VM job runs with one environment
