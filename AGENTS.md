@@ -128,10 +128,11 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   `CLANKERBOX_LIVE_LIST_ONLY=1` shows what the next sweep would take.
 - `tests/live/smolvm.test.ts` drives the real smolvm runtime, as root, with
   `CLANKERBOX_LIVE=1` and `SMOLVM_PREFIX` naming an install that carries no
-  POSIX ACL. CI's `smolvm` job runs it under the runner's nested KVM, after
-  `.github/smolvm-concurrent-first-starts.sh`, then
+  POSIX ACL. CI runs it under nested KVM, followed by
   `.github/smolvm-stop-capture.sh`, a `stop --capture` and its restore through
-  the built host, control plane and CLI.
+  the built host, control plane and CLI. The three rounds of
+  `.github/smolvm-concurrent-first-starts.sh` need a separate installation
+  because each round removes the expanded templates before starting VMs.
 - A fake of a provider is written from what we believe of it, so a test against
   it proves only that the code does what we believed. A signal read from a
   provider's undocumented behaviour is proven only by driving the real adapter

@@ -265,4 +265,4 @@ Proving those takes a Linux host with KVM and the pinned smolvm
 (`bump-smolvm`), or a Mac with Tart (`bump-tart`), running
 `clankerbox-host --config` behind `clankerbox-server --config`.
 Tart's copy of a running machine (issue #91) has never run there; smolvm's
-copies run on KVM in CI's `smolvm` job.
+copies run on KVM in CI.

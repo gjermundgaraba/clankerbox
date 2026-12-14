@@ -14,28 +14,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
+  host:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+      - &setup-vp
+        uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
         with:
           node-version-file: .node-version
           cache: true
           cache-toolchain: true
           run-install: false
-      - run: vp install --frozen-lockfile
+      - &install
+        run: vp install --frozen-lockfile
+      - name: Install the guest shells the host's tests run the launcher under
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh busybox-static
+      - run: vp run --filter ./apps/host --fail-if-no-match test
+      - run: git diff --exit-code
+
+  workspace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - *setup-vp
+      - *install
       - name: Check that no doc still cites a name this change removed
         env:
           BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before || 'HEAD^' }}
         run: node .github/stale-doc-names.ts "$BASE"
-      - name: Install the guest shells the host's tests run the launcher under
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh busybox-static
-      - run: vp run ready
+      - run: vp check
+      - run: vp run --filter '!.' --filter '!./apps/host' --fail-if-no-match test
+      - run: vp run -r build
       - name: Check that the build left the tree clean
         run: git diff --exit-code
       - name: Pack, install and run each program
@@ -59,13 +76,20 @@ jobs:
         working-directory: apps/host
         run: CLANKERBOX_HOST_PROGRAM="$RUNNER_TEMP/host-prefix/bin/clankerbox-host" vp test run tests/program.test.ts
 
+  check:
+    needs: [host, workspace]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require both jobs to pass
+        run: test "${{ needs.host.result }}" = success && test "${{ needs.workspace.result }}" = success
+
   pins:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - name: Check that each Action is pinned to the commit its version comment names
         uses: suzuki-shunsuke/pinact-action@b1a1f46bb10f2908950d95f626ca8cc109e2cf7d # v3.1.0
         with:
@@ -85,39 +109,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
-        with:
-          node-version-file: .node-version
-          cache: true
-          cache-toolchain: true
-          run-install: false
-      - run: vp install --frozen-lockfile
-      - name: Install the guest shells the host's tests run the launcher under
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh busybox-static
+      - *checkout
+      - *setup-vp
+      - *install
       - name: Plant each weakening the auth guards must refuse, and check its test refuses it
         run: node tools/weakenings.ts .
 
-  smolvm:
+  cold-starts:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
+    env: &smolvm-env
       SMOLVM_VERSION: 1.37.7
       SMOLVM_PREFIX: /srv/smolvm/1.37.7
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
-        with:
-          node-version-file: .node-version
-          cache: true
-          cache-toolchain: true
-          run-install: false
-      - run: vp install --frozen-lockfile
-      - name: Install smolvm to a prefix that carries no POSIX ACL
+      - *checkout
+      - &install-smolvm
+        name: Install smolvm to a prefix that carries no POSIX ACL
         # The runner's /opt holds a default ACL, which smolvm's guest kernel can't copy up:
         # https://github.com/gjermundgaraba/clankerbox/issues/116
         run: |
@@ -137,6 +144,16 @@ jobs:
           sudo systemctl daemon-reload
       - name: Start six machines at once from a prefix holding only the .zst templates, three rounds
         run: bash .github/smolvm-concurrent-first-starts.sh "$SMOLVM_PREFIX"
+
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: *smolvm-env
+    steps:
+      - *checkout
+      - *setup-vp
+      - *install
+      - *install-smolvm
       - run: vp run build
       - name: Run the smolvm runtime's live suite as root, as a smolvm host runs
         working-directory: apps/host
@@ -146,3 +163,12 @@ jobs:
         run: jq -e '[.testResults[].assertionResults[]] | length > 0 and all(.status == "passed")' "$RUNNER_TEMP/smolvm.json"
       - name: Stop a machine with --capture through the host, control plane and CLI, and restore it
         run: bash .github/smolvm-stop-capture.sh "$SMOLVM_PREFIX"
+
+  smolvm:
+    needs: [cold-starts, live]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require both jobs to pass
+        run: test "${{ needs.cold-starts.result }}" = success && test "${{ needs.live.result }}" = success
