@@ -43,7 +43,7 @@ import {
   image,
   make,
 } from "../../src/platform/boat/boat.ts";
-import { SweepEvery } from "../../src/platform/tombstones.ts";
+import { SweepEvery } from "../../src/platform/boat/tombstones.ts";
 import { Handle, Runtime, stateIn } from "../../src/runtime.ts";
 import type { Interface, RuntimeError, Target } from "../../src/runtime.ts";
 import { fakeBoat } from "../fake-boat.ts";
@@ -153,7 +153,7 @@ describe("the boat runtime over fake boat", () => {
           const token = "cbx-setup-5b1d07e3";
           const script = `#!/bin/sh\necho ${token} >"$HOME/setup-ran"\n`;
 
-          yield* prepareBase(runtime, machine, false);
+          yield* prepareBase(runtime, machine);
           yield* runSetup(runtime, machine, { script }, undefined);
 
           expect(
@@ -1395,7 +1395,6 @@ describe("a boat request's bound", () => {
             {
               id: "boat",
               stateDir: dir,
-              listen: { address: "127.0.0.1", port: 0 },
             }
           ).pipe(
             Effect.provideService(
@@ -1466,7 +1465,7 @@ const scriptedBoat = (
 
     const runtime = yield* make(
       { apiKeyFile, api: "https://boat.test/api/v1" },
-      { id: "boat", stateDir: dir, listen: { address: "127.0.0.1", port: 0 } }
+      { id: "boat", stateDir: dir }
     ).pipe(Effect.provideService(HttpClient.HttpClient, client));
 
     return { runtime, asked };
@@ -1792,32 +1791,54 @@ const lostStart = (takes: boolean, movingReads = 0) =>
     };
   });
 
-describe("a boat create whose every answer is lost", () => {
+describe("a boat create whose first answer is lost", () => {
   it.effect(
-    "is sent three times in all, each looked for by its labels, then fails",
+    "never allows another placement, even if a listing or resend reports no room",
     () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const { runtime, asked } = yield* scriptedBoat((route) => {
-            if (route === "POST /sandboxes") {
-              return new Response("bad gateway", { status: 502 });
-            }
+      Effect.gen(function* () {
+        for (const [refuses, sends] of [
+          ["GET /sandboxes", 1],
+          ["POST /sandboxes", 2],
+          [undefined, 3],
+        ] as const) {
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              let sent = false;
 
-            return route === "GET /sandboxes"
-              ? Response.json({ sandboxes: [] })
-              : undefined;
-          });
+              const { runtime, asked } = yield* scriptedBoat((route) => {
+                if (sent && route === refuses) {
+                  return Response.json(
+                    { error: { code: "limit_reached", message: "no room" } },
+                    { status: 429 }
+                  );
+                }
 
-          const ended = yield* endedWithin(made(runtime, "dev"), "5 minutes");
+                if (route === "POST /sandboxes") {
+                  sent = true;
 
-          expect(failureOf(ended), "ended within 5 minutes").toMatchObject({
-            _tag: "Internal",
-          });
-          expect(
-            asked.filter((route) => route === "POST /sandboxes")
-          ).toHaveLength(3);
-        })
-      )
+                  return new Response("bad gateway", { status: 502 });
+                }
+
+                return route === "GET /sandboxes"
+                  ? Response.json({ sandboxes: [] })
+                  : undefined;
+              });
+
+              const ended = yield* endedWithin(
+                made(runtime, "dev"),
+                "5 minutes"
+              );
+
+              expect(failureOf(ended), refuses).toMatchObject({
+                _tag: "Internal",
+              });
+              expect(
+                asked.filter((route) => route === "POST /sandboxes")
+              ).toHaveLength(sends);
+            })
+          );
+        }
+      })
   );
 });
 
@@ -2138,7 +2159,6 @@ describe("a boat host whose API key file can't be read", () => {
             {
               id: "boat",
               stateDir: dir,
-              listen: { address: "127.0.0.1", port: 0 },
             }
           )
         );

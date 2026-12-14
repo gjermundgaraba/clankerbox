@@ -44,7 +44,6 @@ import type {
   StateError,
   Target,
 } from "../../runtime.ts";
-import { publishAddress } from "../../settings.ts";
 import type { HostSettings } from "../../settings.ts";
 import { inUse } from "../../usage.ts";
 import { cliIn, expect, failure, files, searchPath } from "../process.ts";
@@ -1010,7 +1009,6 @@ export const make = (
         ),
       },
       traits,
-      kernel: "ownPerMachine",
       find: Effect.fn("Smolvm.find")((machine) => {
         const handle = machineName(machine);
 
@@ -1162,7 +1160,7 @@ export const make = (
 
 export const layer = (
   settings: typeof SmolvmSettings.Type,
-  config: Pick<HostSettings, "stateDir" | "listen" | "publish">,
+  config: Pick<HostSettings, "stateDir" | "publishAddress">,
   lock = boxLock
 ): Layer.Layer<
   Runtime,
@@ -1177,7 +1175,7 @@ export const layer = (
       return yield* make(
         {
           prefix: settings.prefix,
-          publishAddress: publishAddress(config),
+          publishAddress: config.publishAddress,
           ramBudgetMib: ramBudget(Math.floor(totalmem() / mib)),
           stateDir: config.stateDir,
         },

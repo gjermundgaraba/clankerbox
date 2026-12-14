@@ -58,33 +58,7 @@ const sifted = <A>(
 export interface Ask {
   readonly size: SizeClass;
   readonly host: string | undefined;
-  readonly tailnet: boolean;
 }
-
-const unjoined = (
-  info: HostInfo,
-  { tailnet }: Pick<Ask, "tailnet">
-): Miss | undefined =>
-  tailnet && !info.joins
-    ? missed("joins no machine to the tailnet")
-    : undefined;
-
-export const unjoinedCopy = (
-  info: HostInfo,
-  from: { readonly base: string; readonly tailnet: boolean },
-  source: string
-): NotOffered | undefined => {
-  const miss = unjoined(info, from);
-
-  return miss === undefined
-    ? undefined
-    : new NotOffered({
-        message: `${source} requests the tailnet, as its copy would, and its host ${info.id} ${miss.why}`,
-        base: from.base,
-      });
-};
-
-const onTailnet = ({ tailnet }: Ask) => (tailnet ? " on the tailnet" : "");
 
 const among = (
   reached: readonly Reached[],
@@ -131,12 +105,6 @@ export const placing = (
         );
       }
 
-      const off = unjoined(info, ask);
-
-      if (off !== undefined) {
-        return Result.fail(off);
-      }
-
       return info.traits.sizes.includes(ask.size)
         ? Result.succeed(info)
         : Result.fail(unsized(info, ask.size));
@@ -150,7 +118,7 @@ export const placing = (
   if (noReply) {
     return Result.fail(
       new Action.Unavailable({
-        message: `no ${runtime} host answered that can take base ${base}${onTailnet(ask)}: ${reasons}`,
+        message: `no ${runtime} host answered that can take base ${base}: ${reasons}`,
       })
     );
   }
@@ -158,10 +126,10 @@ export const placing = (
   return Result.fail(
     unsizable
       ? new Unsizable({
-          message: `no ${runtime} host that offers base ${base}${onTailnet(ask)} offers size class ${ask.size}: ${reasons}`,
+          message: `no ${runtime} host that offers base ${base} offers size class ${ask.size}: ${reasons}`,
         })
       : new NotOffered({
-          message: `no ${runtime} host offers base ${base}${onTailnet(ask)}: ${reasons}`,
+          message: `no ${runtime} host offers base ${base}: ${reasons}`,
           base,
         })
   );

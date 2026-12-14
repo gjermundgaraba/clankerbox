@@ -19,7 +19,6 @@ const TemplateFile = Schema.Struct({
   size: SizeClass,
   setupTimeout: Schema.optionalKey(Schema.String),
   setup: Schema.String,
-  tailnet: Schema.optionalKey(Schema.Boolean),
 });
 
 const decodeTemplateFile = Schema.decodeUnknownEffect(TemplateFile);
@@ -81,6 +80,5 @@ export const readTemplateFile = (
       size: fields.size,
       setup:
         timeoutSeconds === undefined ? { script } : { script, timeoutSeconds },
-      ...(fields.tailnet === true ? { tailnet: true } : {}),
     };
   });

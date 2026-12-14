@@ -7,6 +7,5 @@ export default {
     ...(ultracite.ignorePatterns ?? []),
     ".agents/**",
     "AGENTS.md",
-    "apps/host/tests/kind/vendor/**",
   ],
 } satisfies OxfmtConfig;

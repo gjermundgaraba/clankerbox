@@ -3,20 +3,16 @@ import {
   callerNameRefusal,
   describeFileError,
   Invalid,
-  tokenRows,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Token } from "@gjermundgaraba/clankerbox-sdk";
-import { Console, Effect, FileSystem, Option, Redacted } from "effect";
+import type { TokenKind } from "@gjermundgaraba/clankerbox-sdk";
+import { Console, Effect, FileSystem, Redacted } from "effect";
 import type { PlatformError } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 
-import * as Sqlite from "../platform/sqlite.ts";
-import { tokensIn } from "../tokens.ts";
-import { loadConfig } from "./config.ts";
-
 export const addCaller = (
   callers: string,
-  name: string
+  name: string,
+  kind: TokenKind
 ): Effect.Effect<Redacted.Redacted, Invalid, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -46,7 +42,7 @@ export const addCaller = (
       });
     }
 
-    const { token, line } = mintToken("host", name);
+    const { token, line } = mintToken(kind, name);
     const separator = text === "" || text.endsWith("\n") ? "" : "\n";
 
     yield* fs
@@ -64,160 +60,38 @@ export const addCaller = (
     return token;
   });
 
-const stoppedTokens = (config: string, made: "made if absent" | "must exist") =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const { stateDir } = yield* loadConfig(config);
-    const file = `${stateDir}/${Sqlite.databaseFile}`;
-
-    if (
-      made === "must exist" &&
-      !(yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false)))
-    ) {
-      return yield* new Invalid({
-        message: `${file} doesn't exist, so ${config} names no control plane that has run or had a token added: check --config`,
-      });
-    }
-
-    const store = yield* Sqlite.open({ stateDir }).pipe(
-      Effect.catchTag("CannotStart", (error) =>
-        Effect.fail(
-          new Invalid({
-            message:
-              error.held === true
-                ? `${error.message}: stop it first, as token add, list and revoke --config each need it stopped, or manage the running one with \`clankerbox token\``
-                : error.message,
-          })
-        )
-      )
-    );
-
-    return tokensIn(store);
-  });
-
-export const addToken = (config: string, name: string) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const misnamed = callerNameRefusal(name);
-
-      if (misnamed !== undefined) {
-        return yield* new Invalid({ message: misnamed });
-      }
-
-      const tokens = yield* stoppedTokens(config, "made if absent");
-
-      return (yield* tokens.mint(name)).token;
-    })
-  );
-
-export const listTokensOffline = (config: string) =>
-  Effect.scoped(
-    Effect.flatMap(stoppedTokens(config, "must exist"), (tokens) => tokens.list)
-  );
-
-export const revokeTokenOffline = (config: string, name: string) =>
-  Effect.scoped(
-    Effect.flatMap(stoppedTokens(config, "must exist"), (tokens) =>
-      tokens.revoke(name)
-    )
-  );
-
-const configFlag = Flag.String("config").pipe(
-  Flag.withDescription(
-    "The control plane's config, whose store holds its tokens. The control plane must be stopped."
-  )
-);
-
-const printTokens = (listed: readonly Token[]) =>
-  Effect.forEach(tokenRows(listed), (cells) => Console.log(cells.join("\t")), {
-    discard: true,
-  });
-
-const list = Command.make("list", { config: configFlag }, ({ config }) =>
-  Effect.gen(function* () {
-    yield* printTokens(yield* listTokensOffline(config));
-  }).pipe(Effect.catch((error) => Effect.die(error.message)))
-).pipe(
-  Command.withDescription(
-    "List every token in a stopped control plane's store, revoked ones and who minted each included."
-  )
-);
-
-const revoke = Command.make(
-  "revoke",
-  {
-    name: Argument.String("name").pipe(
-      Argument.withDescription("The name of the token to revoke.")
-    ),
-    config: configFlag,
-  },
-  ({ name, config }) =>
-    Effect.gen(function* () {
-      yield* printTokens([yield* revokeTokenOffline(config, name)]);
-    }).pipe(Effect.catch((error) => Effect.die(error.message)))
-).pipe(
-  Command.withDescription(
-    "Revoke a token in a stopped control plane's store, so it is refused once the control plane starts."
-  )
-);
-
 const add = Command.make(
   "add",
   {
     name: Argument.String("name").pipe(
-      Argument.withDescription(
-        "The caller's name: a person, laptop or provider."
-      )
+      Argument.withDescription("A unique name for the caller.")
     ),
-    config: Flag.String("config").pipe(
+    kind: Flag.Literals("kind", ["caller", "host"]).pipe(
       Flag.withDescription(
-        "The control plane's config: the token goes into its store. The control plane must be stopped."
-      ),
-      Flag.optional
+        "Use caller for a client of the control plane, host for the control plane calling a host."
+      )
     ),
     callers: Flag.String("callers").pipe(
       Flag.withDescription(
-        "A host's callers file, made if absent: the token's hash is appended to it."
-      ),
-      Flag.optional
+        "Append the token hash to this callers file, creating it if absent."
+      )
     ),
   },
-  ({ name, config, callers }) =>
+  ({ name, kind, callers }) =>
     Effect.gen(function* () {
-      if (Option.isSome(config) === Option.isSome(callers)) {
-        return yield* new Invalid({
-          message:
-            "give token add either --config, for a control plane's caller, or --callers, for a host's",
-        });
-      }
-
-      if (Option.isSome(config)) {
-        const token = yield* addToken(config.value, name);
-
-        yield* Console.log(Redacted.value(token));
-
-        return yield* Console.error(
-          `added ${name} to the control plane ${config.value} configures. The token above is shown once: put it in a file the caller's config names as "token".`
-        );
-      }
-
-      const file = Option.getOrThrow(callers);
-      const token = yield* addCaller(file, name);
-
-      yield* Console.log(Redacted.value(token));
+      const secret = yield* addCaller(callers, name, kind);
+      yield* Console.log(Redacted.value(secret));
       yield* Console.error(
-        `added ${name} to ${file}. The token above is shown once: put it in a file the control plane's config names as this host's "token", and restart the host to take it.`
+        `Added ${name} to ${callers}. Save the token in a private file. Restart the ${kind === "caller" ? "control plane" : "host"} to apply the change.`
       );
     }).pipe(Effect.catch((error) => Effect.die(error.message)))
 ).pipe(
   Command.withDescription(
-    "Mint a token, and print it once: for a control plane's caller into its store, or for a host into its callers file."
+    "Authorize a caller locally and print its token once."
   )
 );
 
 export const token = Command.make("token").pipe(
-  Command.withDescription(
-    "Mint the tokens a control plane and its hosts take, and list and revoke a stopped control plane's."
-  ),
-  Command.withSubcommands([add, list, revoke])
+  Command.withDescription("Provision credentials for HTTPS listeners."),
+  Command.withSubcommands([add])
 );

@@ -2,24 +2,17 @@ import {
   describeFileError,
   describeIssues,
   Invalid,
-  readToken,
+  Client,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Config, Effect, FileSystem, Option, Path, Schema } from "effect";
-import type { Redacted } from "effect";
-
-const ClientConfig = Schema.Struct({
-  server: Schema.String,
-  token: Schema.optionalKey(Schema.String),
-});
 
 const decodeConfig = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(ClientConfig)
+  Schema.fromJsonString(Client.ConnectionFile)
 );
 
 export interface LoadedConfig {
   readonly file: string;
-  readonly server: string;
-  readonly token?: Redacted.Redacted | undefined;
+  readonly connection: Client.Connection;
 }
 
 const defaultPath = Effect.gen(function* () {
@@ -77,16 +70,10 @@ export const loadConfig = (
       )
     );
 
-    if (config.token === undefined) {
-      return { file, server: config.server };
-    }
+    const relative = (given: string) => path.resolve(path.dirname(file), given);
 
     return {
       file,
-      server: config.server,
-      token: yield* readToken(
-        path.resolve(path.dirname(file), config.token),
-        "caller"
-      ),
+      connection: yield* Client.readConnection(config, relative, "caller"),
     };
   });

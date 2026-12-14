@@ -20,18 +20,13 @@ const domainImports = [
 ];
 
 const compositionImports = [
+  "^@gjermundgaraba/clankerbox-sdk/node$",
   "^node:",
   "^@effect/platform-node/",
   "^@clankerbox/serving(/callers)?$",
   "^@gjermundgaraba/clankerbox-sdk$",
   "^@gjermundgaraba/effect-actions/",
   "^effect(/[a-z]+)?$",
-];
-
-const providerClients = [
-  "apps/host/src/platform/agent-sandbox/*.ts",
-  "apps/host/src/platform/boat/*.ts",
-  "apps/host/src/platform/smol-cloud/*.ts",
 ];
 
 export default config({
@@ -89,11 +84,10 @@ export default config({
           {
             allow: [
               ...domainImports,
-              "^@clankerbox/serving/callers$",
               "^@gjermundgaraba/effect-actions/Action$",
             ],
             because:
-              "a server domain file imports only other domain files, effect, the SDK, the host contract, the callers and tokens the server takes, and effect-actions' Action, for its built-in errors; a host is reached through hosts.ts, and platform/ and Node's own modules are for composition/",
+              "a server domain file imports only other domain files, effect, the SDK, the host contract and effect-actions' Action, for its built-in errors; a host is reached through hosts.ts, and platform/ and Node's own modules are for composition/",
           },
         ],
       },
@@ -133,7 +127,6 @@ export default config({
       },
     },
     {
-      excludeFiles: ["apps/server/src/platform/tailscale.ts"],
       files: ["apps/server/src/platform/*.ts"],
       rules: {
         "fence/allowed-imports": [
@@ -148,24 +141,6 @@ export default config({
             ],
             because:
               "the server's adapter is its Store, which is the one place state lives",
-          },
-        ],
-      },
-    },
-    {
-      files: ["apps/server/src/platform/tailscale.ts"],
-      rules: {
-        "fence/allowed-imports": [
-          "error",
-          {
-            allow: [
-              "^\\.\\./[a-z-]+\\.ts$",
-              "^@gjermundgaraba/clankerbox-sdk$",
-              "^effect$",
-              "^effect/http$",
-            ],
-            because:
-              "the Tailnet adapter only calls Tailscale's API, which mints the control plane's tailnet keys",
           },
         ],
       },
@@ -208,8 +183,9 @@ export default config({
           "error",
           {
             allow: [
+              "^@gjermundgaraba/clankerbox-sdk/node$",
               "^\\./[a-z-]+\\.ts$",
-              "^node:(crypto|http|https|net)$",
+              "^node:(crypto|fs|http|https|net)$",
               "^@effect/platform-node/NodeHttpServer$",
               "^effect$",
               "^effect/http$",
@@ -256,7 +232,6 @@ export default config({
       },
     },
     {
-      excludeFiles: providerClients,
       files: ["apps/host/src/platform/*/*.ts"],
       rules: {
         "fence/allowed-imports": [
@@ -269,24 +244,6 @@ export default config({
               ...adapterPackages,
             ],
             because: adapterBecause,
-          },
-        ],
-      },
-    },
-    {
-      files: providerClients,
-      rules: {
-        "fence/allowed-imports": [
-          "error",
-          {
-            allow: [
-              "^\\./[a-z-]+\\.ts$",
-              "^\\.\\./(process|provider-http|tombstones)\\.ts$",
-              "^\\.\\./\\.\\./[a-z-]+\\.ts$",
-              ...adapterPackages,
-            ],
-            because:
-              "a provider's client imports the domain files, platform's shared process.ts, the rules provider-http.ts holds for a provider's HTTP API, the tombstones a rented runtime keeps in tombstones.ts, and its own subfolder; never composition/ or another adapter",
           },
         ],
       },
@@ -317,6 +274,7 @@ export default config({
           "error",
           {
             allow: [
+              "^@gjermundgaraba/clankerbox-sdk/node$",
               "^\\./[a-z-]+(/[a-z-]+)?\\.ts$",
               "^node:",
               "^@effect/platform-node/",
@@ -339,6 +297,7 @@ export default config({
               "^\\./(client|errors)\\.ts$",
               "^effect$",
               "^@effect/platform-node/NodeHttpClient$",
+              "^node:(fs|path)$",
             ],
             because:
               "./node is the client over Node's HTTP alone; serving goes in @clankerbox/serving",

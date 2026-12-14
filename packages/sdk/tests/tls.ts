@@ -1,3 +1,7 @@
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
+
+import { Redacted } from "effect";
+
 export const testTls = {
   cert: `-----BEGIN CERTIFICATE-----
 MIIBkDCCATagAwIBAgIUAefLIV/Ow56QD54V8ZjeBV9mTKkwCgYIKoZIzj0EAwIw
@@ -16,3 +20,8 @@ fiHSjWZ83MD/sknBHkveGvi5HtqhRANCAAQehrGV6JVSa+njkNJdYF/7JHh9OTsA
 Or00F56KAODq96ryOPx6s9+84Z9jvCBNY0YkV09aa3ppZ47QYY1fHypY
 -----END PRIVATE KEY-----`,
 };
+
+setDefaultCACertificates([...getCACertificates(), testTls.cert]);
+
+export const callerToken = Redacted.make(`cbx_${"a".repeat(64)}`);
+export const hostToken = Redacted.make(`cbxh_${"b".repeat(64)}`);

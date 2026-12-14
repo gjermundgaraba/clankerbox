@@ -69,12 +69,6 @@ export const specArguments = {
     ),
     Flag.optional
   ),
-  tailnet: Flag.Boolean("tailnet").pipe(
-    Flag.withDescription(
-      "With --base, join the machine to the control plane's tailnet, placing it only on a host that joins machines to it. A template's build says whether its clones join, and a fork or restore joins as its source does."
-    ),
-    Flag.withDefault(false)
-  ),
   size: sizeFlag(
     "With --base, its size class; with --template, one with at least the build's RAM and disk, the build's sizes by default."
   ).pipe(Flag.optional),
@@ -121,12 +115,6 @@ export const flagsSpec = (command: string, flags: SpecFlags) =>
         });
       }
 
-      if (flags.tailnet) {
-        return yield* new Invalid({
-          message: `${command}: a template's build says whether its clones join the tailnet, so --template takes no --tailnet: build it with tailnet: true`,
-        });
-      }
-
       return yield* decodeTemplateSpec(
         defined({ template: flags.template.value, size, host }),
         strictly
@@ -145,7 +133,6 @@ export const flagsSpec = (command: string, flags: SpecFlags) =>
         runtime: Option.getOrUndefined(flags.runtime),
         size,
         host,
-        tailnet: flags.tailnet ? true : undefined,
       }),
       strictly
     ).pipe(Effect.mapError(refused(command)));

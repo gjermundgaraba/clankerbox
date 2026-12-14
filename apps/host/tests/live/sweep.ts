@@ -13,7 +13,8 @@ import path from "node:path";
 
 import { Effect, Predicate } from "effect";
 
-import { liveRun } from "./marks.ts";
+import type { ListedSnapshot, Sandbox } from "../../src/platform/boat/api.ts";
+import { liveRun, runOfLabel } from "./marks.ts";
 
 export interface Ledger {
   readonly run: string;
@@ -23,54 +24,39 @@ export interface Ledger {
   readonly sources: ReadonlySet<string>;
 }
 
-export interface Found<M, C> {
-  readonly machines: readonly M[];
-  readonly copies: readonly C[];
+type Machine = Pick<Sandbox, "id" | "labels">;
+
+export interface Found {
+  readonly machines: readonly Machine[];
+  readonly copies: readonly ListedSnapshot[];
 }
 
-export interface Reading<M, C> {
+export interface Reading {
   readonly run: string;
   readonly ledgers: readonly Ledger[];
   readonly over: (ledger: Ledger) => boolean;
   readonly named: ReadonlySet<string>;
-  readonly runOf: (machine: M) => string | undefined;
-  readonly idOf: (machine: M) => string;
-  readonly keyOf: (copy: C) => string;
-  readonly sourceOf: (copy: C) => string | undefined;
 }
 
-export interface Selection<M, C> {
-  readonly swept: Found<M, C>;
-  readonly listed: Found<M, C>;
+interface Selection {
+  readonly swept: Found;
+  readonly listed: Found;
   readonly over: ReadonlySet<string>;
 }
 
-const copiesBy = <M, C>(
-  reading: Reading<M, C>,
-  ledgers: readonly Ledger[],
-  machines: readonly M[]
-) => {
+const copiesBy = (ledgers: readonly Ledger[], machines: readonly Machine[]) => {
   const keys = new Set(ledgers.flatMap((ledger) => [...ledger.copies]));
 
   const sources = new Set([
     ...ledgers.flatMap((ledger) => [...ledger.sources]),
-    ...machines.map(reading.idOf),
+    ...machines.map(({ id }) => id),
   ]);
 
-  return (copy: C) => {
-    const source = reading.sourceOf(copy);
-
-    return (
-      keys.has(reading.keyOf(copy)) ||
-      (source !== undefined && sources.has(source))
-    );
-  };
+  return ({ name, sourceSandboxId: source }: ListedSnapshot) =>
+    keys.has(name) || (source !== undefined && sources.has(source));
 };
 
-export const selected = <M, C>(
-  found: Found<M, C>,
-  reading: Reading<M, C>
-): Selection<M, C> => {
+export const selected = (found: Found, reading: Reading): Selection => {
   const over = new Set(
     [
       ...reading.named,
@@ -80,8 +66,8 @@ export const selected = <M, C>(
 
   const runs = new Set([reading.run, ...over]);
 
-  const ofRun = (machine: M, swept: boolean) => {
-    const run = reading.runOf(machine);
+  const ofRun = (machine: Machine, swept: boolean) => {
+    const run = runOfLabel(machine.labels?.["cbx-host"]);
 
     return run !== undefined && runs.has(run) === swept;
   };
@@ -95,13 +81,11 @@ export const selected = <M, C>(
   );
 
   const sweptCopy = copiesBy(
-    reading,
     reading.ledgers.filter((ledger) => runs.has(ledger.run)),
     sweptMachines
   );
 
   const listedCopy = copiesBy(
-    reading,
     reading.ledgers.filter((ledger) => !runs.has(ledger.run)),
     listedMachines
   );
@@ -121,11 +105,11 @@ export const selected = <M, C>(
   };
 };
 
-export const sweepRead = <M, C, E, R>(
+export const sweepRead = <E, R>(
   ledgers: () => readonly Ledger[],
-  listing: Effect.Effect<Found<M, C>, E, R>,
-  reading: Omit<Reading<M, C>, "ledgers">
-): Effect.Effect<Selection<M, C>, E, R> =>
+  listing: Effect.Effect<Found, E, R>,
+  reading: Omit<Reading, "ledgers">
+): Effect.Effect<Selection, E, R> =>
   Effect.zipWith(
     Effect.sync(() => {
       const read = ledgers();
@@ -178,13 +162,13 @@ const privateTo = (file: string, mends: string) => {
   }
 };
 
-export const privateFolder = (dir: string) => {
+const privateFolder = (dir: string) => {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   privateTo(dir, "chmod 700 it");
 };
 
-const fileOf = (dir: string, suite: string, run: string) =>
-  path.join(dir, `${suite}-${run}.ledger`);
+const fileOf = (dir: string, run: string) =>
+  path.join(dir, `boat-${run}.ledger`);
 
 const parsed = (file: string): Ledger => {
   const [head = "", ...lines] = readFileSync(file, "utf8").split("\n");
@@ -216,7 +200,7 @@ const parsed = (file: string): Ledger => {
   };
 };
 
-export const ledgersIn = (dir: string, suite: string): readonly Ledger[] => {
+export const ledgersIn = (dir: string): readonly Ledger[] => {
   if (!existsSync(dir)) {
     return [];
   }
@@ -224,7 +208,7 @@ export const ledgersIn = (dir: string, suite: string): readonly Ledger[] => {
   privateTo(dir, "chmod 700 it");
 
   return readdirSync(dir)
-    .filter((name) => name.startsWith(`${suite}-`) && name.endsWith(".ledger"))
+    .filter((name) => name.startsWith("boat-") && name.endsWith(".ledger"))
     .map((name) => {
       const file = path.join(dir, name);
 
@@ -234,14 +218,14 @@ export const ledgersIn = (dir: string, suite: string): readonly Ledger[] => {
     });
 };
 
-export interface Writer {
+interface Writer {
   readonly ledgers: () => readonly Ledger[];
   readonly copy: (key: string) => void;
   readonly source: (id: string) => void;
 }
 
-export const ledgerOf = (dir: string, suite: string, run: string): Writer => {
-  const file = fileOf(dir, suite, run);
+export const ledgerOf = (dir: string, run: string): Writer => {
+  const file = fileOf(dir, run);
 
   const begun = () => {
     privateFolder(dir);
@@ -263,7 +247,7 @@ export const ledgerOf = (dir: string, suite: string, run: string): Writer => {
     ledgers: () => {
       begun();
 
-      return ledgersIn(dir, suite);
+      return ledgersIn(dir);
     },
     copy: (key) => {
       written(`copy ${key}`);
@@ -274,15 +258,11 @@ export const ledgerOf = (dir: string, suite: string, run: string): Writer => {
   };
 };
 
-export const retired = (dir: string, suite: string, run: string) => {
-  rmSync(fileOf(dir, suite, run), { force: true });
+export const retired = (dir: string, run: string) => {
+  rmSync(fileOf(dir, run), { force: true });
 };
 
-export const retiredOver = <M, C>(
-  dir: string,
-  suite: string,
-  selection: Selection<M, C>
-) => {
+export const retiredOver = (dir: string, selection: Selection) => {
   if (
     selection.swept.machines.length > 0 ||
     selection.swept.copies.length > 0
@@ -291,7 +271,7 @@ export const retiredOver = <M, C>(
   }
 
   for (const run of selection.over) {
-    retired(dir, suite, run);
+    retired(dir, run);
   }
 };
 
@@ -305,7 +285,7 @@ const alive = (pid: number) => {
   }
 };
 
-export interface Here {
+interface Here {
   readonly hostname: string;
   readonly alive: (pid: number) => boolean;
 }

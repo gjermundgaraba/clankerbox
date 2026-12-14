@@ -16,6 +16,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./node": "./src/node.ts",
+    "./testing/tls": "./tests/tls.ts",
     "./testing/clock": "./tests/clock.ts",
     "./testing/equality": "./tests/equality.ts",
     "./testing/files": "./tests/files.ts",

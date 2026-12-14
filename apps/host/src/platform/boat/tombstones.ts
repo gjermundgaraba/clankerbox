@@ -12,7 +12,7 @@ import {
 } from "effect";
 import type { Scope } from "effect";
 
-import type { Handle, Interface, RuntimeError, Target } from "../runtime.ts";
+import type { Handle, Interface, RuntimeError, Target } from "../../runtime.ts";
 
 export interface MarkedMachine {
   readonly instance: string;
@@ -24,11 +24,11 @@ export type Found = Omit<Interface, "delete"> & {
 };
 
 export const SweepEvery = Context.Reference<Duration.Duration>(
-  "@clankerbox/host/platform/tombstones/SweepEvery",
+  "@clankerbox/host/platform/boat/tombstones/SweepEvery",
   { defaultValue: () => Duration.seconds(30) }
 );
 
-export const tombstoneLast = Duration.days(1);
+const tombstoneLast = Duration.days(1);
 
 const Kept = Schema.Array(
   Schema.Struct({
@@ -215,11 +215,8 @@ export const tombstoned = <
           )
         : Effect.void;
 
-    const make: Interface["make"] = (machine, origin, port, tailnet) =>
-      Effect.andThen(
-        refuse(machine),
-        runtime.make(machine, origin, port, tailnet)
-      );
+    const make: Interface["make"] = (machine, origin, port) =>
+      Effect.andThen(refuse(machine), runtime.make(machine, origin, port));
 
     const remove: Interface["delete"] = ({ handle, ...machine }) =>
       Effect.andThen(

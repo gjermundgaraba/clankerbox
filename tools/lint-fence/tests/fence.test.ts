@@ -68,8 +68,6 @@ const platform = fencedInRepository("apps/host/src/platform/*.ts");
 
 const adapter = fencedInRepository("apps/host/src/platform/*/*.ts");
 
-const providerClient = fencedInRepository("apps/host/src/platform/boat/*.ts");
-
 tester.run("allowed-imports", allowedImportsRule, {
   valid: [
     { code: 'import { Effect } from "effect";', options: domain },
@@ -89,43 +87,11 @@ tester.run("allowed-imports", allowedImportsRule, {
     { code: 'import { describe } from "./process.ts";', options: platform },
     { code: 'import { describe } from "../process.ts";', options: adapter },
     { code: 'import { Runtime } from "../../runtime.ts";', options: adapter },
-    {
-      code: 'import { within } from "../provider-http.ts";',
-      options: providerClient,
-    },
-    {
-      code: 'import { describe } from "../process.ts";',
-      options: providerClient,
-    },
-    {
-      code: 'import { Runtime } from "../../runtime.ts";',
-      options: providerClient,
-    },
   ].flatMap(onBothDomains),
   invalid: [
     {
-      code: 'import { within } from "./provider-http.ts";',
-      options: platform,
-      errors: [{ messageId: "notAllowed" }],
-    },
-    {
-      code: 'import { within } from "../provider-http.ts";',
-      options: adapter,
-      errors: [{ messageId: "notAllowed" }],
-    },
-    {
       code: 'import { make } from "../tart/tart.ts";',
       options: adapter,
-      errors: [{ messageId: "notAllowed" }],
-    },
-    {
-      code: 'import { tailnet } from "../tailscale.ts";',
-      options: providerClient,
-      errors: [{ messageId: "notAllowed" }],
-    },
-    {
-      code: 'import { make } from "../smol-cloud/api.ts";',
-      options: providerClient,
       errors: [{ messageId: "notAllowed" }],
     },
     {

@@ -2,17 +2,17 @@ import { HostHttp, stoppingStatus } from "@clankerbox/host-contract";
 import type { HostInfo } from "@clankerbox/host-contract";
 import {
   HostError,
+  Client,
   readTimeout,
   release,
   version,
-  versionHeader,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Host, Internal } from "@gjermundgaraba/clankerbox-sdk";
+import type { Host, Invalid } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
-import type { Redacted } from "effect";
 import { Brand, Context, Data, Duration, Effect, Layer, Schema } from "effect";
-import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
+import type { HttpClient } from "effect/http";
+import { HttpClientError } from "effect/http";
 
 export type FreshBoot = Brand.Branded<string, "FreshBoot">;
 
@@ -20,12 +20,10 @@ const freshBoot = Brand.nominal<FreshBoot>();
 
 export type Fresh = HostInfo & { readonly boot: FreshBoot };
 
-export interface Member {
+export type Member = Client.Connection & {
   readonly id: string;
-  readonly url: string;
   readonly draining: boolean;
-  readonly token?: Redacted.Redacted | undefined;
-}
+};
 
 interface Failed {
   readonly host: string;
@@ -42,20 +40,9 @@ export class Unsent extends Data.TaggedError("Unsent")<Failed> {}
 export type Unreachable = Unanswered | Incompatible | Unsent;
 
 const hostApi = (member: Member) =>
-  ActionHttp.client(HostHttp, {
-    baseUrl: member.url,
-    transformClient: HttpClient.mapRequest((request) => {
-      const versioned = HttpClientRequest.setHeader(
-        request,
-        versionHeader,
-        version
-      );
-
-      return member.token === undefined
-        ? versioned
-        : HttpClientRequest.bearerToken(versioned, member.token);
-    }),
-  });
+  Effect.flatMap(Client.transport(member, "host"), (options) =>
+    ActionHttp.client(HostHttp, options)
+  );
 
 export type HostApi = Effect.Success<ReturnType<typeof hostApi>>;
 
@@ -227,7 +214,7 @@ const bounded = <A, E>(
 
 export const make = (
   members: readonly Member[]
-): Effect.Effect<Interface, Internal, HttpClient.HttpClient> =>
+): Effect.Effect<Interface, Invalid, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const apis = new Map(
       yield* Effect.forEach(members, (member) =>
@@ -380,5 +367,5 @@ export const make = (
 
 export const layer = (
   members: readonly Member[]
-): Layer.Layer<Hosts, Internal, HttpClient.HttpClient> =>
+): Layer.Layer<Hosts, Invalid, HttpClient.HttpClient> =>
   Layer.effect(Hosts, make(members));

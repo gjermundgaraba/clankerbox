@@ -102,8 +102,8 @@ table.
 
 A pass covers this scope, and only it:
 
-- **One machine**, created once. Copies (fork, restore, capture), resize and
-  the tailnet join are out, so a resize operation's `to`, a resize's stop and
+- **One machine**, created once. Copies (fork, restore, capture) and resize
+  are out, so a resize operation's `to`, a resize's stop and
   start of a running machine, and a failing step giving way to a resize owed,
   rest on `apps/server/tests`. A make's report may
   say it prepared the machine, as a copy's does, so the row rests with no start;
@@ -174,11 +174,9 @@ A pass covers this scope, and only it:
 A pass says nothing of these, which rest on tests or on nothing:
 
 - **One store and one control plane.** A second control plane over the same
-  hosts, a wiped store and a restored backup are out, as are a store's
-  migrations. README's leftovers and `apps/server/tests/platform/sqlite.test.ts`
-  cover what they leave.
+  hosts, a wiped store and a restored backup are out. See README's leftovers.
 - **One machine, one host, one instance.** Copies, checkpoints, templates and
-  their builds, resize, the tailnet join, placement and a move on `Capacity`,
+  their builds, resize, placement and a move on `Capacity`,
   a host of another release or contract, and every other machine's loop are
   out.
 - **No clock.** The two minutes a wait reads on before `Unavailable`, a failed
@@ -211,7 +209,7 @@ Each model part stands for this code:
 | `Crash`, `Revive`                | a new process: the store stays, `creates` goes; `machines.ts` start-up     |
 | `Drift`                          | a provider stopping a machine unasked; the fake runtime's `drift` hook     |
 | `LandLate`                       | a provider making a machine whose answer was lost; the fake's `landLate` hook |
-| `hostKeepsTombstone`, `AdapterTombstoneSweep` | a rented runtime's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/tombstones.ts` `bury`, `refuse` and its sweep |
+| `hostKeepsTombstone`, `AdapterTombstoneSweep` | boat's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/boat/tombstones.ts` `bury`, `refuse` and its sweep |
 | `Shown`                          | `machine-view.ts` `phaseShown`, in `Machines.get` and `list`               |
 | `Answer`                         | `packages/sdk/src/client.ts` `machineRest`, `following`, `gone`, `kept`, `answerOf` |
 

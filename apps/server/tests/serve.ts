@@ -1,30 +1,20 @@
-import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { hostKeySetup } from "@gjermundgaraba/clankerbox-host/testing";
-import { readAuthorizedKeys } from "@gjermundgaraba/clankerbox-sdk";
+import { readAuthorizedKeys, readToken } from "@gjermundgaraba/clankerbox-sdk";
+import { http } from "@gjermundgaraba/clankerbox-sdk/node";
 import { mkdir, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
-import {
-  Console,
-  Duration,
-  Effect,
-  FileSystem,
-  Layer,
-  Logger,
-  Redacted,
-} from "effect";
-import { HttpServer } from "effect/http";
+import { Console, Duration, Effect, FileSystem, Layer, Logger } from "effect";
 
-import { controlPlaneServer, serverLayer } from "../src/composition/server.ts";
+import { serverLayer } from "../src/composition/server.ts";
 import {
   defaultFailedRowsLast,
   defaultHookTimeoutSeconds,
 } from "../src/settings.ts";
-import { Tailnet } from "../src/tailnet.ts";
 
 const usage =
   "usage: serve.ts <run-dir>, with hosts in <run-dir>/hosts, each draining while <run-dir>/hosts/<id>.draining exists";
@@ -49,17 +39,29 @@ while [ ! -e "${run}/setup-go" ]; do sleep 0.05; done
 echo slow-recipe >"${run}/recipe-ran"
 `;
 
-const memberOf = (run: string) => (file: string) => {
-  const id = path.basename(file, ".url");
+const memberOf = (run: string) => (file: string) =>
+  Effect.gen(function* () {
+    const id = path.basename(file, ".url");
+    const target = readFileSync(path.join(run, "hosts", file), "utf8").trim();
 
-  return {
-    id,
-    url: readFileSync(path.join(run, "hosts", file), "utf8").trim(),
-    get draining() {
-      return existsSync(path.join(run, "hosts", `${id}.draining`));
-    },
-  };
-};
+    const connection = path.isAbsolute(target)
+      ? { socket: target }
+      : {
+          url: target,
+          token: yield* readToken(
+            path.join(run, "hosts", `${id}.token`),
+            "host"
+          ),
+        };
+
+    return {
+      id,
+      ...connection,
+      get draining() {
+        return existsSync(path.join(run, "hosts", `${id}.draining`));
+      },
+    };
+  });
 
 const clientFiles = (run: string, url: string) =>
   Effect.gen(function* () {
@@ -69,7 +71,7 @@ const clientFiles = (run: string, url: string) =>
     yield* mkdir(client);
     yield* write(
       path.join(client, "config.json"),
-      JSON.stringify({ server: url })
+      JSON.stringify({ socket: url })
     );
 
     const runtime = readFileSync(path.join(run, "runtime"), "utf8").trim();
@@ -90,50 +92,19 @@ const clientFiles = (run: string, url: string) =>
     yield* write(path.join(run, "home"), `${home}\n`);
   });
 
-const fakeTailnet = (run: string) => {
-  let minted = 0;
-
-  const mintingAsSlowlyAsTailscale = Effect.sleep(Duration.seconds(1));
-
-  const mint = (kind: "machine" | "build") =>
-    Effect.andThen(
-      mintingAsSlowlyAsTailscale,
-      Effect.sync(() => {
-        minted += 1;
-
-        const key = `tskey-auth-fake-${minted}`;
-
-        appendFileSync(
-          path.join(run, "evidence", "tailnet-mints.txt"),
-          `${kind} ${key}\n`
-        );
-
-        return Redacted.make(key);
-      })
-    );
-
-  const setting = process.env["CLANKERBOX_FAKE_TAILNET"];
-
-  return setting !== "1" && setting !== "refuses"
-    ? Layer.empty
-    : Layer.succeed(Tailnet, {
-        mint: mint("machine"),
-        mintBuild: mint("build"),
-      });
-};
-
 const serve = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const run = yield* Effect.try(parsed);
   const urlFile = path.join(run, "server.url");
 
-  const previous = (yield* fs.exists(urlFile))
-    ? new URL((yield* fs.readFileString(urlFile)).trim())
-    : undefined;
+  const url = path.join(run, "server.sock");
 
-  const hosts = readdirSync(path.join(run, "hosts"))
-    .filter((file) => file.endsWith(".url"))
-    .map(memberOf(run));
+  const hosts = yield* Effect.forEach(
+    readdirSync(path.join(run, "hosts")).filter((file) =>
+      file.endsWith(".url")
+    ),
+    memberOf(run)
+  );
 
   const keys = path.join(run, "server-keys.pub");
 
@@ -142,7 +113,6 @@ const serve = Effect.gen(function* () {
   }
 
   const settings = {
-    listen: { address: "127.0.0.1", port: Number(previous?.port ?? 0) },
     stateDir: path.join(run, "server-state"),
     hosts,
     recheck: Duration.seconds(2),
@@ -154,9 +124,6 @@ const serve = Effect.gen(function* () {
   return yield* Layer.launch(
     Layer.effectDiscard(
       Effect.gen(function* () {
-        const { address } = yield* HttpServer.HttpServer;
-        const url = HttpServer.formatAddress(address);
-
         yield* clientFiles(run, url);
         yield* write(path.join(run, "server.pid"), `${process.pid}\n`);
         yield* write(urlFile, `${url}\n`);
@@ -168,10 +135,8 @@ const serve = Effect.gen(function* () {
         );
       })
     ).pipe(
-      Layer.provideMerge(
-        serverLayer(settings, controlPlaneServer(settings), fakeTailnet(run))
-      ),
-      Layer.provide(NodeHttpClient.layerNodeHttp),
+      Layer.provideMerge(serverLayer(settings, { socket: url })),
+      Layer.provide(http),
       Layer.provide(Logger.layer([Logger.consolePretty({ colors: false })]))
     )
   );

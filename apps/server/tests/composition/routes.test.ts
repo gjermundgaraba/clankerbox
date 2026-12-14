@@ -14,13 +14,12 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { MachineSpec } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Effect, Exit, Fiber, Layer, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { expect } from "vite-plus/test";
 
-import type { Store } from "../../src/store.ts";
-import { tokensIn } from "../../src/tokens.ts";
 import { clientOf, eventually, plane, running, runtimes } from "../support.ts";
 
 const spec: MachineSpec = {
@@ -29,7 +28,9 @@ const spec: MachineSpec = {
   size: "small",
 };
 
-const versioned = (sent: string) => ({ [versionHeader]: sent });
+const authorized = { authorization: `Bearer ${Redacted.value(callerToken)}` };
+
+const versioned = (sent: string) => ({ ...authorized, [versionHeader]: sent });
 
 const bump = (part: 1 | 2) =>
   version
@@ -46,7 +47,10 @@ const post = (
   Effect.promise(async () => {
     const response = await fetch(`${url}/api/${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...headers },
+      headers: {
+        "content-type": "application/json",
+        ...headers,
+      },
       body: JSON.stringify(body),
     });
 
@@ -66,13 +70,6 @@ const bearing = (token: Redacted.Redacted) => ({
   ...versioned(version),
   authorization: `Bearer ${Redacted.value(token)}`,
 });
-
-const seeded = (store: Store["Service"], name: string) =>
-  Effect.gen(function* () {
-    const { token } = yield* tokensIn(store).mint(name);
-
-    return token;
-  });
 
 const callersFile = (...lines: string[]) =>
   Effect.gen(function* () {
@@ -159,7 +156,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "the control plane sends each host its own token: a host that takes it is up and runs a create, one given another host's token is unreachable and says why, and one with no callers ignores it",
+    "the control plane sends each host its own token: a host that takes it is up and runs a create, one given another host's token is unreachable and says why",
     () =>
       Effect.gen(function* () {
         const linux = mintToken("host", "cp");
@@ -181,19 +178,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               },
               token: linux.token,
             },
-            { id: "open", token: mac.token },
           ],
         });
 
         const client = yield* clientOf(served.url);
-        const [up, refused, open] = yield* client.listHosts();
+        const [up, refused] = yield* client.listHosts();
 
         expect(up).toMatchObject({ id: "linux", state: "up" });
         expect(refused).toMatchObject({ id: "mac", state: "unreachable" });
         expect(refused?.problem).toContain(
           "host mac refused the control plane's token"
         );
-        expect(open).toMatchObject({ id: "open", state: "up" });
 
         yield* client.createMachine({ ...spec, id: "dev", host: "linux" });
 
@@ -444,7 +439,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         for (const { name } of Http.actions) {
           for (const [headers, says] of [
-            [{}, /no clankerbox-version header/u],
+            [authorized, /no clankerbox-version header/u],
             [versioned(bump(1)), /their major\.minor must match/u],
             [
               { ...versioned(version), origin: url },
@@ -496,13 +491,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           )
         );
 
-        const errors = yield* Effect.flatMap(Client.make(url), (client) =>
-          Effect.all([
-            Effect.flip(client.listHosts()),
-            Effect.flip(client.listMachines()),
-            Effect.flip(client.getMachine({ id: "dev" })),
-            Effect.flip(client.createMachine({ ...spec, id: "dev" })),
-          ])
+        const errors = yield* Effect.flatMap(
+          Client.make({ url, token: callerToken }),
+          (client) =>
+            Effect.all([
+              Effect.flip(client.listHosts()),
+              Effect.flip(client.listMachines()),
+              Effect.flip(client.getMachine({ id: "dev" })),
+              Effect.flip(client.createMachine({ ...spec, id: "dev" })),
+            ])
         ).pipe(Effect.provide(older));
 
         for (const error of errors) {
@@ -589,8 +586,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "with tokens, every action refuses a request with no token, a stranger's, or a Basic one, at 401 and runs nothing, and serves a token's caller",
     () =>
       Effect.gen(function* () {
-        const { url, hosts, store } = yield* running({ tokens: true });
-        const laptop = yield* seeded(store, "laptop");
+        const { token: laptop, line } = mintToken("caller", "laptop");
+        const misplaced = mintToken("host", "cp");
+
+        const { url, hosts, store } = yield* running({
+          callers: yield* callersFile(line, misplaced.line),
+        });
+
         const stranger = mintToken("caller", "laptop").token;
 
         expect((yield* createRaw(url, "dev", bearing(laptop))).status).toBe(
@@ -606,8 +608,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         for (const { name } of Http.actions) {
           for (const [headers, says] of [
-            [versioned(version), /carries none/u],
+            [{ [versionHeader]: version }, /carries none/u],
             [bearing(stranger), /no caller with this token/u],
+            [bearing(misplaced.token), /no caller with this token/u],
             [
               {
                 ...versioned(version),
@@ -630,190 +633,31 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("with tokens and none minted yet, every caller is refused", () =>
-    Effect.gen(function* () {
-      const { url } = yield* running({ tokens: true });
-
-      expect(
-        (yield* post(
-          url,
-          "listMachines",
-          {},
-          bearing(mintToken("caller", "x").token)
-        )).status
-      ).toBe(401);
-    })
-  );
-
   it.effect(
-    "the SDK's client sends its token, and one without a token or with another reads the refusal as Invalid, saying what to fix",
+    "removing a caller takes effect on restart and the SDK explains the refusal",
     () =>
       Effect.gen(function* () {
-        const { url, store } = yield* running({ tokens: true });
-        const laptop = yield* seeded(store, "laptop");
-
-        const listed = yield* (yield* clientOf(url, {
-          token: laptop,
-        })).listMachines();
-
-        expect(listed).toStrictEqual([]);
-
-        for (const options of [
-          {},
-          { token: mintToken("caller", "laptop").token },
-        ]) {
-          const refused = yield* Effect.flip(
-            (yield* clientOf(url, options)).listMachines()
-          );
-
-          expect(refused._tag).toBe("Invalid");
-          expect(refused.message).toContain(
-            "the control plane refused this caller: this control plane takes"
-          );
-          expect(refused.message).toContain("not revoked");
-        }
-      })
-  );
-
-  it.effect(
-    "a revoked token is refused from its next request, with no restart, and still once the control plane restarts, while the rest are served",
-    () =>
-      Effect.gen(function* () {
-        const planned = yield* plane({ tokens: true });
-        const seeding = yield* planned.start();
-        const admin = yield* seeded(seeding.store, "admin");
-        const orbs = yield* seeded(seeding.store, "orbs");
-
-        yield* seeding.crash;
-
-        const port = Number(new URL(seeding.url).port);
-        const first = yield* planned.start(port);
-
+        const laptop = mintToken("caller", "laptop");
+        const kept = mintToken("caller", "other");
+        const callers = yield* callersFile(laptop.line, kept.line);
+        const plan = yield* plane({ callers });
+        const first = yield* plan.start();
+        yield* write(callers, kept.line);
         expect(
-          (yield* post(first.url, "listMachines", {}, bearing(orbs))).status
-        ).toBe(200);
-
-        const revoked = yield* (yield* clientOf(first.url, {
-          token: admin,
-        })).revokeToken({ name: "orbs" });
-
-        expect(revoked.revokedAt).toBeDefined();
-
-        const refused = yield* post(
-          first.url,
-          "listMachines",
-          {},
-          bearing(orbs)
-        );
-
-        expect(refused.status).toBe(401);
-        expect(decodeUnauthenticated(refused.body).message).toMatch(
-          /no caller with this token/u
-        );
-        expect(
-          (yield* post(first.url, "listMachines", {}, bearing(admin))).status
-        ).toBe(200);
-
+          yield* (yield* clientOf(first.url, {
+            token: laptop.token,
+          })).listMachines()
+        ).toStrictEqual([]);
         yield* first.crash;
-
-        const second = yield* planned.start(port);
-
+        const second = yield* plan.start();
         yield* Effect.addFinalizer(() => second.crash);
 
-        expect(
-          (yield* post(second.url, "listMachines", {}, bearing(orbs))).status
-        ).toBe(401);
-        expect(
-          (yield* post(second.url, "listMachines", {}, bearing(admin))).status
-        ).toBe(200);
-      })
-  );
-
-  it.effect(
-    "every token mints, lists and revokes tokens, a minted one from its next request, and list shows each with who minted it, what a revoked token minted included",
-    () =>
-      Effect.gen(function* () {
-        const { url, store } = yield* running({ tokens: true });
-        const root = yield* seeded(store, "root");
-        const rootClient = yield* clientOf(url, { token: root });
-        const deputy = yield* rootClient.mintToken({ name: "deputy" });
-
-        const deputyClient = yield* clientOf(url, {
-          token: Redacted.make(deputy.token),
-        });
-
-        const laptop = yield* deputyClient.mintToken({ name: "laptop" });
-
-        const laptopClient = yield* clientOf(url, {
-          token: Redacted.make(laptop.token),
-        });
-
-        yield* laptopClient.mintToken({ name: "phone" });
-        yield* rootClient.revokeToken({ name: "deputy" });
-
-        const listed = yield* laptopClient.listTokens();
-
-        expect(
-          listed.map(({ name, mintedBy, revokedAt }) => [
-            name,
-            mintedBy,
-            revokedAt !== undefined,
-          ])
-        ).toStrictEqual([
-          ["root", undefined, false],
-          ["deputy", "root", true],
-          ["laptop", "deputy", false],
-          ["phone", "laptop", false],
-        ]);
-        expect(JSON.stringify(listed)).not.toContain(laptop.token);
-        expect(
-          (yield* Effect.flip(rootClient.mintToken({ name: "deputy" })))._tag
-        ).toBe("Conflict");
-        expect(
-          (yield* Effect.flip(rootClient.revokeToken({ name: "nobody" })))._tag
-        ).toBe("NotFound");
-      })
-  );
-
-  it.effect(
-    "a revoked token can't list, mint or revoke tokens, and changes nothing",
-    () =>
-      Effect.gen(function* () {
-        const { url, store } = yield* running({ tokens: true });
-        const root = yield* seeded(store, "root");
-        yield* seeded(store, "laptop");
-        const rootClient = yield* clientOf(url, { token: root });
-
-        yield* rootClient.revokeToken({ name: "root" });
-
-        const after = yield* store.tokens;
-
-        for (const refused of [
-          yield* Effect.flip(rootClient.listTokens()),
-          yield* Effect.flip(rootClient.mintToken({ name: "more" })),
-          yield* Effect.flip(rootClient.revokeToken({ name: "laptop" })),
-        ]) {
-          expect(refused._tag).toBe("Invalid");
-          expect(refused.message).toContain("refused this caller");
-        }
-
-        expect(yield* store.tokens).toStrictEqual(after);
-      })
-  );
-
-  it.effect(
-    "without tokens, every caller is served as before, and the token actions say tokens are off",
-    () =>
-      Effect.gen(function* () {
-        const { url } = yield* running();
-        const client = yield* clientOf(url);
-
-        expect(yield* client.listMachines()).toStrictEqual([]);
-
-        const refused = yield* Effect.flip(client.mintToken({ name: "x" }));
+        const refused = yield* Effect.flip(
+          (yield* clientOf(second.url, { token: laptop.token })).listMachines()
+        );
 
         expect(refused._tag).toBe("Invalid");
-        expect(refused.message).toContain("doesn't set tokens");
+        expect(refused.message).toContain("clankerbox-server token add");
       })
   );
 });

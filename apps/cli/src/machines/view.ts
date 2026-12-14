@@ -42,30 +42,6 @@ export const machineRows = (
   ),
 ];
 
-const tailnetLabel = ({ tailnet }: Machine): string => {
-  if (tailnet === undefined) {
-    return "-";
-  }
-
-  switch (tailnet.state) {
-    case "joined": {
-      return tailnet.name ?? "joined, with no MagicDNS name";
-    }
-
-    case "failed": {
-      return `failed: ${tailnet.error}`;
-    }
-
-    case "missing": {
-      return "missing: the guest has no tailscaled";
-    }
-
-    case "pending": {
-      return "pending: it joins once it runs and its host checks it";
-    }
-  }
-};
-
 export const machineFields = (machine: Machine, now: DateTime.Utc) => {
   const { ssh } = machine;
 
@@ -77,7 +53,6 @@ export const machineFields = (machine: Machine, now: DateTime.Utc) => {
     ["SSH", ssh === undefined ? "-" : `${ssh.user}@${ssh.host}:${ssh.port}`],
     ["ERROR", machine.error === undefined ? "-" : errorText(machine.error)],
     ["HOST_KEY", machine.hostKey ?? "-"],
-    ["TAILNET", tailnetLabel(machine)],
     ["LABELS", pairsText(machine.labels)],
   ];
 };

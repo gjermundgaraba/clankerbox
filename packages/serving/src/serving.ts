@@ -1,5 +1,7 @@
+import { lstatSync, unlinkSync } from "node:fs";
 import { Server as HttpServer } from "node:http";
 import { Server as HttpsServer } from "node:https";
+import { connect } from "node:net";
 import type { Socket } from "node:net";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -7,11 +9,14 @@ import {
   describeFileError,
   Internal,
   Invalid,
-  isTailnetOrLoopback,
+  IpAddress,
+  Port,
+  secretKind,
   release,
   version,
   versionHeader,
 } from "@gjermundgaraba/clankerbox-sdk";
+import { checkSocket } from "@gjermundgaraba/clankerbox-sdk/node";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Cause, Effect, Exit, FileSystem, Layer, Option, Schema } from "effect";
 import {
@@ -23,7 +28,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 
-import { callerInConstantTime, CurrentCaller } from "./callers.ts";
+import { callerInConstantTime, readCallers } from "./callers.ts";
 import type { Caller } from "./callers.ts";
 
 const internalStatus = 500;
@@ -134,37 +139,17 @@ const refuseBrowsers = (server: string) =>
     )
   );
 
-const tailnetOrLoopbackRule =
-  "a tailnet address (100.64.0.0/10, fd7a:115c:a1e0::/48) or a loopback address";
-
-export const listenRefusal = (
-  address: string,
-  guarded: Readonly<Record<string, boolean>>
-): string | undefined => {
-  if (isTailnetOrLoopback(address)) {
-    return undefined;
-  }
-
-  const lacking = Object.entries(guarded)
-    .filter(([, set]) => !set)
-    .map(([name]) => name);
-
-  return lacking.length === 0
-    ? undefined
-    : `listen.address ${address} is not ${tailnetOrLoopbackRule}, so it needs ${lacking.join(" and ")} set too: without them anyone who reaches it can act on every machine, and tokens would cross the network in the clear`;
-};
-
-export interface Tls {
+interface Tls {
   readonly cert: string;
   readonly key: string;
 }
 
-export const TlsFiles = Schema.Struct({
+const TlsFiles = Schema.Struct({
   cert: Schema.NonEmptyString,
   key: Schema.NonEmptyString,
 });
 
-export const readTls = (
+const readTls = (
   files: typeof TlsFiles.Type,
   resolve: (path: string) => string
 ): Effect.Effect<Tls, Invalid, FileSystem.FileSystem> =>
@@ -186,6 +171,41 @@ export const readTls = (
     };
 
     return { cert: yield* read("cert"), key: yield* read("key") };
+  });
+
+export const ListenerFile = Schema.Union([
+  Schema.Struct({ socket: Schema.NonEmptyString }),
+  Schema.Struct({
+    address: IpAddress,
+    port: Port,
+    tls: TlsFiles,
+    callers: Schema.NonEmptyString,
+  }),
+]);
+
+export type Listener =
+  | { readonly socket: string }
+  | {
+      readonly address: string;
+      readonly port: number;
+      readonly tls: Tls;
+      readonly callers: readonly Caller[];
+    };
+
+export const readListener = (
+  listen: typeof ListenerFile.Type,
+  relative: (file: string) => string
+): Effect.Effect<Listener, Invalid, FileSystem.FileSystem> =>
+  Effect.gen(function* () {
+    if ("socket" in listen) {
+      return { socket: relative(listen.socket) };
+    }
+
+    return {
+      ...listen,
+      tls: yield* readTls(listen.tls, relative),
+      callers: yield* readCallers(relative(listen.callers)),
+    };
   });
 
 class ClosingHttp extends HttpServer {
@@ -241,12 +261,9 @@ const refused = (message: string) =>
     )
   );
 
-const requireToken = (
-  server: string,
-  callers: Effect.Effect<readonly Caller[]> | undefined
-) =>
+const requireToken = (server: "host" | "control plane", listen: Listener) =>
   HttpRouter.middleware((handle) =>
-    callers === undefined
+    "socket" in listen
       ? handle
       : Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>
           Option.match(bearerToken(request.headers), {
@@ -255,64 +272,106 @@ const requireToken = (
                 `this ${server} takes only a caller with a token, and this request carries none`
               ),
             onSome: (token) =>
-              Effect.flatMap(callers, (taken) => {
-                const caller = callerInConstantTime(taken, token);
-
-                return caller === undefined
-                  ? refused(`this ${server} takes no caller with this token`)
-                  : Effect.provideService(handle, CurrentCaller, caller);
-              }),
+              secretKind(token) !== (server === "host" ? "host" : "caller") ||
+              callerInConstantTime(listen.callers, token) === undefined
+                ? refused(`this ${server} takes no caller with this token`)
+                : handle,
           })
         )
   );
 
+const refusesConnection = (path: string) =>
+  Effect.callback<boolean>((resume) => {
+    const probe = connect(path);
+    probe.once("connect", () => {
+      probe.destroy();
+      resume(Effect.succeed(false));
+    });
+    probe.once("error", (error: NodeJS.ErrnoException) => {
+      resume(Effect.succeed(error.code === "ECONNREFUSED"));
+    });
+
+    return Effect.sync(() => {
+      probe.destroy();
+    });
+  });
+
+const forBind = (socket: string) =>
+  Effect.gen(function* () {
+    const { path, existing } = yield* checkSocket(socket);
+
+    if (existing !== undefined && (yield* refusesConnection(path))) {
+      yield* Effect.try({
+        try: () => {
+          const now = lstatSync(path);
+
+          if (
+            now.isSocket() &&
+            now.dev === existing.dev &&
+            now.ino === existing.ino
+          ) {
+            unlinkSync(path);
+          }
+        },
+        catch: (error) =>
+          new Invalid({
+            message: `socket ${path}: ${String(error)}`,
+            file: path,
+          }),
+      });
+    }
+
+    return path;
+  });
+
+const nodeServer = (listen: Listener, prepare?: (server: HttpServer) => void) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const options =
+        "socket" in listen
+          ? { path: yield* forBind(listen.socket) }
+          : { host: listen.address, port: listen.port };
+
+      const address =
+        "socket" in listen ? listen.socket : `${listen.address}:${listen.port}`;
+
+      return Layer.catchTag(
+        NodeHttpServer.layer(
+          () => {
+            const server = closingServer(
+              "socket" in listen ? undefined : listen.tls
+            );
+
+            prepare?.(server);
+
+            return server;
+          },
+          { ...options, disablePreemptiveShutdown: true }
+        ),
+        "ServeError",
+        (error) =>
+          Layer.effectContext(
+            Effect.fail(
+              new Internal({
+                message: `couldn't listen on ${address}: ${String(error.cause)}`,
+              })
+            )
+          )
+      );
+    })
+  );
+
 export const serve = <E, R>(
-  server: string,
-  callers: Effect.Effect<readonly Caller[]> | undefined,
-  routes: Layer.Layer<never, E, R>
+  server: "host" | "control plane",
+  listen: Listener,
+  routes: Layer.Layer<never, E, R>,
+  prepare?: (server: HttpServer) => void
 ) =>
   HttpRouter.serve(
     routes.pipe(
       Layer.provide(versionCheck(server).layer),
-      Layer.provide(requireToken(server, callers).layer),
+      Layer.provide(requireToken(server, listen).layer),
       Layer.provide(refuseBrowsers(server).layer)
     ),
     { disableLogger: true, middleware: journal }
-  );
-
-export const nodeServer = (
-  {
-    listen,
-    tls,
-  }: {
-    readonly listen: { readonly address: string; readonly port: number };
-    readonly tls?: Tls | undefined;
-  },
-  prepare: (server: HttpServer) => void = () => undefined
-) =>
-  Layer.catchTag(
-    NodeHttpServer.layer(
-      () => {
-        const server = closingServer(tls);
-        prepare(server);
-
-        return server;
-      },
-      {
-        host: listen.address,
-        port: listen.port,
-        disablePreemptiveShutdown: true,
-      }
-    ),
-    "ServeError",
-    (error) =>
-      Layer.effectContext(
-        Effect.fail(
-          new Internal({
-            message: `couldn't listen on ${listen.address}:${listen.port}: ${String(error.cause)}`,
-          })
-        )
-      )
-  );
-
-export type ServerLayer = ReturnType<typeof nodeServer>;
+  ).pipe(Layer.provideMerge(nodeServer(listen, prepare)));

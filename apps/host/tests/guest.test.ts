@@ -17,32 +17,25 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
-import { Duration, Effect, Exit, Fiber, Logger, Redacted } from "effect";
+import { Effect, Exit, Fiber, Logger } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
 import { runCommand } from "../src/exec.ts";
 import {
   addMissingKeys,
-  beforeJoinScript,
-  checkTailnet,
   hostKeyIn,
   identify,
   identityScript,
   leave,
   prepare as prepareGuest,
   prepareBase,
-  rememberDns,
   startScript,
   runSetup,
-  scrubNode,
-  scrubScript,
-  tailnetIn,
-  tailnetScript,
 } from "../src/guest.ts";
 import { Runtime } from "../src/runtime.ts";
-import { furnish, writeStubs, writeTailscaleStubs } from "./fake-runtime.ts";
-import { based, madeOn, waitFor } from "./support.ts";
+import { furnish, writeStubs } from "./fake-runtime.ts";
+import { based, waitFor } from "./support.ts";
 
 const seedOf = () => globalThis.crypto.getRandomValues(new Uint8Array(64));
 
@@ -67,14 +60,7 @@ const prepare = (
   Effect.map(
     outputOf(
       "/bin/sh",
-      [
-        "-c",
-        `${identityScript}\n${startScript}`,
-        "prepare",
-        instance,
-        "dev",
-        "ownPerMachine",
-      ],
+      ["-c", `${identityScript}\n${startScript}`, "prepare", instance, "dev"],
       {
         env: { CLANKERBOX_ROOT: where.root, PATH: "/nowhere" },
         extendEnv: true,
@@ -89,12 +75,6 @@ const read = (root: string, file: string) => readFile(path.join(root, file));
 const calls = (root: string) =>
   Effect.map(
     Effect.orElseSucceed(read(root, "calls"), () => ""),
-    (text) => text.split("\n").filter((line) => line !== "")
-  );
-
-const pidsWhenRefused = (root: string) =>
-  Effect.map(
-    Effect.orElseSucceed(read(root, "refused"), () => ""),
     (text) => text.split("\n").filter((line) => line !== "")
   );
 
@@ -167,126 +147,12 @@ const listener = (root: string, comm: string) =>
     };
   });
 
-const tailnet = (
-  where: { readonly root: string; readonly bin: string },
-  args: readonly string[],
-  input?: string
-) =>
-  Effect.map(
-    outputOf("/bin/sh", ["-c", tailnetScript, "tailnet", ...args], {
-      env: { CLANKERBOX_ROOT: where.root, PATH: "/nowhere" },
-      extendEnv: true,
-      input: new TextEncoder().encode(input ?? ""),
-    }),
-    ({ code, stdout, stderr }) => ({ code, output: `${stdout}${stderr}` })
-  );
-
-const daemon = (root: string, comm: string) =>
-  Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-
-    const child = yield* spawner.spawn(
-      ChildProcess.make("/bin/sh", ["-c", "while :; do sleep 0.05; done"], {
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-        killSignal: "SIGKILL",
-      })
-    );
-
-    const pid = String(child.pid);
-    const dir = path.join(root, "var", "lib", "clankerbox", "tailscale");
-
-    yield* mkdir(path.join(dir, "state"));
-    yield* write(path.join(dir, "state", "tailscaled.state"), "{}\n");
-    yield* write(path.join(dir, "tailscaled.pid"), `${pid}\n`);
-    yield* mkdir(path.join(root, "proc", pid));
-    yield* write(path.join(root, "proc", pid, "comm"), `${comm}\n`);
-
-    return {
-      dir,
-      alive: Effect.sync(() => {
-        try {
-          process.kill(child.pid, 0);
-
-          return true;
-        } catch {
-          return false;
-        }
-      }),
-    };
-  });
-
-const guestScript = (
-  where: { readonly root: string },
-  script: string,
-  name: string
-) =>
-  Effect.map(
-    outputOf("/bin/sh", ["-c", script, name], {
-      env: { CLANKERBOX_ROOT: where.root, PATH: "/nowhere" },
-      extendEnv: true,
-    }),
-    ({ code, stdout, stderr }) => ({ code, output: `${stdout}${stderr}` })
-  );
-
-const joinedResolver = "nameserver 100.100.100.100\n";
-
-const baseResolver = "nameserver 192.168.64.1\n";
-
-const resolving = (root: string, text: string) =>
-  Effect.andThen(
-    mkdir(path.join(root, "etc")),
-    write(path.join(root, "etc", "resolv.conf"), text)
-  );
-
-const joinedWithDns = (uname: string) =>
-  Effect.gen(function* () {
-    const where = yield* guest(uname);
-
-    yield* Effect.sync(() => {
-      writeTailscaleStubs(where.bin);
-    });
-    yield* resolving(where.root, baseResolver);
-
-    const remembered = yield* guestScript(where, beforeJoinScript, "dns");
-
-    expect(remembered.code, remembered.output).toBe(0);
-
-    const node = yield* daemon(where.root, "tailscaled");
-
-    yield* resolving(where.root, joinedResolver);
-
-    return { where, node };
-  });
-
 const preparedForSetup = Effect.tap(based, ({ runtime, machine }) =>
-  prepareBase(runtime, machine, false)
+  prepareBase(runtime, machine)
 );
 
 const numbered = (count: number) =>
   Array.from({ length: count }, (_, line) => `echo line ${line}`).join("\n");
-
-const systemctlCalls = (root: string) =>
-  Effect.map(calls(root), (made) =>
-    made.filter((call) => call.startsWith("systemctl "))
-  );
-
-const packaged = (made: Effect.Success<typeof based>) =>
-  Effect.gen(function* () {
-    const root = made.fake.root(made.machine.name) ?? "";
-
-    yield* Effect.sync(() => {
-      writeTailscaleStubs(made.bin);
-    });
-    yield* mkdir(path.join(root, "lib", "systemd", "system"));
-    yield* write(
-      path.join(root, "lib", "systemd", "system", "tailscaled.service"),
-      "[Service]\nExecStart=/usr/sbin/tailscaled\n"
-    );
-
-    return root;
-  });
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
@@ -545,9 +411,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "every guest call runs the one launcher, so none shows in its arguments a value it was given",
     () =>
       Effect.gen(function* () {
-        const { runtime, bin, machine } = yield* based;
+        const { runtime, machine } = yield* based;
         const argvs: Array<readonly string[]> = [];
-        const given = ["env-value-5be1", "argv-word-91c3", "linux-dev"];
+        const given = ["env-value-5be1", "argv-word-91c3"];
         const keyBody = operatorKey.split(" ")[1] ?? operatorKey;
 
         const recording = Runtime.of({
@@ -559,11 +425,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           },
         });
 
-        yield* Effect.sync(() => {
-          writeTailscaleStubs(bin);
-        });
-        yield* prepareBase(recording, machine, true);
-        yield* prepareBase(recording, machine, false);
+        yield* prepareBase(recording, machine);
         yield* runSetup(
           recording,
           machine,
@@ -579,17 +441,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* addMissingKeys(recording, machine, `${operatorKey}\n\n`);
         yield* identify(recording, machine);
         yield* prepareGuest(recording, machine);
-        yield* rememberDns(recording, machine);
-        yield* checkTailnet(recording, machine, "linux-dev");
-        yield* checkTailnet(recording, machine, "linux-dev", {
-          key: Redacted.make("tskey-auth-k1"),
-          rejoin: false,
-        });
-        yield* checkTailnet(recording, machine, "linux-dev", {
-          key: Redacted.make("tskey-auth-k2"),
-          rejoin: true,
-        });
-        yield* scrubNode(recording, machine);
         yield* leave(recording, machine, "stop", 10);
         yield* runCommand(recording, {
           machine,
@@ -603,7 +454,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           )
         );
 
-        expect(argvs).toHaveLength(14);
+        expect(argvs).toHaveLength(8);
         expect(shown).toStrictEqual([]);
         expect(
           new Set(argvs.map((argv) => argv.slice(0, -1).join("\0"))).size
@@ -626,7 +477,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { runtime, fake, machine } = yield* based;
         const root = fake.root(machine.name) ?? "";
 
-        yield* prepareBase(runtime, machine, false);
+        yield* prepareBase(runtime, machine);
 
         const once = yield* Effect.all([
           readFile(path.join(root, "etc/passwd")),
@@ -634,7 +485,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           readFile(path.join(root, "etc/ssh/sshd_config.d/10-clankerbox.conf")),
         ]);
 
-        yield* prepareBase(runtime, machine, false);
+        yield* prepareBase(runtime, machine);
 
         expect(
           yield* Effect.all([
@@ -661,7 +512,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* remove(path.join(bin, "apt-get"));
 
-        const error = yield* Effect.flip(prepareBase(runtime, machine, false));
+        const error = yield* Effect.flip(prepareBase(runtime, machine));
 
         expect(error).toMatchObject({
           _tag: "ScriptFailed",
@@ -678,7 +529,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { runtime, fake, machine } = yield* based;
         const root = fake.root(machine.name) ?? "";
 
-        yield* prepareBase(runtime, machine, false);
+        yield* prepareBase(runtime, machine);
         yield* runSetup(
           runtime,
           machine,
@@ -698,41 +549,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* readFile(path.join(root, "keys-seen"))).toBe(
           `\n${operatorKey}\n`
         );
-      })
-  );
-
-  it.effect(
-    "a linux base that joins stops and disables tailscaled's packaged unit where systemd booted the guest, and leaves one without systemd alone",
-    () =>
-      Effect.gen(function* () {
-        const booted = yield* based;
-        const bootedRoot = yield* packaged(booted);
-
-        yield* mkdir(path.join(bootedRoot, "run", "systemd", "system"));
-        yield* prepareBase(booted.runtime, booted.machine, true);
-
-        expect(yield* systemctlCalls(bootedRoot)).toStrictEqual([
-          "systemctl disable --now tailscaled.service",
-        ]);
-
-        const plain = yield* based;
-        const plainRoot = yield* packaged(plain);
-
-        yield* prepareBase(plain.runtime, plain.machine, true);
-
-        expect(yield* systemctlCalls(plainRoot)).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "a mac base installs tailscale with brew only where the host joins and it lacks it, and leaves resolvers and the clock to each boot",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, fake, machine } = yield* madeOn("tart");
-
-        yield* prepareBase(runtime, machine, false);
-
-        expect(yield* calls(fake.root(machine.name) ?? "")).toStrictEqual([]);
       })
   );
 
@@ -758,58 +574,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(error.message).toBe(
           "setup ran past its 1s timeout; its last output:\nstarted"
         );
-      })
-  );
-
-  it.effect(
-    "identity finishes before start is invoked, and start keeps the new node",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
-
-        yield* hook(
-          where.root,
-          "start",
-          'test -e "$CLANKERBOX_ROOT/var/lib/clankerbox/tailscale/joined"; echo started'
-        );
-
-        const identity = yield* outputOf(
-          "/bin/sh",
-          [
-            "-c",
-            identityScript,
-            "identity",
-            "aaaa1111",
-            "dev",
-            "ownPerMachine",
-          ],
-          {
-            env: { CLANKERBOX_ROOT: where.root },
-            extendEnv: true,
-            input: seedOf(),
-          }
-        );
-
-        expect(identity.code).toBe(0);
-        expect(identity.stdout).not.toContain("started");
-        expect(hostKeyIn(identity.stdout)).toBeUndefined();
-        expect(yield* read(where.root, "var/lib/clankerbox/instance")).toBe(
-          "aaaa1111\n"
-        );
-
-        yield* mkdir(path.join(where.root, "var/lib/clankerbox/tailscale"));
-        yield* write(
-          path.join(where.root, "var/lib/clankerbox/tailscale/joined"),
-          "own node"
-        );
-
-        const start = yield* outputOf("/bin/sh", ["-c", startScript, "start"], {
-          env: { CLANKERBOX_ROOT: where.root },
-          extendEnv: true,
-        });
-
-        expect(start.code).toBe(0);
-        expect(start.stdout).toContain("started");
       })
   );
 
@@ -946,54 +710,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a child of a build an older host captured with its host keys dropped gets one new Ed25519 key",
-    () =>
-      Effect.gen(function* () {
-        const build = yield* guest();
-        const keyless = yield* guest();
-        const ssh = path.join(build.root, "etc", "ssh");
-
-        for (const where of [build, keyless]) {
-          yield* remove(path.join(where.bin, "ssh-keygen"));
-          yield* symlink(
-            "/usr/bin/ssh-keygen",
-            path.join(where.root, "usr", "bin", "ssh-keygen")
-          );
-        }
-
-        yield* mkdir(ssh);
-        yield* write(path.join(ssh, "sshd_config"), "Port 22\n");
-        yield* mkdir(path.join(build.root, "var", "lib", "clankerbox"));
-        yield* write(
-          path.join(build.root, "var", "lib", "clankerbox", "host-key-wanted"),
-          ""
-        );
-
-        const child = yield* prepare(build, "child111");
-        const plain = yield* prepare(keyless, "child111");
-
-        const derived = yield* outputOf("/usr/bin/ssh-keygen", [
-          "-y",
-          "-f",
-          path.join(ssh, "ssh_host_ed25519_key"),
-        ]);
-
-        expect(child.code, child.output).toBe(0);
-        expect([...(yield* readDirectory(ssh))].toSorted()).toStrictEqual([
-          "ssh_host_ed25519_key",
-          "ssh_host_ed25519_key.pub",
-          "sshd_config",
-        ]);
-        expect(hostKeyIn(child.output)).toMatch(/^ssh-ed25519 /u);
-        expect(derived.stdout.split(" ").slice(0, 2).join(" ")).toBe(
-          hostKeyIn(child.output)
-        );
-        expect(plain.code, plain.output).toBe(0);
-        expect(hostKeyIn(plain.output)).toBeUndefined();
-      })
-  );
-
-  it.effect(
     "the same instance skips identity, but start runs and the key is printed again",
     () =>
       Effect.gen(function* () {
@@ -1114,527 +830,5 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     ).toBe("ssh-ed25519 AAAAnew=");
     expect(hostKeyIn("clankerbox-host-key: not a key\n")).toBeUndefined();
     expect(hostKeyIn("no key here\n")).toBeUndefined();
-  });
-
-  it.effect(
-    "a new instance stops the tailscaled its source left running before wiping its node",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
-        const node = yield* daemon(where.root, "tailscaled");
-        const { code, output } = yield* prepare(where, "aaaa1111");
-
-        expect(code, output).toBe(0);
-        expect(
-          yield* Effect.repeat(node.alive, {
-            while: (alive) => alive,
-            times: 50,
-          })
-        ).toBe(false);
-        expect(yield* isMissing(node.dir)).toBe(true);
-      })
-  );
-
-  it.effect(
-    "a stale tailscaled.pid naming another process is left alone, and the node wiped",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
-        const other = yield* daemon(where.root, "sleep");
-        const { code, output } = yield* prepare(where, "aaaa1111");
-
-        expect(code, output).toBe(0);
-        expect(yield* other.alive).toBe(true);
-        expect(yield* isMissing(other.dir)).toBe(true);
-      })
-  );
-
-  it.effect("the same instance again keeps its tailscaled and its node", () =>
-    Effect.gen(function* () {
-      const where = yield* guest();
-
-      expect((yield* prepare(where, "aaaa1111")).code).toBe(0);
-
-      const node = yield* daemon(where.root, "tailscaled");
-      const { code, output } = yield* prepare(where, "aaaa1111");
-
-      expect(code, output).toBe(0);
-      expect(yield* node.alive).toBe(true);
-      expect(
-        yield* isMissing(path.join(node.dir, "state", "tailscaled.state"))
-      ).toBe(false);
-    })
-  );
-
-  it.effect(
-    "a scrub logs the node out, kills its tailscaled, drops its state, and on linux puts back the DNS from before the join",
-    () =>
-      Effect.gen(function* () {
-        const { where, node } = yield* joinedWithDns("Linux");
-
-        const { code, output } = yield* guestScript(
-          where,
-          scrubScript,
-          "scrub"
-        );
-
-        const sock = `${node.dir}/tailscaled.sock`;
-
-        expect(code, output).toBe(0);
-        expect(yield* calls(where.root)).toStrictEqual([
-          `tailscale --socket=${sock} logout`,
-        ]);
-        expect(
-          yield* Effect.repeat(node.alive, {
-            while: (alive) => alive,
-            times: 50,
-          })
-        ).toBe(false);
-        expect(yield* isMissing(node.dir)).toBe(true);
-        expect(yield* read(where.root, "etc/resolv.conf")).toBe(baseResolver);
-        expect(
-          yield* isMissing(
-            path.join(where.root, "var/lib/clankerbox/resolv.conf.before-join")
-          )
-        ).toBe(true);
-        expect(output).toContain(
-          "clankerbox-scrub: its /etc/resolv.conf still differed after the logout"
-        );
-      })
-  );
-
-  it.effect(
-    "a scrub leaves a mac's DNS as the logout left it, and says so",
-    () =>
-      Effect.gen(function* () {
-        const { where } = yield* joinedWithDns("Darwin");
-
-        const { code, output } = yield* guestScript(
-          where,
-          scrubScript,
-          "scrub"
-        );
-
-        expect(code, output).toBe(0);
-        expect(yield* read(where.root, "etc/resolv.conf")).toBe(joinedResolver);
-        expect(output).toContain(
-          "clankerbox-scrub: its /etc/resolv.conf differs from what it was before the join, and its build keeps it"
-        );
-        expect(
-          yield* isMissing(
-            path.join(where.root, "var/lib/clankerbox/resolv.conf.before-join")
-          )
-        ).toBe(true);
-      })
-  );
-
-  it.effect(
-    "a scrub after a logout that restored the DNS writes nothing, and one with no tailscaled logs nothing out",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
-
-        yield* Effect.sync(() => {
-          writeTailscaleStubs(where.bin);
-        });
-        yield* resolving(where.root, baseResolver);
-        yield* guestScript(where, beforeJoinScript, "dns");
-
-        const { code, output } = yield* guestScript(
-          where,
-          scrubScript,
-          "scrub"
-        );
-
-        expect(code, output).toBe(0);
-        expect(output).not.toContain("clankerbox-scrub: ");
-        expect(yield* calls(where.root)).toStrictEqual([]);
-        expect(yield* read(where.root, "etc/resolv.conf")).toBe(baseResolver);
-      })
-  );
-
-  it.effect(
-    "a guest without tailscaled reports it missing, and the check starts nothing",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
-        const { code, output } = yield* tailnet(where, ["linux-dev", "user"]);
-
-        expect(code, output).toBe(0);
-        expect(tailnetIn(output)).toStrictEqual({ state: "missing" });
-        expect(yield* calls(where.root)).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "the check starts tailscaled from its saved state, with a fresh log, sets its DNS and firewall preferences, and reports it",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
-
-        const dir = path.join(
-          where.root,
-          "var",
-          "lib",
-          "clankerbox",
-          "tailscale"
-        );
-
-        yield* Effect.sync(() => {
-          writeTailscaleStubs(where.bin);
-        });
-        yield* mkdir(dir);
-        yield* write(
-          path.join(dir, "tailscaled.log"),
-          "the last boot's daemon\n"
-        );
-
-        const { code, output } = yield* tailnet(where, ["linux-dev", "user"]);
-
-        expect(code, output).toBe(0);
-        expect(tailnetIn(output)).toStrictEqual({
-          state: "reported",
-          backend: "NeedsLogin",
-          name: undefined,
-        });
-        expect(yield* calls(where.root)).toStrictEqual([
-          `tailscaled --statedir=${dir}/state --socket=${dir}/tailscaled.sock --port=0`,
-          `tailscale --socket=${dir}/tailscaled.sock set --accept-dns --netfilter-mode=off`,
-        ]);
-        expect(yield* isMissing(path.join(dir, "tailscaled.pid"))).toBe(false);
-        expect(yield* read(dir, "tailscaled.log")).toBe("");
-        expect(yield* pidsWhenRefused(where.root)).not.toContain("none");
-      })
-  );
-
-  it.effect(
-    "the check finds tailscale in /opt/homebrew/bin, where Tart's guests have it",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest("Darwin");
-
-        yield* Effect.sync(() => {
-          writeTailscaleStubs(path.join(where.root, "opt", "homebrew", "bin"));
-        });
-
-        const { code, output } = yield* tailnet(where, ["mac-dev", "admin"]);
-
-        expect(code, output).toBe(0);
-        expect(tailnetIn(output)).toMatchObject({
-          state: "reported",
-          backend: "NeedsLogin",
-        });
-        expect(
-          (yield* read(where.root, "tailscaled.env")).split("\n")
-        ).toContain("TS_PERMIT_CERT_UID=admin");
-        expect((yield* calls(where.root)).at(-1)).toMatch(
-          / set --accept-dns$/u
-        );
-      })
-  );
-
-  it.effect(
-    "on linux the check binds a resolver of the guest's own over /etc/resolv.conf, once, so that smolvm's write at each exec misses what Tailscale wrote",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
-        const bound = path.join(where.root, "var/lib/clankerbox/resolv.conf");
-        const mounted = `mount --bind ${bound} ${where.root}/etc/resolv.conf`;
-
-        yield* Effect.sync(() => {
-          writeTailscaleStubs(where.bin);
-        });
-        yield* resolving(where.root, baseResolver);
-
-        const first = yield* tailnet(where, ["linux-dev", "user"]);
-
-        expect(first.code, first.output).toBe(0);
-        expect(yield* readFile(bound)).toBe(baseResolver);
-        expect(yield* read(where.root, "mounts")).toBe(`${mounted}\n`);
-
-        yield* write(bound, joinedResolver);
-
-        const second = yield* tailnet(where, ["linux-dev", "user"]);
-
-        expect(second.code, second.output).toBe(0);
-        expect(yield* readFile(bound)).toBe(joinedResolver);
-        expect(yield* read(where.root, "mounts")).toBe(`${mounted}\n`);
-      })
-  );
-
-  it.effect(
-    "the check leaves /etc/resolv.conf as it is on mac, and a linux guest's link to a resolver of its image's own",
-    () =>
-      Effect.gen(function* () {
-        const mac = yield* guest("Darwin");
-
-        yield* Effect.sync(() => {
-          writeTailscaleStubs(mac.bin);
-        });
-        yield* resolving(mac.root, baseResolver);
-
-        const onMac = yield* tailnet(mac, ["mac-dev", "admin"]);
-
-        expect(onMac.code, onMac.output).toBe(0);
-        expect(yield* isMissing(path.join(mac.root, "mounts"))).toBe(true);
-
-        const linked = yield* guest();
-
-        yield* Effect.sync(() => {
-          writeTailscaleStubs(linked.bin);
-        });
-        yield* mkdir(path.join(linked.root, "etc"));
-        yield* write(path.join(linked.root, "etc", "stub.conf"), baseResolver);
-        yield* symlink(
-          "stub.conf",
-          path.join(linked.root, "etc", "resolv.conf")
-        );
-
-        const onLinked = yield* tailnet(linked, ["linux-dev", "user"]);
-
-        expect(onLinked.code, onLinked.output).toBe(0);
-        expect(yield* isMissing(path.join(linked.root, "mounts"))).toBe(true);
-      })
-  );
-
-  it.effect(
-    "the check lets the login user fetch the node's certificate, and reach the socket across rechecks",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
-
-        const dir = path.join(
-          where.root,
-          "var",
-          "lib",
-          "clankerbox",
-          "tailscale"
-        );
-
-        yield* Effect.sync(() => {
-          writeTailscaleStubs(where.bin);
-        });
-
-        const first = yield* tailnet(where, ["linux-dev", "user"]);
-
-        expect(first.code, first.output).toBe(0);
-        expect(
-          (yield* read(where.root, "tailscaled.env")).split("\n")
-        ).toContain("TS_PERMIT_CERT_UID=user");
-        expect((yield* stat(dir)).mode & 0o777).toBe(0o711);
-
-        yield* chmod(dir, 0o755);
-
-        const second = yield* tailnet(where, ["linux-dev", "user"]);
-
-        expect(second.code, second.output).toBe(0);
-        expect(
-          (yield* calls(where.root)).filter((call) =>
-            call.startsWith("tailscaled ")
-          )
-        ).toHaveLength(1);
-        expect((yield* stat(dir)).mode & 0o777).toBe(0o711);
-      })
-  );
-
-  it.effect(
-    "a check that finds tailscaled answering starts no second one",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
-
-        yield* Effect.sync(() => {
-          writeTailscaleStubs(where.bin);
-        });
-        yield* daemon(where.root, "tailscaled");
-        yield* write(path.join(where.root, "daemon"), "");
-        yield* write(
-          path.join(where.root, "status.json"),
-          '{\n  "BackendState": "Running",\n  "Self": {\n    "ID": "n1",\n    "DNSName": "linux-dev.example.ts.net."\n  }\n}\n'
-        );
-
-        const { code, output } = yield* tailnet(where, ["linux-dev", "user"]);
-
-        expect(code, output).toBe(0);
-        expect(tailnetIn(output)).toStrictEqual({
-          state: "reported",
-          backend: "Running",
-          name: "linux-dev.example.ts.net",
-        });
-        expect(yield* calls(where.root)).toStrictEqual([
-          expect.stringMatching(/ set --accept-dns --netfilter-mode=off$/u),
-        ]);
-      })
-  );
-
-  it.effect(
-    "a check that finds tailscaled stopped leaves it so, and says so",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
-
-        yield* Effect.sync(() => {
-          writeTailscaleStubs(where.bin);
-        });
-        yield* daemon(where.root, "tailscaled");
-        yield* write(path.join(where.root, "daemon"), "");
-        yield* write(
-          path.join(where.root, "status.json"),
-          '{"BackendState": "Stopped", "Self": {}}\n'
-        );
-
-        const { code, output } = yield* tailnet(where, ["linux-dev", "user"]);
-
-        expect(code, output).toBe(0);
-        expect(tailnetIn(output)).toMatchObject({ backend: "Stopped" });
-        expect(yield* calls(where.root)).toStrictEqual([
-          expect.stringMatching(/ set --accept-dns --netfilter-mode=off$/u),
-        ]);
-      })
-  );
-
-  it.effect(
-    "a stale tailscaled.pid naming another process starts tailscaled without asking the old socket",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
-        const other = yield* daemon(where.root, "sleep");
-        const stale = (yield* read(other.dir, "tailscaled.pid")).trim();
-
-        yield* Effect.sync(() => {
-          writeTailscaleStubs(where.bin);
-        });
-
-        const { code, output } = yield* tailnet(where, ["linux-dev", "user"]);
-
-        expect(code, output).toBe(0);
-        expect(tailnetIn(output)).toMatchObject({ backend: "NeedsLogin" });
-        expect((yield* calls(where.root))[0]).toMatch(/^tailscaled /u);
-        expect(yield* pidsWhenRefused(where.root)).not.toContain(stale);
-        expect(yield* other.alive).toBe(true);
-      })
-  );
-
-  it.effect("a tailscaled that doesn't answer gets a fresh one beside it", () =>
-    Effect.gen(function* () {
-      const where = yield* guest();
-
-      yield* daemon(where.root, "tailscaled");
-      yield* Effect.sync(() => {
-        writeTailscaleStubs(where.bin);
-      });
-
-      const { code, output } = yield* tailnet(where, ["linux-dev", "user"]);
-
-      expect(code, output).toBe(0);
-      expect(tailnetIn(output)).toMatchObject({ backend: "NeedsLogin" });
-      expect((yield* calls(where.root))[0]).toMatch(/^tailscaled /u);
-    })
-  );
-
-  it.effect(
-    "the check stops waiting once the tailscaled it started has exited",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
-
-        yield* Effect.sync(() => {
-          writeTailscaleStubs(where.bin);
-        });
-        yield* write(path.join(where.bin, "tailscaled"), "#!/bin/sh\nexit 1\n");
-
-        const [took, { code, output }] = yield* Effect.timed(
-          tailnet(where, ["linux-dev", "user"])
-        );
-
-        expect(code, output).toBe(0);
-        expect(tailnetIn(output)).toStrictEqual({
-          state: "reported",
-          backend: "unreachable",
-          name: undefined,
-        });
-        expect(Duration.toMillis(took)).toBeLessThan(3000);
-      })
-  );
-
-  it.effect(
-    "a join signs in as the hostname given, with the key in a private file it removes",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
-
-        const dir = path.join(
-          where.root,
-          "var",
-          "lib",
-          "clankerbox",
-          "tailscale"
-        );
-
-        yield* Effect.sync(() => {
-          writeTailscaleStubs(where.bin);
-        });
-        yield* write(path.join(where.root, "daemon"), "");
-
-        const { code, output } = yield* tailnet(
-          where,
-          ["linux-dev", "user", "join"],
-          "tskey-auth-k1"
-        );
-
-        const [up] = yield* calls(where.root);
-
-        expect(code, output).toBe(0);
-        expect(tailnetIn(output)).toStrictEqual({
-          state: "reported",
-          backend: "Running",
-          name: "linux-dev.example.ts.net",
-        });
-        expect(up).toMatch(
-          new RegExp(
-            `^tailscale --socket=${dir}/tailscaled\\.sock up --reset --hostname=linux-dev --accept-dns --netfilter-mode=off --timeout=60s --auth-key=file:${dir}/key\\.\\S+$`,
-            "u"
-          )
-        );
-        expect(yield* read(where.root, "key-seen")).toBe("tskey-auth-k1");
-        expect((yield* read(where.root, "key-mode")).trim()).toBe("-rw-------");
-        expect(
-          (yield* outputOf("/bin/sh", ["-c", `ls "${dir}"`])).stdout
-        ).not.toContain("key.");
-      })
-  );
-
-  it("tailnetIn decodes the last report, whatever order its fields come in", () => {
-    expect(
-      tailnetIn(
-        [
-          'clankerbox-tailnet: {"BackendState": "NeedsLogin"}',
-          "log",
-          'clankerbox-tailnet: {"Self": {"CapMap": {"a": null}, "DNSName": "a.ts.net."}, "BackendState": "Running"}',
-        ].join("\n")
-      )
-    ).toStrictEqual({
-      state: "reported",
-      backend: "Running",
-      name: "a.ts.net",
-    });
-    expect(
-      tailnetIn(
-        'clankerbox-tailnet: {"BackendState": "Running", "Self": {"DNSName": ""}}'
-      )
-    ).toStrictEqual({ state: "reported", backend: "Running", name: undefined });
-    expect(tailnetIn("clankerbox-tailnet:  \n")).toStrictEqual({
-      state: "reported",
-      backend: "unreachable",
-      name: undefined,
-    });
-    expect(tailnetIn("clankerbox-tailnet: missing\n")).toStrictEqual({
-      state: "missing",
-    });
-    expect(tailnetIn("clankerbox-tailnet: lost\n")).toStrictEqual({
-      state: "lost",
-    });
-    expect(tailnetIn("clankerbox-tailnet: {not json\n")).toBeUndefined();
-    expect(tailnetIn("nothing\n")).toBeUndefined();
   });
 });

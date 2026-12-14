@@ -1,9 +1,7 @@
 import { isIP } from "node:net";
 
-import { listenRefusal, readTls, TlsFiles } from "@clankerbox/serving";
-import type { Tls } from "@clankerbox/serving";
-import { readCallers } from "@clankerbox/serving/callers";
-import type { Caller } from "@clankerbox/serving/callers";
+import { ListenerFile, readListener } from "@clankerbox/serving";
+import type { Listener } from "@clankerbox/serving";
 import {
   describeFileError,
   describeIssues,
@@ -23,29 +21,21 @@ const MachinePorts = Schema.Struct({ first: Port, last: Port }).check(
   Schema.makeFilter(({ first, last }) => first <= last || "first at most last")
 );
 
-const common = {
+const HostConfigFile = Schema.Struct({
   id: HostId,
-  listen: Schema.Struct({ address: IpAddress, port: Port }),
+  listen: ListenerFile,
   publish: Schema.optionalKey(Schema.Struct({ address: IpAddress })),
   stateDir: Schema.String,
   bases: Schema.Record(Schema.String, Schema.String),
   machinePorts: Schema.optionalKey(MachinePorts),
-  tailnet: Schema.optionalKey(Schema.Boolean),
-  callers: Schema.optionalKey(Schema.String),
-  tls: Schema.optionalKey(TlsFiles),
-};
-
-const HostConfigFile = Schema.Struct({
-  ...common,
   runtime: Schema.Record(Schema.String, Schema.Unknown),
 });
 
 type HostConfigFile = typeof HostConfigFile.Type;
 
 export interface HostConfig extends HostSettings {
+  readonly listen: Listener;
   readonly runtime: ChosenRuntime;
-  readonly callers?: readonly Caller[] | undefined;
-  readonly tls?: Tls | undefined;
 }
 
 const strictly = { onExcessProperty: "error", errors: "all" } as const;
@@ -108,23 +98,21 @@ const resolveConfig = (
     const relative = (given: string) => path.resolve(directory, given);
     const runtime = yield* chosenRuntime(decoded.runtime);
     const machinePorts = decoded.machinePorts ?? defaultMachinePorts;
-    const { port } = decoded.listen;
+    const { listen, publish, ...rest } = decoded;
 
-    const refused = listenRefusal(decoded.listen.address, {
-      callers: decoded.callers !== undefined,
-      tls: decoded.tls !== undefined,
-    });
+    const published =
+      publish?.address ?? ("address" in listen ? listen.address : undefined);
 
-    if (refused !== undefined) {
-      return yield* new Invalid({ message: refused });
+    if (published === undefined) {
+      return yield* new Invalid({
+        message: "a socket listener needs publish.address for guest SSH",
+      });
     }
-
-    const published = decoded.publish?.address ?? decoded.listen.address;
 
     if (isEveryAddress(published)) {
       return yield* new Invalid({
         message:
-          decoded.publish === undefined
+          publish === undefined
             ? `listen.address ${published} is every address, which no client can dial, and machines' SSH ports are published on listen.address unless publish.address is set: set publish.address to the address clients reach this host at`
             : `publish.address ${published} is every address, which no client can dial: set it to the address clients reach this host at`,
       });
@@ -139,24 +127,26 @@ const resolveConfig = (
       });
     }
 
-    if (port >= machinePorts.first && port <= machinePorts.last) {
+    const port = "port" in listen ? listen.port : undefined;
+
+    if (
+      port !== undefined &&
+      port >= machinePorts.first &&
+      port <= machinePorts.last
+    ) {
       return yield* new Invalid({
         message: `listen.port ${port}: must lie outside ${machinePorts.first}-${machinePorts.last}, the machines' range`,
       });
     }
 
-    const { callers, tls, ...rest } = decoded;
-
     return {
       ...rest,
+      listen: yield* readListener(listen, relative),
+      publishAddress: published,
       runtime,
       stateDir: relative(decoded.stateDir),
       bases: new Map(Object.entries(decoded.bases)),
       machinePorts,
-      ...(callers === undefined
-        ? {}
-        : { callers: yield* readCallers(relative(callers)) }),
-      ...(tls === undefined ? {} : { tls: yield* readTls(tls, relative) }),
     };
   });
 

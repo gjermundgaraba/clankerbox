@@ -31,15 +31,11 @@ import {
   keptBuilds,
   ListFilter,
   Machine,
-  CallerName,
-  Minted,
-  MintRequest,
   StopRequest,
   ResizeRequest,
   RestoreRequest,
   Template,
   timedOutExitCode,
-  Token,
 } from "./resources.ts";
 
 /** How long the control plane waits on a host. */
@@ -126,7 +122,7 @@ export const Http = ActionHttp.make(
       ...write,
       error: [...creating, NotBuilt] as const,
       description:
-        "Create a machine and prepare it: from a template's current build, or the build it pins, cloned on the host that built it at the build's sizes, or in the size class given, which takes at least the build's RAM and disk; or from a base its host's config names, in the size class given, on a host with room of the `runtime` it names. Only a host of that runtime takes a create from a base, and one with no room moves it to the next host of the same runtime, never to another. With `host`, only that host is tried, as if it were the only one, and NotOffered answers a host the control plane doesn't know. NotOffered answers a base no host of the runtime offers, and Unsizable a size class that no host of it offering the base offers, each saying why it passed over each host. A clone of a build that requests the tailnet, on a host that no longer joins machines to it, is NotOffered, and one whose host can't be read is Unavailable, each recording nothing. A create runs no setup: a template's build runs one. NotBuilt answers a template with no ready build, a build whose host no longer holds its copy, or a `host` other than the build's, saying to build the template again, there when `host` is given. A create that fails deletes the VM, again at each recheck while that delete fails, and keeps the row, failed, to say why. A template's clone is prepared as part of its create, so one whose preparation fails goes the same way; a base's preparation that fails keeps the machine.",
+        "Create a machine and prepare it: from a template's current build, or the build it pins, cloned on the host that built it at the build's sizes, or in the size class given, which takes at least the build's RAM and disk; or from a base its host's config names, in the size class given, on a host with room of the `runtime` it names. Only a host of that runtime takes a create from a base, and one with no room moves it to the next host of the same runtime, never to another. With `host`, only that host is tried, as if it were the only one, and NotOffered answers a host the control plane doesn't know. NotOffered answers a base no host of the runtime offers, and Unsizable a size class that no host of it offering the base offers, each saying why it passed over each host. A clone whose host can't be read is Unavailable, recording nothing. A create runs no setup: a template's build runs one. NotBuilt answers a template with no ready build, a build whose host no longer holds its copy, or a `host` other than the build's, saying to build the template again, there when `host` is given. A create that fails deletes the VM, again at each recheck while that delete fails, and keeps the row, failed, to say why. A template's clone is prepared as part of its create, so one whose preparation fails goes the same way; a base's preparation that fails keeps the machine.",
       input: CreateRequest,
       success: Machine,
     }),
@@ -172,17 +168,17 @@ export const Http = ActionHttp.make(
     }),
     Action.make("forkMachine", {
       ...write,
-      error: [...making, WrongState, PinMismatch, NotOffered] as const,
+      error: [...making, WrongState, PinMismatch] as const,
       description:
-        "Copy a machine to a new name, at its sizes or in the size class given. A machine is copied running or stopped, as a capture is, and a running one only when its VM booted under the runtime pin its host runs: one whose VM booted under another pin is refused with PinMismatch before anything is recorded. A copy lands on its source's host and requests the tailnet as its source does, so a fork of one that requests it, on a host that joins no machine to the tailnet, is NotOffered, recording nothing. A fork whose host can't be read is Unavailable, recording nothing; one still moving is recorded, and its host decides. A size class given must be one its host's runtime offers, with at least the source's RAM and disk, and any vCPUs, else Unsizable. A copy that fails deletes the new VM and keeps its row, failed, to say why. Every copy is of the source's disk, after its guest runs sync when it runs, booted fresh with none of its memory or processes, and the source runs or rests on as it was, though a runtime that copies a stopped machine by starting it boots it for the copy. Writes the guest synced before the call are in the copy; what it writes after may or may not be. A copy takes longer as the disk grows, more so where the runtime copies a whole disk rather than copy-on-write, as smolvm does for a stopped machine.",
+        "Copy a machine to a new name, at its sizes or in the size class given. A machine is copied running or stopped, as a capture is, and a running one only when its VM booted under the runtime pin its host runs: one whose VM booted under another pin is refused with PinMismatch before anything is recorded. A copy lands on its source's host. A fork whose host can't be read is Unavailable, recording nothing; one still moving is recorded, and its host decides. A size class given must be one its host's runtime offers, with at least the source's RAM and disk, and any vCPUs, else Unsizable. A copy that fails deletes the new VM and keeps its row, failed, to say why. Every copy is of the source's disk, after its guest runs sync when it runs, booted fresh with none of its memory or processes, and the source runs or rests on as it was, though a runtime that copies a stopped machine by starting it boots it for the copy. Writes the guest synced before the call are in the copy; what it writes after may or may not be. A copy takes longer as the disk grows, more so where the runtime copies a whole disk rather than copy-on-write, as smolvm does for a stopped machine.",
       input: ForkRequest,
       success: Machine,
     }),
     Action.make("restoreMachine", {
       ...write,
-      error: [...making, PinMismatch, NotOffered] as const,
+      error: [...making, PinMismatch] as const,
       description:
-        "Create a machine from a checkpoint, at its sizes or in the size class given. Only a ready checkpoint is restored: one whose capture still runs is NotMade, and one whose capture failed, or that is being deleted, NotFound, saying so and, of a failed one, why. A checkpoint that holds RAM state is restored only under the runtime pin it was captured under, and one captured under another is refused with PinMismatch before anything is recorded. A restore of a checkpoint that requests the tailnet, on a host that joins no machine to it, is NotOffered, recording nothing. A size class given follows the rule a fork's does. A restore that fails deletes the new VM and keeps its row, failed, to say why.",
+        "Create a machine from a checkpoint, at its sizes or in the size class given. Only a ready checkpoint is restored: one whose capture still runs is NotMade, and one whose capture failed, or that is being deleted, NotFound, saying so and, of a failed one, why. A checkpoint that holds RAM state is restored only under the runtime pin it was captured under, and one captured under another is refused with PinMismatch before anything is recorded. A size class given follows the rule a fork's does. A restore that fails deletes the new VM and keeps its row, failed, to say why.",
       input: RestoreRequest,
       success: Machine,
     }),
@@ -280,29 +276,6 @@ export const Http = ActionHttp.make(
       description:
         "Read each host's resources, how much of each is in use, and their limits, for an operator. A machine whose state can't be read leaves the rows that count it unread; a host that can't be read is named.",
       success: CapacityReport,
-    }),
-    Action.make("listTokens", {
-      ...read,
-      error: listing,
-      description:
-        "List every token the control plane has minted, revoked ones and those a revoked token minted included, oldest first, never a token itself. A control plane whose config doesn't set tokens answers Invalid.",
-      success: Schema.Array(Token),
-    }),
-    Action.make("mintToken", {
-      ...write,
-      error: [Invalid, Conflict, Internal] as const,
-      description:
-        "Mint a token for a named caller, which the control plane takes from its next request, and answer it once: only its hash is kept. The new token may mint, list and revoke tokens, as every token may. Conflict answers a name a token has, or had before it was revoked. A control plane whose config doesn't set tokens answers Invalid.",
-      input: MintRequest,
-      success: Minted,
-    }),
-    Action.make("revokeToken", {
-      ...write,
-      error: [Invalid, NotFound, Internal] as const,
-      description:
-        "Revoke a token, so the control plane refuses it from the next request, and answer its row. The row stays, so listTokens shows it and what it minted, which stay taken until revoked too. Revoking a revoked token answers it as it was. A control plane whose config doesn't set tokens answers Invalid.",
-      input: Schema.Struct({ name: CallerName }),
-      success: Token,
     }),
   ],
   { prefix: "/api" }

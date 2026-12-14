@@ -72,14 +72,8 @@ import {
   stateIn,
   stateOf,
 } from "./machine-view.ts";
-import {
-  collect,
-  cutShort,
-  poll,
-  unreported,
-  Unsendable,
-} from "./operations.ts";
-import { placing, unjoinedCopy } from "./placement.ts";
+import { collect, cutShort, poll, unreported } from "./operations.ts";
+import { placing } from "./placement.ts";
 import { machineStep, refOf } from "./steps.ts";
 import type { Build, Origin } from "./steps.ts";
 import { notFound, readUntil, Store } from "./store.ts";
@@ -89,17 +83,6 @@ import type {
   OperationOn,
   TemplateRow,
 } from "./store.ts";
-import {
-  checked,
-  due,
-  firstCheck,
-  started,
-  Tailnet,
-  ticked,
-  unchecked,
-  unserved,
-} from "./tailnet.ts";
-import type { TailnetCheck } from "./tailnet.ts";
 
 export interface Settings {
   readonly recheck: Duration.Duration;
@@ -335,32 +318,6 @@ export const make = (
 
     const creates = new Map<string, CreateHeldInMemory>();
     const readings = new Map<string, Swept & { readonly sweepId: number }>();
-    const tailnets = new Map<string, TailnetCheck>();
-    const tailnet = yield* Effect.serviceOption(Tailnet);
-
-    const minting = (
-      key: (minter: Tailnet["Service"]) => Tailnet["Service"]["mint"]
-    ) =>
-      Option.match(tailnet, {
-        onNone: () =>
-          Effect.fail(
-            new Unsendable({
-              why: "the control plane has no tailnet in its config",
-            })
-          ),
-        onSome: (minter) =>
-          key(minter).pipe(
-            Effect.mapError(
-              ({ message }) =>
-                new Unsendable({
-                  why: `the control plane couldn't mint a tailnet key: ${message}`,
-                })
-            )
-          ),
-      });
-
-    const mint = minting((minter) => minter.mint);
-    const mintBuild = minting((minter) => minter.mintBuild);
 
     const row = (name: string) =>
       Effect.flatMap(store.findMachine(name), (found) =>
@@ -375,9 +332,6 @@ export const make = (
         error: sourceGone(found, gone),
       })
     );
-
-    const shown = (found: MachineRow, seen?: MachineState) =>
-      machineOf(found, seen, tailnets.get(found.name)?.status);
 
     const movedOn = (found: MachineRow): Move | undefined => {
       const [next] = creates.get(found.name)?.untried ?? [];
@@ -448,7 +402,6 @@ export const make = (
 
         if (next === "removed") {
           creates.delete(name);
-          tailnets.delete(name);
         } else if (next.state === "making.due" && held !== undefined) {
           creates.set(name, { ...held, untried: held.untried.slice(1) });
         } else if (
@@ -513,17 +466,6 @@ export const make = (
               yield* sourceLost(found.host, report.error, at);
             }
 
-            if (written && (op.kind === "start" || op.kind === "make")) {
-              tailnets.set(name, started);
-            }
-
-            if (written && op.kind === "join") {
-              tailnets.set(
-                name,
-                checked(tailnets.get(name) ?? unchecked, report.outcome.tailnet)
-              );
-            }
-
             return yield* collect(hosts, op);
           }
 
@@ -539,16 +481,6 @@ export const make = (
 
             if (written && op.kind === "resize") {
               yield* sizesRead(found);
-            }
-
-            if (written && op.kind === "join") {
-              tailnets.set(
-                name,
-                checked(tailnets.get(name) ?? unchecked, {
-                  state: "failed",
-                  error: heard.why,
-                })
-              );
             }
 
             return yield* collect(hosts, op);
@@ -581,32 +513,15 @@ export const make = (
             ? (swept?.seen ?? (yield* stateOf(hosts, found)))
             : "unknown";
 
-        const check = tailnets.get(name) ?? firstCheck;
-
-        const answer = yield* applying(name, {
+        return yield* applying(name, {
           type: "read",
           seen,
           boot: info.boot,
           pin: info.pin,
           id: newId(),
-          joins:
-            seen === "running" &&
-            found.tailnet &&
-            found.source.kind !== "build" &&
-            due(check),
           at: yield* DateTime.now,
           stoppedUnasked: stoppedUnasked(name),
         });
-
-        if (
-          answer.at === "written" &&
-          answer.next !== "removed" &&
-          answer.next.state === "made.settled"
-        ) {
-          tailnets.set(name, ticked(check));
-        }
-
-        return answer;
       });
 
     const { drive, beginSweep, rechecking } = yield* driver(
@@ -625,11 +540,6 @@ export const make = (
               op,
               creates.get(found.name)?.build,
               settings.authorizedKeys,
-              {
-                mint,
-                mintBuild,
-                keyed: (tailnets.get(found.name) ?? firstCheck).keyed,
-              },
               settings.hookTimeoutSeconds
             ),
           }),
@@ -642,7 +552,7 @@ export const make = (
 
     const remove = (name: string) =>
       Effect.map(requested(name, { type: "delete" }), ({ next }) =>
-        next === "removed" ? null : shown(next)
+        next === "removed" ? null : machineOf(next)
       );
 
     const recorded = (name: string, event: MachineEvent) =>
@@ -682,7 +592,6 @@ export const make = (
           prepared: false,
           error: undefined,
           resize: undefined,
-          tailnet: spec.tailnet,
           source: origin.kind === "build" ? { kind: "build" } : origin,
           hostKey: undefined,
           pin: info.pin,
@@ -710,7 +619,7 @@ export const make = (
         });
 
         return moved || machineChart.stageOf(next.state) === "deleting"
-          ? shown(next)
+          ? machineOf(next)
           : yield* absent(next);
       });
 
@@ -721,7 +630,7 @@ export const make = (
       origin: Exclude<Origin, { readonly kind: "base" | "build" }>
     ) =>
       Effect.map(born(name, made, origin, info, []), (created) =>
-        shown(created)
+        machineOf(created)
       );
 
     const fromBase = (
@@ -729,31 +638,16 @@ export const make = (
       origin: Extract<Origin, { readonly kind: "base" | "build" }>
     ) =>
       Effect.gen(function* () {
-        const {
-          id: name,
-          labels,
-          host,
-          runtime,
-          tailnet: asks,
-          base,
-          size,
-        } = request;
-
-        const refused = unserved(asks, tailnet);
-
-        if (refused !== undefined) {
-          return yield* refused;
-        }
+        const { id: name, labels, host, runtime, base, size } = request;
 
         const [first, ...rest] = yield* Effect.fromResult(
           placing(yield* hosts.reachAll, base, runtime, {
             size,
             host,
-            tailnet: asks === true,
           })
         );
 
-        const spec = { base, ...sizeClasses[size], tailnet: asks === true };
+        const spec = { base, ...sizeClasses[size] };
 
         return yield* born(
           name,
@@ -793,11 +687,6 @@ export const make = (
         }
 
         const info = yield* answering(hosts, made.host);
-        const refusal = unjoinedCopy(info, made, `build ${build}`);
-
-        if (refusal !== undefined) {
-          return yield* refusal;
-        }
 
         return yield* copy(
           name,
@@ -814,7 +703,7 @@ export const make = (
       "template" in request
         ? fromTemplate(request)
         : Effect.map(fromBase(request, { kind: "base" }), (created) =>
-            shown(created)
+            machineOf(created)
           );
 
     const build: Interface["build"] = ({ setup, ...request }) =>
@@ -827,14 +716,12 @@ export const make = (
         const info = yield* answering(hosts, from.host);
         const spec = yield* copied(name, from, size, info.traits);
 
-        const refusal =
-          unjoinedCopy(info, from, `machine ${id}`) ??
-          runningCopyRefusal(
-            id,
-            yield* stateOf(hosts, from),
-            from.pin,
-            info.pin
-          );
+        const refusal = runningCopyRefusal(
+          id,
+          yield* stateOf(hosts, from),
+          from.pin,
+          info.pin
+        );
 
         if (refusal !== undefined) {
           return yield* refusal;
@@ -854,9 +741,7 @@ export const make = (
 
         const info = yield* answering(hosts, record.host);
 
-        const refusal =
-          unjoinedCopy(info, record, `checkpoint ${checkpoint}`) ??
-          restoreRefusal(checkpoint, record.pin, info.pin);
+        const refusal = restoreRefusal(checkpoint, record.pin, info.pin);
 
         if (refusal !== undefined) {
           return yield* refusal;
@@ -941,7 +826,7 @@ export const make = (
         });
 
         return moved || machineChart.stageOf(next.state) === "deleting"
-          ? shown(next)
+          ? machineOf(next)
           : yield* unmade(next);
       });
 
@@ -987,7 +872,7 @@ export const make = (
 
     const read = (id: string) =>
       Effect.flatMap(row(id), (found) =>
-        Effect.map(stateOf(hosts, found), (state) => shown(found, state))
+        Effect.map(stateOf(hosts, found), (state) => machineOf(found, state))
       );
 
     const rest = (name: string) =>
@@ -1053,7 +938,7 @@ export const make = (
 
           const states = yield* readStates(hosts, rows);
 
-          return rows.map((found) => shown(found, stateIn(found, states)));
+          return rows.map((found) => machineOf(found, stateIn(found, states)));
         })
       ),
       get: Effect.fn("Machines.get")((id, holdSeconds) =>

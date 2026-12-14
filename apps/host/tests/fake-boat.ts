@@ -15,12 +15,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Boat from "../src/platform/boat/boat.ts";
 import { traits as boatTraits } from "../src/platform/boat/traits.ts";
-import {
-  baseResolver,
-  furnish,
-  writeStubs,
-  writeTailscaleStubs,
-} from "./fake-runtime.ts";
+import { furnish, writeStubs } from "./fake-runtime.ts";
 import { guestGroups } from "./guest-groups.ts";
 import { lateLandings } from "./late-landing.ts";
 import type { Dropped, Faults } from "./runtime-contract.ts";
@@ -541,7 +536,6 @@ export const fakeBoat = (
     const apiKeyFile = path.join(stateDir, "boat-api-key");
     const apiKey = `fake-boat-${randomBytes(16).toString("hex")}`;
 
-    writeTailscaleStubs(stubs);
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(apiKeyFile, `${apiKey}\n`, { mode: 0o600 });
 
@@ -617,10 +611,6 @@ export const fakeBoat = (
         await mkdir(path.join(root, "etc"), { recursive: true });
         await mkdir(path.join(root, "home", login), { recursive: true });
         await writeFile(path.join(root, "etc", "passwd"), passwd);
-        await writeFile(
-          path.join(root, "etc", "resolv.conf"),
-          `nameserver ${baseResolver}\n`
-        );
         furnish(root, stubs);
       } else {
         await cp(made.copyOf, root, {
@@ -1511,10 +1501,9 @@ export const fakeBoat = (
     };
 
     const layerOf = (id: string) =>
-      Boat.layer(
-        { api: url, apiKeyFile },
-        { id, stateDir, listen: { address: "127.0.0.1", port: 0 } }
-      ).pipe(Layer.provide(fakeBoatSsh(url, apiKey)));
+      Boat.layer({ api: url, apiKeyFile }, { id, stateDir }).pipe(
+        Layer.provide(fakeBoatSsh(url, apiKey))
+      );
 
     return {
       url,

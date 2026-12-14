@@ -515,7 +515,7 @@ const drained = <C extends Cut>(
 
 export const runInGuest = (
   runtime: Pick<Runtime, "exec">,
-  script: "setup" | "preparation" | "tailnet",
+  script: "setup" | "preparation",
   machine: Target,
   invocation: Invocation,
   timeout: Duration.Duration

@@ -41,6 +41,7 @@ import {
   transport,
 } from "./stub-server.ts";
 import type { Endpoint, StubServer, StubServerOptions } from "./stub-server.ts";
+import { callerToken } from "./tls.ts";
 
 const stubs: StubServer[] = [];
 
@@ -52,14 +53,14 @@ const server = (options?: StubServerOptions) => {
   return stub;
 };
 
-const url = "http://cbx.test:8484";
+const url = "https://cbx.test:8484";
 
 const withClient = <A, E>(
   endpoint: Endpoint,
   use: (client: Client.Interface) => Effect.Effect<A, E>,
   options?: Client.Options
 ) =>
-  Effect.flatMap(Client.make(url, options), use).pipe(
+  Effect.flatMap(Client.make({ url, token: callerToken }, options), use).pipe(
     Effect.provide(transport(new Map([[new URL(url).origin, endpoint]])))
   );
 
@@ -120,10 +121,16 @@ describe("client", () => {
   describe("one URL", () => {
     it.effect("a server URL that isn't a URL is Invalid", () =>
       Effect.gen(function* () {
-        for (const bad of ["//cbx.test:8484/", "not a url"]) {
-          const error = yield* Effect.flip(Client.make(bad)).pipe(
-            Effect.provide(transport(new Map()))
-          );
+        for (const bad of [
+          "//cbx.test:8484/",
+          "not a url",
+          "http://127.0.0.1",
+          "http://100.64.0.1",
+          "http://[::1]",
+        ]) {
+          const error = yield* Effect.flip(
+            Client.make({ url: bad, token: callerToken })
+          ).pipe(Effect.provide(transport(new Map())));
 
           expect(error._tag, bad).toBe("Invalid");
           expect(error.message).toContain("the server URL");
@@ -710,7 +717,7 @@ describe("client", () => {
           const bug = new Error("a bug under the client");
 
           const exit = yield* Effect.exit(
-            Effect.flatMap(Client.make(url), (client) =>
+            Effect.flatMap(Client.make({ url, token: callerToken }), (client) =>
               client.stopMachine({ id: "dev" })
             ).pipe(
               Effect.provide(
@@ -1772,7 +1779,7 @@ describe("client", () => {
 
           const { answer: error, elapsed } = yield* clocked(
             Effect.gen(function* () {
-              const client = yield* Client.make(url);
+              const client = yield* Client.make({ url, token: callerToken });
 
               const waited = yield* Effect.forkChild(
                 Effect.flip(client.startMachine({ id: "dev" }))

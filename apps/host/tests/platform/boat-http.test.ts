@@ -6,10 +6,9 @@ import { expect } from "vite-plus/test";
 import {
   askedAgain,
   Busy,
-  sentUntilHeld,
   Unanswered,
   untilRest,
-} from "../../src/platform/provider-http.ts";
+} from "../../src/platform/boat/http.ts";
 
 const counted = <E>(failure: () => E) => {
   let sends = 0;
@@ -119,53 +118,6 @@ describe("a read until rest", () => {
         [1, 1],
         Exit.succeed(3),
       ]);
-    })
-  );
-});
-
-describe("a change sent until it holds", () => {
-  it.effect(
-    "is sent three times in all while each answer is lost and the resource rests without it",
-    () =>
-      Effect.gen(function* () {
-        const lost = counted(() => new Unanswered({ message: "lost" }));
-        let reads = 0;
-
-        const ended = yield* Effect.exit(
-          sentUntilHeld({
-            send: lost.call,
-            rested: Effect.sync(() => {
-              reads += 1;
-
-              return "old";
-            }),
-            holds: (found) => found === "new",
-            unheld: (found) => `holds ${found}`,
-          })
-        );
-
-        expect([ended, lost.sends(), reads]).toStrictEqual([
-          Exit.fail("holds old"),
-          3,
-          3,
-        ]);
-      })
-  );
-
-  it.effect("is sent once when the resource holds it after a lost answer", () =>
-    Effect.gen(function* () {
-      const lost = counted(() => new Unanswered({ message: "lost" }));
-
-      const ended = yield* Effect.exit(
-        sentUntilHeld({
-          send: lost.call,
-          rested: Effect.succeed("new"),
-          holds: (found) => found === "new",
-          unheld: (found) => `holds ${found}`,
-        })
-      );
-
-      expect([Exit.isSuccess(ended), lost.sends()]).toStrictEqual([true, 1]);
     })
   );
 });

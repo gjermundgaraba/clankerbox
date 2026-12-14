@@ -1,5 +1,4 @@
 import path from "node:path";
-import { inspect } from "node:util";
 
 import { mintToken } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -14,12 +13,12 @@ import { loadConfig } from "../../src/composition/config.ts";
 import { defaultFailedRowsLast, defaultRecheck } from "../../src/settings.ts";
 
 const config = {
-  listen: { address: "100.64.0.10", port: 8585 },
+  listen: { socket: "server.sock" },
   stateDir: "state",
   authorizedKeys: "id.pub",
   hosts: [
-    { id: "linux", url: "http://100.64.0.10:8484" },
-    { id: "mac", url: "http://100.64.0.20:8484", draining: true },
+    { id: "linux", socket: "linux.sock" },
+    { id: "mac", socket: "mac.sock", draining: true },
   ],
 };
 
@@ -48,107 +47,25 @@ layer(NodeServices.layer)((it) => {
         const { file, loaded } = yield* load(config);
 
         expect(yield* loaded).toStrictEqual({
-          listen: { address: "100.64.0.10", port: 8585 },
+          listen: { socket: path.resolve(file, "../server.sock") },
           stateDir: path.join(file, "..", "state"),
           hosts: [
             {
               id: "linux",
-              url: "http://100.64.0.10:8484",
+              socket: path.resolve(file, "../linux.sock"),
               draining: false,
             },
-            { id: "mac", url: "http://100.64.0.20:8484", draining: true },
+            {
+              id: "mac",
+              socket: path.resolve(file, "../mac.sock"),
+              draining: true,
+            },
           ],
           recheck: defaultRecheck,
           failedRowsLast: defaultFailedRowsLast,
           authorizedKeys: `${operatorKey}\n`,
           hookTimeoutSeconds: 120,
         });
-      })
-  );
-
-  const clientSecret = "tskey-client-k1-that-never-prints";
-
-  const tailnet = {
-    oauthClient: { id: "k1", secret: clientSecret },
-    tags: ["tag:clankerbox-machine"],
-  };
-
-  it.effect(
-    "a server config's tailnet holds its OAuth client, whose secret nothing that prints the config shows",
-    () =>
-      Effect.gen(function* () {
-        const { loaded } = yield* load({ ...config, tailnet });
-        const server = yield* loaded;
-
-        expect(server.tailnet?.tags).toStrictEqual(["tag:clankerbox-machine"]);
-        expect(server.tailnet?.oauthClient.id).toBe("k1");
-        expect(
-          server.tailnet === undefined
-            ? undefined
-            : Redacted.value(server.tailnet.oauthClient.secret)
-        ).toBe(clientSecret);
-
-        for (const printed of [
-          JSON.stringify(server),
-          inspect(server, { depth: 10 }),
-        ]) {
-          expect(printed).not.toContain(clientSecret);
-        }
-      })
-  );
-
-  it.effect(
-    "a tailnet needs a client and at least one tag, and a refused one doesn't print its secret",
-    () =>
-      Effect.gen(function* () {
-        const refused: Schema.Json[] = [
-          { ...config, tailnet: { ...tailnet, tags: [] } },
-          { ...config, tailnet: { ...tailnet, tags: ["clankerbox-machine"] } },
-          { ...config, tailnet: { ...tailnet, tags: ["tag:1st"] } },
-          { ...config, tailnet: { ...tailnet, tags: ["tag:-machine"] } },
-          {
-            ...config,
-            tailnet: { ...tailnet, tags: ["tag:clankerbox_machine"] },
-          },
-          {
-            ...config,
-            tailnet: { ...tailnet, oauthClient: { id: "k1", secret: "" } },
-          },
-          { ...config, tailnet: { tags: tailnet.tags } },
-          { ...config, tailnet: { ...tailnet, authKey: clientSecret } },
-          { ...config, tailnet: { ...tailnet, buildTags: [] } },
-          {
-            ...config,
-            tailnet: { ...tailnet, buildTags: ["clankerbox-build"] },
-          },
-        ];
-
-        for (const contents of refused) {
-          const { loaded } = yield* load(contents);
-          const error = yield* Effect.flip(loaded);
-
-          expect(error._tag).toBe("Invalid");
-          expect(error.message).not.toContain(clientSecret);
-        }
-      })
-  );
-
-  it.effect(
-    "a tailnet's buildTags are tags for a template's builder, and a tag takes what Tailscale's own check takes, capitals included",
-    () =>
-      Effect.gen(function* () {
-        const tags = ["tag:Dev", "tag:a", "tag:clankerbox-machine-2"];
-
-        const { loaded } = yield* load({
-          ...config,
-          tailnet: { ...tailnet, tags, buildTags: ["tag:clankerbox-build"] },
-        });
-
-        const server = yield* loaded;
-
-        expect([server.tailnet?.tags, server.tailnet?.buildTags]).toStrictEqual(
-          [tags, ["tag:clankerbox-build"]]
-        );
       })
   );
 
@@ -198,8 +115,8 @@ layer(NodeServices.layer)((it) => {
       const { file, loaded } = yield* load({
         ...config,
         hosts: [
-          { id: "linux", url: "http://a:8484" },
-          { id: "linux", url: "http://b:8484" },
+          { id: "linux", socket: "a" },
+          { id: "linux", socket: "b" },
         ],
       });
 
@@ -223,7 +140,7 @@ layer(NodeServices.layer)((it) => {
           { ...config, listen: { ...config.listen, port: 0 } },
           { ...config, listen: { ...config.listen, address: "0.0.0.0" } },
           { ...config, listen: { ...config.listen, port: 65_536 } },
-          { ...config, hosts: [{ id: "not a host id", url: "http://a:8484" }] },
+          { ...config, hosts: [{ id: "not a host id", socket: "a" }] },
           { ...config, hosts: [{ id: "linux" }] },
           { listen: config.listen, hosts: config.hosts },
           {
@@ -256,128 +173,79 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a listen address that is neither tailnet nor loopback is refused unless the config sets both tokens and tls, saying which it lacks",
+    "even loopback needs TLS and a nonempty callers file; host URLs need HTTPS and a token",
     () =>
       Effect.gen(function* () {
+        const address = { address: "127.0.0.1", port: 8585 };
         const tls = { cert: "cert.pem", key: "key.pem" };
+        const listen = { ...address, tls, callers: "callers" };
 
-        for (const address of ["203.0.113.7", "0.0.0.0", "::", "10.0.0.5"]) {
-          const listen = { ...config.listen, address };
+        const host = {
+          id: "linux",
+          url: "https://127.0.0.1:8484",
+          token: "linux.token",
+        };
 
-          for (const [extra, lacks, has] of [
-            [{}, "tokens and tls", undefined],
-            [{ tokens: true }, "needs tls set", "tokens set"],
-            [{ tls }, "needs tokens set", "tls set"],
-            [{ tokens: false, tls }, "needs tokens set", "tls set"],
-          ] as const) {
-            const { file, loaded } = yield* load({
-              ...config,
-              listen,
-              ...extra,
-            });
+        const token = mintToken("host", "plane");
 
-            yield* guarded(path.dirname(file));
+        const { file, loaded } = yield* load({
+          ...config,
+          listen,
+          hosts: [host],
+        });
 
-            const error = yield* Effect.flip(loaded);
+        const dir = path.dirname(file);
+        yield* guarded(dir);
+        yield* write(
+          path.join(dir, "linux.token"),
+          Redacted.value(token.token)
+        );
+        yield* write(path.join(dir, "callers"), "");
+        expect((yield* Effect.flip(loaded))._tag).toBe("Invalid");
+        yield* write(
+          path.join(dir, "callers"),
+          mintToken("caller", "cli").line
+        );
+        expect(yield* loaded).toMatchObject({
+          listen: {
+            ...address,
+            tls: { cert: "a certificate", key: "a key" },
+            callers: [{ name: "cli" }],
+          },
+          hosts: [{ ...host, token: token.token }],
+        });
 
-            expect([error._tag, error.file], address).toStrictEqual([
-              "Invalid",
-              file,
-            ]);
-            expect(error.message, address).toContain(
-              `listen.address ${address} is not a tailnet address`
-            );
-            expect(error.message, address).toContain(lacks);
+        for (const invalid of [
+          address,
+          { ...address, address: "100.64.0.10" },
+          { ...address, address: "10.0.0.1" },
+          { ...address, address: "::1" },
+          { ...address, tls },
+          { ...address, callers: "callers" },
+          { ...listen, socket: "local" },
+        ]) {
+          const result = yield* load({ ...config, listen: invalid });
+          yield* guarded(path.dirname(result.file));
+          yield* write(
+            path.resolve(result.file, "../callers"),
+            mintToken("caller", "cli").line
+          );
+          expect((yield* Effect.flip(result.loaded)).file).toBe(result.file);
+        }
 
-            if (has !== undefined) {
-              expect(error.message, address).not.toContain(has);
-            }
-          }
+        for (const invalid of [
+          { id: "linux", url: host.url },
+          { ...host, url: "http://127.0.0.1" },
+        ]) {
+          const result = yield* load({ ...config, hosts: [invalid] });
+          yield* write(
+            path.resolve(result.file, "../linux.token"),
+            Redacted.value(token.token)
+          );
+          expect((yield* Effect.flip(result.loaded)).file).toBe(result.file);
         }
       })
   );
-
-  it.effect(
-    "a config with tokens and tls listens anywhere and reads each",
-    () =>
-      Effect.gen(function* () {
-        const { file, loaded } = yield* load({
-          ...config,
-          listen: { ...config.listen, address: "203.0.113.7" },
-          tokens: true,
-          tls: { cert: "cert.pem", key: "key.pem" },
-        });
-
-        yield* guarded(path.dirname(file));
-        const read = yield* loaded;
-
-        expect(read.listen.address).toBe("203.0.113.7");
-        expect(read.tokens).toBe(true);
-        expect(read.tls).toStrictEqual({ cert: "a certificate", key: "a key" });
-      })
-  );
-
-  it.effect(
-    "a host entry's token is read from its file, and a host without one sends none",
-    () =>
-      Effect.gen(function* () {
-        const linux = mintToken("host", "cp");
-
-        const { file, loaded } = yield* load({
-          ...config,
-          hosts: [
-            {
-              id: "linux",
-              url: "http://100.64.0.10:8484",
-              token: "linux.token",
-            },
-            { id: "mac", url: "http://100.64.0.20:8484" },
-          ],
-        });
-
-        yield* write(
-          path.join(path.dirname(file), "linux.token"),
-          `${Redacted.value(linux.token)}\n`
-        );
-
-        const read = yield* loaded;
-
-        expect(
-          read.hosts.map(({ token }) =>
-            token === undefined ? undefined : Redacted.value(token)
-          )
-        ).toStrictEqual([Redacted.value(linux.token), undefined]);
-      })
-  );
-
-  it.effect(
-    "a host entry with a token and an http url a token may not cross is Invalid, naming the host",
-    () =>
-      Effect.gen(function* () {
-        const { file, loaded } = yield* load({
-          ...config,
-          hosts: [
-            {
-              id: "linux",
-              url: "http://203.0.113.8:8484",
-              token: "linux.token",
-            },
-          ],
-        });
-
-        yield* write(
-          path.join(path.dirname(file), "linux.token"),
-          `${Redacted.value(mintToken("host", "cp").token)}\n`
-        );
-
-        const error = yield* Effect.flip(loaded);
-
-        expect([error._tag, error.file]).toStrictEqual(["Invalid", file]);
-        expect(error.message).toContain("host linux has a token");
-        expect(error.message).toContain("use https");
-      })
-  );
-
   it.effect("a config that can't be read is Invalid and names its file", () =>
     Effect.gen(function* () {
       const file = path.join(yield* scratch, "missing.json");

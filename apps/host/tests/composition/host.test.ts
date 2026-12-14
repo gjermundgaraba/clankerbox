@@ -4,8 +4,24 @@ import { Handle } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { version, versionHeader } from "@gjermundgaraba/clankerbox-sdk";
-import { read, scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Duration, Effect, Fiber, Layer, Logger, Schedule } from "effect";
+import {
+  read,
+  scratch,
+  chmod,
+  write,
+  exists,
+  stat,
+} from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import {
+  Redacted,
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Schedule,
+} from "effect";
 import { expect } from "vite-plus/test";
 
 import { hostLayer } from "../../src/composition/host.ts";
@@ -24,7 +40,7 @@ import {
 const started = hostOn(suitePorts.host);
 
 const refused = (
-  settings: HostSettings,
+  settings: HostSettings & { readonly port?: number },
   dir: string,
   as?: FakeRuntimeName,
   calls: string[] = []
@@ -40,7 +56,7 @@ const refused = (
             calls.push(call);
           },
         }).layer,
-        loopbackServer(settings.listen.port)
+        loopbackServer(settings.port)
       )
     )
   ).pipe(Effect.scoped, Effect.provide(Logger.layer([])));
@@ -55,7 +71,7 @@ const machineNamed = (name: string, digit: string) => ({
 });
 
 const requestHead = (action: string, length: number) =>
-  `POST /host/${action} HTTP/1.1\r\nhost: host\r\ncontent-type: application/json\r\n${versionHeader}: ${version}\r\ncontent-length: ${length}\r\n\r\n`;
+  `POST /host/${action} HTTP/1.1\r\nhost: host\r\ncontent-type: application/json\r\nauthorization: Bearer ${Redacted.value(hostToken)}\r\n${versionHeader}: ${version}\r\ncontent-length: ${length}\r\n\r\n`;
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
@@ -133,6 +149,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
                 headers: {
                   "content-type": "application/json",
                   [versionHeader]: version,
+                  authorization: `Bearer ${Redacted.value(hostToken)}`,
                 },
                 body: JSON.stringify({
                   machine,
@@ -203,6 +220,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
                   headers: {
                     "content-type": "application/json",
                     [versionHeader]: version,
+                    authorization: `Bearer ${Redacted.value(hostToken)}`,
                   },
                   body: JSON.stringify(body),
                   signal: AbortSignal.timeout(3000),
@@ -398,16 +416,36 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     60_000
   );
 
+  it.effect(
+    "a management socket needs a private directory and never replaces a file or a live listener",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* scratch;
+        const socket = path.join(dir, "host.sock");
+        const listen = { socket };
+        yield* chmod(dir, 0o755);
+        expect((yield* Effect.flip(started({ listen })))._tag).toBe("Invalid");
+        expect(yield* exists(socket)).toBe(false);
+        yield* chmod(dir, 0o700);
+        const file = path.join(dir, "file");
+        yield* write(file, "keep");
+        expect(
+          (yield* Effect.flip(started({ listen: { socket: file } })))._tag
+        ).toBe("Invalid");
+        expect(yield* read(file)).toBe("keep");
+        yield* started({ listen });
+        const before = yield* stat(socket);
+        expect((yield* Effect.flip(started({ listen })))._tag).toBe("Internal");
+        expect((yield* stat(socket)).ino).toStrictEqual(before.ino);
+      })
+  );
   it.effect("a host whose address is taken says where it couldn't listen", () =>
     Effect.gen(function* () {
       const dir = yield* scratch;
       const { url } = yield* started({ dir });
       const port = Number(new URL(url).port);
 
-      const failure = yield* refused(
-        { ...hostConfig(dir), listen: { address: "127.0.0.1", port } },
-        dir
-      );
+      const failure = yield* refused({ ...hostConfig(dir), port }, dir);
 
       expect(failure._tag).toBe("Internal");
       expect(failure.message).toContain(`couldn't listen on 127.0.0.1:${port}`);

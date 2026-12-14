@@ -20,7 +20,7 @@ import {
   withInclude,
   withoutInclude,
 } from "../src/ssh-config.ts";
-import { cleanup, cli, serverUrl } from "./support.ts";
+import { cleanup, cli, writeConfig } from "./support.ts";
 
 const stubs: StubServer[] = [];
 
@@ -34,7 +34,7 @@ const home = () =>
 
     stubs.push(server);
     yield* mkdir(path.join(dir, ".config", "clankerbox"));
-    yield* write(file, JSON.stringify({ server: serverUrl }));
+    yield* writeConfig(path.dirname(file));
 
     return {
       dir,

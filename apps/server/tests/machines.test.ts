@@ -1,4 +1,4 @@
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer } from "node:https";
 import { createServer } from "node:net";
 import type { Server } from "node:net";
 import path from "node:path";
@@ -16,6 +16,7 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
+import { testTls } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import { Duration, Effect, Exit, Fiber, Option, Result, Scope } from "effect";
 import { expect } from "vite-plus/test";
 
@@ -2344,7 +2345,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const standIn = yield* Effect.acquireRelease(
           Effect.callback<ReturnType<typeof createHttpServer>>((resume) => {
-            const server = createHttpServer((_request, response) => {
+            const server = createHttpServer(testTls, (_request, response) => {
               asked.count += 1;
               response.writeHead(503).end();
             });

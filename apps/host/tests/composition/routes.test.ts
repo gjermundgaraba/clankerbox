@@ -4,12 +4,14 @@ import { mintToken, readCallers } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import {
+  sizeClasses,
   Internal,
   Invalid,
   version,
   versionHeader,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import {
   Effect,
@@ -23,7 +25,7 @@ import {
 } from "effect";
 import { expect } from "vite-plus/test";
 
-import { startRentedHost } from "../rented.ts";
+import { startBoatHost } from "../rented.ts";
 import {
   accepts,
   holding,
@@ -35,7 +37,9 @@ import {
 
 const serve = hostOn(suitePorts.routes);
 
-const versioned = (sent: string) => ({ [versionHeader]: sent });
+const authorized = { authorization: `Bearer ${Redacted.value(hostToken)}` };
+
+const versioned = (sent: string) => ({ ...authorized, [versionHeader]: sent });
 
 const bump = (part: 1 | 2) =>
   version
@@ -52,7 +56,10 @@ const post = (
   Effect.promise(async () => {
     const response = await fetch(`${url}/host/${action}`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...headers },
+      headers: {
+        "content-type": "application/json",
+        ...headers,
+      },
       body: JSON.stringify(body),
     });
 
@@ -95,9 +102,7 @@ const deliver = (
 const dev = {
   name: "dev",
   instance: "0123456789abcdef0123456789abcdef",
-  cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  ...sizeClasses.small,
 };
 
 const made = (
@@ -163,7 +168,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           bases: ["ubuntu"],
           boot: operations.boot,
           pin: "fake 1",
-          joins: false,
         });
       })
   );
@@ -259,14 +263,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           { name: "dev", state: "running" },
           { name: "gone", state: "missing" },
         ]);
-        expect(JSON.parse(sizes.body)).toMatchObject({
-          cpu: 1,
-          ramMib: 1024,
-          diskGib: 10,
-        });
+        expect(JSON.parse(sizes.body)).toMatchObject(sizeClasses.small);
         expect(JSON.parse(capacity.body)).toContainEqual({
           resource: "cpu",
-          used: 1,
+          used: sizeClasses.small.cpu,
         });
       })
   );
@@ -568,7 +568,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const refusals = [
           {
-            headers: {},
+            headers: authorized,
             says: `no ${versionHeader} header; this host runs clankerbox ${version}`,
           },
           {
@@ -608,8 +608,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const linux = mintToken("host", "cp");
         const mac = mintToken("host", "cp");
 
-        const { url, fake } = yield* serve({
-          callers: yield* readCallers(yield* callersFile(linux.line)),
+        const misplaced = mintToken("caller", "cli");
+        const file = yield* callersFile(linux.line, misplaced.line);
+
+        const { url, fake, dispose } = yield* serve({
+          callers: yield* readCallers(file),
         });
 
         const ref = { ...dev, port: 10_022 };
@@ -632,6 +635,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const refusals = [
           { authorization: undefined, says: "carries none" },
           {
+            authorization: bearer(misplaced.token),
+            says: "no caller with this token",
+          },
+          {
             authorization: bearer(mac.token),
             says: "no caller with this token",
           },
@@ -648,7 +655,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               name,
               bodies[name],
               authorization === undefined
-                ? versioned(version)
+                ? { [versionHeader]: version }
                 : { ...versioned(version), authorization }
             );
 
@@ -662,6 +669,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(fake.calls).toStrictEqual([]);
         expect(fake.observed).toStrictEqual([]);
 
+        yield* write(file, mac.line);
+
         const served = yield* post(
           url,
           "readHost",
@@ -673,6 +682,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         expect(served.status).toBe(200);
+        yield* dispose;
+        const restarted = yield* serve({ callers: yield* readCallers(file) });
+        expect(
+          (yield* post(
+            restarted.url,
+            "readHost",
+            {},
+            { ...versioned(version), authorization: bearer(linux.token) }
+          )).status
+        ).toBe(401);
       })
   );
 
@@ -703,6 +722,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
                 method: "POST",
                 headers: {
                   "content-type": "application/json",
+
                   ...versioned(version),
                 },
                 body: JSON.stringify({ id: "op-1" }),
@@ -748,51 +768,41 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a rented step runs whole: a later step of its machine cuts it short only once the provider call it waits on has answered",
     () =>
       Effect.gen(function* () {
-        const host = yield* startRentedHost(yield* scratch, "smol-cloud-1");
+        const host = yield* startBoatHost(yield* scratch);
         const { fake } = host;
 
         yield* deliver(host.url, made("op-1"));
 
         const { handle } = (yield* ended(host.url, "op-1")).outcome;
-        const machine = { ...dev, ...(handle === undefined ? {} : { handle }) };
+
+        const machine = {
+          ...dev,
+          ...(handle === undefined ? {} : { handle }),
+        };
+
         const stop = { _tag: "stop", machine } as const;
 
         yield* deliver(host.url, onDev("op-2", 2, stop));
         yield* ended(host.url, "op-2");
 
-        const settle = yield* fake.faults.holdStarts;
-
         yield* deliver(
           host.url,
           onDev("op-3", 3, { _tag: "start", machine, keep: [], machines: [] })
         );
-        yield* Effect.repeat(
-          Effect.sync(() => fake.machines.get(handle ?? "")?.state),
-          {
-            until: (state) => state === "creating",
-            schedule: Schedule.spaced("20 millis"),
-          }
-        );
+        yield* host.resumed;
         yield* deliver(host.url, onDev("op-4", 4, stop));
 
         const held = yield* finished(host.url, "op-3");
 
-        yield* settle;
+        yield* host.settle;
 
         const stopped = yield* ended(host.url, "op-4");
-
-        const asked = fake.calls.filter((call) =>
-          call.startsWith(`POST /v1/machines/${handle}/`)
-        );
 
         expect([held.status, stopped.status]).toStrictEqual([
           "running",
           "done",
         ]);
-        expect(fake.machines.get(handle ?? "")?.state).toBe("stopped");
-        expect(asked.slice(-2).map((call) => call.split(" ")[1])).toStrictEqual(
-          [`/v1/machines/${handle}/start`, `/v1/machines/${handle}/stop`]
-        );
+        expect(fake.sandboxes.get(handle ?? "")?.running).toBe(false);
       }),
     30_000
   );

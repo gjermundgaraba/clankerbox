@@ -3,7 +3,6 @@ import { Duration } from "effect";
 import type { Member } from "./hosts.ts";
 
 export interface ServerSettings {
-  readonly listen: { readonly address: string; readonly port: number };
   readonly stateDir: string;
   readonly hosts: readonly Member[];
   readonly recheck: Duration.Duration;

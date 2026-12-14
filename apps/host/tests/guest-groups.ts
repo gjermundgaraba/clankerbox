@@ -1,10 +1,9 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { Readable, Writable } from "node:stream";
 
 const leader = [
-  'if [ "$1" != - ]; then exec <"$1/in" >"$1/out" 2>"$1/err" 3>"$1/code"; fi',
+  'exec <"$1/in" >"$1/out" 2>"$1/err" 3>"$1/code"',
   "shift",
   '"$@" 3>&- 4<&-',
   "printf '%s\\n' \"$?\" >&3",
@@ -12,13 +11,6 @@ const leader = [
   "read -r _ <&4",
   "kill -s KILL 0",
 ].join("\n");
-
-export interface Piped {
-  readonly stdin: Writable;
-  readonly stdout: Readable;
-  readonly stderr: Readable;
-  readonly status: Readable;
-}
 
 interface Started {
   readonly leader: ChildProcess;
@@ -47,24 +39,17 @@ export const guestGroups = () => {
     child.stdio[4]?.destroy();
   };
 
-  const started = (
+  const overFifos = (
     root: string,
     argv: readonly string[],
     env: NodeJS.ProcessEnv,
-    fifos: string | undefined
+    fifos: string
   ) => {
-    const child = spawn(
-      "/bin/sh",
-      ["-c", leader, "leader", fifos ?? "-", ...argv],
-      {
-        env,
-        detached: true,
-        stdio:
-          fifos === undefined
-            ? ["pipe", "pipe", "pipe", "pipe", "pipe"]
-            : ["ignore", "ignore", "ignore", "ignore", "pipe"],
-      }
-    );
+    const child = spawn("/bin/sh", ["-c", leader, "leader", fifos, ...argv], {
+      env,
+      detached: true,
+      stdio: ["ignore", "ignore", "ignore", "ignore", "pipe"],
+    });
 
     const group = { leader: child, root };
 
@@ -72,42 +57,10 @@ export const guestGroups = () => {
     child.once("exit", () => {
       groups.delete(group);
     });
-
-    return child;
   };
 
   return {
-    piped: (
-      root: string,
-      argv: readonly string[],
-      env: NodeJS.ProcessEnv
-    ): Piped => {
-      const [stdin, stdout, stderr, status] = started(
-        root,
-        argv,
-        env,
-        undefined
-      ).stdio;
-
-      if (
-        !(stdin instanceof Writable) ||
-        !(stdout instanceof Readable) ||
-        !(stderr instanceof Readable) ||
-        !(status instanceof Readable)
-      ) {
-        throw new TypeError("a piped guest command has no pipes");
-      }
-
-      return { stdin, stdout, stderr, status };
-    },
-    overFifos: (
-      root: string,
-      argv: readonly string[],
-      env: NodeJS.ProcessEnv,
-      fifos: string
-    ) => {
-      started(root, argv, env, fifos);
-    },
+    overFifos,
     end: async (root: string) => {
       await Promise.all(
         groups

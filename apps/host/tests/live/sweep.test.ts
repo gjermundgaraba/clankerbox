@@ -29,16 +29,6 @@ import {
 } from "./sweep.ts";
 import type { Ledger, Reading } from "./sweep.ts";
 
-interface Machine {
-  readonly id: string;
-  readonly run?: string;
-}
-
-interface Copy {
-  readonly key: string;
-  readonly source?: string;
-}
-
 const run = "0live-aaaa";
 
 const ledgerOf = (
@@ -56,21 +46,17 @@ const reading = (
   ledgers: readonly Ledger[],
   isOver: (ledger: Ledger) => boolean = () => false,
   named: ReadonlySet<string> = new Set()
-): Reading<Machine, Copy> => ({
+): Reading => ({
   run,
   ledgers,
   over: isOver,
   named,
-  runOf: (machine) => machine.run,
-  idOf: (machine) => machine.id,
-  keyOf: (copy) => copy.key,
-  sourceOf: (copy) => copy.source,
 });
 
-describe("the live suites' sweep", () => {
+describe("the live boat suite's sweep", () => {
   it("never selects a machine by a ledger's ID, only by its run's mark", () => {
     const unmarked = { id: "m-1" };
-    const mine = { id: "m-2", run };
+    const mine = { id: "m-2", labels: { "cbx-host": run } };
 
     const { swept, listed } = selected(
       { machines: [unmarked, mine], copies: [] },
@@ -82,9 +68,9 @@ describe("the live suites' sweep", () => {
   });
 
   it("lists another run's marked machines and copies, and deletes none of them", () => {
-    const theirs = { id: "m-3", run: "0live-bbbb" };
-    const saved = { key: "cbx-1" };
-    const ofTheirs = { key: "cbx-2", source: "m-3" };
+    const theirs = { id: "m-3", labels: { "cbx-host": "0live-bbbb" } };
+    const saved = { name: "cbx-1" };
+    const ofTheirs = { name: "cbx-2", sourceSandboxId: "m-3" };
 
     const { swept, listed } = selected(
       { machines: [theirs], copies: [saved, ofTheirs] },
@@ -99,9 +85,9 @@ describe("the live suites' sweep", () => {
   });
 
   it("deletes what a run provably over left, by its mark and its ledger", () => {
-    const theirs = { id: "m-4", run: "0live-cccc" };
-    const saved = { key: "cbx-3" };
-    const named = { id: "m-5", run: "0live-dddd" };
+    const theirs = { id: "m-4", labels: { "cbx-host": "0live-cccc" } };
+    const saved = { name: "cbx-3" };
+    const named = { id: "m-5", labels: { "cbx-host": "0live-dddd" } };
 
     const { swept, listed } = selected(
       { machines: [theirs, named], copies: [saved] },
@@ -120,12 +106,12 @@ describe("the live suites' sweep", () => {
   });
 
   it("deletes a copy only through the run's ledger or a machine its mark covers", () => {
-    const mine = { id: "m-6", run };
-    const ledgered = { key: "cbx-4" };
-    const ofMine = { key: "cbx-5", source: "m-6" };
-    const ofAGoneMachine = { key: "cbx-6", source: "m-7" };
-    const ofAHost = { key: "cbx-7", source: "m-8" };
-    const unknown = { key: "cbx-8" };
+    const mine = { id: "m-6", labels: { "cbx-host": run } };
+    const ledgered = { name: "cbx-4" };
+    const ofMine = { name: "cbx-5", sourceSandboxId: "m-6" };
+    const ofAGoneMachine = { name: "cbx-6", sourceSandboxId: "m-7" };
+    const ofAHost = { name: "cbx-7", sourceSandboxId: "m-8" };
+    const unknown = { name: "cbx-8" };
 
     const { swept, listed } = selected(
       {
@@ -170,7 +156,7 @@ describe("a live run's ledger", () => {
       "ledgers"
     );
 
-    const writer = startLedger(dir, "boat", run);
+    const writer = startLedger(dir, run);
 
     writer.copy("cbx-9");
     writer.source("m-9");
@@ -180,7 +166,7 @@ describe("a live run's ledger", () => {
       statSync(path.join(dir, `boat-${run}.ledger`)).mode & 0o777,
     ]).toStrictEqual([0o700, 0o600]);
 
-    const [read] = ledgersIn(dir, "boat");
+    const [read] = ledgersIn(dir);
 
     expect([
       read?.run,
@@ -190,7 +176,7 @@ describe("a live run's ledger", () => {
 
     chmodSync(path.join(dir, `boat-${run}.ledger`), 0o640);
 
-    expect(() => ledgersIn(dir, "boat")).toThrow(/chmod 600/u);
+    expect(() => ledgersIn(dir)).toThrow(/chmod 600/u);
 
     chmodSync(dir, 0o750);
 
@@ -200,9 +186,9 @@ describe("a live run's ledger", () => {
 
     chmodSync(dir, 0o700);
 
-    retired(dir, "boat", run);
+    retired(dir, run);
 
-    expect(ledgersIn(dir, "boat")).toStrictEqual([]);
+    expect(ledgersIn(dir)).toStrictEqual([]);
     rmSync(path.dirname(dir), { recursive: true, force: true });
   });
 });
@@ -223,20 +209,20 @@ describe("a live ledger the sweep reads", () => {
       path.join(dir, `boat-${run}.ledger`)
     );
 
-    expect(() => ledgersIn(dir, "boat")).toThrow(/symbolic link/u);
+    expect(() => ledgersIn(dir)).toThrow(/symbolic link/u);
 
     const linked = path.join(root, "linked");
 
     symlinkSync(elsewhere, linked);
 
-    expect(() => ledgersIn(linked, "boat")).toThrow(/symbolic link/u);
+    expect(() => ledgersIn(linked)).toThrow(/symbolic link/u);
     rmSync(root, { recursive: true, force: true });
   });
 
   it.skipIf(process.getuid?.() === 0)(
     "is refused in a folder another user owns",
     () => {
-      expect(() => ledgersIn(path.parse(tmpdir()).root, "boat")).toThrow(
+      expect(() => ledgersIn(path.parse(tmpdir()).root)).toThrow(
         /owned by uid 0, not this user/u
       );
     }
@@ -253,7 +239,7 @@ describe("a sweep's reading of the runs that are over", () => {
           "ledgers"
         );
 
-        const mine = startLedger(dir, "boat", run);
+        const mine = startLedger(dir, run);
         const ending = "0live-bbbb";
         const ended = "0live-cccc";
         const gone = new Set([102]);
@@ -277,7 +263,7 @@ describe("a sweep's reading of the runs that are over", () => {
             gone.add(101);
 
             return {
-              machines: [{ id: "m-10", run: ending }],
+              machines: [{ id: "m-10", labels: { "cbx-host": ending } }],
               copies: [],
             };
           }),
@@ -291,14 +277,14 @@ describe("a sweep's reading of the runs that are over", () => {
           }
         );
 
-        retiredOver(dir, "boat", selection);
+        retiredOver(dir, selection);
 
         expect([...selection.over]).toStrictEqual([ended]);
         expect(selection.listed.machines).toStrictEqual([
-          { id: "m-10", run: ending },
+          { id: "m-10", labels: { "cbx-host": ending } },
         ]);
         expect(
-          ledgersIn(dir, "boat")
+          ledgersIn(dir)
             .map((ledger) => ledger.run)
             .toSorted()
         ).toStrictEqual([run, ending]);
@@ -325,7 +311,7 @@ describe("a live run killed before it makes anything", () => {
           [
             "--input-type=module",
             "--eval",
-            `import { ledgerOf } from ${JSON.stringify(sweep)}; ledgerOf(${JSON.stringify(dir)}, "boat", ${JSON.stringify(killed)}).ledgers(); setInterval(() => {}, 60_000);`,
+            `import { ledgerOf } from ${JSON.stringify(sweep)}; ledgerOf(${JSON.stringify(dir)}, ${JSON.stringify(killed)}).ledgers(); setInterval(() => {}, 60_000);`,
           ],
           { stdio: "ignore" }
         );
@@ -349,9 +335,7 @@ describe("a live run killed before it makes anything", () => {
           }
         ).pipe(Effect.timeout(Duration.seconds(4)));
 
-        const running = ledgersIn(dir, "boat").find(
-          (each) => each.run === killed
-        );
+        const running = ledgersIn(dir).find((each) => each.run === killed);
 
         expect(running !== undefined && over(running, thisHost)).toBe(false);
 
@@ -361,7 +345,7 @@ describe("a live run killed before it makes anything", () => {
 
         expect([begun, child.signalCode]).toStrictEqual([true, "SIGKILL"]);
 
-        const ledgers = startLedger(dir, "boat", run).ledgers();
+        const ledgers = startLedger(dir, run).ledgers();
         const left = ledgers.find((each) => each.run === killed);
 
         expect([
@@ -370,12 +354,15 @@ describe("a live run killed before it makes anything", () => {
         ]).toStrictEqual([child.pid, true]);
 
         const { swept } = selected(
-          { machines: [{ id: "sandbox-1", run: killed }], copies: [] },
+          {
+            machines: [{ id: "sandbox-1", labels: { "cbx-host": killed } }],
+            copies: [],
+          },
           { ...reading(ledgers), over: (each) => over(each, thisHost) }
         );
 
         expect(swept.machines).toStrictEqual([
-          { id: "sandbox-1", run: killed },
+          { id: "sandbox-1", labels: { "cbx-host": killed } },
         ]);
       }).pipe(Effect.scoped)
   );

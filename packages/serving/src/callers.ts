@@ -8,7 +8,7 @@ import {
   tokenPrefix,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { TokenKind } from "@gjermundgaraba/clankerbox-sdk";
-import { Context, Effect, FileSystem, Redacted } from "effect";
+import { Effect, FileSystem, Redacted } from "effect";
 
 export interface Caller {
   readonly name: string;
@@ -56,7 +56,7 @@ export const parseCallers = (
 
       if (name === undefined || hash === undefined || rest.length > 0) {
         return yield* refuse(
-          "each line is `<name> <sha256 of the token, hex>`: make one with `clankerbox-server token add <name>`"
+          "each line is `<name> <sha256 of the token, hex>`: make one with `clankerbox-server token add <name> --kind <caller|host> --callers <file>`"
         );
       }
 
@@ -68,7 +68,7 @@ export const parseCallers = (
 
       if (secretKind(hash) === "caller" || secretKind(hash) === "host") {
         return yield* refuse(
-          `${name}'s line holds a token, not its SHA-256; the file holds each token's SHA-256, never the token: make the line with \`clankerbox-server token add <name> --callers\``
+          `${name}'s line holds a token, not its SHA-256; the file holds each token's SHA-256, never the token: make the line with \`clankerbox-server token add <name> --kind <caller|host> --callers <file>\``
         );
       }
 
@@ -114,7 +114,7 @@ export const readCallers = (
 
     if (callers.length === 0) {
       return yield* new Invalid({
-        message: `callers ${path} names no caller, so it would refuse everyone: add one with \`clankerbox-server token add <name>\``,
+        message: `callers ${path} names no caller, so it would refuse everyone: add one with \`clankerbox-server token add <name> --kind <caller|host> --callers <file>\``,
         file: path,
       });
     }
@@ -137,8 +137,3 @@ export const callerInConstantTime = (
 
   return found;
 };
-
-export const CurrentCaller = Context.Reference<Caller | undefined>(
-  "@clankerbox/serving/callers/CurrentCaller",
-  { defaultValue: () => undefined }
-);

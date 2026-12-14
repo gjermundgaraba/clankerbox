@@ -243,7 +243,6 @@ export const make = (settings: {
           failedAt: undefined,
           expiresAt,
           build,
-          tailnet: machine.tailnet,
         };
 
         yield* store.insertCheckpoint(record);

@@ -3,7 +3,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, layer } from "@effect/vitest";
 import { presets } from "@gjermundgaraba/clankerbox-host/testing";
 import { traits as boat } from "@gjermundgaraba/clankerbox-host/testing/boat";
-import { traits as smolCloud } from "@gjermundgaraba/clankerbox-host/testing/smol-cloud";
 import {
   Capacity,
   Internal,
@@ -26,13 +25,12 @@ const info = (id: string, bases: readonly string[]): HostInfo => ({
   runtimeVersion: "fake",
   bases,
   boot: "boot",
-  joins: false,
 });
 
 type Up = Extract<Reached, { readonly problem: undefined }>;
 
 const up = (id: string, bases: readonly string[] = ["ubuntu"]): Up => ({
-  member: { id, url: `http://${id}`, draining: false },
+  member: { id, socket: id, draining: false },
   info: info(id, bases),
   problem: undefined,
 });
@@ -58,13 +56,13 @@ const draining = (id: string): Reached => {
 };
 
 const silent = (id: string): Reached => ({
-  member: { id, url: `http://${id}`, draining: false },
+  member: { id, socket: id, draining: false },
   info: undefined,
   problem: new Unanswered({ host: id, message: "connection refused" }),
 });
 
 const incompatible = (id: string): Reached => ({
-  member: { id, url: `http://${id}`, draining: false },
+  member: { id, socket: id, draining: false },
   info: undefined,
   problem: new Incompatible({
     host: id,
@@ -74,7 +72,7 @@ const incompatible = (id: string): Reached => ({
 
 const ids = (hosts: readonly HostInfo[]) => hosts.map(({ id }) => id);
 
-const asked: Ask = { size: "small", host: undefined, tailnet: false };
+const asked: Ask = { size: "small", host: undefined };
 
 const smolvm = RuntimeName.make("smolvm");
 
@@ -158,28 +156,24 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     );
 
     it.effect(
-      "a fleet of smolvm, smol cloud and boat hosts places an ask only on hosts of its runtime, saying of each other host the runtime it runs, and refuses a class its boat plan doesn't offer",
+      "a fleet of smolvm and boat hosts places an ask only on hosts of its runtime, saying of each other host the runtime it runs, and refuses a class its boat plan doesn't offer",
       () =>
         Effect.sync(() => {
-          const fleet = [
-            up("smolvm-1"),
-            withTraits(up("smol-cloud-1"), smolCloud),
-            withTraits(up("boat-1"), boat),
-          ];
+          const fleet = [up("smolvm-1"), withTraits(up("boat-1"), boat)];
 
           const boatSmall = asked;
 
           const odd: Ask = { ...asked, size: "xlarge" };
 
           expect(
-            [smolvm, smolCloud.runtime, boat.runtime].map((runtime) =>
+            [smolvm, boat.runtime].map((runtime) =>
               placed(fleet, "ubuntu", boatSmall, runtime)
             )
-          ).toStrictEqual([["smolvm-1"], ["smol-cloud-1"], ["boat-1"]]);
+          ).toStrictEqual([["smolvm-1"], ["boat-1"]]);
           expect(refusal(fleet, "ubuntu", odd, boat.runtime)).toMatchObject({
             _tag: "Unsizable",
             message:
-              "no boat host that offers base ubuntu offers size class xlarge: smolvm-1 runs smolvm; smol-cloud-1 runs smol-cloud; boat-1 offers the size classes small, medium, large, not xlarge",
+              "no boat host that offers base ubuntu offers size class xlarge: smolvm-1 runs smolvm; boat-1 offers the size classes small, medium, large, not xlarge",
           });
           expect(
             refusal(fleet, "ubuntu", { ...boatSmall, host: "boat-1" })
@@ -210,47 +204,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             _tag: "NotOffered",
             base: "ubuntu",
             message: "the control plane knows no host nope",
-          });
-        })
-    );
-
-    it.effect(
-      "a fleet of a smolvm host and a smol cloud host, which both offer medium, places each runtime's ask on its own host alone",
-      () =>
-        Effect.sync(() => {
-          const fleet = [up("local"), withTraits(up("cloud"), smolCloud)];
-
-          const sized: Ask = { ...asked, size: "medium" };
-
-          expect(placed(fleet, "ubuntu", sized)).toStrictEqual(["local"]);
-          expect(
-            placed(fleet, "ubuntu", sized, smolCloud.runtime)
-          ).toStrictEqual(["cloud"]);
-
-          expect(
-            refusal(fleet, "ubuntu", { ...asked, host: "cloud" })
-          ).toMatchObject({
-            _tag: "NotOffered",
-            message: "no smolvm host offers base ubuntu: cloud runs smol-cloud",
-          });
-        })
-    );
-
-    it.effect(
-      "a smol cloud host whose plan gives a machine at most 4 vCPUs, 16G of RAM and 200G of disk refuses a smol cloud ask for large Unsizable, naming the classes it offers, though a smolvm host would take it",
-      () =>
-        Effect.sync(() => {
-          const fleet = [up("local"), withTraits(up("cloud"), smolCloud)];
-
-          const big: Ask = { ...asked, size: "large" };
-
-          expect(placed(fleet, "ubuntu", big)).toStrictEqual(["local"]);
-          expect(
-            refusal(fleet, "ubuntu", big, smolCloud.runtime)
-          ).toMatchObject({
-            _tag: "Unsizable",
-            message:
-              "no smol-cloud host that offers base ubuntu offers size class large: local runs smolvm; cloud offers the size classes small, medium, not large",
           });
         })
     );

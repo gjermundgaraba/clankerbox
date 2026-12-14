@@ -89,7 +89,6 @@ const shownBuild = (
     ...(row.setupTimeoutSeconds === undefined
       ? {}
       : { setupTimeoutSeconds: row.setupTimeoutSeconds }),
-    ...(row.tailnet ? { tailnet: true } : {}),
   };
 };
 
@@ -100,7 +99,6 @@ type Facts = Pick<
   | "ramMib"
   | "diskGib"
   | "setupTimeoutSeconds"
-  | "tailnet"
   | "host"
   | "builder"
 >;
@@ -356,7 +354,6 @@ export const make: Effect.Effect<
                   ramMib: made.ramMib,
                   diskGib: made.diskGib,
                   setupTimeoutSeconds: setup.timeoutSeconds,
-                  tailnet: made.tailnet,
                   host: made.host,
                   builder,
                 },

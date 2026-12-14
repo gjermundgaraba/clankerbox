@@ -1,5 +1,5 @@
-import { createServer } from "node:http";
 import type { ServerResponse } from "node:http";
+import { createServer } from "node:https";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { it } from "@effect/vitest";
@@ -15,12 +15,13 @@ import { afterEach, describe, expect } from "vite-plus/test";
 import { Client, retryable } from "../src/index.ts";
 import * as NodeClient from "../src/node.ts";
 import type { StubServer } from "./stub-server.ts";
+import { testTls, callerToken } from "./tls.ts";
 
 const stubs: StubServer[] = [];
 
 const answering = (reply: (response: ServerResponse) => void) =>
   Effect.gen(function* () {
-    const server = createServer((request, response) => {
+    const server = createServer(testTls, (request, response) => {
       request.resume();
       request.on("end", () => {
         reply(response);
@@ -45,7 +46,7 @@ const answering = (reply: (response: ServerResponse) => void) =>
       Schema.Struct({ port: Schema.Finite })
     )(server.address(), { onExcessProperty: "ignore" });
 
-    return `http://127.0.0.1:${port}`;
+    return `https://127.0.0.1:${port}`;
   });
 
 const cutOff = (response: ServerResponse) => {
@@ -64,7 +65,7 @@ const calling = <A, E>(
   use: (client: Client.Interface) => Effect.Effect<A, E>
 ) =>
   Effect.flatMap(Client.Client, use).pipe(
-    Effect.provide(NodeClient.layer(url))
+    Effect.provide(NodeClient.layer({ url, token: callerToken }))
   );
 
 describe("loopback", () => {
@@ -80,7 +81,7 @@ describe("loopback", () => {
     "a refused connection is Unavailable through the Node transport",
     () =>
       Effect.gen(function* () {
-        const error = yield* calling("http://127.0.0.1:1", (client) =>
+        const error = yield* calling("https://127.0.0.1:1", (client) =>
           Effect.flip(client.startMachine({ id: "dev" }))
         );
 

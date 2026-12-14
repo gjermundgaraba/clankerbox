@@ -10,33 +10,21 @@ import {
   scratch,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Context, Duration, Effect, FileSystem, Layer, Redacted } from "effect";
+import { Context, Duration, Effect, FileSystem, Layer } from "effect";
 import { Hex } from "effect/encoding";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
 import { runCommand } from "../../src/exec.ts";
-import {
-  checkTailnet,
-  identify,
-  prepare,
-  prepareBase,
-  scrubNode,
-} from "../../src/guest.ts";
-import type { TailnetReport } from "../../src/guest.ts";
+import { identify, prepare, prepareBase } from "../../src/guest.ts";
 import * as Api from "../../src/platform/boat/api.ts";
-import type {
-  BoatType,
-  ListedSnapshot,
-  Sandbox,
-  SshKey,
-} from "../../src/platform/boat/api.ts";
+import type { BoatType, Sandbox, SshKey } from "../../src/platform/boat/api.ts";
 import * as Boat from "../../src/platform/boat/boat.ts";
-import { apiKey } from "../../src/platform/provider-http.ts";
+import { apiKey } from "../../src/platform/boat/http.ts";
 import { Runtime } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
 import { ended, endsACutCommand } from "./cut.ts";
-import { runOfLabel } from "./marks.ts";
+import { liveHostId } from "./marks.ts";
 import {
   ledgerOf,
   listOnly,
@@ -66,14 +54,13 @@ const settings = (dir: string) => ({
   ...(environment === undefined ? {} : { environment }),
 });
 
-const minted = (prefix: string) =>
-  `${prefix}-${Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(6)))}`;
+const nonce = () =>
+  Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(6)));
 
-const host = minted("0live");
+const minted = (prefix: string) => `${prefix}-${nonce()}`;
+const host = liveHostId(nonce());
 
-const suite = "boat";
-
-const ledger = ledgerOf(liveLedgers, suite, host);
+const ledger = ledgerOf(liveLedgers, host);
 
 const note = (kind: "sandbox" | "snapshot", id: string) => {
   if (kind === "sandbox") {
@@ -99,8 +86,6 @@ const finding = (text: string) =>
 
 const ofTheRun = (sandbox: Sandbox) => sandbox.labels?.["cbx-host"] === host;
 
-const runOf = (sandbox: Sandbox) => runOfLabel(sandbox.labels?.["cbx-host"]);
-
 const labels = (instance: string) => ({
   "cbx-host": host,
   "cbx-instance": instance,
@@ -121,7 +106,7 @@ const client = Effect.gen(function* () {
   yield* fs.writeFileString(file, key ?? "", { mode: 0o600 });
 
   return {
-    api: yield* Api.make(api, yield* apiKey("boat", file), environment),
+    api: yield* Api.make(api, yield* apiKey(file), environment),
     dir,
   };
 });
@@ -140,14 +125,10 @@ const leftovers = (boat: Api.Api) =>
       run: host,
       over: (each) => over(each, thisHost),
       named: namedOver,
-      runOf,
-      idOf: ({ id }) => id,
-      keyOf: ({ name }) => name,
-      sourceOf: ({ sourceSandboxId }) => sourceSandboxId,
     }
   );
 
-const described = ({ machines, copies }: Found<Sandbox, ListedSnapshot>) =>
+const described = ({ machines, copies }: Found) =>
   [
     ...machines.map(
       ({ labels: marks }) =>
@@ -156,7 +137,7 @@ const described = ({ machines, copies }: Found<Sandbox, ListedSnapshot>) =>
     ...copies.map(({ name }) => `snapshot ${name}`),
   ].join(", ") || "nothing";
 
-const emptied = (found: Found<Sandbox, ListedSnapshot>) =>
+const emptied = (found: Found) =>
   found.machines.length === 0 && found.copies.length === 0;
 
 const swept = (boat: Api.Api) =>
@@ -201,7 +182,7 @@ const swept = (boat: Api.Api) =>
     const after = yield* leftovers(boat);
 
     yield* Effect.sync(() => {
-      retiredOver(liveLedgers, suite, after);
+      retiredOver(liveLedgers, after);
     });
 
     return after;
@@ -228,9 +209,6 @@ const sshKeyOf = (dir: string) =>
 
     return { file, publicKey: (yield* read(`${file}.pub`)).trim() };
   });
-
-const backendOf = (report: TailnetReport | undefined) =>
-  report?.state === "reported" ? report.backend : (report?.state ?? "none");
 
 const family = (address: string | null | undefined) => {
   if (address === undefined || address === null) {
@@ -533,12 +511,11 @@ describe.runIf(live)("boat, against the real account", () => {
     { timeout: 40 * 60 * 1000 }
   );
   it.live(
-    "makes, prepares, joins, restarts and forks a machine through the boat runtime",
+    "makes, prepares, restarts and forks a machine through the boat runtime",
     () =>
       Effect.gen(function* () {
         const { api: boat, dir } = yield* client;
         const identity = yield* sshKeyOf(dir);
-        const tailnetKey = process.env["TAILSCALE_AUTHKEY"];
 
         yield* finding(`host ${host}: the runtime run's mark`);
         yield* swept(boat);
@@ -558,7 +535,6 @@ describe.runIf(live)("boat, against the real account", () => {
           Boat.layer(settings(dir), {
             id: host,
             stateDir: path.join(dir, "state"),
-            listen: { address: "127.0.0.1", port: 1 },
           })
         );
 
@@ -581,16 +557,6 @@ describe.runIf(live)("boat, against the real account", () => {
             ({ output }) => output.trim()
           );
 
-        const tailnet = (machine: Target, authKey?: string) =>
-          checkTailnet(
-            runtime,
-            machine,
-            minted("cbx-live"),
-            authKey === undefined
-              ? undefined
-              : { key: Redacted.make(authKey), rejoin: false }
-          );
-
         const source = {
           name: "ci",
           instance: liveInstance(),
@@ -607,7 +573,7 @@ describe.runIf(live)("boat, against the real account", () => {
 
         note("sandbox", made.handle);
 
-        yield* prepareBase(runtime, ci, true);
+        yield* prepareBase(runtime, ci);
         yield* identify(runtime, ci);
 
         const started = yield* prepare(runtime, ci);
@@ -618,24 +584,13 @@ describe.runIf(live)("boat, against the real account", () => {
         expect(started).toBe(yield* providerKey(ci));
         expect(yield* whoami(ci)).toBe("admin");
 
-        if (tailnetKey !== undefined) {
-          const before = yield* tailnet(ci);
-          const joined = yield* tailnet(ci, tailnetKey);
-
-          yield* finding(
-            `the tailnet script answered ${backendOf(before)} before the join and ${backendOf(joined)} after it`
-          );
-          expect(backendOf(joined)).toBe("Running");
-        }
-
         yield* runtime.stop(ci);
         yield* runtime.start(ci);
 
         const warm = yield* prepare(runtime, ci);
-        const warmTailnet = yield* tailnet(ci);
 
         yield* finding(
-          `a stop then a start kept the host key: ${warm === started}; the tailnet answers ${backendOf(warmTailnet)}`
+          `a stop then a start kept the host key: ${warm === started}`
         );
 
         yield* runtime.stop(ci);
@@ -659,16 +614,11 @@ describe.runIf(live)("boat, against the real account", () => {
         yield* identify(runtime, copy);
 
         const copyKey = yield* prepare(runtime, copy);
-        const copyTailnet = yield* tailnet(copy);
 
         yield* finding(
-          `the fork's start script key ${copyKey === (yield* providerKey(copy)) ? "equals" : "differs from"} /sshkey's, ${copyKey === started ? "the same as" : "unlike"} its source's; its tailnet answers ${backendOf(copyTailnet)} after the identity script`
+          `the fork's start script key ${copyKey === (yield* providerKey(copy)) ? "equals" : "differs from"} /sshkey's, ${copyKey === started ? "the same as" : "unlike"} its source's`
         );
         expect(copyKey).toBe(yield* providerKey(copy));
-
-        if (tailnetKey !== undefined) {
-          expect(backendOf(copyTailnet)).toBe("NeedsLogin");
-        }
 
         yield* runtime.resize(
           { ...ci, ...sizeClasses.small },
@@ -680,14 +630,12 @@ describe.runIf(live)("boat, against the real account", () => {
         yield* runtime.start(ci);
 
         const cold = yield* prepare(runtime, ci);
-        const coldTailnet = yield* tailnet(ci);
 
         yield* finding(
-          `a stopped resize to default reads ${resized.cpu} vCPUs and ${resized.ramMib} MiB; the start after it gave ${cold === started ? "the same" : "a new"} host key, which ${cold === (yield* providerKey(ci)) ? "equals" : "differs from"} /sshkey's, and the tailnet answers ${backendOf(coldTailnet)}`
+          `a stopped resize to default reads ${resized.cpu} vCPUs and ${resized.ramMib} MiB; the start after it gave ${cold === started ? "the same" : "a new"} host key, which ${cold === (yield* providerKey(ci)) ? "equals" : "differs from"} /sshkey's`
         );
         expect(cold).toBe(yield* providerKey(ci));
 
-        yield* scrubNode(runtime, ci);
         yield* runtime.stop(ci);
 
         const snapInstance = liveInstance();
@@ -747,7 +695,6 @@ describe.runIf(live)("boat, against the real account", () => {
           Boat.layer(settings(dir), {
             id: host,
             stateDir: path.join(dir, "state"),
-            listen: { address: "127.0.0.1", port: 1 },
           })
         );
 
@@ -792,7 +739,7 @@ describe.runIf(live)("boat, against the real account", () => {
         );
         expect(left.swept).toStrictEqual({ machines: [], copies: [] });
         yield* Effect.sync(() => {
-          retired(liveLedgers, suite, host);
+          retired(liveLedgers, host);
         });
       }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 5 * 60 * 1000 }

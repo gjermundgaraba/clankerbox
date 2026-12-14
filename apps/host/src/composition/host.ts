@@ -1,8 +1,8 @@
 import type { Server } from "node:http";
 
 import { stoppingStatus } from "@clankerbox/host-contract";
-import { nodeServer } from "@clankerbox/serving";
-import type { ServerLayer } from "@clankerbox/serving";
+import { serve } from "@clankerbox/serving";
+import type { Listener } from "@clankerbox/serving";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
 import { Layer } from "effect";
 import type { FileSystem, Path } from "effect";
@@ -12,10 +12,8 @@ import * as Operations from "../operations.ts";
 import * as Relay from "../platform/relay.ts";
 import * as Reach from "../reach.ts";
 import type { CannotStart, Runtime } from "../runtime.ts";
-import { publishAddress } from "../settings.ts";
 import type { HostSettings } from "../settings.ts";
-import type { HostConfig } from "./config.ts";
-import { serving } from "./routes.ts";
+import { routes } from "./routes.ts";
 
 const refuseUnrouted = (server: Server) => {
   let listenersBeforeRoutes = Infinity;
@@ -34,24 +32,18 @@ const refuseUnrouted = (server: Server) => {
   });
 };
 
-export const hostServer = (config: Pick<HostConfig, "listen" | "tls">) =>
-  nodeServer(config, refuseUnrouted);
-
 export const hostLayer = <E, R>(
-  config: HostSettings & Pick<HostConfig, "callers">,
+  config: HostSettings,
   runtime: Layer.Layer<Runtime, E, R>,
-  server: ServerLayer
+  listen: Listener
 ): Layer.Layer<
   HttpServer.HttpServer | Operations.Operations | Reach.Reaches | Runtime,
   HostError | CannotStart | E,
   R | FileSystem.FileSystem | Path.Path
 > =>
-  serving(config).pipe(
-    Layer.provideMerge(server),
+  serve("host", listen, routes(config), refuseUnrouted).pipe(
     Layer.provideMerge(Operations.layer(config)),
-    Layer.provideMerge(
-      Reach.layer(publishAddress(config), config.machinePorts)
-    ),
+    Layer.provideMerge(Reach.layer(config.publishAddress, config.machinePorts)),
     Layer.provide(Relay.layer),
     Layer.provideMerge(runtime)
   );
