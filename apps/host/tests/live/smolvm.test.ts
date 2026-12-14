@@ -173,12 +173,13 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
 
         const made = (
           name: string,
-          source: Extract<Operation["step"], { _tag: "make" }>["source"]
+          source: Extract<Operation["step"], { _tag: "make" }>["source"],
+          sizes = sized
         ) =>
           Effect.gen(function* () {
             const report = yield* step(name, {
               _tag: "make",
-              machine: refOf(name),
+              machine: refOf(name, undefined, sizes),
               source,
               taken: [],
               machines: others(),
@@ -193,7 +194,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
             if (report.outcome.prepared !== true) {
               yield* step(name, {
                 _tag: "start",
-                machine: refOf(name, handle),
+                machine: refOf(name, handle, sizes),
                 machines: others(),
               });
             }
@@ -271,7 +272,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
         expect(yield* stateOf("builder")).toBe("stopped");
         yield* removed("builder", [handle]);
         const copy = refOf(build, handle, grown);
-        yield* made("working", { _tag: "copy", copy });
+        yield* made("working", { _tag: "copy", copy }, grown);
         yield* holdsMarkers("working");
         yield* removed("working");
         yield* step(build, { _tag: "deleteCopy", copy });

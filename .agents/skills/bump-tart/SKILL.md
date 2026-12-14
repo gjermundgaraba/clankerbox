@@ -207,8 +207,8 @@ Each: what Tart does, where, and what of ours depends on it.
   directory under the home's `vms/` (`VMStorageLocal`'s `baseURL`) holds the
   files `initialized` asks for (`layout`), running while a `tart run` holds the
   lock on its `config.json` (`running`, PIDLock.swift), and stopped
-  otherwise (`stateWith`), one with a `state.vzvmsave` included, which Tart
-  reads suspended (`stateURL`). `Home.countsAsVm` reads the directory, and
+  otherwise (`stateWith`), including VMs Tart reads as suspended.
+  `Home.countsAsVm` reads the directory, and
   `locks.ts` asks who holds each VM's lock with `fcntl(F_GETLK)`, as Tart's
   `PIDLock.pid` does, through macOS's `/usr/bin/perl`, since Node has no
   `fcntl`: one Perl for every VM a read asks about, packing `struct flock` as
