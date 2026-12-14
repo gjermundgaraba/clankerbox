@@ -9,12 +9,12 @@ Load the `review-findings` skill with this one.
 
 ## The order
 
-Run the checks that apply to the change. Start with the verification skill's readiness check. If a check fails or cannot run, give the command and error. A check you didn't try is unfinished work.
+Run the checks that apply to the change. If a check fails or cannot run, give the command and error. A check you didn't try is unfinished work.
 
 A change with no issue, such as one asked for directly, skips each step about its issue, here and in the report `.agents/handoff.md` describes, and takes the requester's outcome wherever a step names the issue's "Done when".
 
 1. Commit the change and run the `no-comments` skill on the branch. This step pre-approves encoding each constraint comment as the cheapest in-scope type, runtime check, test or lint rule. Commit what you accept.
-2. Run `vp run ready`. For a change to the CLI, SDK, server or host, exercise it with `verify-clankerbox`. Run `verify-machine-answers` for changes its scope covers. For skills or documentation, check the instructions and links against the checkout.
+2. Run `vp run ready`. For a change to the CLI, SDK, server or host, use `verify-clankerbox`: run its Doctor check first, then exercise the changed behavior. Run `verify-machine-answers` for changes its scope covers. For skills or documentation, check the instructions and links against the checkout.
 3. Push the branch.
 4. Start a subagent to review the pushed branch. Its prompt is the text below, word for word, with SCOPE/DIFF replaced by the repository and the branch and OUTCOME by the issue's "Done when", or the requester's outcome when there is no issue, followed by PROOF, each check from step 2 with its result, and then only the requester's words, quoted:
 
