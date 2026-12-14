@@ -7,7 +7,7 @@ clankerbox runs machines (VMs) for coding agents and reports where each one is r
 - A client talks to one control plane, `clankerbox-server`, by machine name. It never learns which host a machine is on. Adding a host is one line in the control plane's config.
 - A template lives on the control plane: a base, sizes and builds, each a copy of a machine its setup ran on. A create from a template clones its current build, so no setup runs.
 - Each machine exposes only SSH, reported as a `host:port` with the guest's host key. That key is Ed25519: each new machine, fork or restore replaces the image's host keys with one new Ed25519 key. A Linux guest serves only that key, and a macOS guest on Tart all three, since its sshd makes new RSA and ECDSA keys beside it at its first connection. A machine can also request the tailnet: it then joins it as its own node, with a key the control plane mints for each join, so its ports are reachable there.
-- The control plane, the hosts and the clients share a Tailscale tailnet, or reach each other on any network over TLS, each caller with a token (see Deploy, Network). Without tokens nothing authenticates a caller, so anything that reaches the control plane can act on every machine.
+- Management connections use HTTPS with an operator-issued token or a private local Unix socket. See [Management access](#management-access).
 
 ## When something fails
 
@@ -82,6 +82,25 @@ A smolvm host's runtime pin names the smolvm release in its `runtime.smolvm.pref
 - Checkpoints of a running machine captured before hold its RAM state, and can't be restored: a `restore` of one answers `PinMismatch` and records nothing. Delete them, and capture again where needed. Those of a stopped machine that a host of this release or later captured restore under any release.
 - The first create of each base pulls its image again.
 
+## Management access
+
+Choose separately for clients calling the control plane and the control plane calling each host. The caller gets full access to that API. Keep credentials and sockets out of guests and browsers. A private address, including loopback, does not replace authentication.
+
+**Local socket.** Run both ends as the same OS account. Create a private directory owned by that account (mode `0700`). For example, set `"listen": { "socket": "/run/clankerbox/server.sock" }` on the control plane and use `{ "socket": "/run/clankerbox/server.sock" }` as the CLI config. To use a local host, set its own `listen.socket`, give it an explicit `publish.address` for guest SSH and use `{ "id": "smolvm-1", "socket": "/run/clankerbox/host.sock" }` in the control plane's `hosts`. No token or certificate is needed.
+
+**HTTPS.** Set the listener's address, port, TLS certificate and private key (PEM files), and a nonempty file of authorized callers. Paths are relative to the config file. If Node does not already trust the issuing CA, set `NODE_EXTRA_CA_CERTS` on the calling process to the CA file. Use a certificate valid for the name or IP in the caller's URL.
+
+Provision each credential locally, in a private directory. For example, for one client and two hosts:
+
+```sh
+umask 077
+clankerbox-server token add laptop --kind caller --callers server.callers > laptop.token
+clankerbox-server token add control --kind host --callers smolvm.callers > smolvm.token
+clankerbox-server token add control --kind host --callers tart.callers > tart.token
+```
+
+Install each `.callers` file on its listener and give the corresponding `.token` file only to that caller. The command prints the token once and appends only the name and token hash to the callers file. To revoke a credential, remove its line. Restart the listener after any change. If the file becomes empty the listener refuses to start.
+
 ## Run a host
 
 A host process runs one runtime from one JSON config file:
@@ -89,7 +108,12 @@ A host process runs one runtime from one JSON config file:
 ```json
 {
   "id": "smolvm-1",
-  "listen": { "address": "100.64.0.10", "port": 8484 },
+  "listen": {
+    "address": "100.64.0.10",
+    "port": 8484,
+    "tls": { "cert": "cert.pem", "key": "key.pem" },
+    "callers": "smolvm.callers"
+  },
   "stateDir": "state",
   "bases": {
     "ubuntu": "mirror.gcr.io/library/ubuntu@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7"
@@ -99,10 +123,7 @@ A host process runs one runtime from one JSON config file:
 ```
 
 - `id` is short and lowercase. The control plane's config names the host by it.
-- `listen.address` is where the host's API listens: a tailnet address or loopback, or any address once the config sets both `callers` and `tls`. A host refuses to start on any other address without both, saying which it lacks.
-- `publish.address`, optional, any IP but `0.0.0.0` or `::`, is where machines' SSH ports are published, `listen.address` unless set, so a host listening on every address sets it. sshd there takes keys only. Set it to keep the API on a private address while clients reach machines on a public one.
-- `callers`, optional, relative to the config, is a file of the tokens the host takes, one `<name> <sha256 hex>` line each, as `clankerbox-server token add <name> --callers <file>` writes it: the host then refuses, `Unauthenticated` at 401, a request whose `Authorization: Bearer` token none of its lines holds. Give it the line of the control plane's token for this host, and the control plane that token's file (see Run the control plane). Without it the host takes every caller.
-- `tls: {cert, key}`, optional, relative to the config, are PEM files: the host serves `https` with them.
+- `listen` sets [management access](#management-access). Machines publish SSH on `publish.address`, defaulting to the listener IP. For a socket or wildcard listener, set `publish.address` to an IP clients can reach, not `0.0.0.0` or `::`.
 - `stateDir`, relative to the config, holds the runtime's files. On smolvm it is at most 52 bytes and outside every home directory, such as `/srv/clankerbox/smolvm`.
 - `bases` maps names clients ask for to images, pinned by digest. Hosts offering the same image should use the same name, as a create may land on any of them. The release was checked on smolvm's `ubuntu` above and on Tart's `macos`, `ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9`, Cirrus's Xcode 27.2 on macOS 27, whose 140 GB ASIF disk takes a `diskGib` of 130 or more: 130 GiB is the disk it already holds, which the host leaves as it is, as the 140 GB that GiB rounds up to falls below the bytes the ASIF disk holds, which Tart refuses as a shrink. A create names one of these bases, and a host refuses any other as `NotOffered`. A template build clones its own copy, so a build made from a tag keeps the image the tag named then.
 - `runtime` names the host's one runtime, with its settings: `{ "smolvm": {prefix} }`, smolvm's install, `{ "tart": {binary} }`, the `tart` executable of a versioned install, `{ "boat": {apiKeyFile, api?, environment?} }`, a boat account (see below), `{ "agent-sandbox": {namespace, api?, tokenFile?, caFile?, storageClass?, runtimeClassName?, arch?} }`, a Kubernetes namespace (see below), or `{ "smol-cloud": {apiKeyFile, api?} }`, smol cloud's machines under one account, with the key in the file `apiKeyFile` names, an absolute path. `api`, optional, is the provider's URL, `https://api.smolmachines.com` by default, and is `https`, or `http` only to a loopback address, as the key rides on every request. The host runs each command in a smol cloud machine through the provider's exec API, so every stdin it gives one, a template's setup script, a tailnet join's key and an `exec --stdin` included, reaches the provider in an exec request's body. That body holds at most a MiB as JSON encodes it, so a larger stdin reaches the guest's tmpfs first, in pieces that each fit, and the command reads it from there. A smol cloud host names each machine `cbx-<host id>-<instance>`, so its `id` is at most 26 characters, and it lists only what carries its own ID: run one host per account, or give each host of an account its own ID. At each check it deletes only the machines it made that the control plane retired there: one whose row is gone, or whose create failed or moved to another host, as one whose answer was lost and that landed late. A checkpoint the provider holds through its machine, such as one a capture whose answer was lost left, goes at the machine's next start or its `delete`, unless a checkpoint row keeps it. smol cloud refuses to delete a checkpoint whose capture still runs, so a delete it refuses waits for the checkpoint to rest and is sent once more, inside its step's bound. smol cloud keeps such a checkpoint while a machine restored from it lives, so a `delete` that meets one deletes the machine, answers `Internal` naming the checkpoint, and runs again at each check until the checkpoint goes too. A record in the provider's lists it can't read fails the list only when it is the host's own, by its name or its machine's, and is skipped otherwise, logged once. The host waits at most 30 seconds for the provider's answer to a read, a minute to a change, and 5 minutes to a start, stop, branch, resize, capture or the head of an exec, which it answers once the machine settles, and takes a request unanswered by then as one whose answer was lost, as it does a 5xx whose body is no problem of smol cloud's own, `code` and the `status` it answered, such as a gateway's. A 429 is waited as its `Retry-After` asks, in seconds or until an HTTP date, at least a second and at most 30, a wait outside the request's own bound, and the request sent again, six sends in all; one refused so at the sixth fails `Internal` saying smol cloud asked to be waited out. Its room, as `capacity` reads it, is the account's limits on running machines and on machines kept, with the vCPUs and RAM its running machines hold, for the whole account. The host reads the most the account's plan gives one machine when it starts, and offers the size classes within it: `small` and `medium` on an account without a card, whose most is 4 vCPUs, 16G of RAM and a 200G disk. It refuses to start if it can't read the plan. Placement passes the host over for a class it doesn't offer, so a create no host offers, or one given `--host` there, fails `Unsizable` naming the classes, before anything is recorded. A resize to such a class fails `Unsizable` too. Each make, a fork's included, reads the plan again and refuses `Unsizable` sizes past a plan changed since the host started, before it asks smol cloud, but inside the step, so the create's row rests failed with that error, as a failed make's does; placement sees such a change only once the host restarts. A create smol cloud refuses with HTTP 422 for its sizes fails `Unsizable` too. Any other refusal with HTTP 422 of a create, a start or a capture is `Capacity` only when the account then holds the machines its limits allow, running or kept, and `Internal` otherwise or when that read fails, as smol cloud answers 422 to a request it won't take as well; so a 422 to a body smol cloud won't take while the account is full reads `Capacity`, with smol cloud's detail, and moves a create on to the next host. A stop or delete it refuses is `Internal`, and a resize it refuses with 400 or 422 `Unsizable`. A create or a restore gives the machine no idle stop where the plan, as that make reads it, allows one always on, else a day's. A fork answers its source's idle stop, as smol cloud copies it onto the fork. smol cloud refuses to delete a machine while a fork of it lives, so a `delete` of a fork's source stops it if it runs and answers `Internal` naming the fork and saying to delete it first. The host names the fork as clankerbox does once it was handed that machine since it started, by its make, a search for it or a read of its state, as the control plane's check reads each machine's, and keeps that name in memory alone; a fork it hasn't read since a restart it names `cbx-<host id>-<instance>`, smol cloud's name for it, until a check reads it; and a fork made by hand at smol cloud by that machine's own name, or its ID, as one it didn't make. The machine reads `failed`, with `desired` `deleted` and that error, and `deleting` while a check runs the delete again, as each check does until the fork is gone, each check four requests to smol cloud: a read of the machine, its `DELETE`, a list of the account's machines, which finds the fork, and a read of the machine again, with a stop if it runs. Meanwhile the source is stopped, which smol cloud's price list (`GET /v1/pricing`, and its pricing page at https://smolmachines.com/pricing) bills for its disk alone. The host warns of it once, and logs it at debug at the checks after, until it restarts. The host publishes each machine's port 22 at the provider, which its tunnel and a kernel-mode tailnet join need, and whether the provider's `hostPort` for it answers from outside is not settled; sshd there takes keys only. A client reaches it through the host's relay on `listen.address`, which dials the provider's tunnel with the account's key, so a client holds no smol cloud credential.
@@ -169,33 +190,26 @@ One process runs from one JSON config file:
 
 ```json
 {
-  "listen": { "address": "100.64.0.1", "port": 8484 },
+  "listen": {
+    "address": "100.64.0.1",
+    "port": 8484,
+    "tls": { "cert": "cert.pem", "key": "key.pem" },
+    "callers": "server.callers"
+  },
   "stateDir": "state",
   "authorizedKeys": "authorized_keys.pub",
   "hosts": [
-    { "id": "smolvm-1", "url": "http://100.64.0.10:8484" },
-    { "id": "tart-1", "url": "http://100.64.0.20:8484" }
+    {
+      "id": "smolvm-1",
+      "url": "https://100.64.0.10:8484",
+      "token": "smolvm.token"
+    },
+    { "id": "tart-1", "url": "https://100.64.0.20:8484", "token": "tart.token" }
   ]
 }
 ```
 
-- `listen.address` is a tailnet address or loopback, or any address once the config sets both `tokens: true` and `tls`: this API can change every machine. A control plane refuses to start on any other address without both, saying which it lacks.
-- `tokens: true`, optional, makes the control plane take only a caller whose token its store, `server.db`, holds unrevoked: a person, a laptop, a program. It then refuses, `Unauthenticated` at 401, a request whose `Authorization: Bearer` token is no such token's, and with none minted yet it refuses everyone. Without it the control plane takes every caller. The store keeps each token's SHA-256, never the token. A caller's token is `cbx_` and a host's `cbxh_`, then 64 hex digits, so it can't be mistaken for the SHA-256 it is kept as or for the other hop's, and a secret scanner such as gitleaks, trufflehog or GitHub push protection finds a leaked one by the pattern `cbxh?_[0-9a-f]{64}`. A token file holding a SHA-256 or the other hop's token is refused, and so is a name given to `token add` that is either. Mint the first with `clankerbox-server token add <name> --config <server config>` while the control plane is stopped, as it holds the store locked while it runs. Through any token it takes, `clankerbox token mint <name>` mints another, `clankerbox token revoke <name>` revokes one, and `clankerbox token list` shows every token, who minted it and when, revoked ones and what a revoked token minted included. Each takes effect from the next request, with no restart. Give each token to its caller in a file its config names.
-- Any caller's token can mint and revoke tokens, so every token is full control of the fleet: when one leaks, run `clankerbox token list` and revoke every token you don't recognise, the ones the leaked token minted included, not only the one you know leaked. A leaked token can mint more and revoke yours first, so while the control plane runs you may lose that race. With the control plane stopped no token can act, so do it then:
-  1. Stop the control plane, and keep it stopped until the last step, so no service manager starts it meanwhile.
-  2. `clankerbox-server token list --config <server config>` shows every token, revoked ones included, with `MINTED_BY` and `MINTED_AT`. It refuses, printing no table, while the control plane runs or when the config's `stateDir` holds no store, so an empty table means no token was ever minted there.
-  3. `clankerbox-server token revoke <name> --config <server config>` the token that leaked and every token it minted, following `MINTED_BY` down from it: whatever those minted too, and anything minted after the leak, even under a name you know. Then any other token you don't recognise.
-  4. `clankerbox-server token add <new name> --config <server config>` for each caller whose token you revoked, and for each one the leaked token revoked, whose rows `list` shows revoked though you didn't revoke them, yourself included. A name stays taken once revoked, so `list` keeps saying who minted what: pick a new one, such as `laptop-2`.
-  5. Run `token list --config` once more and check that only the tokens you mean to keep are unrevoked, then start the control plane, and give each caller its new token.
-
-  This restores the tokens table and nothing else. A leaked token is full control of the fleet, `exec` in every machine included, and nothing here undoes what it did with it. So:
-  - **A token readable from inside a machine survives all of this.** Through `exec` the leaked token could read any file in any machine, so a caller token kept on a clankerbox machine, such as a CLI config or a provider running there, may have been taken too. It predates the leak and isn't under it in `MINTED_BY`, so these steps leave it unrevoked and the table looks clean while the attacker still holds it. Treat every token a machine could read as leaked as well, and revoke and replace it in step 3 and step 4.
-  - **"Minted after the leak" needs the leak's start.** When you don't know when the leak began, treat every token as minted after it: revoke them all, and add a new one for each caller you mean to keep.
-  - **Nothing records who revoked a token, or when a token was last used.** `list` shows who minted each token and when it was revoked, by design and not by omission. So "revoked though you didn't revoke them" in step 4 rests on what you and anyone else managing tokens remember revoking: a token a teammate revoked after the leak looks the same as one the leak revoked, so ask before adding it back.
-  - Then audit what lives outside the table: machines, checkpoints, and templates, since a template the leak built or rebuilt seeds every later create from it.
-
-- `tls: {cert, key}`, optional, relative to the config, are PEM files: the control plane serves `https` with them. A client trusts a certificate its CA isn't in Node's store for through `NODE_EXTRA_CA_CERTS`, and so does the control plane for its hosts'.
-- `token`, optional on a host's entry, relative to the config, is a file holding the token the control plane sends that host, one of whose `callers` lines holds its hash. A host's token stays in these files, as a host keeps no store. A host that refuses it reads unreachable in `hosts`, saying the host refused the control plane's token. A token goes over `https`, or `http` only to a tailnet or loopback IP: a host entry with a token and another `http` url is refused at start, and so is a client given a token and such a server URL.
+- For `listen` and each host connection see [Management access](#management-access). For HTTPS, `token` is the path to that host's credential relative to this config.
 - `hosts` is in placement order: a create goes to the first that offers its base and has room, and a create from a template to the host that built it. A create or a template build that names a host goes to that host alone.
 - `draining: true` on a host passes it over when placing a new machine, and leaves what it runs alone. A fork, a restore or a clone of a template build still goes to the host that holds its source, draining or not.
 - `stateDir`, relative to the config, holds `server.db`. One process holds it at a time.
@@ -242,11 +256,12 @@ The client config is `$XDG_CONFIG_HOME/clankerbox/config.json` (`~/.config` when
 
 ```json
 {
-  "server": "http://100.64.0.1:8484"
+  "url": "https://100.64.0.1:8484",
+  "token": "laptop.token"
 }
 ```
 
-`token`, optional, relative to the config, is a file holding the caller's token, for a control plane whose config sets `tokens`; the CLI sends it with every call. A control plane that refuses it fails the command `Invalid`, saying why.
+For HTTPS, `token` names the client credential file relative to the config. For a local connection, use a socket instead. See [Management access](#management-access).
 
 A machine made from a template's build, and a fork or restore of one, is logged in to as `admin`, with the keys of the server config's `authorizedKeys`. A create from a base gets no keys, and only smol cloud, boat and agent-sandbox prepare it, creating `admin` and installing sshd as a build's setup does: on smolvm, whose images lack both, it has no `admin` and no sshd, and on a Mac it has the base's own `admin`. A machine shows an `SSH` login only once its host has read it an SSH host key, so one without sshd shows none, and `exec` reaches it.
 
@@ -272,7 +287,6 @@ clankerbox delete dev3
 clankerbox checkpoint delete base
 clankerbox hosts                           # for an operator: each host, its state, runtime and versions
 clankerbox capacity                        # for an operator: each host's resources and limits
-clankerbox token mint ci                   # mint, list and revoke callers' tokens; any token may
 ```
 
 `clankerbox COMMAND --help` gives each command's rules, from the same text as the SDK's actions. What follows is only what the help doesn't say:
@@ -412,7 +426,7 @@ A smol cloud or boat host reads its account's plan before it serves anything. Wh
 
 A host's log holds one info line for each step it ends, done, cancelled or failed with its error's first line, annotated with its `operation`, its `step` and its machine or checkpoint, as the operation's report carries a setup's output; an error for a step that died, with its cause; a warning for what a host went on past, such as a leftover it couldn't remove; and no line for a request it answered: the control plane reads and polls each host every few seconds. A request that answers `Internal`, or fails as no declared error does, logs an error with its cause; any other answer, `Unavailable` and a 404 for a path that names no action included, logs at debug; one cut short, by its caller or by the host's stop, logs nothing. `--log-level debug` on `ExecStart` logs every response too, with its method, path and status.
 
-**The control plane** runs in the same kind of unit, as any user that owns its `stateDir`, with `ExecStart=/opt/clankerbox/<version>/bin/clankerbox-server --config /etc/clankerbox/server.json`. It runs no VMs and can share a box with a host, or sit on anything small on the tailnet. Keep a backup of its `stateDir`: with the file gone, the VMs run on with nothing that knows them.
+**The control plane** runs in the same kind of unit, as any user that owns its `stateDir`, with `ExecStart=/opt/clankerbox/<version>/bin/clankerbox-server --config /etc/clankerbox/server.json`. It runs no VMs and can share a box with a host, or run on a separate machine. Keep a backup of its `stateDir`: with the file gone, the VMs run on with nothing that knows them.
 
 **Leftovers at a provider.** A smol cloud, boat or agent-sandbox host keeps a tombstone of each machine it deleted in `tombstones.json` under its `stateDir`, for a day from that delete and after it for as long as each sweep still finds the machine at the provider, and deletes whatever of that machine lands at the provider meanwhile, so three things leave resources at the provider, billed, that no sweep reaches: a wiped `stateDir`, a second control plane over the same hosts, and a restored backup older than what was made since. A tombstoned machine whose delete fails stays billed until a sweep deletes it: its host's log warns once, `sweep: couldn't delete machine <instance> (<handle>)`, each sweep after tries again, and the one that deletes it logs `sweep: deleted` at info. Find them by the host's mark. On smol cloud, it names each machine `cbx-<host id>-<instance>`. On boat, it labels each sandbox `cbx-host=<host id>` and `cbx-instance=<instance>`, and names each snapshot `cbx-<instance>`. On agent-sandbox, it labels each Sandbox, persistent volume claim, `VolumeSnapshot` and pod it makes `cbx-host=<host id>` and `cbx-instance=<instance>`, so `kubectl get sandboxes,pvc,volumesnapshots,pods -n <namespace> -l cbx-host=<host id> -L cbx-instance` lists them; a claim and a snapshot hold storage the cluster bills until they are deleted. One whose instance no row holds is a leftover. The rows' instances are in the store, which the control plane holds locked while it runs, so stop it first:
 
@@ -424,7 +438,7 @@ Start the control plane again, and delete each leftover in the provider's consol
 
 **tart**, as the operator's user, in a LaunchAgent in its GUI session, with `KeepAlive` set to `{SuccessfulExit: false}` and `ExitTimeOut` to `60`; stop it with `launchctl bootout gui/<uid>/<label>`. A stop's SIGTERM ends the host once each `tart stop` it has begun has finished, a guest's shutdown taking about 6 s on a Mac, which the host bounds at 70 s. `ExitTimeOut` gives it that time, up to 60 s, the most launchd gives a LaunchAgent on macOS 27.2, which shows a larger value as 60: past it, or past launchd's default of 5 s, launchd kills the host mid-step, so the step's report is lost and the control plane decides it afresh once the host is back. A stop first ends the command of each `exec` in flight in its guest, as a cut does, all at once and beside the `tart` commands it waits for, within 20 s, or 50 s for a setup's with the removal of its script, inside `ExitTimeOut`. launchd's SIGTERM reaches the host alone, and once it exits, what is left of its process group, its `tart exec`s among them, measured on macOS 27.2 with a job of that shape. Each boot of a machine, as the host makes or starts it, ends with the host setting the guest's clock to its own with `sudo date`, and naming the public resolvers `1.1.1.1` and `9.9.9.9` on each of the guest's network services that names none, as Softnet blocks the gateway's resolver the guest gets by DHCP; a start of a machine that runs does both again, so a start retried after that step failed does them. A machine from the base boots about two weeks behind. A service whose resolvers a setup or a user set keeps them, and so does one where a tailnet join's `--accept-dns` names Tailscale's; a fork, a restore and a template's clones keep the guest's. The clock keeps macOS's own time server, `time.apple.com`. Pull each base with `tart pull` as that user before its first create. Apple allows two running macOS VMs on a Mac, whoever runs them, so a Tart host counts toward them each of its machines that runs and every other `tart run` process `ps` shows on the Mac, in any Tart home: one of the host's own `tart`, whatever its file is named, or of an executable named `tart`, run through a link of any name too. `capacity` and each boot count the operator's own VMs too, and a Linux VM a Tart runs as well. `ps` shows the arguments of every user's processes, root's and the system's among them on macOS 27.2. A run it can't tell from `ps` isn't counted: one of another Tart home through a copy of Tart's executable under another name, or through some paths that hold a space, as `ps` joins a process's arguments with spaces. Nor is a macOS VM another program runs, and a boot the Mac refuses for it fails `Capacity`. The host reads each machine as Tart does, from its VM's directory in the Tart home and the lock a `tart run` holds on the VM's `config.json`, which it reads with macOS's `/usr/bin/perl`, so a host refuses to start, naming it, where that Perl doesn't run, and from the VM's launchd job, never with `tart list`, so a read takes as long however many VMs, checkpoints and template copies the home holds. A machine runs while its job starts or runs it or any process holds that lock, so one you stop and then `tart run` yourself, under any name, say to see its screen, reads running: the control plane's next check, which finds a machine asked to be stopped running, shuts it down, as a stop does, and a capture or fork copies its disk as it runs.
 
-**Network:** three paths cross the network. Without `tokens` on the control plane and `callers` on a host, nothing authenticates a caller of either: the listen address, a tailnet or loopback address, limits where they can be reached from, and the tailnet's policy which of its nodes reach them, so anything that reaches the control plane, a guest joined to the tailnet included, can act on every machine. With them and `tls` on both, each caller presents a token over TLS, so the control plane and hosts may listen on any address, a public one included, and a guest or other node that reaches them without a token is refused.
+**Network:** For [management access](#management-access) over HTTPS, allow the following connections. A local socket needs no network port.
 
 | From | To | Port | For |
 | --- | --- | --- | --- |
@@ -436,7 +450,7 @@ Clients never need a host's API port. The control plane and each host refuse any
 
 ## SDK
 
-`@gjermundgaraba/clankerbox-sdk` holds the API's schemas, errors and the client. `Client.make` and `./node`'s `layer` take `token`, a `Redacted`, sent as the bearer token of every call to a control plane whose config sets `tokens`; a refusal reads `Invalid`, saying why. SDK 1.2.3 talks to a control plane of release 1.2.x, which refuses other releases. It runs in Node, through `./node`, not in a browser page: the browser blocks its calls to another origin, as the control plane serves no CORS, and the control plane refuses the rest, which carry `Origin`. The SDK takes Effect and `@effect/platform-node` `~4.2.0` and `@gjermundgaraba/effect-actions` `>=0.40.0 <0.41.0` as peer dependencies: upgrade them together.
+`@gjermundgaraba/clankerbox-sdk` holds the API's schemas, errors and the client. Use `{ url, token }` for HTTPS, where `token` is a `Redacted` client credential. The Node transport also accepts `{ socket }` with an absolute path. SDK 1.2.3 talks to a control plane of release 1.2.x, which refuses other releases. It runs in Node, through `./node`, not in a browser page: the browser blocks its calls to another origin, as the control plane serves no CORS, and the control plane refuses the rest, which carry `Origin`. The SDK takes Effect and `@effect/platform-node` `~4.2.0` and `@gjermundgaraba/effect-actions` `>=0.40.0 <0.41.0` as peer dependencies: upgrade them together.
 
 ```ts
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -466,7 +480,7 @@ const program = Effect.gen(function* () {
 );
 
 program.pipe(
-  Effect.provide(NodeClient.layer("http://100.64.0.1:8484")),
+  Effect.provide(NodeClient.layer({ socket: "/run/clankerbox/server.sock" })),
   Effect.provide(NodeServices.layer),
   Effect.runPromise
 );

@@ -26,13 +26,7 @@ interface Weakening {
   readonly by: string;
 }
 
-const serving = "packages/serving/src/serving.ts";
 const callers = "packages/serving/src/callers.ts";
-const reach = "packages/sdk/src/reach.ts";
-const client = "packages/sdk/src/client.ts";
-const tokens = "apps/server/src/tokens.ts";
-const routes = "apps/server/src/composition/routes.ts";
-const config = "apps/server/src/composition/config.ts";
 const setup = "packages/sdk/src/setup.ts";
 const resources = "packages/sdk/src/resources.ts";
 
@@ -44,11 +38,6 @@ const hashed = 'createHash("sha256").update(token, "utf8")';
 const compare =
   "if (timingSafeEqual(presented, caller.hash) && found === undefined) {";
 
-const mapped =
-  "(leadingZeros && g5 === 0xff_ff && v4Reaches([g6 >> 8, g6 & 0xff]))";
-
-const loopback = "(leadingZeros && g5 === 0 && g6 === 0 && g7 === 1)";
-
 const comparing = (what: string, test: string, by: string): Weakening => ({
   what,
   file: callers,
@@ -56,15 +45,6 @@ const comparing = (what: string, test: string, by: string): Weakening => ({
   package: "packages/serving",
   test: "tests/callers.test.ts",
   by,
-});
-
-const reaching = (what: string, from: string, to: string): Weakening => ({
-  what,
-  file: reach,
-  edits: [[from, to]],
-  package: "packages/sdk",
-  test: "tests/tokens.test.ts",
-  by: "takes the loopback and tailnet ranges",
 });
 
 const served = (
@@ -192,57 +172,6 @@ const weakenings: readonly Weakening[] = [
     test: "tests/composition/token.test.ts",
     by: "a SHA-256 or token given as a name",
   },
-  reaching(
-    "takes every IPv4-mapped address",
-    mapped,
-    "(leadingZeros && g5 === 0xff_ff)"
-  ),
-  reaching("takes no IPv4-mapped address", mapped, "false"),
-  reaching(
-    "takes ffff after any prefix",
-    mapped,
-    "(g5 === 0xff_ff && v4Reaches([g6 >> 8, g6 & 0xff]))"
-  ),
-  reaching(
-    "takes ::1 with group 5 unchecked",
-    loopback,
-    "(leadingZeros && g6 === 0 && g7 === 1)"
-  ),
-  reaching(
-    "takes ::1 with only four leading zero groups",
-    loopback,
-    "([g0, g1, g2, g3].every((g) => g === 0) && g5 === 0 && g6 === 0 && g7 === 1)"
-  ),
-  {
-    what: "a token goes to http://localhost",
-    file: client,
-    edits: [
-      [
-        "isTailnetOrLoopback(hostname.replace(",
-        'hostname === "localhost" || isTailnetOrLoopback(hostname.replace(',
-      ],
-    ],
-    package: "packages/sdk",
-    test: "tests/tokens.test.ts",
-    by: "lets a token go over https anywhere",
-  },
-  {
-    what: "one middleware reads its callers once",
-    file: serving,
-    edits: [
-      [
-        "HttpRouter.middleware((handle) =>\n    callers === undefined",
-        "HttpRouter.middleware((handle, memo: { read?: readonly Caller[] } = {}) =>\n    callers === undefined",
-      ],
-      [
-        "Effect.flatMap(callers, (taken) => {",
-        "Effect.flatMap(memo.read === undefined ? Effect.tap(callers, (read) => Effect.sync(() => { memo.read = read; })) : Effect.succeed(memo.read), (taken) => {",
-      ],
-    ],
-    package: "apps/server",
-    test: "tests/composition/routes.test.ts",
-    by: "a revoked token is refused from its next request",
-  },
   {
     what: "a minted token holds 16 random bits",
     file: callers,
@@ -269,58 +198,6 @@ const weakenings: readonly Weakening[] = [
     test: "tests/callers.test.ts",
     by: "mints its hop's prefix and 64 hex digits",
   },
-  served(
-    "the control plane reads its tokens at startup",
-    routes,
-    "tokens ? unrevoked(store) : undefined,",
-    "tokens ? Effect.succeed(yield* unrevoked(store)) : undefined,",
-    "a revoked token is refused from its next request"
-  ),
-  served(
-    "takes revoked tokens",
-    tokens,
-    "rows.filter(({ revokedAt }) => revokedAt === undefined)",
-    "rows",
-    "a revoked token is refused from its next request"
-  ),
-  served(
-    "list drops revoked tokens",
-    tokens,
-    "Effect.map(store.tokens, (rows) => rows.map(tokenOf))",
-    "Effect.map(store.tokens, (rows) => rows.filter((row) => row.revokedAt === undefined).map(tokenOf))",
-    "every token mints, lists and revokes tokens"
-  ),
-  served(
-    "token list --config prints nothing",
-    "apps/server/src/composition/token.ts",
-    '(cells) => Console.log(cells.join("\\t")),',
-    "() => Effect.void,",
-    "token list and revoke --config read and revoke",
-    "tests/composition/token.test.ts"
-  ),
-  served(
-    "token list --config prints no MINTED_BY",
-    "apps/server/src/composition/token.ts",
-    "tokenRows(listed),",
-    "tokenRows(listed.map(({ mintedBy: _, ...token }) => token)),",
-    "token list and revoke --config read and revoke",
-    "tests/composition/token.test.ts"
-  ),
-  served(
-    "takes everyone while no token is minted",
-    serving,
-    "return caller === undefined",
-    "return caller === undefined && taken.length > 0",
-    "with tokens and none minted yet"
-  ),
-  served(
-    "counts tokens: false as on",
-    config,
-    "tokens: decoded.tokens === true,",
-    "tokens: decoded.tokens !== undefined,",
-    "a listen address that is neither tailnet nor loopback",
-    "tests/composition/config.test.ts"
-  ),
 ];
 
 const checkout = path.resolve(process.argv[2] ?? ".");
