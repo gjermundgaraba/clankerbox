@@ -121,6 +121,43 @@ const resumeOf = (id: string, type: BoatType | undefined) =>
     )
   );
 
+const readSnapshot = (ours: (name: string) => boolean) => {
+  const skipped = new Set<string>();
+
+  return (record: unknown): Effect.Effect<ListedSnapshot[], Unreadable> => {
+    const read = Schema.decodeUnknownOption(ListedSnapshot)(record);
+
+    if (Option.isSome(read)) {
+      return Effect.succeed([read.value]);
+    }
+
+    const name = nameOf(record);
+    const label = Option.getOrElse(name, () => "a record with no name");
+    const message = `GET /saved-snapshots answered saved snapshot ${label}`;
+
+    if (Option.exists(name, ours)) {
+      return Effect.fail(
+        new Unreadable({
+          message: `${message}, which is this host's and couldn't be read`,
+        })
+      );
+    }
+
+    if (skipped.has(label)) {
+      return Effect.succeed([]);
+    }
+
+    skipped.add(label);
+
+    return Effect.as(
+      Effect.logWarning(
+        `${message}, which couldn't be read and isn't this host's, so its lists skip it`
+      ),
+      []
+    );
+  };
+};
+
 export const make = (
   url: string,
   key: Redacted.Redacted,
@@ -147,43 +184,6 @@ export const make = (
           () => Effect.undefined
         )
       );
-
-    const skipped = new Set<string>();
-
-    const readSnapshot =
-      (ours: (name: string) => boolean) =>
-      (record: unknown): Effect.Effect<ListedSnapshot[], Unreadable> => {
-        const read = Schema.decodeUnknownOption(ListedSnapshot)(record);
-
-        if (Option.isSome(read)) {
-          return Effect.succeed([read.value]);
-        }
-
-        const name = nameOf(record);
-        const label = Option.getOrElse(name, () => "a record with no name");
-        const message = `GET /saved-snapshots answered saved snapshot ${label}`;
-
-        if (Option.exists(name, ours)) {
-          return Effect.fail(
-            new Unreadable({
-              message: `${message}, which is this host's and couldn't be read`,
-            })
-          );
-        }
-
-        if (skipped.has(label)) {
-          return Effect.succeed([]);
-        }
-
-        skipped.add(label);
-
-        return Effect.as(
-          Effect.logWarning(
-            `${message}, which couldn't be read and isn't this host's, so its lists skip it`
-          ),
-          []
-        );
-      };
 
     const list = (labels: Readonly<Record<string, string>>) =>
       Effect.gen(function* () {

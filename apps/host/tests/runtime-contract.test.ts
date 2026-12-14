@@ -14,7 +14,7 @@ import type { Interface } from "../src/runtime.ts";
 import { fakeRuntime, presets } from "./fake-runtime.ts";
 import type { FakeRuntimeName, Preset } from "./fake-runtime.ts";
 import { runtimeContract } from "./runtime-contract.ts";
-import type { Faults } from "./runtime-contract.ts";
+import type { Fixture } from "./runtime-contract.ts";
 import { scriptedMac } from "./scripted-mac.ts";
 import { prepared, smolvmModel } from "./smolvm-model.ts";
 import { image } from "./support.ts";
@@ -131,7 +131,7 @@ runtimeContract({
   fixture: Effect.gen(function* () {
     const { model, runtime } = yield* smolvmAdapter;
 
-    const faults: Partial<Faults> = {
+    const faults: Fixture["faults"] = {
       drift: (instance) =>
         Effect.sync(() => {
           const vm = [...model.vms].find(([name]) =>
@@ -178,7 +178,7 @@ runtimeContract({
       }
     };
 
-    const faults: Partial<Faults> = {
+    const faults: Fixture["faults"] = {
       drift: (instance) =>
         Effect.sync(() => {
           for (const vm of mac.vms.keys()) {

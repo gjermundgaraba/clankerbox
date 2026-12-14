@@ -64,8 +64,7 @@ Each line names where the code holds it and how to check it again.
   account on 2026-11-14).
   A start whose answer was lost reads the sandbox until it rests and sends
   the resume again only while boat holds it stopped, three sends in all.
-  (`api.ts`'s `resume`, `boat.ts`'s `start` over `http.ts`'s
-  `sentUntilHeld`; live suite.)
+  (`api.ts`'s `resume`, `boat.ts`'s `start`; live suite.)
 - A delete sent twice answers 202 both times; only a read answers 404.
   (`boat.ts`'s `delete` polls the read; live suite.)
 - `/sshkey` answers the host key sshd serves now, after a cold start and

@@ -15,6 +15,7 @@ import {
   Effect,
   Layer,
   Option,
+  Result,
   Schedule,
   Schema,
   Stream,
@@ -48,11 +49,10 @@ import {
   KeyedApiUrl,
   apiKey,
   bounded,
-  sentUntilHeld,
   triesAfterLoss,
   untilRest,
 } from "./http.ts";
-import type { ApiError, Refused } from "./http.ts";
+import type { ApiError } from "./http.ts";
 import * as Ssh from "./ssh.ts";
 import type { Pin } from "./ssh.ts";
 import { rented } from "./tombstones.ts";
@@ -569,26 +569,40 @@ export const make = (
     const landed = (
       machine: Identity,
       sent: Effect.Effect<Sandbox, ApiError>
-    ): Effect.Effect<Sandbox, ApiError> =>
-      sentUntilHeld({
-        send: sent,
-        rested: listed(machine),
-        holds: (found): found is Sandbox => found !== undefined,
-        unheld: (_, last) => last,
-      }).pipe(
-        Effect.catchIf(
-          (error): error is Refused =>
+    ) =>
+      Effect.gen(function* () {
+        const what = `make ${machine.name}`;
+
+        for (let attempt = 1; ; attempt += 1) {
+          const answer = yield* Effect.result(sent);
+
+          if (Result.isSuccess(answer)) {
+            return answer.success;
+          }
+
+          const error = answer.failure;
+
+          const inProgress =
             error._tag === "Refused" &&
-            error.code === "idempotency_in_progress",
-          (inProgress) =>
-            listed(machine).pipe(
-              Effect.filterOrFail(
-                (found): found is Sandbox => found !== undefined,
-                () => inProgress
-              )
-            )
-        )
-      );
+            error.code === "idempotency_in_progress";
+
+          if (attempt === 1 && error._tag !== "Unanswered" && !inProgress) {
+            return yield* failure(what)(error);
+          }
+
+          const found = yield* listed(machine).pipe(
+            Effect.mapError(internal(what))
+          );
+
+          if (found !== undefined) {
+            return found;
+          }
+
+          if (error._tag !== "Unanswered" || attempt === triesAfterLoss) {
+            return yield* internal(what)(error);
+          }
+        }
+      });
 
     const retyped = (
       machine: Target,
@@ -806,9 +820,7 @@ export const make = (
                     key
                   );
 
-            const sandbox = yield* landed(machine, sent).pipe(
-              Effect.mapError(failure(`make ${machine.name}`))
-            );
+            const sandbox = yield* landed(machine, sent);
 
             const handle = Handle.make(sandbox.id);
 
@@ -831,40 +843,46 @@ export const make = (
         }),
       start: (machine) =>
         Effect.gen(function* () {
-          yield* sentUntilHeld({
-            send: api.resume(machine.handle).pipe(
-              Effect.catchTag(
-                ["Refused", "Busy", "Unreadable"],
-                (
-                  error
-                ): Effect.Effect<never, Missing | Capacity | Internal> => {
-                  if (error._tag === "Refused" && error.status === 404) {
-                    return Effect.fail(missing(traits.runtime, machine));
-                  }
+          for (let attempt = 1; ; attempt += 1) {
+            const answer = yield* Effect.result(api.resume(machine.handle));
 
-                  if (
-                    error._tag === "Refused" &&
-                    error.code === "snapshot_data_expired"
-                  ) {
-                    return Effect.fail(dropped(machine));
-                  }
+            if (Result.isSuccess(answer)) {
+              yield* Effect.logInfo(
+                `start ${machine.name}: boat ${answer.success === "kept" ? "gave back the machine it kept" : "started a machine"}`
+              );
+              break;
+            }
 
-                  return Effect.fail(failure(`start ${machine.name}`)(error));
-                }
-              ),
-              Effect.flatMap((answer) =>
-                Effect.logInfo(
-                  `start ${machine.name}: boat ${answer === "kept" ? "gave back the machine it kept" : "started a machine"}`
-                )
-              )
-            ),
-            rested: rested(machine),
-            holds: (held) => held === "running",
-            unheld: (held) =>
-              new Internal({
+            const error = answer.failure;
+
+            if (error._tag === "Refused" && error.status === 404) {
+              return yield* missing(traits.runtime, machine);
+            }
+
+            if (
+              error._tag === "Refused" &&
+              error.code === "snapshot_data_expired"
+            ) {
+              return yield* dropped(machine);
+            }
+
+            if (error._tag !== "Unanswered") {
+              return yield* failure(`start ${machine.name}`)(error);
+            }
+
+            const held = yield* rested(machine);
+
+            if (held === "running") {
+              break;
+            }
+
+            if (attempt === triesAfterLoss) {
+              return yield* new Internal({
                 message: `boat answered none of ${triesAfterLoss} starts of ${machine.name}, and holds it ${held}`,
-              }),
-          });
+              });
+            }
+          }
+
           yield* ready(machine, "start");
         }).pipe(bounded(`start ${machine.name}`)),
       stop: (machine) => bounded(`stop ${machine.name}`)(stopped(machine)),

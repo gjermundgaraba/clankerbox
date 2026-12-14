@@ -322,37 +322,3 @@ export function untilRest<A, E, R>(
 ): Effect.Effect<A, E, R> {
   return Effect.repeat(read, { until: rests, schedule: Schedule.spaced(poll) });
 }
-
-interface Change<A, S, E, F, G, R> {
-  readonly send: Effect.Effect<S, E | Unanswered, R>;
-  readonly rested: Effect.Effect<A, F, R>;
-  readonly holds: (rested: A) => boolean;
-  readonly unheld: (rested: A, last: Unanswered) => G;
-}
-
-export function sentUntilHeld<A, H extends A, S, E, F, G, R>(
-  change: Change<A, S, E, F, G, R> & {
-    readonly holds: (rested: A) => rested is H;
-  }
-): Effect.Effect<S | H, E | F | G, R>;
-export function sentUntilHeld<A, S, E, F, G, R>(
-  change: Change<A, S, E, F, G, R>
-): Effect.Effect<S | A, E | F | G, R>;
-export function sentUntilHeld<A, S, E, F, G, R>(
-  change: Change<A, S, E, F, G, R>
-): Effect.Effect<S | A, E | F | G, R> {
-  const sent = (tries: number): Effect.Effect<S | A, E | F | G, R> => {
-    const read = (last: Unanswered) =>
-      Effect.filterOrElse(change.rested, change.holds, (found) =>
-        tries > 1 ? sent(tries - 1) : Effect.fail(change.unheld(found, last))
-      );
-
-    return Effect.catchIf(
-      change.send,
-      (error): error is Unanswered => error instanceof Unanswered,
-      read
-    );
-  };
-
-  return sent(triesAfterLoss);
-}

@@ -30,7 +30,7 @@ export interface Faults {
   readonly stall?: (after: number, at: StallAt) => Effect.Effect<Stalled>;
 }
 
-export type Fault = keyof Faults;
+type Fault = Exclude<keyof Faults, "drift">;
 
 export type StallAt = "start" | "end";
 
@@ -43,7 +43,7 @@ const stallsAt: readonly StallAt[] = ["start", "end"];
 
 export interface Fixture {
   readonly runtime: Runtime;
-  readonly faults: Partial<Faults>;
+  readonly faults: Pick<Faults, "drift"> & Partial<Faults>;
   readonly unmarked: Effect.Effect<Effect.Effect<boolean>> | undefined;
 }
 
@@ -729,20 +729,18 @@ export const runtimeContract = (subject: Subject): void => {
         )
     );
 
-    it.live.skipIf(lacks("drift"))(
-      needing("drift", "reads a machine that stopped on its own as stopped"),
-      () =>
-        withFixture(({ runtime, faults }) =>
-          Effect.gen(function* () {
-            const machine = yield* made(runtime, "dev");
+    it.live("reads a machine that stopped on its own as stopped", () =>
+      withFixture(({ runtime, faults }) =>
+        Effect.gen(function* () {
+          const machine = yield* made(runtime, "dev");
 
-            expect(yield* stateOf(runtime, machine)).toBe("running");
+          expect(yield* stateOf(runtime, machine)).toBe("running");
 
-            yield* (yield* given(faults.drift))(machine.instance);
+          yield* faults.drift(machine.instance);
 
-            expect(yield* stateOf(runtime, machine)).toBe("stopped");
-          })
-        )
+          expect(yield* stateOf(runtime, machine)).toBe("stopped");
+        })
+      )
     );
 
     it.live.skipIf(!rented)(
