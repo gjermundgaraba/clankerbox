@@ -172,6 +172,9 @@ layer(NodeServices.layer)((it) => {
 
         for (const invalid of [
           address,
+          { ...address, address: "100.64.0.10" },
+          { ...address, address: "10.0.0.1" },
+          { ...address, address: "::1" },
           { ...address, tls },
           { ...address, callers: "callers" },
         ]) {
