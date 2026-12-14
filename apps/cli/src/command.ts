@@ -293,10 +293,9 @@ export const withClient = <A, R>(
 
     const config = yield* loadConfig(flags.config);
 
-    const client = yield* Client.make(config.server, {
+    const client = yield* Client.make(config.connection, {
       timeout: Option.getOrUndefined(Option.map(timeout, Duration.seconds)),
       noWait: flags.noWait,
-      token: config.token,
     }).pipe(
       Effect.mapError(
         ({ message }) => new Invalid({ message, file: config.file })

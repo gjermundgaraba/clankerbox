@@ -1395,7 +1395,6 @@ describe("a boat request's bound", () => {
             {
               id: "boat",
               stateDir: dir,
-              listen: { address: "127.0.0.1", port: 0 },
             }
           ).pipe(
             Effect.provideService(
@@ -1466,7 +1465,7 @@ const scriptedBoat = (
 
     const runtime = yield* make(
       { apiKeyFile, api: "https://boat.test/api/v1" },
-      { id: "boat", stateDir: dir, listen: { address: "127.0.0.1", port: 0 } }
+      { id: "boat", stateDir: dir }
     ).pipe(Effect.provideService(HttpClient.HttpClient, client));
 
     return { runtime, asked };
@@ -2138,7 +2137,6 @@ describe("a boat host whose API key file can't be read", () => {
             {
               id: "boat",
               stateDir: dir,
-              listen: { address: "127.0.0.1", port: 0 },
             }
           )
         );

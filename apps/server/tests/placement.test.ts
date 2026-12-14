@@ -30,7 +30,7 @@ const info = (id: string, bases: readonly string[]): HostInfo => ({
 type Up = Extract<Reached, { readonly problem: undefined }>;
 
 const up = (id: string, bases: readonly string[] = ["ubuntu"]): Up => ({
-  member: { id, url: `http://${id}`, draining: false },
+  member: { id, socket: id, draining: false },
   info: info(id, bases),
   problem: undefined,
 });
@@ -56,13 +56,13 @@ const draining = (id: string): Reached => {
 };
 
 const silent = (id: string): Reached => ({
-  member: { id, url: `http://${id}`, draining: false },
+  member: { id, socket: id, draining: false },
   info: undefined,
   problem: new Unanswered({ host: id, message: "connection refused" }),
 });
 
 const incompatible = (id: string): Reached => ({
-  member: { id, url: `http://${id}`, draining: false },
+  member: { id, socket: id, draining: false },
   info: undefined,
   problem: new Incompatible({
     host: id,

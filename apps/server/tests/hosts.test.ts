@@ -1,5 +1,5 @@
-import { createServer } from "node:http";
 import type { Server, ServerResponse } from "node:http";
+import { createServer } from "node:https";
 import path from "node:path";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
@@ -11,6 +11,7 @@ import {
   version,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { read } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { testTls, hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   Duration,
   Effect,
@@ -47,7 +48,7 @@ const execHost = (id: string, exec: (response: ServerResponse) => void) =>
         ["/host/adoptMachines", { adopted: [], unresolved: [] }],
       ]);
 
-      const server = createServer((incoming, response) => {
+      const server = createServer(testTls, (incoming, response) => {
         if (incoming.url === "/host/execMachine") {
           exec(response);
 
@@ -74,7 +75,7 @@ const execHost = (id: string, exec: (response: ServerResponse) => void) =>
         Schema.Struct({ port: Schema.Finite })
       )(server.address(), { onExcessProperty: "ignore" });
 
-      return `http://127.0.0.1:${port}`;
+      return `https://127.0.0.1:${port}`;
     })
   );
 
@@ -140,7 +141,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const url = yield* execPagedHost("flaky", 503);
 
           const served = yield* running({
-            members: [{ id: "flaky", url, draining: false }],
+            members: [{ id: "flaky", url, token: hostToken, draining: false }],
             logger: Logger.make(({ logLevel, message }) => {
               lines.push(`${logLevel} ${String(message)}`);
             }),
@@ -164,7 +165,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             lines.filter((line) => /^\w+ host flaky /u.test(line))
           ).toStrictEqual([
             expect.stringMatching(
-              /^Warn host flaky didn't answer as the host contract says: .+ \(.*503 POST http:\/\/127\.0\.0\.1:\d+\/host\/execMachine\)\)$/u
+              /^Warn host flaky didn't answer as the host contract says: .+ \(.*503 POST https:\/\/127\.0\.0\.1:\d+\/host\/execMachine\)\)$/u
             ),
             "Info host flaky answers again",
             expect.stringMatching(
@@ -179,7 +180,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 const pageHost = (status: number) =>
   Effect.acquireRelease(
     Effect.callback<Server>((resume) => {
-      const server = createServer((_incoming, response) => {
+      const server = createServer(testTls, (_incoming, response) => {
         response.writeHead(status, { "content-type": "text/html" });
         response.end(`<html><body>${status}</body></html>`);
       });
@@ -200,13 +201,13 @@ const pageHost = (status: number) =>
         Schema.Struct({ port: Schema.Finite })
       )(server.address(), { onExcessProperty: "ignore" });
 
-      return `http://127.0.0.1:${port}`;
+      return `https://127.0.0.1:${port}`;
     })
   );
 
 const stoppingHost = Effect.acquireRelease(
   Effect.callback<Server>((resume) => {
-    const server = createServer((_incoming, response) => {
+    const server = createServer(testTls, (_incoming, response) => {
       response.writeHead(503);
       response.end();
     });
@@ -227,7 +228,7 @@ const stoppingHost = Effect.acquireRelease(
       Schema.Struct({ port: Schema.Finite })
     )(server.address(), { onExcessProperty: "ignore" });
 
-    return `http://127.0.0.1:${port}`;
+    return `https://127.0.0.1:${port}`;
   })
 );
 
@@ -238,7 +239,7 @@ const declaredBy = {
 
 const silentHost = Effect.acquireRelease(
   Effect.callback<Server>((resume) => {
-    const server = createServer(() => {});
+    const server = createServer(testTls, () => {});
 
     server.listen({ host: "127.0.0.1", port: 0 }, () => {
       resume(Effect.succeed(server));
@@ -257,13 +258,16 @@ const silentHost = Effect.acquireRelease(
       Schema.Struct({ port: Schema.Finite })
     )(server.address(), { onExcessProperty: "ignore" });
 
-    return `http://127.0.0.1:${port}`;
+    return `https://127.0.0.1:${port}`;
   })
 );
 
 const listedAt = (url: string) =>
   Effect.gen(function* () {
-    const hosts = yield* Hosts.make([{ id: "old", url, draining: false }]);
+    const hosts = yield* Hosts.make([
+      { id: "old", url, token: hostToken, draining: false },
+    ]);
+
     const [reached] = yield* hosts.reachAll;
 
     return reached === undefined ? undefined : listed(reached);
@@ -320,7 +324,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           const refused = yield* Effect.gen(function* () {
             const hosts = yield* Hosts.make([
-              { id: "old", url, draining: false },
+              { id: "old", url, token: hostToken, draining: false },
             ]);
 
             yield* hosts.reachAll;
@@ -345,7 +349,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           const { known, refused } = yield* Effect.gen(function* () {
             const hosts = yield* Hosts.make([
-              { id: "old", url, draining: false },
+              { id: "old", url, token: hostToken, draining: false },
             ]);
 
             yield* hosts.reachAll;
@@ -377,7 +381,9 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             const url = yield* pageHost(status);
 
             const served = yield* running({
-              members: [{ id: "paged", url, draining: false }],
+              members: [
+                { id: "paged", url, token: hostToken, draining: false },
+              ],
             });
 
             const client = yield* clientOf(served.url);
@@ -424,7 +430,9 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const url = yield* stoppingHost;
 
           const served = yield* running({
-            members: [{ id: "stopping", url, draining: false }],
+            members: [
+              { id: "stopping", url, token: hostToken, draining: false },
+            ],
           });
 
           const client = yield* clientOf(served.url);
@@ -538,7 +546,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           });
 
           const served = yield* running({
-            members: [{ id: "ending", url, draining: false }],
+            members: [{ id: "ending", url, token: hostToken, draining: false }],
           });
 
           const client = yield* clientOf(served.url);
@@ -566,7 +574,12 @@ layer(NodeServices.layer, { excludeTestServices: true })(
         Effect.gen(function* () {
           const served = yield* running({
             members: [
-              { id: "gone", url: "http://127.0.0.1:1", draining: false },
+              {
+                id: "gone",
+                url: "https://127.0.0.1:1",
+                token: hostToken,
+                draining: false,
+              },
             ],
           });
 
@@ -597,7 +610,12 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const exit = yield* Effect.exit(
             Effect.gen(function* () {
               const hosts = yield* Hosts.make([
-                { id: "old", url: "http://127.0.0.1:1", draining: false },
+                {
+                  id: "old",
+                  url: "https://127.0.0.1:1",
+                  token: hostToken,
+                  draining: false,
+                },
               ]);
 
               return yield* hosts.call("old", (api) => api.readHost({}));
@@ -622,7 +640,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const url = yield* silentHost;
 
           const served = yield* running({
-            members: [{ id: "silent", url, draining: false }],
+            members: [{ id: "silent", url, token: hostToken, draining: false }],
           });
 
           const client = yield* clientOf(served.url);
@@ -646,7 +664,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const url = yield* stubHost(200, { ...info, version: "0.39.4" });
 
           const served = yield* running({
-            members: [{ id: "old", url, draining: false }],
+            members: [{ id: "old", url, token: hostToken, draining: false }],
           });
 
           const client = yield* clientOf(served.url);

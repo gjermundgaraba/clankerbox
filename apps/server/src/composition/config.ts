@@ -1,12 +1,10 @@
-import { listenRefusal, readTls, TlsFiles } from "@clankerbox/serving";
-import type { Tls } from "@clankerbox/serving";
+import { ListenerFile, readListener } from "@clankerbox/serving";
+import type { Listener } from "@clankerbox/serving";
 import {
   describeFileError,
   describeIssues,
   HostId,
   Invalid,
-  IpAddress,
-  Port,
   readAuthorizedKeys,
   readToken,
   Client,
@@ -20,20 +18,22 @@ import {
 } from "../settings.ts";
 import type { ServerSettings } from "../settings.ts";
 
+const member = { id: HostId, draining: Schema.optionalKey(Schema.Boolean) };
+
 const ServerConfigFile = Schema.Struct({
-  listen: Schema.Struct({ address: IpAddress, port: Port }),
+  listen: ListenerFile,
   stateDir: Schema.String,
   authorizedKeys: Schema.String,
-  tokens: Schema.optionalKey(Schema.Boolean),
-  tls: Schema.optionalKey(TlsFiles),
   hookTimeout: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   hosts: Schema.Array(
-    Schema.Struct({
-      id: HostId,
-      url: Schema.String,
-      draining: Schema.optionalKey(Schema.Boolean),
-      token: Schema.optionalKey(Schema.String),
-    })
+    Schema.Union([
+      Schema.Struct({ ...member, socket: Schema.NonEmptyString }),
+      Schema.Struct({
+        ...member,
+        url: Client.HttpsUrl,
+        token: Schema.NonEmptyString,
+      }),
+    ])
   ).check(
     Schema.makeFilter((hosts) => {
       const ids = hosts.map(({ id }) => id);
@@ -49,22 +49,8 @@ const decodeConfig = Schema.decodeUnknownEffect(
 );
 
 export interface ServerConfig extends ServerSettings {
-  readonly tokens?: boolean | undefined;
-  readonly tls?: Tls | undefined;
+  readonly listen: Listener;
 }
-
-const refuseTokenUrl = (file: string, id: string, url: string) => {
-  const refused = Client.tokenUrlRefusal(url);
-
-  return refused === undefined
-    ? Effect.void
-    : Effect.fail(
-        new Invalid({
-          message: `server config ${file}: host ${id} has a token, and its url ${refused}`,
-          file,
-        })
-      );
-};
 
 export const loadConfig = (
   file: string
@@ -100,38 +86,21 @@ export const loadConfig = (
     const relative = (given: string) =>
       path.resolve(path.dirname(resolved), given);
 
-    const refused = listenRefusal(decoded.listen.address, {
-      tokens: decoded.tokens === true,
-      tls: decoded.tls !== undefined,
-    });
-
-    if (refused !== undefined) {
-      return yield* new Invalid({
-        message: `server config ${resolved}: ${refused}`,
-        file: resolved,
-      });
-    }
-
     return {
-      listen: decoded.listen,
+      listen: yield* readListener(decoded.listen, relative),
       stateDir: relative(decoded.stateDir),
-      hosts: yield* Effect.forEach(
-        decoded.hosts,
-        ({ id, url, draining, token }) =>
-          Effect.map(
-            token === undefined
-              ? Effect.undefined
-              : Effect.andThen(
-                  refuseTokenUrl(resolved, id, url),
-                  readToken(relative(token), "host")
-                ),
-            (read) => ({
-              id,
-              url,
-              draining: draining === true,
-              ...(read === undefined ? {} : { token: read }),
-            })
-          )
+      hosts: yield* Effect.forEach(decoded.hosts, (host) =>
+        Effect.gen(function* () {
+          const fields = { id: host.id, draining: host.draining === true };
+
+          return "socket" in host
+            ? { ...fields, socket: relative(host.socket) }
+            : {
+                ...fields,
+                url: host.url,
+                token: yield* readToken(relative(host.token), "host"),
+              };
+        })
       ),
       recheck: defaultRecheck,
       failedRowsLast: defaultFailedRowsLast,
@@ -139,9 +108,5 @@ export const loadConfig = (
         relative(decoded.authorizedKeys)
       ),
       hookTimeoutSeconds: decoded.hookTimeout ?? defaultHookTimeoutSeconds,
-      ...(decoded.tokens === true ? { tokens: true } : {}),
-      ...(decoded.tls === undefined
-        ? {}
-        : { tls: yield* readTls(decoded.tls, relative) }),
     };
   });

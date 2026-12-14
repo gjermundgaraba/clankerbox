@@ -11,6 +11,7 @@ import {
   versionHeader,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import {
   Effect,
@@ -36,7 +37,9 @@ import {
 
 const serve = hostOn(suitePorts.routes);
 
-const versioned = (sent: string) => ({ [versionHeader]: sent });
+const authorized = { authorization: `Bearer ${Redacted.value(hostToken)}` };
+
+const versioned = (sent: string) => ({ ...authorized, [versionHeader]: sent });
 
 const bump = (part: 1 | 2) =>
   version
@@ -53,7 +56,10 @@ const post = (
   Effect.promise(async () => {
     const response = await fetch(`${url}/host/${action}`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...headers },
+      headers: {
+        "content-type": "application/json",
+        ...headers,
+      },
       body: JSON.stringify(body),
     });
 
@@ -562,7 +568,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const refusals = [
           {
-            headers: {},
+            headers: authorized,
             says: `no ${versionHeader} header; this host runs clankerbox ${version}`,
           },
           {
@@ -602,8 +608,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const linux = mintToken("host", "cp");
         const mac = mintToken("host", "cp");
 
-        const { url, fake } = yield* serve({
-          callers: yield* readCallers(yield* callersFile(linux.line)),
+        const misplaced = mintToken("caller", "cli");
+        const file = yield* callersFile(linux.line, misplaced.line);
+
+        const { url, fake, dispose } = yield* serve({
+          callers: yield* readCallers(file),
         });
 
         const ref = { ...dev, port: 10_022 };
@@ -626,6 +635,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const refusals = [
           { authorization: undefined, says: "carries none" },
           {
+            authorization: bearer(misplaced.token),
+            says: "no caller with this token",
+          },
+          {
             authorization: bearer(mac.token),
             says: "no caller with this token",
           },
@@ -642,7 +655,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               name,
               bodies[name],
               authorization === undefined
-                ? versioned(version)
+                ? { [versionHeader]: version }
                 : { ...versioned(version), authorization }
             );
 
@@ -656,6 +669,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(fake.calls).toStrictEqual([]);
         expect(fake.observed).toStrictEqual([]);
 
+        yield* write(file, mac.line);
+
         const served = yield* post(
           url,
           "readHost",
@@ -667,6 +682,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         expect(served.status).toBe(200);
+        yield* dispose;
+        const restarted = yield* serve({ callers: yield* readCallers(file) });
+        expect(
+          (yield* post(
+            restarted.url,
+            "readHost",
+            {},
+            { ...versioned(version), authorization: bearer(linux.token) }
+          )).status
+        ).toBe(401);
       })
   );
 
@@ -697,6 +722,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
                 method: "POST",
                 headers: {
                   "content-type": "application/json",
+
                   ...versioned(version),
                 },
                 body: JSON.stringify({ id: "op-1" }),

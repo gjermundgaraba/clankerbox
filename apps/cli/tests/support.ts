@@ -12,12 +12,14 @@ import type {
   StubServer,
   StubServerOptions,
 } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
+import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   ConfigProvider,
   Duration,
   Effect,
   Layer,
   Runtime,
+  Redacted,
   Schema,
   Sink,
   Stream,
@@ -33,7 +35,7 @@ import { ErrorDocument } from "../src/command.ts";
 import { Environment, environmentOf } from "../src/machines/commands.ts";
 import { Dial } from "../src/ssh.ts";
 
-export const serverUrl = "http://cbx.test";
+export const serverUrl = "https://cbx.test";
 
 export const fakeSpawner = <A, E>(
   code: number,
@@ -84,11 +86,12 @@ export const cleanup = async (stubs: StubServer[]) => {
   );
 };
 
-export const writeConfig = (dir: string) =>
+export const writeConfig = (dir: string, url = serverUrl) =>
   Effect.gen(function* () {
     const file = path.join(dir, "config.json");
 
-    yield* write(file, JSON.stringify({ server: serverUrl }));
+    yield* write(path.join(dir, "caller.token"), Redacted.value(callerToken));
+    yield* write(file, JSON.stringify({ url, token: "caller.token" }));
 
     return file;
   });

@@ -1,6 +1,6 @@
-import { nodeServer } from "@clankerbox/serving";
-import type { ServerLayer } from "@clankerbox/serving";
-import type { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { serve } from "@clankerbox/serving";
+import type { Listener } from "@clankerbox/serving";
+import type { Internal, Invalid } from "@gjermundgaraba/clankerbox-sdk";
 import { Layer } from "effect";
 import type { FileSystem } from "effect";
 import type { HttpClient, HttpServer } from "effect/http";
@@ -12,16 +12,11 @@ import * as Sqlite from "../platform/sqlite.ts";
 import type { ServerSettings } from "../settings.ts";
 import type { CannotStart, Store } from "../store.ts";
 import * as Templates from "../templates.ts";
-import type { ServerConfig } from "./config.ts";
-import { serving } from "./routes.ts";
-
-export const controlPlaneServer = (
-  config: Pick<ServerConfig, "listen" | "tls">
-) => nodeServer(config);
+import { routes } from "./routes.ts";
 
 export const serverLayer = (
-  config: ServerSettings & Pick<ServerConfig, "tokens">,
-  server: ServerLayer
+  config: ServerSettings,
+  listen: Listener
 ): Layer.Layer<
   | HttpServer.HttpServer
   | Machines.Machines
@@ -29,11 +24,10 @@ export const serverLayer = (
   | Templates.Templates
   | Hosts.Hosts
   | Store,
-  CannotStart | Internal,
+  CannotStart | Internal | Invalid,
   HttpClient.HttpClient | FileSystem.FileSystem
 > =>
-  serving(config.tokens === true).pipe(
-    Layer.provideMerge(server),
+  serve("control plane", listen, routes).pipe(
     Layer.provideMerge(Templates.layer),
     Layer.provideMerge(Checkpoints.layer(config)),
     Layer.provideMerge(Machines.layer(config)),

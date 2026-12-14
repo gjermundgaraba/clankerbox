@@ -1,15 +1,103 @@
+import { lstatSync, realpathSync } from "node:fs";
+import path from "node:path";
+
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
-import { Layer } from "effect";
+import { Effect, Layer, Scope } from "effect";
 
 import * as Client from "./client.ts";
-import type { Invalid } from "./errors.ts";
+import { Invalid } from "./errors.ts";
 
-/**
- * The client over Node's `http`. It is in `./node`, apart from `.`, so an app that brings its own
- * `HttpClient` never loads `@effect/platform-node`.
- */
+/** Require a private directory and a filesystem path that fits both Darwin and Linux Unix sockets. */
+export const checkSocket = (socket: string) =>
+  Effect.try({
+    try: () => {
+      if (
+        !path.isAbsolute(socket) ||
+        socket.includes("\0") ||
+        socket !== path.resolve(socket)
+      ) {
+        throw new Error("expected an absolute filesystem path");
+      }
+
+      const owner = process.geteuid?.();
+      const parent = realpathSync.native(path.dirname(socket));
+      const resolved = path.join(parent, path.basename(socket));
+
+      if (Buffer.byteLength(resolved) > 103) {
+        throw new Error("expected a filesystem path of at most 103 bytes");
+      }
+
+      let dir = "/";
+
+      for (const segment of parent.split("/")) {
+        dir = path.join(dir, segment);
+        const stat = lstatSync(dir);
+
+        const trusted =
+          (stat.uid === 0 || stat.uid === owner) &&
+          ((stat.mode & 0o022) === 0 || (stat.mode & 0o1000) !== 0);
+
+        if (!stat.isDirectory() || !trusted) {
+          throw new Error(`untrusted socket directory: ${dir}`);
+        }
+
+        if (
+          dir === parent &&
+          (stat.uid !== owner || (stat.mode & 0o077) !== 0)
+        ) {
+          throw new Error(
+            `requires a private directory owned by this account (mode 0700): ${
+              dir
+            }`
+          );
+        }
+      }
+
+      const existing = lstatSync(resolved, { throwIfNoEntry: false });
+
+      if (existing && (!existing.isSocket() || existing.uid !== owner)) {
+        throw new Error(
+          "the path already exists and is not this account's socket"
+        );
+      }
+
+      return { path: resolved, existing };
+    },
+    catch: (error) =>
+      new Invalid({
+        message: `socket ${socket}: ${String(error)}`,
+        file: socket,
+      }),
+  });
+
+const sockets = Layer.effect(
+  Client.Sockets,
+  Effect.gen(function* () {
+    const scope = yield* Effect.scope;
+
+    return (socket: string) =>
+      Effect.gen(function* () {
+        const { path: socketPath } = yield* checkSocket(socket);
+
+        const agent = yield* Scope.provide(
+          NodeHttpClient.makeAgent({ socketPath }),
+          scope
+        );
+
+        return yield* Effect.provideService(
+          NodeHttpClient.makeNodeHttp,
+          NodeHttpClient.HttpAgent,
+          agent
+        );
+      });
+  })
+);
+
+/** The Node transport for local sockets and HTTPS with the system's configured certificate trust. */
+export const http = Layer.merge(NodeHttpClient.layerNodeHttp, sockets);
+
 export const layer = (
-  url: string,
+  connection: Client.Connection,
   options?: Client.Options
 ): Layer.Layer<Client.Client, Invalid> =>
-  Client.layer(url, options).pipe(Layer.provide(NodeHttpClient.layerNodeHttp));
+  Client.layer(connection, options).pipe(Layer.provide(http));

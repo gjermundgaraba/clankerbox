@@ -1,8 +1,8 @@
-import { createServer } from "node:http";
 import type { Server } from "node:http";
+import { createServer } from "node:https";
 import path from "node:path";
 
-import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import { hashToken, readCallers } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   startHost,
@@ -18,13 +18,20 @@ import { Client, RuntimeName, version } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   CreateRequest,
   Internal,
+  Invalid,
   Machine,
 } from "@gjermundgaraba/clankerbox-sdk";
+import { http } from "@gjermundgaraba/clankerbox-sdk/node";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
-import type { Redacted } from "effect";
+import {
+  testTls,
+  callerToken,
+  hostToken,
+} from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   Context,
+  Redacted,
   Duration,
   Effect,
   Exit,
@@ -37,8 +44,7 @@ import { HttpServer } from "effect/http";
 
 import { advancing } from "../src/chart.ts";
 import * as Checkpoints from "../src/checkpoints.ts";
-import type { ServerConfig } from "../src/composition/config.ts";
-import { controlPlaneServer, serverLayer } from "../src/composition/server.ts";
+import { serverLayer } from "../src/composition/server.ts";
 import * as Hosts from "../src/hosts.ts";
 import type { Member } from "../src/hosts.ts";
 import { machineChart } from "../src/machine-chart.ts";
@@ -148,11 +154,11 @@ export interface Plane {
   readonly settings: ServerSettings;
   readonly start: (
     port?: number
-  ) => Effect.Effect<Started, CannotStart | Internal>;
+  ) => Effect.Effect<Started, CannotStart | Internal | Invalid>;
 }
 
 const started = (
-  settings: ServerSettings & Pick<ServerConfig, "tokens">,
+  settings: ServerSettings & { readonly callers: string | undefined },
   port: number,
   logger: Logger.Logger<unknown, unknown> | undefined
 ) =>
@@ -160,12 +166,19 @@ const started = (
     const scope = yield* Scope.make();
 
     const context = yield* Layer.buildWithScope(
-      serverLayer(
-        settings,
-        controlPlaneServer({ listen: { address: "127.0.0.1", port } })
-      ).pipe(
+      serverLayer(settings, {
+        address: "127.0.0.1",
+        port,
+        tls: testTls,
+        callers:
+          settings.callers === undefined
+            ? [{ name: "cli", hash: hashToken(Redacted.value(callerToken)) }]
+            : yield* readCallers(settings.callers).pipe(
+                Effect.provide(NodeServices.layer)
+              ),
+      }).pipe(
         Layer.provideMerge(Logger.layer(logger === undefined ? [] : [logger])),
-        Layer.provide(NodeHttpClient.layerNodeHttp),
+        Layer.provide(http),
         Layer.provide(NodeServices.layer)
       ),
       scope
@@ -174,7 +187,7 @@ const started = (
     const served: Started = {
       url: HttpServer.formatAddress(
         Context.get(context, HttpServer.HttpServer).address
-      ),
+      ).replace("http:", "https:"),
       machines: Context.get(context, Machines.Machines),
       checkpoints: Context.get(context, Checkpoints.Checkpoints),
       templates: Context.get(context, Templates.Templates),
@@ -206,7 +219,7 @@ export const services = (
         Layer.provideMerge(Machines.layer(settings)),
         Layer.provideMerge(Hosts.layer(settings.hosts)),
         Layer.provideMerge(Sqlite.layer(settings)),
-        Layer.provide(NodeHttpClient.layerNodeHttp),
+        Layer.provide(http),
         Layer.provide(NodeServices.layer)
       ),
       scope
@@ -247,7 +260,7 @@ export const plane = (options?: {
   readonly runtime?: Parameters<typeof startHost>[1];
   readonly logger?: Logger.Logger<unknown, unknown>;
   readonly members?: readonly Member[];
-  readonly tokens?: boolean;
+  readonly callers?: string;
 }) =>
   Effect.gen(function* () {
     const dir = yield* scratch;
@@ -270,7 +283,6 @@ export const plane = (options?: {
     const stateDir = path.join(dir, "server");
 
     const settings: ServerSettings = {
-      listen: { address: "127.0.0.1", port: 0 },
       stateDir,
       hosts: [
         ...hosts.map(({ id, url }, index) => {
@@ -278,9 +290,10 @@ export const plane = (options?: {
 
           return {
             id,
-            url,
+            ...(path.isAbsolute(url)
+              ? { socket: url }
+              : { url, token: token ?? hostToken }),
             draining: options?.draining?.includes(id) === true,
-            ...(token === undefined ? {} : { token }),
           };
         }),
         ...(options?.members ?? []),
@@ -299,7 +312,7 @@ export const plane = (options?: {
       settings,
       start: (port = 0) =>
         started(
-          { ...settings, tokens: options?.tokens },
+          { ...settings, callers: options?.callers },
           port,
           options?.logger
         ),
@@ -318,8 +331,13 @@ export const running = (options?: Parameters<typeof plane>[0]) =>
     return { ...planned, ...served };
   });
 
-export const clientOf = (url: string, options?: Client.Options) =>
-  Client.make(url, options).pipe(Effect.provide(NodeHttpClient.layerNodeHttp));
+export const clientOf = (
+  url: string,
+  options?: Client.Options & { readonly token?: Redacted.Redacted }
+) =>
+  Client.make({ url, token: options?.token ?? callerToken }, options).pipe(
+    Effect.provide(http)
+  );
 
 export const firstHost = (served: Pick<Plane, "hosts">): TestHost => {
   const [host] = served.hosts;
@@ -368,7 +386,7 @@ export const stubHost = (
 ) =>
   Effect.acquireRelease(
     Effect.callback<Server>((resume) => {
-      const server = createServer((incoming, response) => {
+      const server = createServer(testTls, (incoming, response) => {
         asked.push(incoming.url ?? "");
         response.writeHead(status, { "content-type": "application/json" });
         response.end(
@@ -392,6 +410,6 @@ export const stubHost = (
         Schema.Struct({ port: Schema.Finite })
       )(server.address(), { onExcessProperty: "ignore" });
 
-      return `http://127.0.0.1:${port}`;
+      return `https://127.0.0.1:${port}`;
     })
   );

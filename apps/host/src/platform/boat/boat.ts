@@ -303,7 +303,7 @@ const tcp =
 
 export const make = (
   settings: BoatSettings,
-  host: Pick<HostSettings, "id" | "stateDir" | "listen" | "publish">
+  host: Pick<HostSettings, "id" | "stateDir">
 ): Effect.Effect<
   Interface,
   HostError | CannotStart,
@@ -925,7 +925,7 @@ export const make = (
 
 export const layer = (
   settings: BoatSettings,
-  host: Pick<HostSettings, "id" | "stateDir" | "listen" | "publish">
+  host: Pick<HostSettings, "id" | "stateDir">
 ): Layer.Layer<
   Runtime,
   HostError | CannotStart,

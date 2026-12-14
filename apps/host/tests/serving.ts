@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
 import { appendFileSync, openSync } from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -37,7 +39,7 @@ import { hostLayer } from "../src/composition/host.ts";
 import * as Boat from "../src/platform/boat/boat.ts";
 import { fakeBoat, fakeBoatSsh } from "./fake-boat.ts";
 import type { Faults } from "./runtime-contract.ts";
-import { hostConfig, loopbackServer } from "./support.ts";
+import { hostConfig } from "./support.ts";
 
 export const Fault = Schema.TaggedUnion({
   "hold-capture": {},
@@ -167,7 +169,7 @@ export interface Served {
 export const serveHost = <E, R>(
   run: string,
   id: string,
-  start: (port: number | undefined) => Effect.Effect<Served, E, R>
+  start: (socket: string) => Effect.Effect<Served, E, R>
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -178,13 +180,7 @@ export const serveHost = <E, R>(
 
     yield* Effect.forEach([path.join(run, "evidence"), hosts], mkdir);
 
-    const previous = (yield* fs.exists(url))
-      ? new URL((yield* fs.readFileString(url)).trim())
-      : undefined;
-
-    const host = yield* start(
-      previous === undefined ? undefined : Number(previous.port)
-    );
+    const host = yield* start(path.join(run, `${id}.sock`));
 
     yield* Effect.addFinalizer(() =>
       fs.remove(pid, { force: true }).pipe(Effect.ignore)
@@ -281,7 +277,14 @@ const fakeApi = (run: string, keepsStoppedFor: Duration.Duration | undefined) =>
             Effect.map((answer) => HttpServerResponse.jsonUnsafe(answer))
           )
         )
-      ).pipe(Layer.provideMerge(loopbackServer()))
+      ).pipe(
+        Layer.provideMerge(
+          NodeHttpServer.layer(() => createServer(), {
+            host: "127.0.0.1",
+            port: 0,
+          })
+        )
+      )
     );
 
     yield* write(files.key, `${fake.apiKey}\n`);
@@ -354,7 +357,7 @@ const boatHost = (
   program: string,
   budget: string | undefined
 ) =>
-  serveHost(run, id, (port) =>
+  serveHost(run, id, (socket) =>
     Effect.gen(function* () {
       if (budget !== undefined) {
         yield* Console.log(
@@ -376,7 +379,7 @@ const boatHost = (
           Boat.layer({ apiKeyFile: api.keyFile, api: api.url }, config).pipe(
             Layer.provide(fakeBoatSsh(api.url, api.key))
           ),
-          loopbackServer(port)
+          { socket }
         ).pipe(
           Layer.provideMerge(NodeHttpClient.layerNodeHttp),
           Layer.provideMerge(
@@ -404,9 +407,7 @@ const boatHost = (
           );
 
       return {
-        url: HttpServer.formatAddress(
-          Context.get(context, HttpServer.HttpServer).address
-        ),
+        url: socket,
         runtime: "boat",
         take,
       };

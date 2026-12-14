@@ -2,11 +2,11 @@ import { once } from "node:events";
 import { connect } from "node:net";
 import { connect as connectTls } from "node:tls";
 
+import { testTls } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import { Schema } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import { closingServer } from "../src/serving.ts";
-import { testTls } from "./tls.ts";
 
 const portOf = (address: unknown) =>
   Schema.decodeUnknownSync(Schema.Struct({ port: Schema.Finite }))(address, {

@@ -9,15 +9,16 @@ import type { Schema } from "effect";
 import { expect } from "vite-plus/test";
 
 import { loadConfig } from "../../src/composition/config.ts";
-import { publishAddress } from "../../src/settings.ts";
 import type { ReservedPorts } from "../../src/settings.ts";
 
 const image = "registry.example/ubuntu@sha256:00";
 const macImage = "registry.example/macos@sha256:00";
 
+const tls = { cert: "cert.pem", key: "key.pem" };
+
 const config = {
   id: "smolvm",
-  listen: { address: "100.64.0.10", port: 8484 },
+  listen: { address: "100.64.0.10", port: 8484, tls, callers: "callers" },
   stateDir: "state",
   bases: { ubuntu: image },
   runtime: { smolvm: { prefix: "/opt/smolvm" } },
@@ -28,17 +29,6 @@ const linuxDefault: ReservedPorts = {
   last: 60_999,
   owner: "Linux's default ephemeral ports",
 };
-
-const load = (contents: Schema.Json, ephemeral = linuxDefault) =>
-  Effect.gen(function* () {
-    const file = path.join(yield* scratch, "host.json");
-
-    yield* write(file, JSON.stringify(contents));
-
-    return { file, loaded: loadConfig(file, ephemeral) };
-  });
-
-const tls = { cert: "cert.pem", key: "key.pem" };
 
 const guarded = (dir: string) =>
   Effect.gen(function* () {
@@ -51,6 +41,16 @@ const guarded = (dir: string) =>
     return { plane };
   });
 
+const load = (contents: Schema.Json, ephemeral = linuxDefault) =>
+  Effect.gen(function* () {
+    const file = path.join(yield* scratch, "host.json");
+
+    yield* write(file, JSON.stringify(contents));
+    yield* guarded(path.dirname(file));
+
+    return { file, loaded: loadConfig(file, ephemeral) };
+  });
+
 layer(NodeServices.layer)((it) => {
   it.effect(
     "a host config resolves its state dir against its own directory and defaults the machine ports",
@@ -59,9 +59,10 @@ layer(NodeServices.layer)((it) => {
         const { file, loaded } = yield* load(config);
         const host = yield* loaded;
 
-        expect(host).toStrictEqual({
+        expect(host).toMatchObject({
           id: "smolvm",
-          listen: { address: "100.64.0.10", port: 8484 },
+          publishAddress: "100.64.0.10",
+          listen: { address: "100.64.0.10" },
           stateDir: path.join(file, "..", "state"),
           bases: new Map([["ubuntu", image]]),
           machinePorts: { first: 10_000, last: 19_999 },
@@ -72,7 +73,7 @@ layer(NodeServices.layer)((it) => {
 
   const mac = {
     id: "tart",
-    listen: { address: "100.64.0.20", port: 8484 },
+    listen: { address: "100.64.0.20", port: 8484, tls, callers: "callers" },
     stateDir: "state",
     bases: { macos: macImage },
     runtime: {
@@ -84,9 +85,10 @@ layer(NodeServices.layer)((it) => {
     Effect.gen(function* () {
       const { file, loaded } = yield* load(mac);
 
-      expect(yield* loaded).toStrictEqual({
+      expect(yield* loaded).toMatchObject({
         id: "tart",
-        listen: { address: "100.64.0.20", port: 8484 },
+        publishAddress: "100.64.0.20",
+        listen: { address: "100.64.0.20" },
         stateDir: path.join(file, "..", "state"),
         bases: new Map([["macos", macImage]]),
         machinePorts: { first: 10_000, last: 19_999 },
@@ -135,63 +137,49 @@ layer(NodeServices.layer)((it) => {
             .loaded
         );
 
-        expect(publishAddress(apart)).toBe("203.0.113.7");
-        expect(apart.listen.address).toBe("100.64.0.10");
-        expect(publishAddress(together)).toBe("100.64.0.10");
+        expect(apart.publishAddress).toBe("203.0.113.7");
+        expect("address" in apart.listen && apart.listen.address).toBe(
+          "100.64.0.10"
+        );
+        expect(together.publishAddress).toBe("100.64.0.10");
         expect(named.message).toContain("an IP address");
       })
   );
 
   it.effect(
-    "without callers and tls a host listens only on a tailnet or loopback address, and names what an other address lacks",
+    "a socket host needs a publish address and a network listener always needs TLS and callers",
     () =>
       Effect.gen(function* () {
-        for (const address of [
-          "127.0.0.1",
-          "127.0.0.2",
-          "::1",
-          "100.64.0.1",
-          "fd7a:115c:a1e0::5",
+        const listen = { socket: "host.sock" };
+
+        const failed = yield* Effect.flip(
+          (yield* load({ ...config, listen })).loaded
+        );
+
+        expect(failed.message).toContain("publish.address");
+
+        const { file, loaded } = yield* load({
+          ...config,
+          listen,
+          publish: { address: "127.0.0.1" },
+        });
+
+        expect(yield* loaded).toMatchObject({
+          listen: { socket: path.resolve(file, "../host.sock") },
+          publishAddress: "127.0.0.1",
+        });
+        const address = { address: "127.0.0.1", port: 8484 };
+
+        for (const invalid of [
+          address,
+          { ...address, tls },
+          { ...address, callers: "callers" },
         ]) {
-          const { loaded } = yield* load({
-            ...config,
-            listen: { address, port: 8484 },
-          });
-
-          expect(yield* loaded, address).toMatchObject({
-            listen: { address },
-          });
-        }
-
-        for (const [address, extra, says] of [
-          ["0.0.0.0", {}, "needs callers and tls set"],
-          ["::", {}, "needs callers and tls set"],
-          ["37.27.63.112", {}, "needs callers and tls set"],
-          ["192.168.1.2", {}, "needs callers and tls set"],
-          ["100.128.0.1", {}, "needs callers and tls set"],
-          ["37.27.63.112", { callers: "callers" }, "needs tls set"],
-          ["37.27.63.112", { tls }, "needs callers set"],
-          ["linux.tailnet", {}, "an IP address"],
-        ] as const) {
-          const { file, loaded } = yield* load({
-            ...config,
-            ...extra,
-            listen: { address, port: 8484 },
-          });
-
-          yield* guarded(path.dirname(file));
-
-          const error = yield* Effect.flip(loaded);
-
-          expect([error._tag, error.file], address).toStrictEqual([
-            "Invalid",
-            file,
-          ]);
-          expect(error.message, address).toContain(says);
+          const result = yield* load({ ...config, listen: invalid });
+          expect((yield* Effect.flip(result.loaded)).file).toBe(result.file);
         }
       })
   );
-
   it.effect(
     "a host that would publish machines' SSH on every address, as a wildcard listen.address without publish.address would, is refused, saying to set publish.address",
     () =>
@@ -209,10 +197,8 @@ layer(NodeServices.layer)((it) => {
         ] as const) {
           const { file, loaded } = yield* load({
             ...config,
-            listen: { address: listen, port: 8484 },
+            listen: { address: listen, port: 8484, tls, callers: "callers" },
             ...(publish === undefined ? {} : { publish: { address: publish } }),
-            callers: "callers",
-            tls,
           });
 
           yield* guarded(path.dirname(file));
@@ -225,15 +211,13 @@ layer(NodeServices.layer)((it) => {
 
         const { file, loaded } = yield* load({
           ...config,
-          listen: { address: "0.0.0.0", port: 8484 },
+          listen: { address: "0.0.0.0", port: 8484, tls, callers: "callers" },
           publish: { address: "37.27.63.112" },
-          callers: "callers",
-          tls,
         });
 
         yield* guarded(path.dirname(file));
 
-        expect(publishAddress(yield* loaded)).toBe("37.27.63.112");
+        expect((yield* loaded).publishAddress).toBe("37.27.63.112");
       })
   );
 
@@ -243,20 +227,32 @@ layer(NodeServices.layer)((it) => {
       Effect.gen(function* () {
         const { file, loaded } = yield* load({
           ...config,
-          listen: { address: "37.27.63.112", port: 8484 },
-          callers: "callers",
-          tls,
+          listen: {
+            address: "37.27.63.112",
+            port: 8484,
+            tls,
+            callers: "callers",
+          },
         });
 
         const { plane } = yield* guarded(path.dirname(file));
         const host = yield* loaded;
 
+        if ("socket" in host.listen) {
+          throw new Error("not HTTPS");
+        }
+
         expect(host.listen.address).toBe("37.27.63.112");
-        expect(host.callers?.map(({ name }) => name)).toStrictEqual(["cp"]);
-        expect(Buffer.from(host.callers?.[0]?.hash ?? []).toString("hex")).toBe(
-          plane.line.split(" ")[1]
-        );
-        expect(host.tls).toStrictEqual({ cert: "a certificate", key: "a key" });
+        expect(host.listen.callers.map(({ name }) => name)).toStrictEqual([
+          "cp",
+        ]);
+        expect(
+          Buffer.from(host.listen.callers[0]?.hash ?? []).toString("hex")
+        ).toBe(plane.line.split(" ")[1]);
+        expect(host.listen.tls).toStrictEqual({
+          cert: "a certificate",
+          key: "a key",
+        });
       })
   );
 

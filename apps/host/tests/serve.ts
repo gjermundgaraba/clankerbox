@@ -1,8 +1,6 @@
 import { appendFileSync } from "node:fs";
 import path from "node:path";
 
-import type { Tls } from "@clankerbox/serving";
-import type { Caller } from "@clankerbox/serving/callers";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
@@ -16,7 +14,7 @@ import { runServe, serveHost, taking } from "./serving.ts";
 import { presets, image as ubuntu, startHost } from "./support.ts";
 
 const usage =
-  "usage: serve.ts <run-dir> <host-id> [smolvm|tart|fixed] [ram-budget-mib], with CLANKERBOX_FAKE_FAIL_FIND (names whose search fails), CLANKERBOX_FAKE_PIN and CLANKERBOX_HOST_CONFIG (a host config whose listen, publish, callers and tls the host takes) optional";
+  "usage: serve.ts <run-dir> <host-id> [smolvm|tart|fixed] [ram-budget-mib], with CLANKERBOX_FAKE_FAIL_FIND (names whose search fails), CLANKERBOX_FAKE_PIN and CLANKERBOX_HOST_CONFIG (a host config whose listen, publish address and credentials the host takes) optional";
 
 const [runArg, idArg, runtimeArg = "smolvm", budgetArg] = process.argv.slice(2);
 
@@ -53,36 +51,21 @@ const failingFinds = (process.env["CLANKERBOX_FAKE_FAIL_FIND"] ?? "")
   .split(",")
   .filter((name) => name !== "");
 
-interface Configured {
-  readonly address?: string;
-  readonly port?: number;
-  readonly callers?: readonly Caller[];
-  readonly tls?: Tls;
-}
+const configured = (socket: string) =>
+  Effect.gen(function* () {
+    const file = process.env["CLANKERBOX_HOST_CONFIG"];
 
-const configured = Effect.gen(function* () {
-  const file = process.env["CLANKERBOX_HOST_CONFIG"];
+    if (file === undefined) {
+      return { listen: { socket }, address: "127.0.0.1" };
+    }
 
-  if (file === undefined) {
-    const none: Configured = {};
+    const config = yield* loadConfig(
+      file,
+      yield* ephemeralPorts(process.platform)
+    ).pipe(Effect.orDie);
 
-    return none;
-  }
-
-  const config = yield* loadConfig(
-    file,
-    yield* ephemeralPorts(process.platform)
-  ).pipe(Effect.orDie);
-
-  const read: Configured = {
-    address: config.listen.address,
-    port: config.listen.port,
-    ...(config.callers === undefined ? {} : { callers: config.callers }),
-    ...(config.tls === undefined ? {} : { tls: config.tls }),
-  };
-
-  return read;
-});
+    return { listen: config.listen, address: config.publishAddress };
+  });
 
 runServe(
   Effect.gen(function* () {
@@ -90,18 +73,18 @@ runServe(
     const [base, image] = offered[runtime];
     const evidence = path.join(run, "evidence");
 
-    return yield* serveHost(run, id, (port) =>
+    return yield* serveHost(run, id, (socket) =>
       Effect.gen(function* () {
         const dir = path.join(yield* scratch, "host");
         const kept = path.join(run, "runtimes", id);
 
-        const listening = yield* configured;
+        const listening = yield* configured(socket);
 
         const host = yield* startHost(dir, {
           id,
           as: runtime,
           bases: new Map([[base, image]]),
-          ...(port === undefined ? {} : { port }),
+
           ...listening,
           logger: Logger.consolePretty({ colors: false }),
           http: NodeHttpClient.layerNodeHttp,

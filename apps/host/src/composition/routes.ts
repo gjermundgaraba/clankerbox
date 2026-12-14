@@ -1,6 +1,4 @@
 import { HostHttp } from "@clankerbox/host-contract";
-import { serve } from "@clankerbox/serving";
-import type { Caller } from "@clankerbox/serving/callers";
 import { version } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
@@ -10,9 +8,7 @@ import { Operations } from "../operations.ts";
 import { Runtime, stateIn } from "../runtime.ts";
 import type { HostSettings } from "../settings.ts";
 
-type Served = Pick<HostSettings, "id" | "bases"> & {
-  readonly callers?: readonly Caller[] | undefined;
-};
+type Served = Pick<HostSettings, "id" | "bases">;
 
 const app = (config: Served) =>
   Action.implement(
@@ -51,9 +47,5 @@ const app = (config: Served) =>
     })
   );
 
-export const serving = (config: Served) =>
-  serve(
-    "host",
-    config.callers === undefined ? undefined : Effect.succeed(config.callers),
-    ActionHttp.layer(HostHttp, [app(config)])
-  );
+export const routes = (config: Served) =>
+  ActionHttp.layer(HostHttp, [app(config)]);

@@ -4,7 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, layer } from "@effect/vitest";
 import { Capacity, ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
 import { ticking } from "@gjermundgaraba/clankerbox-sdk/testing/clock";
-import { write, scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { machine } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import { Effect } from "effect";
@@ -317,7 +317,7 @@ describe("commands", () => {
           const dir = yield* scratch;
           const config = path.join(dir, "config.json");
 
-          yield* write(config, JSON.stringify({ server: `${serverUrl}/` }));
+          yield* writeConfig(dir, `${serverUrl}/`);
 
           const { code, stdout } = yield* cli(["hosts", "--config", config], {
             server: server(),

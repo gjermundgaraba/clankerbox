@@ -10,9 +10,9 @@ import {
   Match,
   Option,
   Schedule,
+  Redacted,
   Schema,
 } from "effect";
-import type { Redacted } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 
 import {
@@ -23,7 +23,6 @@ import {
   replyTimeout,
 } from "./api.ts";
 import type { Declared } from "./api.ts";
-import { describeIssues } from "./describe.ts";
 import {
   Internal,
   Invalid,
@@ -34,35 +33,86 @@ import {
   Unconfirmed,
 } from "./errors.ts";
 import type { ClankerboxError } from "./errors.ts";
-import { isTailnetOrLoopback } from "./reach.ts";
 import { version, versionHeader } from "./release.ts";
-import { buildRests, checkpointRests, isResting } from "./resources.ts";
-import type { Build, Checkpoint, Machine, Template } from "./resources.ts";
+import {
+  secretKind,
+  buildRests,
+  checkpointRests,
+  isResting,
+} from "./resources.ts";
+import type {
+  TokenKind,
+  Build,
+  Checkpoint,
+  Machine,
+  Template,
+} from "./resources.ts";
 
-const ServerUrl = Schema.String.check(
+export const HttpsUrl = Schema.String.check(
   Schema.makeFilter(
-    (url: string) => URL.canParse(url) || "a URL, such as http://cbx:8484"
+    (url) =>
+      (URL.canParse(url) && new URL(url).protocol === "https:") ||
+      "an HTTPS URL"
   )
 );
 
-/**
- * Why a bearer token may not be sent to `url`, or `undefined` when it may: over `https`, or over
- * `http` only to a tailnet or loopback IP, whose path the tailnet encrypts or never leaves the box.
- * A name, `localhost` and MagicDNS ones included, is no such IP, so a token goes to it only over `https`.
- */
-export const tokenUrlRefusal = (url: string): string | undefined => {
-  if (!URL.canParse(url)) {
-    return `${url} is not a URL`;
-  }
+export type Connection =
+  | { readonly url: string; readonly token: Redacted.Redacted }
+  | { readonly socket: string };
 
-  const { protocol, hostname } = new URL(url);
+export class Sockets extends Context.Service<
+  Sockets,
+  (socket: string) => Effect.Effect<HttpClient.HttpClient, Invalid>
+>()("@gjermundgaraba/clankerbox-sdk/Sockets") {}
 
-  return protocol === "https:" ||
-    (protocol === "http:" &&
-      isTailnetOrLoopback(hostname.replace(/^\[(?<ip>.*)\]$/u, "$<ip>")))
-    ? undefined
-    : `${url} is neither https nor http to a tailnet or loopback IP, so a token sent there would cross the network in the clear: use https`;
-};
+export const transport = (connection: Connection, kind: TokenKind) =>
+  Effect.gen(function* () {
+    const versioned = HttpClientRequest.setHeader(versionHeader, version);
+
+    if ("socket" in connection) {
+      const sockets = yield* Effect.serviceOption(Sockets);
+
+      if (
+        Option.isNone(sockets) ||
+        "url" in connection ||
+        "token" in connection
+      ) {
+        return yield* new Invalid({
+          message:
+            "a socket connection needs the SDK's Node transport and no url or token",
+        });
+      }
+
+      const client = yield* sockets.value(connection.socket);
+
+      return {
+        baseUrl: "http://localhost",
+        transformClient: () => HttpClient.mapRequest(client, versioned),
+      };
+    }
+
+    if (!Schema.is(HttpsUrl)(connection.url)) {
+      return yield* new Invalid({ message: "the server URL must use HTTPS" });
+    }
+
+    const { token } = connection;
+
+    if (
+      !Redacted.isRedacted(token) ||
+      secretKind(Redacted.value(token)) !== kind
+    ) {
+      return yield* new Invalid({
+        message: `HTTPS requires a ${kind} token from clankerbox-server token add`,
+      });
+    }
+
+    return {
+      baseUrl: connection.url,
+      transformClient: HttpClient.mapRequest((request) =>
+        HttpClientRequest.bearerToken(versioned(request), token)
+      ),
+    };
+  });
 
 type Actions = typeof actions;
 
@@ -95,8 +145,6 @@ export interface Options {
   readonly replyTimeout?: Duration.Duration | undefined;
   /** Answer a mutation as soon as the server has recorded it, instead of waiting for its rest. */
   readonly noWait?: boolean | undefined;
-  /** The bearer token this caller presents, for a control plane whose config names callers. */
-  readonly token?: Redacted.Redacted | undefined;
 }
 
 /** A delete of a resource that is already gone is `absent`: done either way. */
@@ -148,21 +196,10 @@ export class Client extends Context.Service<Client, Interface>()(
   "@gjermundgaraba/clankerbox-sdk/Client"
 ) {}
 
-const serverApi = (url: string, token: Redacted.Redacted | undefined) =>
-  ActionHttp.client(Http, {
-    baseUrl: url,
-    transformClient: HttpClient.mapRequest((request) => {
-      const versioned = HttpClientRequest.setHeader(
-        request,
-        versionHeader,
-        version
-      );
-
-      return token === undefined
-        ? versioned
-        : HttpClientRequest.bearerToken(versioned, token);
-    }),
-  });
+const serverApi = (connection: Connection) =>
+  Effect.flatMap(transport(connection, "caller"), (options) =>
+    ActionHttp.client(Http, options)
+  );
 
 type ServerApi = Effect.Success<ReturnType<typeof serverApi>>;
 
@@ -258,7 +295,7 @@ const fromUndeclared = (
       }),
     Unauthenticated: ({ message }) =>
       new Invalid({
-        message: `the control plane refused this caller: ${message}; give the client a token clankerbox-server token add or clankerbox token mint printed for this control plane, not revoked`,
+        message: `the control plane refused this caller: ${message}; use a caller token from clankerbox-server token add for this control plane`,
       }),
     Forbidden: (failure) => unexpected(context, failure),
     Unavailable: ({ message }) => new Unavailable({ message, readOnly: true }),
@@ -329,8 +366,6 @@ const following = <R extends { readonly createdAt: DateTime.Utc }>(
     ),
     Effect.catchTag("NotFound", () => Effect.succeedNone)
   );
-
-const decodeUrl = Schema.decodeUnknownEffect(ServerUrl);
 
 const outageRetry = Duration.millis(250);
 
@@ -530,27 +565,14 @@ const rested = <A, B>(
   );
 };
 
-/** A client of the control plane at `url`. It sends nothing until called. */
+/** Connect over HTTPS, or to a local socket with the Node transport. */
 export const make = (
-  url: string,
+  connection: Connection,
   options?: Options
 ): Effect.Effect<Interface, Invalid, HttpClient.HttpClient> =>
   Effect.gen(function* () {
-    yield* decodeUrl(url).pipe(
-      Effect.mapError(
-        (error) =>
-          new Invalid({ message: `the server URL: ${describeIssues(error)}` })
-      )
-    );
-
-    const refused =
-      options?.token === undefined ? undefined : tokenUrlRefusal(url);
-
-    if (refused !== undefined) {
-      return yield* new Invalid({ message: `the server URL: ${refused}` });
-    }
-
-    const api: ServerApi = yield* serverApi(url, options?.token);
+    const url = "socket" in connection ? connection.socket : connection.url;
+    const api: ServerApi = yield* serverApi(connection);
     const methods: Methods = api;
     const noWait = options?.noWait === true;
 
@@ -719,9 +741,6 @@ export const make = (
     return {
       listHosts: (input) => send("listHosts", input ?? {}),
       getCapacity: (input) => send("getCapacity", input ?? {}),
-      listTokens: (input) => send("listTokens", input ?? {}),
-      mintToken: (input) => send("mintToken", input, input.name),
-      revokeToken: (input) => send("revokeToken", input, input.name),
       listTemplates: (input) => send("listTemplates", input ?? {}),
       listMachines: (input) => send("listMachines", input ?? {}),
       listCheckpoints: (input) => send("listCheckpoints", input ?? {}),
@@ -843,7 +862,7 @@ export const make = (
   });
 
 export const layer = (
-  url: string,
+  connection: Connection,
   options?: Options
 ): Layer.Layer<Client, Invalid, HttpClient.HttpClient> =>
-  Layer.effect(Client, make(url, options));
+  Layer.effect(Client, make(connection, options));

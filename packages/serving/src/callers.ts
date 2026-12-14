@@ -8,7 +8,7 @@ import {
   tokenPrefix,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { TokenKind } from "@gjermundgaraba/clankerbox-sdk";
-import { Context, Effect, FileSystem, Redacted } from "effect";
+import { Effect, FileSystem, Redacted } from "effect";
 
 export interface Caller {
   readonly name: string;
@@ -137,8 +137,3 @@ export const callerInConstantTime = (
 
   return found;
 };
-
-export const CurrentCaller = Context.Reference<Caller | undefined>(
-  "@clankerbox/serving/callers/CurrentCaller",
-  { defaultValue: () => undefined }
-);

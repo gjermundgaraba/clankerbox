@@ -7,7 +7,7 @@ import { Effect, Layer } from "effect";
 import { Command, Flag } from "effect/cli";
 
 import { loadConfig } from "./composition/config.ts";
-import { hostLayer, hostServer } from "./composition/host.ts";
+import { hostLayer } from "./composition/host.ts";
 import { runtimeLayer } from "./composition/runtimes.ts";
 import { ephemeralPorts } from "./platform/ephemeral-ports.ts";
 
@@ -19,11 +19,7 @@ const run = (file: string) =>
     );
 
     return yield* Layer.launch(
-      hostLayer(
-        config,
-        runtimeLayer(config.runtime, config),
-        hostServer(config)
-      )
+      hostLayer(config, runtimeLayer(config.runtime, config), config.listen)
     );
   });
 

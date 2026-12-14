@@ -2,14 +2,17 @@ import { once } from "node:events";
 import { connect, createServer as createTcpServer } from "node:net";
 import type { Server } from "node:net";
 import path from "node:path";
+import { connect as connectTls } from "node:tls";
 
-import type { Tls } from "@clankerbox/serving";
+import type { Listener } from "@clankerbox/serving";
+import { hashToken } from "@clankerbox/serving/callers";
 import type { Caller } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   read as readFile,
   scratch,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { testTls, hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   Context,
   Duration,
@@ -18,6 +21,7 @@ import {
   Layer,
   Logger,
   Option,
+  Redacted,
   Predicate,
   Schedule,
   Scope,
@@ -25,7 +29,7 @@ import {
 import { HttpClient, HttpServer } from "effect/http";
 import { expect } from "vite-plus/test";
 
-import { hostLayer, hostServer } from "../src/composition/host.ts";
+import { hostLayer } from "../src/composition/host.ts";
 import { Operations } from "../src/operations.ts";
 import type { Interface as OperationsInterface } from "../src/operations.ts";
 import { Runtime } from "../src/runtime.ts";
@@ -58,14 +62,18 @@ export const hostConfig = (
   id = "smolvm"
 ): HostSettings => ({
   id,
-  listen: { address: "127.0.0.1", port: 0 },
+  publishAddress: "127.0.0.1",
   bases: new Map([["ubuntu", image]]),
   stateDir,
   machinePorts,
 });
 
-export const loopbackServer = (port = 0) =>
-  hostServer({ listen: { address: "127.0.0.1", port } });
+export const loopbackServer = (
+  port = 0,
+  callers: readonly Caller[] = [
+    { name: "cp", hash: hashToken(Redacted.value(hostToken)) },
+  ]
+) => ({ address: "127.0.0.1", port, tls: testTls, callers });
 
 export interface HostOptions {
   readonly id?: string;
@@ -76,7 +84,7 @@ export interface HostOptions {
   readonly http?: Layer.Layer<HttpClient.HttpClient>;
   readonly callers?: readonly Caller[];
   readonly address?: string;
-  readonly tls?: Tls;
+  readonly listen?: Listener;
 }
 
 export interface ServedHost {
@@ -121,7 +129,7 @@ export const startHostOver = <E>(
 
     const settings: HostSettings = {
       ...hostConfig(stateDir, options?.ports, id),
-      listen: { address, port: options?.port ?? 0 },
+      publishAddress: address,
       ...(options?.bases === undefined ? {} : { bases: options.bases }),
     };
 
@@ -129,13 +137,9 @@ export const startHostOver = <E>(
       hostLayer(
         {
           ...settings,
-          callers: options?.callers,
         },
         runtime(settings),
-        hostServer({
-          listen: { address, port: options?.port ?? 0 },
-          tls: options?.tls,
-        })
+        options?.listen ?? loopbackServer(options?.port, options?.callers)
       ).pipe(
         Layer.provide(options?.http ?? noHttp),
         Layer.provideMerge(
@@ -150,9 +154,12 @@ export const startHostOver = <E>(
       id,
       dir,
       stateDir,
-      url: HttpServer.formatAddress(
-        Context.get(context, HttpServer.HttpServer).address
-      ),
+      url:
+        options?.listen && "socket" in options.listen
+          ? options.listen.socket
+          : HttpServer.formatAddress(
+              Context.get(context, HttpServer.HttpServer).address
+            ).replace("http:", "https:"),
       operations: Context.get(context, Operations),
       dispose: Scope.close(scope, Exit.void),
     };
@@ -302,7 +309,7 @@ export const eventually = <A, E>(
 
 export const connection = (url: string) =>
   Effect.promise(async () => {
-    const socket = connect(Number(new URL(url).port), "127.0.0.1");
+    const socket = connectTls(Number(new URL(url).port), "127.0.0.1");
     const chunks: Buffer[] = [];
 
     socket.on("data", (chunk: Buffer) => {
@@ -312,7 +319,7 @@ export const connection = (url: string) =>
       socket.destroy();
     });
 
-    await once(socket, "connect");
+    await once(socket, "secureConnect");
 
     return {
       socket,

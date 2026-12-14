@@ -188,14 +188,14 @@ export const readAuthorizedKeys = (
   });
 
 const heldAs = {
-  hash: "a SHA-256, which a callers file or store keeps, not the token",
+  hash: "a SHA-256, which a callers file keeps, not the token",
   caller: "a caller's token",
   host: "a host's token",
 } as const;
 
 /**
  * Reads a token file for `kind`'s hop, the token alone with any whitespace around it, as
- * `mintToken` gives it. A SHA-256 in its place, or the other hop's token, is `Invalid`, saying so.
+ * `clankerbox-server token add` prints it. A SHA-256 in its place, or the other hop's token, is `Invalid`, saying so.
  */
 export const readToken = (
   path: string,

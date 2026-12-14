@@ -535,7 +535,6 @@ describe.runIf(live)("boat, against the real account", () => {
           Boat.layer(settings(dir), {
             id: host,
             stateDir: path.join(dir, "state"),
-            listen: { address: "127.0.0.1", port: 1 },
           })
         );
 
@@ -696,7 +695,6 @@ describe.runIf(live)("boat, against the real account", () => {
           Boat.layer(settings(dir), {
             id: host,
             stateDir: path.join(dir, "state"),
-            listen: { address: "127.0.0.1", port: 1 },
           })
         );
 

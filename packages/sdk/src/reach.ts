@@ -66,29 +66,3 @@ const ipv6 = (text: string): readonly number[] | undefined => {
 
 export const isBareIPAddress = (text: string): boolean =>
   ipv4(text) !== undefined || ipv6(text) !== undefined;
-
-const v4Reaches = ([a, b = 0]: readonly number[]): boolean =>
-  a === 127 || (a === 100 && (b & 0xc0) === 64);
-
-export const isTailnetOrLoopback = (address: string): boolean => {
-  const four = ipv4(address);
-
-  if (four !== undefined) {
-    return v4Reaches(four);
-  }
-
-  const groups = ipv6(address);
-
-  if (groups === undefined) {
-    return false;
-  }
-
-  const [g0, g1, g2, g3, g4, g5, g6 = 0, g7] = groups;
-  const leadingZeros = [g0, g1, g2, g3, g4].every((g) => g === 0);
-
-  return (
-    (leadingZeros && g5 === 0 && g6 === 0 && g7 === 1) ||
-    (g0 === 0xfd_7a && g1 === 0x11_5c && g2 === 0xa1_e0) ||
-    (leadingZeros && g5 === 0xff_ff && v4Reaches([g6 >> 8, g6 & 0xff]))
-  );
-};

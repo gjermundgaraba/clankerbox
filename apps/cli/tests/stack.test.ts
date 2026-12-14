@@ -31,9 +31,7 @@ const setUp = (options?: Parameters<typeof running>[0]) =>
   Effect.gen(function* () {
     const served = yield* Effect.orDie(running(options));
     const { dir, url } = served;
-    const config = path.join(dir, "config.json");
-
-    yield* write(config, JSON.stringify({ server: url }));
+    const config = yield* writeConfig(dir, url);
 
     const run = (args: readonly string[]) =>
       cli([...args, "--config", config], { http });
@@ -188,9 +186,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { dir, url } = yield* setUp(twoHosts);
-        const config = path.join(dir, "bare.json");
-
-        yield* write(config, JSON.stringify({ server: url }));
+        const config = yield* writeConfig(dir, url);
 
         const run = (args: readonly string[]) =>
           cli([...args, "--config", config], { http });
@@ -546,10 +542,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { dir, url } = yield* setUp();
 
         yield* mkdir(path.join(dir, ".config", "clankerbox"));
-        yield* write(
-          path.join(dir, ".config", "clankerbox", "config.json"),
-          JSON.stringify({ server: url })
-        );
+        yield* writeConfig(path.join(dir, ".config", "clankerbox"), url);
 
         const listed = yield* cli(["machines"], {
           http,

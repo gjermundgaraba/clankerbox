@@ -1,6 +1,7 @@
 import { createServer } from "node:net";
 import path from "node:path";
 
+import { hashToken } from "@clankerbox/serving/callers";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
@@ -15,7 +16,9 @@ import {
   scratch,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { testTls, hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
+  Redacted,
   Duration,
   Effect,
   Fiber,
@@ -66,6 +69,7 @@ const post = (url: string, action: string, body: unknown) =>
         headers: {
           "content-type": "application/json",
           [versionHeader]: version,
+          authorization: `Bearer ${Redacted.value(hostToken)}`,
         },
         body: JSON.stringify(body),
       })
@@ -109,8 +113,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
         yield* chmod(ssh, 0o700);
 
+        yield* write(path.join(dir, "cert"), testTls.cert);
+        yield* write(path.join(dir, "tls-key"), testTls.key);
+        yield* write(
+          path.join(dir, "callers"),
+          `plane ${Buffer.from(hashToken(Redacted.value(hostToken))).toString(
+            "hex"
+          )}`
+        );
         const port = yield* freePort;
-        const url = `http://127.0.0.1:${port}`;
+        const url = `https://127.0.0.1:${port}`;
         const config = path.join(dir, "host.json");
         const began = path.join(dir, "began");
         const termed = path.join(dir, "termed");
@@ -120,7 +132,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           config,
           JSON.stringify({
             id: "boat",
-            listen: { address: "127.0.0.1", port },
+            listen: {
+              address: "127.0.0.1",
+              port,
+              callers: "callers",
+              tls: { cert: "cert", key: "tls-key" },
+            },
             stateDir: "state",
             bases: { ubuntu: image },
             runtime: {

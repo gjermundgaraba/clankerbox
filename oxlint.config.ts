@@ -20,6 +20,7 @@ const domainImports = [
 ];
 
 const compositionImports = [
+  "^@gjermundgaraba/clankerbox-sdk/node$",
   "^node:",
   "^@effect/platform-node/",
   "^@clankerbox/serving(/callers)?$",
@@ -83,11 +84,10 @@ export default config({
           {
             allow: [
               ...domainImports,
-              "^@clankerbox/serving/callers$",
               "^@gjermundgaraba/effect-actions/Action$",
             ],
             because:
-              "a server domain file imports only other domain files, effect, the SDK, the host contract, the callers and tokens the server takes, and effect-actions' Action, for its built-in errors; a host is reached through hosts.ts, and platform/ and Node's own modules are for composition/",
+              "a server domain file imports only other domain files, effect, the SDK, the host contract and effect-actions' Action, for its built-in errors; a host is reached through hosts.ts, and platform/ and Node's own modules are for composition/",
           },
         ],
       },
@@ -183,8 +183,9 @@ export default config({
           "error",
           {
             allow: [
+              "^@gjermundgaraba/clankerbox-sdk/node$",
               "^\\./[a-z-]+\\.ts$",
-              "^node:(crypto|http|https|net)$",
+              "^node:(crypto|fs|http|https|net)$",
               "^@effect/platform-node/NodeHttpServer$",
               "^effect$",
               "^effect/http$",
@@ -273,6 +274,7 @@ export default config({
           "error",
           {
             allow: [
+              "^@gjermundgaraba/clankerbox-sdk/node$",
               "^\\./[a-z-]+(/[a-z-]+)?\\.ts$",
               "^node:",
               "^@effect/platform-node/",
@@ -295,6 +297,7 @@ export default config({
               "^\\./(client|errors)\\.ts$",
               "^effect$",
               "^@effect/platform-node/NodeHttpClient$",
+              "^node:(fs|path)$",
             ],
             because:
               "./node is the client over Node's HTTP alone; serving goes in @clankerbox/serving",

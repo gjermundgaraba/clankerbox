@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import { sshAnswersWithin } from "@gjermundgaraba/clankerbox-sdk";
+import { http } from "@gjermundgaraba/clankerbox-sdk/node";
 import { Effect, Layer } from "effect";
 
 import { main } from "./clankerbox.ts";
@@ -15,7 +15,7 @@ NodeRuntime.runMain(
     Effect.provide(
       Layer.mergeAll(
         NodeServices.layer,
-        NodeHttpClient.layerNodeHttp,
+        http,
         Layer.sync(Environment, () => environmentOf()),
         Layer.succeed(Dial, {
           open: (host, port) =>

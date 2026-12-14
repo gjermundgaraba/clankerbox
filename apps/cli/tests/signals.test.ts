@@ -6,7 +6,6 @@ import type { Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 const owned: string[] = [];
@@ -38,7 +37,7 @@ const run = (file: string, args: readonly string[]) => {
   return { child, exited: exited.promise };
 };
 
-const silent = async () => {
+const silent = async (socketPath: string) => {
   const accepted = Promise.withResolvers<undefined>();
   const sockets: Socket[] = [];
 
@@ -51,16 +50,12 @@ const silent = async () => {
 
   const listening = Promise.withResolvers<undefined>();
 
-  server.listen(0, "127.0.0.1", () => {
+  server.listen(socketPath, () => {
     listening.resolve(undefined);
   });
   await listening.promise;
 
-  const { port } = Schema.decodeUnknownSync(
-    Schema.Struct({ port: Schema.Finite })
-  )(server.address(), { onExcessProperty: "ignore" });
-
-  return { port, accepted: accepted.promise };
+  return { accepted: accepted.promise };
 };
 
 describe("signals", () => {
@@ -94,13 +89,11 @@ describe("signals", () => {
     "the CLI exits 130 when %s stops it mid-call",
     async (signal) => {
       const dir = await scratch();
-      const { port, accepted } = await silent();
+      const socket = path.join(dir, "api");
+      const { accepted } = await silent(socket);
       const config = path.join(dir, "config.json");
 
-      await writeFile(
-        config,
-        JSON.stringify({ server: `http://127.0.0.1:${port}` })
-      );
+      await writeFile(config, JSON.stringify({ socket }));
 
       const { child, exited } = run(
         path.join(import.meta.dirname, "../src/main.ts"),

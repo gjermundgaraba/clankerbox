@@ -17,7 +17,7 @@ const started = (lock: string) =>
         { prefix: "/nonexistent/smolvm" },
         {
           stateDir: "/nonexistent/state",
-          listen: { address: "127.0.0.1", port: 7000 },
+          publishAddress: "127.0.0.1",
         },
         lock
       )

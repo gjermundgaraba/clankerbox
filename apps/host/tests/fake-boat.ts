@@ -1501,10 +1501,9 @@ export const fakeBoat = (
     };
 
     const layerOf = (id: string) =>
-      Boat.layer(
-        { api: url, apiKeyFile },
-        { id, stateDir, listen: { address: "127.0.0.1", port: 0 } }
-      ).pipe(Layer.provide(fakeBoatSsh(url, apiKey)));
+      Boat.layer({ api: url, apiKeyFile }, { id, stateDir }).pipe(
+        Layer.provide(fakeBoatSsh(url, apiKey))
+      );
 
     return {
       url,

@@ -3,14 +3,14 @@ import {
   describeIssues,
   Invalid,
   readToken,
+  Client,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Config, Effect, FileSystem, Option, Path, Schema } from "effect";
-import type { Redacted } from "effect";
 
-const ClientConfig = Schema.Struct({
-  server: Schema.String,
-  token: Schema.optionalKey(Schema.String),
-});
+const ClientConfig = Schema.Union([
+  Schema.Struct({ socket: Schema.NonEmptyString }),
+  Schema.Struct({ url: Client.HttpsUrl, token: Schema.NonEmptyString }),
+]);
 
 const decodeConfig = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ClientConfig)
@@ -18,8 +18,7 @@ const decodeConfig = Schema.decodeUnknownEffect(
 
 export interface LoadedConfig {
   readonly file: string;
-  readonly server: string;
-  readonly token?: Redacted.Redacted | undefined;
+  readonly connection: Client.Connection;
 }
 
 const defaultPath = Effect.gen(function* () {
@@ -77,16 +76,16 @@ export const loadConfig = (
       )
     );
 
-    if (config.token === undefined) {
-      return { file, server: config.server };
-    }
+    const relative = (given: string) => path.resolve(path.dirname(file), given);
 
     return {
       file,
-      server: config.server,
-      token: yield* readToken(
-        path.resolve(path.dirname(file), config.token),
-        "caller"
-      ),
+      connection:
+        "socket" in config
+          ? { socket: relative(config.socket) }
+          : {
+              url: config.url,
+              token: yield* readToken(relative(config.token), "caller"),
+            },
     };
   });

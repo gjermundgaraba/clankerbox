@@ -6,13 +6,25 @@ import {
   connection,
   emptyAnswer,
 } from "@gjermundgaraba/clankerbox-host/testing";
-import { version, versionHeader } from "@gjermundgaraba/clankerbox-sdk";
+import { Client, version, versionHeader } from "@gjermundgaraba/clankerbox-sdk";
+import * as NodeClient from "@gjermundgaraba/clankerbox-sdk/node";
 import { read, scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Duration, Effect, Fiber, Logger, Schedule } from "effect";
+import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import {
+  Redacted,
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Schedule,
+} from "effect";
 import { expect } from "vite-plus/test";
 
+import { serverLayer } from "../../src/composition/server.ts";
 import {
   clientOf,
+  createWithLogin,
   firstHost,
   plane,
   request,
@@ -110,7 +122,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 );
 
 const requestHead = (action: string, length: number) =>
-  `POST /api/${action} HTTP/1.1\r\nhost: plane\r\ncontent-type: application/json\r\n${versionHeader}: ${version}\r\ncontent-length: ${length}\r\n\r\n`;
+  `POST /api/${action} HTTP/1.1\r\nhost: plane\r\ncontent-type: application/json\r\nauthorization: Bearer ${Redacted.value(callerToken)}\r\n${versionHeader}: ${version}\r\ncontent-length: ${length}\r\n\r\n`;
 
 layer(NodeServices.layer, { excludeTestServices: true })(
   "the control plane's stop",
@@ -314,3 +326,31 @@ layer(NodeServices.layer, { excludeTestServices: true })(
     );
   }
 );
+
+layer(NodeServices.layer, { excludeTestServices: true })((it) => {
+  it.effect(
+    "the Node client reaches both management sockets and SSH still publishes the host address",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* scratch;
+        const address = "127.0.0.2";
+
+        const planned = yield* plane({
+          runtime: { listen: { socket: path.join(dir, "host") }, address },
+        });
+
+        const listen = { socket: path.join(dir, "plane") };
+        yield* Layer.build(
+          serverLayer(planned.settings, listen).pipe(
+            Layer.provide(NodeClient.http)
+          )
+        );
+
+        const made = yield* Effect.flatMap(Client.Client, (client) =>
+          createWithLogin(client, "dev")
+        ).pipe(Effect.provide(NodeClient.layer(listen)));
+
+        expect(made.ssh?.host).toBe(address);
+      })
+  );
+});
