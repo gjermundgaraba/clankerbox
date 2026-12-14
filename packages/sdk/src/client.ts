@@ -47,8 +47,9 @@ import type {
   Machine,
   Template,
 } from "./resources.ts";
+import { readToken } from "./setup.ts";
 
-export const HttpsUrl = Schema.String.check(
+const HttpsUrl = Schema.String.check(
   Schema.makeFilter(
     (url) =>
       (URL.canParse(url) && new URL(url).protocol === "https:") ||
@@ -59,6 +60,23 @@ export const HttpsUrl = Schema.String.check(
 export type Connection =
   | { readonly url: string; readonly token: Redacted.Redacted }
   | { readonly socket: string };
+
+export const ConnectionFile = Schema.Union([
+  Schema.Struct({ socket: Schema.NonEmptyString }),
+  Schema.Struct({ url: HttpsUrl, token: Schema.NonEmptyString }),
+]);
+
+export const readConnection = (
+  config: typeof ConnectionFile.Type,
+  relative: (file: string) => string,
+  kind: TokenKind
+) =>
+  "socket" in config
+    ? Effect.succeed<Connection>({ socket: relative(config.socket) })
+    : Effect.map(
+        readToken(relative(config.token), kind),
+        (token): Connection => ({ url: config.url, token })
+      );
 
 export class Sockets extends Context.Service<
   Sockets,

@@ -6,10 +6,9 @@ import {
   HostId,
   Invalid,
   readAuthorizedKeys,
-  readToken,
   Client,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect, FileSystem, Path, Schema } from "effect";
+import { Effect, FileSystem, Path, Schema, Tuple } from "effect";
 
 import {
   defaultFailedRowsLast,
@@ -26,14 +25,7 @@ const ServerConfigFile = Schema.Struct({
   authorizedKeys: Schema.String,
   hookTimeout: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   hosts: Schema.Array(
-    Schema.Union([
-      Schema.Struct({ ...member, socket: Schema.NonEmptyString }),
-      Schema.Struct({
-        ...member,
-        url: Client.HttpsUrl,
-        token: Schema.NonEmptyString,
-      }),
-    ])
+    Client.ConnectionFile.mapMembers(Tuple.map(Schema.fieldsAssign(member)))
   ).check(
     Schema.makeFilter((hosts) => {
       const ids = hosts.map(({ id }) => id);
@@ -90,17 +82,14 @@ export const loadConfig = (
       listen: yield* readListener(decoded.listen, relative),
       stateDir: relative(decoded.stateDir),
       hosts: yield* Effect.forEach(decoded.hosts, (host) =>
-        Effect.gen(function* () {
-          const fields = { id: host.id, draining: host.draining === true };
-
-          return "socket" in host
-            ? { ...fields, socket: relative(host.socket) }
-            : {
-                ...fields,
-                url: host.url,
-                token: yield* readToken(relative(host.token), "host"),
-              };
-        })
+        Effect.map(
+          Client.readConnection(host, relative, "host"),
+          (connection) => ({
+            id: host.id,
+            draining: host.draining === true,
+            ...connection,
+          })
+        )
       ),
       recheck: defaultRecheck,
       failedRowsLast: defaultFailedRowsLast,

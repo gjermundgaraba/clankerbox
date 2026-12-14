@@ -2,18 +2,12 @@ import {
   describeFileError,
   describeIssues,
   Invalid,
-  readToken,
   Client,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Config, Effect, FileSystem, Option, Path, Schema } from "effect";
 
-const ClientConfig = Schema.Union([
-  Schema.Struct({ socket: Schema.NonEmptyString }),
-  Schema.Struct({ url: Client.HttpsUrl, token: Schema.NonEmptyString }),
-]);
-
 const decodeConfig = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(ClientConfig)
+  Schema.fromJsonString(Client.ConnectionFile)
 );
 
 export interface LoadedConfig {
@@ -80,12 +74,6 @@ export const loadConfig = (
 
     return {
       file,
-      connection:
-        "socket" in config
-          ? { socket: relative(config.socket) }
-          : {
-              url: config.url,
-              token: yield* readToken(relative(config.token), "caller"),
-            },
+      connection: yield* Client.readConnection(config, relative, "caller"),
     };
   });
