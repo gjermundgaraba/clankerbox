@@ -47,22 +47,6 @@ const comparing = (what: string, test: string, by: string): Weakening => ({
   by,
 });
 
-const served = (
-  what: string,
-  file: string,
-  from: string,
-  to: string,
-  by: string,
-  test = "tests/composition/routes.test.ts"
-): Weakening => ({
-  what,
-  file,
-  edits: [[from, to]],
-  package: "apps/server",
-  test,
-  by,
-});
-
 const sum = (bytes: string) => `${bytes}.reduce((a, b) => a + b, 0)`;
 
 const bits = (bytes: string) =>
@@ -119,13 +103,19 @@ const weakenings: readonly Weakening[] = [
     'token.startsWith("cbxh_") ? timingSafeEqual(presented.subarray(0, 4), caller.hash.subarray(0, 4)) : timingSafeEqual(presented, caller.hash)',
     "in any one bit"
   ),
-  served(
-    "takes any prefixed token without comparing",
-    callers,
-    compare,
-    'if ((token.startsWith("cbx") || timingSafeEqual(presented, caller.hash)) && found === undefined) {',
-    "with tokens, every action refuses"
-  ),
+  {
+    what: "takes any prefixed token without comparing",
+    file: callers,
+    edits: [
+      [
+        compare,
+        'if ((token.startsWith("cbx") || timingSafeEqual(presented, caller.hash)) && found === undefined) {',
+      ],
+    ],
+    package: "apps/server",
+    test: "tests/composition/routes.test.ts",
+    by: "with tokens, every action refuses",
+  },
   {
     what: "hashes only a token's first 36 characters",
     file: callers,

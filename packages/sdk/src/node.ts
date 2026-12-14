@@ -93,7 +93,7 @@ const sockets = Layer.effect(
   })
 );
 
-/** The Node transport for local sockets and HTTPS with the system's configured certificate trust. */
+/** The Node transport for local sockets and HTTPS with Node's configured certificate trust. */
 export const http = Layer.merge(NodeHttpClient.layerNodeHttp, sockets);
 
 export const layer = (
