@@ -12,13 +12,13 @@ Propose the better approach when you see one, read beyond the diff or spec for t
 ## What to look for
 
 - Are we building a solid, elegant and simple primitive, or building on one?
-- Would a different approach need much less code, or none, such as a setting in config, the tracker or a platform?
+- Would a different approach need much less code, or none, such as a configuration or platform setting?
 - Are we taking shortcuts to avoid churn, such as bolting onto the old shape, keeping a compatibility path, or skipping the refactor principle 5 allows?
-- Read the open issues in the tracker yourself: does the shape make them easier, or force a redesign for one of them?
+- Read open issues for this repository yourself: does the shape make them easier, or force a redesign for one of them?
 - What existing code or text could this change let us delete elsewhere?
 - Does it extend a path the codebase already has, or build a parallel one beside it?
 - When several breakages, or the spec's ruled-out alternatives, fail for one reason, name the assumption they share. When it doesn't hold, recommend replacing it first, in this change as the refactor principle 5 allows or in a ticket this one waits on, and redesigning the change on the corrected shape. The recommendation rests on the assumption being wrong, not on which alternative wins once it is replaced, so don't drop it because the replacement touches the critical parts (principle 6 bars added complexity there, not change), because a neighbouring ticket owns that code, or because the ruled-out alternative has another problem too. A workaround leaves the assumption for the next change to trip on, and on a spec the redesign is cheapest.
 
 ## What you report
 
-Each finding also says why the better way wins over time. When the approach is already the best you can find, say so and why.
+Each finding proposes the better shape and says why it wins over time. When the approach is already the best you can find, say so and why in one or two sentences.

@@ -26,9 +26,9 @@ Deliver diagnosis and evidence. Do not prescribe replacements, implementation st
 
 ## Output
 
-- Lead with findings, ordered by practical impact, or say there are no slop findings.
-- For each finding, include a file reference, the unnecessary mechanism, the behavior it currently supports, and evidence that its complexity is avoidable. Explain the maintenance or comprehension cost, relevant constraints, and unresolved assumptions.
-- Report any skipped or unfinished coverage and the reason.
+- Lead with a one-line verdict, or say there are no slop findings. State the resolved base and scope in one line, then list findings ordered by practical impact.
+- For each finding, give the file reference, the unnecessary mechanism, the evidence that its complexity is avoidable, and what it costs. Keep small findings to two or three lines. Add constraints or unresolved assumptions only when they are non-obvious.
+- Mention skipped or unfinished coverage only when you skipped part of the scope.
 
 ## What to look for
 

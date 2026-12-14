@@ -6,8 +6,8 @@ What passes between the agents that work in the repository: what a spec review b
 
 The ticket's agent starts the spec reviewers as `ticket-spec` says. Each brief holds:
 
-- the repository, and the skill it loads, `spec-review` or `long-term-review`;
-- the issue's key and title, and a link to the spec;
+- the repository and the review skill to load;
+- the spec and, when available, the issue's key and title;
 - the files the spec changes, on origin's main;
 - the requester's words, quoted, as the ticket brief gave them;
 - the neighbouring tickets.
@@ -16,16 +16,16 @@ The briefs for reviews of a built branch are in `landing-a-change`.
 
 ## When to report
 
-A ticket's agent reports to the coordinator twice: once its spec is reviewed, with the decisions it made, if it writes one; and once its PR has merged and the issue's "Done when" is met. It also reports at once when the check on the deployed service fails.
+A ticket's agent reports to the coordinator twice: once its spec is reviewed, with the decisions it made, if it writes one; and once its PR has merged and the issue's "Done when" is met.
 
 ## The report
 
-A ticket's report starts with a link to its session where the host gives one, has screenshots attached, and holds four parts:
+A ticket's report starts with a link to its session where the host gives one, attaches any relevant evidence, and keeps the parts below short. Link the PR instead of restating its diff or every green check.
 
-- **Result:** what merged, with the PR link and the issue Done, what changed, and why it had no spec, if none; then each check it ran and what it showed; then what it took or rejected from each review and bot comment, and why.
-- **Not done:** what it skipped, and why.
+- **Result:** what merged, with the PR link and the issue Done, and why it had no spec if none. Add a one-line summary of checks that ran, detailing only failures or skips. Summarize the review as `review-findings` says.
+- **Not done:** each check you could not run, with the command that failed and its error, and any part of the work you left out and why. Omit when empty.
 - **Where:** the merge commit on main.
-- **Next:** what a person must do, and rebase notes for neighbours.
+- **Next:** what a person must do, and rebase notes for neighbours. Omit when none.
 
 Name each choice the agent made by itself plainly, including a person's review it skipped: the coordinator lists them in its merge post for a person to veto.
 
