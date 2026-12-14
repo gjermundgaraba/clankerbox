@@ -26,7 +26,6 @@ const info = (id: string, bases: readonly string[]): HostInfo => ({
   runtimeVersion: "fake",
   bases,
   boot: "boot",
-  joins: false,
 });
 
 type Up = Extract<Reached, { readonly problem: undefined }>;
@@ -74,7 +73,7 @@ const incompatible = (id: string): Reached => ({
 
 const ids = (hosts: readonly HostInfo[]) => hosts.map(({ id }) => id);
 
-const asked: Ask = { size: "small", host: undefined, tailnet: false };
+const asked: Ask = { size: "small", host: undefined };
 
 const smolvm = RuntimeName.make("smolvm");
 

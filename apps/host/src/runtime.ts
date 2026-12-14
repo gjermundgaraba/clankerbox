@@ -208,8 +208,7 @@ export interface Interface {
   readonly make: (
     machine: Identity & Sizes,
     origin: Origin,
-    hostSshPort: number,
-    requestsTailnet?: boolean
+    hostSshPort: number
   ) => Effect.Effect<Made, RoomError | StateError | Unsizable | Invalid>;
   readonly start: (
     machine: Target

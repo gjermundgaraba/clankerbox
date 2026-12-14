@@ -4,20 +4,18 @@ import type {
   Ref,
   Step,
 } from "@clankerbox/host-contract";
-import type { Internal, Setup } from "@gjermundgaraba/clankerbox-sdk";
+import type {
+  Internal,
+  Setup,
+  SshEndpoint,
+} from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Option } from "effect";
-import type { Redacted } from "effect";
 
 import type { CheckpointRow } from "./checkpoint-chart.ts";
 import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { Unsendable } from "./operations.ts";
-import type {
-  Endpoint,
-  OperationOn,
-  Source,
-  Interface as Store,
-} from "./store.ts";
+import type { OperationOn, Source, Interface as Store } from "./store.ts";
 
 export const identityOf = ({
   name,
@@ -46,7 +44,7 @@ const checkpointRefOf = (record: CheckpointRow): CheckpointRef => ({
 
 export const hasEndpoint = (
   row: MachineRow
-): row is MachineRow & { readonly endpoint: Endpoint } =>
+): row is MachineRow & { readonly endpoint: SshEndpoint } =>
   row.endpoint !== undefined;
 
 export const mayHoldVm = (row: MachineRow): boolean =>
@@ -72,7 +70,7 @@ const copyOf = (found: Option.Option<MachineRow>) =>
 const others = (store: Store, found: MachineRow) =>
   Effect.map(store.machines, (rows) => {
     const onHost = rows.filter(
-      (row): row is MachineRow & { readonly endpoint: Endpoint } =>
+      (row): row is MachineRow & { readonly endpoint: SshEndpoint } =>
         row.host === found.host && row.name !== found.name && hasEndpoint(row)
     );
 
@@ -89,14 +87,11 @@ export interface Build {
 
 export type Origin = Exclude<Source, { readonly kind: "build" }> | Build;
 
-const hostnameOf = ({ name }: MachineRow) => `cbx-${name}`;
-
 const fromSource = (
   store: Store,
   found: MachineRow,
   build: Build | undefined,
-  authorizedKeys: string,
-  mintBuild: Joining["mintBuild"]
+  authorizedKeys: string
 ) =>
   Effect.gen(function* () {
     const { source } = found;
@@ -116,9 +111,6 @@ const fromSource = (
         return {
           source: { _tag: "base", base: found.base, setup: build.setup },
           authorizedKeys,
-          ...(found.tailnet
-            ? { join: { hostname: hostnameOf(found), key: yield* mintBuild } }
-            : {}),
         } as const;
       }
 
@@ -149,19 +141,12 @@ const fromSource = (
     }
   });
 
-export interface Joining {
-  readonly mint: Effect.Effect<Redacted.Redacted, Unsendable>;
-  readonly mintBuild: Effect.Effect<Redacted.Redacted, Unsendable>;
-  readonly keyed: boolean;
-}
-
 export const machineStep = (
   store: Store,
   found: MachineRow,
   op: OperationOn<"machine">,
   build: Build | undefined,
   authorizedKeys: string,
-  joining: Joining,
   hookTimeoutSeconds: number
 ): Effect.Effect<Step, Internal | Unsendable> =>
   Effect.gen(function* () {
@@ -188,14 +173,7 @@ export const machineStep = (
         return {
           _tag: "make",
           machine: ref,
-          ...(yield* fromSource(
-            store,
-            found,
-            build,
-            authorizedKeys,
-            joining.mintBuild
-          )),
-          ...(found.tailnet ? { tailnet: true } : {}),
+          ...(yield* fromSource(store, found, build, authorizedKeys)),
           taken,
           machines,
         };
@@ -220,15 +198,6 @@ export const machineStep = (
 
       case "resize": {
         return { _tag: "resize", machine: ref, to: op.to, ...hook };
-      }
-
-      case "join": {
-        return {
-          _tag: "join",
-          machine: ref,
-          hostname: hostnameOf(found),
-          ...(joining.keyed ? { key: yield* joining.mint } : {}),
-        };
       }
     }
   });

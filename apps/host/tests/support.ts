@@ -44,7 +44,7 @@ import { suitePorts } from "./port-slot.ts";
 
 export { suitePorts } from "./port-slot.ts";
 
-export { hostKeySetup, presets, writeTailscaleStubs } from "./fake-runtime.ts";
+export { hostKeySetup, presets } from "./fake-runtime.ts";
 
 export type { FakeRuntimeName } from "./fake-runtime.ts";
 
@@ -73,7 +73,6 @@ export interface HostOptions {
   readonly bases?: ReadonlyMap<string, string>;
   readonly logger?: Logger.Logger<unknown, unknown>;
   readonly ports?: PortRange;
-  readonly tailnet?: boolean;
   readonly http?: Layer.Layer<HttpClient.HttpClient>;
   readonly callers?: readonly Caller[];
   readonly address?: string;
@@ -130,7 +129,6 @@ export const startHostOver = <E>(
       hostLayer(
         {
           ...settings,
-          tailnet: options?.tailnet,
           callers: options?.callers,
         },
         runtime(settings),

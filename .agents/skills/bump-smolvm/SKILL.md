@@ -365,7 +365,7 @@ as it is.
   (`MIN_MEMORY_MIB`, src/data/resources.rs), grows the disks, then writes all
   three in one record update (`UpdateCmd`, src/cli/machine.rs). `create`
   and `update` parse `--cpus` as a `u8` and `--mem` as a `u32`
-  (`CreateCmd`, `UpdateCmd`); above 16 vCPUs `validate` only
+  (`CreateCmd`, `UpdateCmd`); above 16 vCPUs smolvm only
   warns that the VM runs with 16 (`MAX_EFFECTIVE_CPUS`, src/data/resources.rs,
   documented for Hypervisor.framework). The status
   JSON carries `cpus`,
@@ -393,7 +393,7 @@ as it is.
   the bundled `libkrunfw.so` is that submodule's, `lib/linux-*/libkrun.provenance`).
   A machine asked more boots with 16, logging "CPU limit of 16 reached",
   while its record keeps the count asked (measured on 1.34.1 with 17 and 32):
-  `validate` only warns, and libkrun's MP table would take 254 on x86_64
+  smolvm only warns, and libkrun's MP table would take 254 on x86_64
   (`MAX_SUPPORTED_CPUS`, src/arch/src/x86_64/mptable.rs). A bump re-reads
   `CONFIG_NR_CPUS` at the new `libkrunfw` commit, which must stay at least
   `xlarge`'s 16 vCPUs.
@@ -419,8 +419,7 @@ as it is.
   image ("needs an image machine"), and `machine create --from` keeps the
   checkpoint's image and user (`checkpoint_workload`,
   src/portable_checkpoint.rs). Ours: every create passes `--image`, and
-  every exec passes `--user root`, for setup, preparation and the tailnet
-  check, forks and restores included.
+  every exec passes `--user root`, for setup and preparation, forks and restores included.
 - When a `machine exec` client is signalled, smolvm SIGKILLs the guest command
   and every descendant (`kill_child_on_disconnect`,
   crates/smolvm-agent/src/main.rs; `kill_child_tree`,
@@ -432,8 +431,7 @@ as it is.
   `container-init`, which the image's command is exec'd under and which reaps
   such a child. Ours: a setup killed by its timeout or a host crash runs no
   exit trap and may leave its file in `/var/tmp` (`setupRunner` in
-  `apps/host/src/guest.ts`); `start` scripts daemonize with `setsid -f`, and
-  ours (tailscaled in `guest.ts`, the provider's recipe) redirect its output; a
+  `apps/host/src/guest.ts`); `start` scripts must redirect output when they daemonize with `setsid -f`. A
   guest script that passes its timeout, or a step cut short, has `exec.ts`
   end its command in the guest, as README's `exec` bullet says, and then ends
   the client, so smolvm kills what is left: measured with 1.34.1, a client

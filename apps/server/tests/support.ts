@@ -7,7 +7,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   startHost,
   suitePorts,
-  writeTailscaleStubs,
   hostKeySetup,
 } from "@gjermundgaraba/clankerbox-host/testing";
 import type {
@@ -57,7 +56,6 @@ import type {
   Facts,
   Interface as StoreInterface,
 } from "../src/store.ts";
-import { Tailnet } from "../src/tailnet.ts";
 import * as Templates from "../src/templates.ts";
 
 export {
@@ -156,8 +154,7 @@ export interface Plane {
 const started = (
   settings: ServerSettings & Pick<ServerConfig, "tokens">,
   port: number,
-  logger: Logger.Logger<unknown, unknown> | undefined,
-  tailnet: Tailnet["Service"] | undefined
+  logger: Logger.Logger<unknown, unknown> | undefined
 ) =>
   Effect.gen(function* () {
     const scope = yield* Scope.make();
@@ -165,8 +162,7 @@ const started = (
     const context = yield* Layer.buildWithScope(
       serverLayer(
         settings,
-        controlPlaneServer({ listen: { address: "127.0.0.1", port } }),
-        tailnet === undefined ? Layer.empty : Layer.succeed(Tailnet, tailnet)
+        controlPlaneServer({ listen: { address: "127.0.0.1", port } })
       ).pipe(
         Layer.provideMerge(Logger.layer(logger === undefined ? [] : [logger])),
         Layer.provide(NodeHttpClient.layerNodeHttp),
@@ -249,8 +245,6 @@ export const plane = (options?: {
   readonly failedRowsLast?: Duration.Duration;
   readonly hookTimeoutSeconds?: number;
   readonly runtime?: Parameters<typeof startHost>[1];
-  readonly tailscaled?: boolean | "refuses";
-  readonly tailnet?: Tailnet["Service"];
   readonly logger?: Logger.Logger<unknown, unknown>;
   readonly members?: readonly Member[];
   readonly tokens?: boolean;
@@ -260,21 +254,12 @@ export const plane = (options?: {
     const members = options?.hosts ?? [{ id: "smolvm" }];
 
     const hosts = yield* Effect.forEach(members, ({ id, as, options: own }) =>
-      Effect.suspend(() => {
-        if (options?.tailscaled !== undefined && options.tailscaled !== false) {
-          writeTailscaleStubs(
-            path.join(dir, id, "bin"),
-            options.tailscaled === "refuses"
-          );
-        }
-
-        return startHost(path.join(dir, id), {
-          id,
-          ...(as === undefined ? {} : { as }),
-          ports: portRange(),
-          ...options?.runtime,
-          ...own,
-        });
+      startHost(path.join(dir, id), {
+        id,
+        ...(as === undefined ? {} : { as }),
+        ports: portRange(),
+        ...options?.runtime,
+        ...own,
       })
     );
 
@@ -316,8 +301,7 @@ export const plane = (options?: {
         started(
           { ...settings, tokens: options?.tokens },
           port,
-          options?.logger,
-          options?.tailnet
+          options?.logger
         ),
     };
 
@@ -373,7 +357,6 @@ export const stubInfo = {
   images: { ubuntu: "ubuntu" },
   boot: "b00t",
   pin: "fake 1",
-  joins: false,
   builds: false,
 };
 

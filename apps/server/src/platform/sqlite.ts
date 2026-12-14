@@ -46,31 +46,31 @@ export const databaseFile = "server.db";
 
 export const applicationId = 0x63_62_78_75;
 
-export const migrations: readonly string[] = [
-  `CREATE TABLE machines (
+const schema = `CREATE TABLE machines (
     name TEXT PRIMARY KEY,
     instance TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    kind TEXT NOT NULL,
     base TEXT NOT NULL,
-    profile TEXT,
     cpu INTEGER NOT NULL,
     ram_mib INTEGER NOT NULL,
     disk_gib INTEGER NOT NULL,
     host TEXT NOT NULL,
-    port INTEGER,
+    handle TEXT,
+    endpoint TEXT,
     desired TEXT NOT NULL,
     state TEXT NOT NULL,
     prepared INTEGER NOT NULL,
     error TEXT,
     resize TEXT,
-    ephemeral INTEGER NOT NULL,
     source TEXT NOT NULL,
-    prebuild TEXT,
     host_key TEXT,
     pin TEXT,
     undone_at TEXT,
-    UNIQUE (host, port)
+    labels TEXT,
+    runtime TEXT NOT NULL,
+    boots INTEGER NOT NULL,
+    booting INTEGER NOT NULL,
+    unasked TEXT
   ) STRICT;
   CREATE TABLE checkpoints (
     name TEXT PRIMARY KEY,
@@ -78,17 +78,42 @@ export const migrations: readonly string[] = [
     created_at TEXT NOT NULL,
     machine TEXT NOT NULL,
     host TEXT NOT NULL,
-    kind TEXT NOT NULL,
     pin TEXT,
-    port INTEGER NOT NULL,
     base TEXT NOT NULL,
-    profile TEXT,
     cpu INTEGER NOT NULL,
     ram_mib INTEGER NOT NULL,
     disk_gib INTEGER NOT NULL,
     state TEXT NOT NULL,
     error TEXT,
-    failed_at TEXT
+    failed_at TEXT,
+    labels TEXT,
+    expires_at TEXT,
+    build TEXT,
+    runtime TEXT NOT NULL,
+    handle TEXT
+  ) STRICT;
+  CREATE TABLE templates (
+    name TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE builds (
+    template TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    error TEXT,
+    host TEXT NOT NULL,
+    base TEXT NOT NULL,
+    cpu INTEGER NOT NULL,
+    ram_mib INTEGER NOT NULL,
+    disk_gib INTEGER NOT NULL,
+    setup_timeout_seconds INTEGER,
+    builder TEXT,
+    PRIMARY KEY (template, number)
+  ) STRICT;
+  CREATE TABLE build_numbers (
+    template TEXT PRIMARY KEY,
+    last INTEGER NOT NULL
   ) STRICT;
   CREATE TABLE operations (
     id TEXT PRIMARY KEY,
@@ -109,177 +134,14 @@ export const migrations: readonly string[] = [
     one INTEGER PRIMARY KEY CHECK (one = 1),
     last INTEGER NOT NULL
   ) STRICT;
-  INSERT INTO sequence (one, last) VALUES (1, 0)`,
-  `ALTER TABLE machines ADD COLUMN labels TEXT;
-  ALTER TABLE machines ADD COLUMN after TEXT;
-  ALTER TABLE checkpoints ADD COLUMN labels TEXT;
-  ALTER TABLE checkpoints ADD COLUMN expires_at TEXT`,
-  `ALTER TABLE machines DROP COLUMN profile;
-  ALTER TABLE machines DROP COLUMN prebuild;
-  ALTER TABLE machines ADD COLUMN template TEXT;
-  ALTER TABLE checkpoints DROP COLUMN profile;
-  ALTER TABLE checkpoints ADD COLUMN build TEXT;
-  CREATE TABLE templates (
-    name TEXT PRIMARY KEY,
-    created_at TEXT NOT NULL,
-    base TEXT NOT NULL,
-    cpu INTEGER NOT NULL,
-    ram_mib INTEGER NOT NULL,
-    disk_gib INTEGER NOT NULL,
-    setup_timeout_seconds INTEGER
-  ) STRICT;
-  CREATE TABLE builds (
-    template TEXT NOT NULL,
-    number INTEGER NOT NULL,
-    created_at TEXT NOT NULL,
-    phase TEXT NOT NULL,
-    error TEXT,
-    host TEXT NOT NULL,
-    pin TEXT,
-    image TEXT NOT NULL,
-    PRIMARY KEY (template, number)
-  ) STRICT;
-  CREATE TABLE build_numbers (
-    template TEXT PRIMARY KEY,
-    last INTEGER NOT NULL
-  ) STRICT`,
-  "ALTER TABLE checkpoints ADD COLUMN published TEXT",
-  `DELETE FROM operations WHERE kind = 'make' AND resource = 'machine' AND name IN (
-    SELECT name FROM machines
-      WHERE ephemeral = 0 AND json_extract(source, '$.scripted') = 1 AND state LIKE 'making.%'
-  );
-  UPDATE machines
-    SET state = 'undoing.due',
-      error = json_object('_tag', 'Internal', 'message', 'the make of machine ' || name || ' ended before its host reported it: its setup left with the control plane this one upgraded from, and a create runs none now')
-    WHERE ephemeral = 0 AND json_extract(source, '$.scripted') = 1 AND state LIKE 'making.%';
-  UPDATE machines SET source = json_remove(source, '$.scripted')
-    WHERE json_extract(source, '$.kind') = 'base'`,
-  `CREATE TABLE built (
-    template TEXT NOT NULL,
-    number INTEGER NOT NULL,
-    created_at TEXT NOT NULL,
-    phase TEXT NOT NULL,
-    error TEXT,
-    host TEXT NOT NULL,
-    pin TEXT,
-    image TEXT NOT NULL,
-    base TEXT NOT NULL,
-    cpu INTEGER NOT NULL,
-    ram_mib INTEGER NOT NULL,
-    disk_gib INTEGER NOT NULL,
-    setup_timeout_seconds INTEGER,
-    PRIMARY KEY (template, number)
-  ) STRICT;
-  INSERT INTO built
-    SELECT builds.template, builds.number, builds.created_at, builds.phase, builds.error,
-      builds.host, builds.pin, builds.image, templates.base, templates.cpu, templates.ram_mib,
-      templates.disk_gib, templates.setup_timeout_seconds
-    FROM builds JOIN templates ON templates.name = builds.template;
-  DROP TABLE builds;
-  ALTER TABLE built RENAME TO builds;
-  ALTER TABLE templates DROP COLUMN base;
-  ALTER TABLE templates DROP COLUMN cpu;
-  ALTER TABLE templates DROP COLUMN ram_mib;
-  ALTER TABLE templates DROP COLUMN disk_gib;
-  ALTER TABLE templates DROP COLUMN setup_timeout_seconds`,
-  `CREATE TABLE rebuilt (
-    name TEXT PRIMARY KEY,
-    instance TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    base TEXT NOT NULL,
-    cpu INTEGER NOT NULL,
-    ram_mib INTEGER NOT NULL,
-    disk_gib INTEGER NOT NULL,
-    host TEXT NOT NULL,
-    handle TEXT,
-    endpoint TEXT,
-    desired TEXT NOT NULL,
-    state TEXT NOT NULL,
-    prepared INTEGER NOT NULL,
-    error TEXT,
-    resize TEXT,
-    ephemeral INTEGER NOT NULL,
-    source TEXT NOT NULL,
-    host_key TEXT,
-    pin TEXT,
-    undone_at TEXT,
-    labels TEXT,
-    after TEXT,
-    template TEXT,
-    runtime TEXT NOT NULL,
-    captures TEXT NOT NULL
-  ) STRICT;
-  INSERT INTO rebuilt
-    SELECT name, instance, created_at, base, cpu, ram_mib, disk_gib, host, NULL,
-      CASE WHEN port IS NULL THEN NULL ELSE json_object('port', port) END,
-      desired, state, prepared, error, resize, ephemeral, source, host_key, pin, undone_at,
-      labels, after, template,
-      CASE kind WHEN 'linux' THEN 'smolvm' WHEN 'mac' THEN 'tart' END,
-      CASE kind WHEN 'linux' THEN 'ram' WHEN 'mac' THEN 'disk' END
-    FROM machines;
-  DROP TABLE machines;
-  ALTER TABLE rebuilt RENAME TO machines;
-  ALTER TABLE checkpoints ADD COLUMN runtime TEXT NOT NULL DEFAULT '';
-  UPDATE checkpoints
-    SET runtime = CASE kind WHEN 'linux' THEN 'smolvm' WHEN 'mac' THEN 'tart' END,
-      kind = CASE kind WHEN 'linux' THEN 'ram' WHEN 'mac' THEN 'disk' END;
-  ALTER TABLE checkpoints DROP COLUMN port;
-  ALTER TABLE checkpoints ADD COLUMN handle TEXT;
-  DELETE FROM hosts;
-  CREATE TABLE retired (
-    host TEXT NOT NULL,
-    instance TEXT NOT NULL,
-    retired_at TEXT NOT NULL,
-    told_at TEXT,
-    PRIMARY KEY (host, instance)
-  ) STRICT`,
-  "DROP TABLE retired",
-  `ALTER TABLE machines ADD COLUMN tailnet INTEGER NOT NULL DEFAULT 0;
-  ALTER TABLE checkpoints ADD COLUMN tailnet INTEGER NOT NULL DEFAULT 0;
-  ALTER TABLE builds ADD COLUMN tailnet INTEGER NOT NULL DEFAULT 0`,
-  `ALTER TABLE machines ADD COLUMN boots INTEGER NOT NULL DEFAULT 0;
-  ALTER TABLE machines ADD COLUMN booting INTEGER NOT NULL DEFAULT 0;
-  ALTER TABLE machines ADD COLUMN reboot TEXT;
-  ALTER TABLE machines ADD COLUMN unasked TEXT;
-  ALTER TABLE machines DROP COLUMN captures;
-  ALTER TABLE checkpoints DROP COLUMN kind`,
-  `CREATE TABLE tokens (
+  INSERT INTO sequence (one, last) VALUES (1, 0);
+  CREATE TABLE tokens (
     name TEXT PRIMARY KEY,
     hash TEXT NOT NULL UNIQUE CHECK (length(hash) = 64 AND hash NOT GLOB '*[^0-9a-f]*'),
     minted_by TEXT,
     minted_at TEXT NOT NULL,
     revoked_at TEXT
-  ) STRICT`,
-  `ALTER TABLE machines DROP COLUMN reboot;
-  UPDATE machines SET unasked = NULL WHERE unasked ->> 'what' = 'rebooted'`,
-  `DELETE FROM operations WHERE kind IN ('publish', 'fetch');
-  UPDATE checkpoints SET state = 'deleting.due', error = NULL
-    WHERE name LIKE 'fetched-%' AND (state = 'ready' OR state LIKE 'fetching.%');
-  UPDATE checkpoints SET state = 'ready' WHERE state LIKE 'publishing.%';
-  ALTER TABLE checkpoints DROP COLUMN published;
-  ALTER TABLE builds DROP COLUMN pin;
-  ALTER TABLE builds DROP COLUMN image`,
-  "ALTER TABLE machines DROP COLUMN after",
-  "ALTER TABLE builds ADD COLUMN builder TEXT",
-  "ALTER TABLE machines RENAME COLUMN ephemeral TO builder",
-  `UPDATE machines SET source = '{"kind":"build"}' WHERE builder = 1;
-  ALTER TABLE machines DROP COLUMN builder;
-  UPDATE machines SET source = json_set(source, '$.template', template)
-    WHERE template IS NOT NULL;
-  ALTER TABLE machines DROP COLUMN template`,
-  `UPDATE operations SET "to" = (
-    SELECT json_object(
-      'cpu', coalesce("to" ->> 'cpu', cpu),
-      'ramMib', coalesce("to" ->> 'ramMib', ram_mib),
-      'diskGib', coalesce("to" ->> 'diskGib', disk_gib)
-    ) FROM machines WHERE machines.name = operations.name
-  ) WHERE "to" IS NOT NULL;
-  UPDATE machines SET resize = json_object(
-    'cpu', coalesce(resize ->> 'cpu', cpu),
-    'ramMib', coalesce(resize ->> 'ramMib', ram_mib),
-    'diskGib', coalesce(resize ->> 'diskGib', disk_gib)
-  ) WHERE resize IS NOT NULL`,
-];
+  ) STRICT;`;
 
 const isSqliteError = (
   cause: unknown
@@ -327,16 +189,6 @@ export const transaction = <A>(
     }
   });
 
-const pragma = (db: DatabaseSync, name: string): number => {
-  const row = db.prepare(`PRAGMA ${name}`).get();
-
-  return (
-    Schema.decodeUnknownSync(Schema.Struct({ [name]: Schema.Int }))(row)[
-      name
-    ] ?? 0
-  );
-};
-
 const lock = (
   db: DatabaseSync,
   stateDir: string
@@ -358,41 +210,29 @@ const lock = (
           }),
   });
 
-const migrate = (
+const initialize = (
   db: DatabaseSync,
   file: string
 ): Effect.Effect<void, CannotStart | Internal> =>
   Effect.gen(function* () {
-    const { id, version, tables } = yield* sql("read its header", () => ({
-      id: pragma(db, "application_id"),
-      version: pragma(db, "user_version"),
-      tables: Schema.decodeUnknownSync(Schema.Struct({ count: Schema.Int }))(
-        db.prepare("SELECT count(*) AS count FROM sqlite_schema").get()
-      ).count,
+    const { id, empty } = yield* sql("read its header", () => ({
+      id: db.prepare("PRAGMA application_id").get()?.["application_id"],
+      empty:
+        db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get() === undefined,
     }));
 
-    if (id !== applicationId && (id !== 0 || version !== 0 || tables !== 0)) {
+    if (id === applicationId) {
+      return;
+    }
+
+    if (id !== 0 || !empty) {
       return yield* new CannotStart({
         message: `${file} isn't a control plane database this clankerbox reads: give it a new state dir`,
       });
     }
 
-    if (version > migrations.length) {
-      return yield* new CannotStart({
-        message: `${file} is at schema version ${version}, newer than this binary's ${migrations.length}: run a newer clankerbox`,
-      });
-    }
-
-    if (version === migrations.length && id === applicationId) {
-      return;
-    }
-
-    yield* transaction(db, "migrate", () => {
-      for (const migration of migrations.slice(version)) {
-        db.exec(migration);
-      }
-
-      db.exec(`PRAGMA user_version = ${migrations.length}`);
+    yield* transaction(db, "initialize", () => {
+      db.exec(schema);
       db.exec(`PRAGMA application_id = ${applicationId}`);
     });
   });
@@ -557,7 +397,7 @@ export const open = (
     );
 
     yield* lock(db, stateDir);
-    yield* migrate(db, file);
+    yield* initialize(db, file);
 
     const prepare = (statement: string) =>
       Effect.try({

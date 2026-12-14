@@ -119,7 +119,7 @@ tester.run("allowed-imports", allowedImportsRule, {
       errors: [{ messageId: "notAllowed" }],
     },
     {
-      code: 'import { tailnet } from "../tailscale.ts";',
+      code: 'import { make } from "../tombstones.ts";',
       options: providerClient,
       errors: [{ messageId: "notAllowed" }],
     },

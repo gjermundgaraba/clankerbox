@@ -24,7 +24,7 @@ Each principle quotes what Gjermund actually said, with the decision that showed
 
    > "This is exactly the kind of weird corner case that is so unlikely to happen that I absolutely dont want special handling for it."
 
-4. **Churn and breaking changes are fine.** Keep no old shape or compatibility path only to avoid a break. Data already stored follows AGENTS.md's rules on migrations. When a break would lose production data or someone's work under way, say who loses what and ask Gjermund.
+4. **Churn and breaking changes are fine.** Keep no old shape or compatibility path only to avoid a break. When a break would lose production data or someone's work under way, say who loses what and ask Gjermund.
 
    > "churn and breaking changes are fine."
 

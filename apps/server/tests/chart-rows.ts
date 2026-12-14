@@ -27,7 +27,6 @@ export const facts = (fields?: Partial<Facts>): Facts => ({
   prepared: false,
   error: undefined,
   resize: undefined,
-  tailnet: false,
   source: { kind: "base" },
   hostKey: undefined,
   pin: "pin",
@@ -88,6 +87,5 @@ export const checkpointFacts = (
   labels: undefined,
   expiresAt: undefined,
   build: undefined,
-  tailnet: false,
   ...fields,
 });

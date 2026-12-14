@@ -10,7 +10,7 @@ import { Operations } from "../operations.ts";
 import { Runtime, stateIn } from "../runtime.ts";
 import type { HostSettings } from "../settings.ts";
 
-type Served = Pick<HostSettings, "id" | "bases" | "tailnet"> & {
+type Served = Pick<HostSettings, "id" | "bases"> & {
   readonly callers?: readonly Caller[] | undefined;
 };
 
@@ -31,7 +31,6 @@ const app = (config: Served) =>
             bases: [...config.bases.keys()],
             boot: operations.boot,
             ...(runtime.pin === undefined ? {} : { pin: runtime.pin }),
-            joins: config.tailnet === true,
           }),
         readMachines: ({ machines }) =>
           Effect.map(operations.read(machines), (observed) =>

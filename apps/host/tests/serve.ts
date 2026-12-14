@@ -12,19 +12,8 @@ import { loadConfig } from "../src/composition/config.ts";
 import { ephemeralPorts } from "../src/platform/ephemeral-ports.ts";
 import { fakeRuntime } from "./fake-runtime.ts";
 import type { FakeRuntimeName } from "./fake-runtime.ts";
-import {
-  fakeTailnet,
-  tailscaleRefuses,
-  runServe,
-  serveHost,
-  taking,
-} from "./serving.ts";
-import {
-  presets,
-  image as ubuntu,
-  startHost,
-  writeTailscaleStubs,
-} from "./support.ts";
+import { runServe, serveHost, taking } from "./serving.ts";
+import { presets, image as ubuntu, startHost } from "./support.ts";
 
 const usage =
   "usage: serve.ts <run-dir> <host-id> [smolvm|tart|fixed] [ram-budget-mib], with CLANKERBOX_FAKE_FAIL_FIND (names whose search fails), CLANKERBOX_FAKE_PIN and CLANKERBOX_HOST_CONFIG (a host config whose listen, publish, callers and tls the host takes) optional";
@@ -106,15 +95,10 @@ runServe(
         const dir = path.join(yield* scratch, "host");
         const kept = path.join(run, "runtimes", id);
 
-        if (fakeTailnet) {
-          writeTailscaleStubs(path.join(kept, "bin"), tailscaleRefuses);
-        }
-
         const listening = yield* configured;
 
         const host = yield* startHost(dir, {
           id,
-          tailnet: fakeTailnet,
           as: runtime,
           bases: new Map([[base, image]]),
           ...(port === undefined ? {} : { port }),

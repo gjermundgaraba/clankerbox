@@ -13,7 +13,6 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, FileSystem, Path, Schema } from "effect";
 
-import { TailnetSettings } from "../platform/tailscale.ts";
 import {
   defaultFailedRowsLast,
   defaultHookTimeoutSeconds,
@@ -28,7 +27,6 @@ const ServerConfigFile = Schema.Struct({
   tokens: Schema.optionalKey(Schema.Boolean),
   tls: Schema.optionalKey(TlsFiles),
   hookTimeout: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
-  tailnet: Schema.optionalKey(TailnetSettings),
   hosts: Schema.Array(
     Schema.Struct({
       id: HostId,
@@ -51,7 +49,6 @@ const decodeConfig = Schema.decodeUnknownEffect(
 );
 
 export interface ServerConfig extends ServerSettings {
-  readonly tailnet?: TailnetSettings | undefined;
   readonly tokens?: boolean | undefined;
   readonly tls?: Tls | undefined;
 }
@@ -142,7 +139,6 @@ export const loadConfig = (
         relative(decoded.authorizedKeys)
       ),
       hookTimeoutSeconds: decoded.hookTimeout ?? defaultHookTimeoutSeconds,
-      ...(decoded.tailnet === undefined ? {} : { tailnet: decoded.tailnet }),
       ...(decoded.tokens === true ? { tokens: true } : {}),
       ...(decoded.tls === undefined
         ? {}

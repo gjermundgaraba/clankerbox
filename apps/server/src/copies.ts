@@ -21,24 +21,23 @@ export interface Spec {
   readonly cpu: number;
   readonly ramMib: number;
   readonly diskGib: number;
-  readonly tailnet: boolean;
 }
 
 export const copied = (
   name: string,
-  { base, tailnet, cpu, ramMib, diskGib }: Spec,
+  { base, cpu, ramMib, diskGib }: Spec,
   size: SizeClass | undefined,
   traits: RuntimeTraits
 ): Effect.Effect<Spec, Unsizable> => {
   if (size === undefined) {
-    return Effect.succeed({ base, tailnet, cpu, ramMib, diskGib });
+    return Effect.succeed({ base, cpu, ramMib, diskGib });
   }
 
   const to = sizeClasses[size];
   const refusal = sizeRefusal(traits, name, { cpu, ramMib, diskGib }, to);
 
   return refusal === undefined
-    ? Effect.succeed({ base, tailnet, ...to })
+    ? Effect.succeed({ base, ...to })
     : Effect.fail(refusal);
 };
 

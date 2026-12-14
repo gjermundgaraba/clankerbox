@@ -66,7 +66,7 @@ const templateText = (template: Template, now: DateTime.Utc) =>
     ]),
     "",
     table([
-      ["BUILD", "SIZE", "CPU", "RAM", "DISK", "SETUP_TIMEOUT", "TAILNET"],
+      ["BUILD", "SIZE", "CPU", "RAM", "DISK", "SETUP_TIMEOUT"],
       ...template.builds.map((build) => [
         build.id,
         build.size ?? "-",
@@ -76,7 +76,6 @@ const templateText = (template: Template, now: DateTime.Utc) =>
         build.setupTimeoutSeconds === undefined
           ? "-"
           : formatSeconds(build.setupTimeoutSeconds),
-        build.tailnet === true ? "joins" : "-",
       ]),
     ]),
   ].join("\n");
@@ -87,7 +86,7 @@ export const buildTemplate = Command.make(
     ...mutationFlags,
     file: Argument.String("file").pipe(
       Argument.withDescription(
-        "A template file, such as web.yaml, which builds the template web: its base, the runtime to build it on, such as smolvm, which each clone runs on too, its size class, its setup, a script or a recipe directory holding setup.sh, against the file's directory, an optional setupTimeout, and tailnet: true, which runs the setup on the control plane's tailnet and joins each clone to it. The server runs the setup once, on a machine it copies and then deletes, and never keeps it."
+        "A template file, such as web.yaml, which builds the template web: its base, the runtime to build it on, such as smolvm, which each clone runs on too, its size class, its setup, a script or a recipe directory holding setup.sh, against the file's directory and an optional setupTimeout. The server runs the setup once, on a machine it copies and then deletes, and never keeps it."
       )
     ),
     ...hostArgument,

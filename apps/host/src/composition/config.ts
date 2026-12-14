@@ -30,7 +30,6 @@ const common = {
   stateDir: Schema.String,
   bases: Schema.Record(Schema.String, Schema.String),
   machinePorts: Schema.optionalKey(MachinePorts),
-  tailnet: Schema.optionalKey(Schema.Boolean),
   callers: Schema.optionalKey(Schema.String),
   tls: Schema.optionalKey(TlsFiles),
 };

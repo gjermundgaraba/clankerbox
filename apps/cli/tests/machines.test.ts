@@ -120,7 +120,6 @@ describe("machines", () => {
     const held = machine("dev", {
       ssh: { user: "admin", host: "100.64.0.7", port: 10_022 },
       hostKey: "ssh-ed25519 AAAAexample",
-      tailnet: { state: "joined", name: "dev.example.ts.net" },
     });
 
     const failing = machine("other", {
@@ -129,10 +128,6 @@ describe("machines", () => {
         message: "preparation exited 3",
         script: "preparation",
       }),
-      tailnet: {
-        state: "failed",
-        error: "tailscaled is NeedsMachineAuth, not signed in",
-      },
     });
 
     it.effect(
@@ -184,13 +179,12 @@ describe("machines", () => {
     );
 
     it.effect(
-      "get reads one machine a field a line, with what it was asked to be, its last error, its host key and its tailnet",
+      "get reads one machine a field a line, with what it was asked to be, its last error and its host key",
       () =>
         Effect.gen(function* () {
           const dir = yield* scratch;
           const config = yield* writeConfig(dir);
-          const unnamed = machine("plain", { tailnet: { state: "joined" } });
-          const stub = server({ machines: [held, failing, unnamed] });
+          const stub = server({ machines: [held, failing] });
 
           const fields = (id: string) =>
             Effect.map(
@@ -220,7 +214,6 @@ describe("machines", () => {
               ["SSH", "admin@100.64.0.7:10022"],
               ["ERROR", "-"],
               ["HOST_KEY", "ssh-ed25519 AAAAexample"],
-              ["TAILNET", "dev.example.ts.net"],
             ])
           );
           expect(yield* fields("other")).toStrictEqual(
@@ -230,22 +223,12 @@ describe("machines", () => {
               ["SSH", "-"],
               ["ERROR", "ScriptFailed: preparation exited 3"],
               ["HOST_KEY", "-"],
-              [
-                "TAILNET",
-                "failed: tailscaled is NeedsMachineAuth, not signed in",
-              ],
-            ])
-          );
-          expect(yield* fields("plain")).toStrictEqual(
-            expect.arrayContaining([
-              ["TAILNET", "joined, with no MagicDNS name"],
             ])
           );
           expect(JSON.parse(json.stdout)).toMatchObject({
             id: "dev",
             ssh: held.ssh,
             hostKey: held.hostKey,
-            tailnet: held.tailnet,
           });
           expect([
             gone.code,
@@ -421,7 +404,6 @@ describe("machines", () => {
             yield* run(["--base", "ubuntu"]),
             yield* run(["--size", "medium"]),
             yield* run(["--template", "web@x"]),
-            yield* run(["--template", "web", "--tailnet"]),
           ];
 
           expect(
@@ -443,11 +425,6 @@ describe("machines", () => {
               "create: give --template, or --base with --runtime and --size",
             ],
             [1, "Invalid", expect.stringContaining("create: --template: ")],
-            [
-              1,
-              "Invalid",
-              "create: a template's build says whether its clones join the tailnet, so --template takes no --tailnet: build it with tailnet: true",
-            ],
           ]);
           expect(stub.calls).toStrictEqual([]);
         })

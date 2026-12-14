@@ -63,13 +63,6 @@ export type Answer = typeof Answer.Type;
 
 const refused = (said: string): Answer => ({ took: false, said });
 
-const fakeTailnetSetting = process.env["CLANKERBOX_FAKE_TAILNET"];
-
-export const fakeTailnet =
-  fakeTailnetSetting === "1" || fakeTailnetSetting === "refuses";
-
-export const tailscaleRefuses = fakeTailnetSetting === "refuses";
-
 const landsLateBy = Duration.seconds(5);
 
 export interface Faulted {
@@ -414,7 +407,7 @@ const providerHost = (
 
       const context = yield* Layer.build(
         hostLayer(
-          { ...config, tailnet: fakeTailnet },
+          config,
           provider.layer(api, config),
           loopbackServer(port)
         ).pipe(
@@ -462,7 +455,7 @@ export const serveProvider = (provider: Provider, program: string) => {
     Effect.gen(function* () {
       if (runArg === undefined || second === undefined) {
         return yield* Effect.die(
-          `usage: serve.ts <run-dir> <host-id> [${provider.name}] [ram-budget-mib], or serve.ts <run-dir> --api, with CLANKERBOX_FAKE_TAILNET optional`
+          `usage: serve.ts <run-dir> <host-id> [${provider.name}] [ram-budget-mib], or serve.ts <run-dir> --api`
         );
       }
 

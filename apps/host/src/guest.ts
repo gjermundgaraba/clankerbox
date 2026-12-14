@@ -4,7 +4,7 @@ import type {
   Setup,
   ScriptFailed,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { Duration, Effect, Option, Redacted, Schema } from "effect";
+import { Duration, Effect } from "effect";
 import { Hex } from "effect/encoding";
 
 import { executed, limited, markName, ran, runInGuest } from "./exec.ts";
@@ -16,8 +16,6 @@ const preparationTimeout = Duration.seconds(60);
 
 const guestPath =
   "PATH=$root/usr/local/sbin:$root/usr/local/bin:$root/usr/sbin:$root/usr/bin:$root/sbin:$root/bin";
-
-const brewedPath = `${guestPath}:$root/opt/homebrew/bin`;
 
 const stateDir = "$root/var/lib/clankerbox";
 
@@ -35,7 +33,12 @@ const addingMissingKeys = [
 
 const sshdDropIn = "$root/etc/ssh/sshd_config.d/10-clankerbox.conf";
 
-const debianBase = [
+const baseScript = [
+  "set -eu",
+  "login=$1",
+  "root=${CLANKERBOX_ROOT-}",
+  guestPath,
+  `[ "$(uname -s)" = Linux ] || exit 0`,
   "if ! command -v apt-get >/dev/null 2>&1; then",
   `  echo "clankerbox prepares a linux base with apt-get, and this image has none: build on a Debian or Ubuntu image"`,
   "  exit 1",
@@ -43,21 +46,7 @@ const debianBase = [
   "export DEBIAN_FRONTEND=noninteractive",
   `rm -rf "$root/var/lib/apt/lists/"*`,
   "apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update",
-  "apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates curl openssh-server sudo perl libnss-myhostname",
-  `if [ "$joins" = joins ] && ! command -v tailscaled >/dev/null 2>&1; then`,
-  `  distro=$(. "$root/etc/os-release" && echo "$ID")`,
-  `  codename=$(. "$root/etc/os-release" && echo "$VERSION_CODENAME")`,
-  `  curl -fsSL "https://pkgs.tailscale.com/stable/$distro/$codename.noarmor.gpg" -o "$root/usr/share/keyrings/tailscale-archive-keyring.gpg"`,
-  `  chmod 0644 "$root/usr/share/keyrings/tailscale-archive-keyring.gpg"`,
-  `  curl -fsSL "https://pkgs.tailscale.com/stable/$distro/$codename.tailscale-keyring.list" -o "$root/etc/apt/sources.list.d/tailscale.list"`,
-  "  apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update",
-  "  apt-get -o Acquire::Retries=5 install -y --no-install-recommends tailscale",
-  "fi",
-  // systemd's own test that it booted the system:
-  // https://www.freedesktop.org/software/systemd/man/latest/sd_booted.html
-  `if [ "$joins" = joins ] && [ -d "$root/run/systemd/system" ] && systemctl cat tailscaled.service >/dev/null 2>&1; then`,
-  "  systemctl disable --now tailscaled.service",
-  "fi",
+  "apt-get -o Acquire::Retries=5 install -y --no-install-recommends openssh-server sudo perl libnss-myhostname",
   `if ! grep -q "^$login:" "$root/etc/passwd"; then`,
   `  useradd -m -s /bin/bash -U "$login"`,
   "fi",
@@ -66,25 +55,6 @@ const debianBase = [
   `chmod 440 "$root/etc/sudoers.d/clankerbox.new"`,
   `mv -f "$root/etc/sudoers.d/clankerbox.new" "$root/etc/sudoers.d/clankerbox"`,
   `echo 'PermitRootLogin no' >"${sshdDropIn}"`,
-];
-
-const macosBase = [
-  `if [ "$joins" = joins ] && ! command -v tailscaled >/dev/null 2>&1; then`,
-  `  sudo -n -u "$login" -H env HOMEBREW_NO_AUTO_UPDATE=1 "$root/opt/homebrew/bin/brew" install --quiet tailscale`,
-  "fi",
-];
-
-const baseScript = [
-  "set -eu",
-  "login=$1",
-  "joins=$2",
-  "root=${CLANKERBOX_ROOT-}",
-  brewedPath,
-  `if [ "$(uname -s)" = Linux ]; then`,
-  ...debianBase.map((line) => `  ${line}`),
-  "else",
-  ...macosBase.map((line) => `  ${line}`),
-  "fi",
   "",
 ].join("\n");
 
@@ -92,8 +62,7 @@ const baseTimeout = Duration.minutes(10);
 
 export const prepareBase = (
   runtime: Runtime,
-  machine: Target,
-  joins: boolean
+  machine: Target
 ): Effect.Effect<void, RuntimeError | ScriptFailed> =>
   Effect.asVoid(
     runInGuest(
@@ -101,14 +70,7 @@ export const prepareBase = (
       "preparation",
       machine,
       {
-        argv: [
-          "/bin/sh",
-          "-c",
-          baseScript,
-          "clankerbox-base",
-          loginUser,
-          joins ? "joins" : "nojoin",
-        ],
+        argv: ["/bin/sh", "-c", baseScript, "clankerbox-base", loginUser],
       },
       baseTimeout
     )
@@ -254,215 +216,6 @@ export const addMissingKeys = (
 
 const hostKeyMarker = "clankerbox-host-key: ";
 
-const tailnetDir = `${stateDir}/tailscale`;
-
-const nodeProcess = [
-  `pid=$(cat "${tailnetDir}/tailscaled.pid" 2>/dev/null || true)`,
-  `comm=$(cat "$root/proc/$pid/comm" 2>/dev/null || ps -p "$pid" -o comm= 2>/dev/null || true)`,
-];
-
-const dropNode = [
-  ...nodeProcess,
-  `case "$comm" in *tailscaled) kill -9 "$pid" 2>/dev/null || true ;; esac`,
-  `rm -rf "${tailnetDir}"`,
-];
-
-const resolver = `${stateDir}/resolv.conf`;
-
-// smolvm refreshes /etc/resolv.conf when it reuses or remounts a persistent overlay:
-// https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-agent/src/storage.rs#L4558-L4597
-// Tailscale puts its own back only while the overwrites differ and stay under 10 in 5 seconds:
-// https://github.com/tailscale/tailscale/blob/v1.104.6/net/dns/direct.go#L511
-// and writes in place a file it can't rename, as a bind mount is:
-// https://github.com/tailscale/tailscale/blob/v1.104.6/net/dns/direct.go#L271-L277
-const ownResolver = [
-  `if [ "$(uname -s)" = Linux ] && [ -f "$root/etc/resolv.conf" ] && [ ! -L "$root/etc/resolv.conf" ] && ! mountpoint -q "$root/etc/resolv.conf"; then`,
-  `  cat "$root/etc/resolv.conf" >"${resolver}"`,
-  `  mount --bind "${resolver}" "$root/etc/resolv.conf"`,
-  "fi",
-];
-
-const tailnetMarker = "clankerbox-tailnet: ";
-
-export const tailnetScript = [
-  "set -eu",
-  "hostname=$1",
-  "user=$2",
-  "joining=${3-}",
-  "root=${CLANKERBOX_ROOT-}",
-  brewedPath,
-  `dir="${tailnetDir}"`,
-  String.raw`ts() { tailscale --socket="$dir/tailscaled.sock" "$@"; }`,
-  String.raw`status() { ts status --json --peers=false 2>/dev/null | tr -d '\n'; }`,
-  String.raw`up() { ts up --reset --hostname="$hostname" $prefs --timeout=60s "$@"; }`,
-  // A map request for a node control no longer has fails with its 404, which tailscaled logs, and
-  // the node isn't online; the log keeps the line after a later login succeeds:
-  // https://github.com/tailscale/tailscale/blob/v1.104.6/control/controlclient/direct.go#L1215
-  // https://github.com/tailscale/tailscale/blob/v1.104.6/ipn/ipnlocal/local.go#L1881
-  String.raw`lost() { ! status | grep -Eq '"Online": *true' && grep -q 'initial fetch failed 404' "$dir/tailscaled.log" 2>/dev/null; }`,
-  "if ! command -v tailscaled >/dev/null 2>&1 || ! command -v tailscale >/dev/null 2>&1; then",
-  `  echo '${tailnetMarker}missing'`,
-  "  exit 0",
-  "fi",
-  "prefs=--accept-dns",
-  `if [ "$(uname -s)" = Linux ]; then prefs="$prefs --netfilter-mode=off"; fi`,
-  `if [ "$joining" = rejoin ]; then`,
-  ...dropNode.map((line) => `  ${line}`),
-  "fi",
-  `mkdir -p "$dir"`,
-  `chmod 711 "$dir"`,
-  ...ownResolver,
-  `if [ "$joining" != join ]; then`,
-  ...nodeProcess.map((line) => `  ${line}`),
-  // The CLI retries socket connection errors for 2 seconds, and up to 5 while tailscaled runs:
-  // https://github.com/tailscale/tailscale/blob/v1.104.4/safesocket/safesocket.go#L43
-  "  answering=",
-  "  stuck=",
-  "  started=",
-  `  case "$comm" in *tailscaled) if ts status --json >/dev/null 2>&1; then answering=1; else stuck=1; fi ;; esac`,
-  `  if [ -n "$stuck" ]; then`,
-  `    kill -9 "$pid" 2>/dev/null || true`,
-  "    waited=0",
-  String.raw`    while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 50 ]; do`,
-  "      sleep 0.1",
-  "      waited=$((waited + 1))",
-  "    done",
-  "  fi",
-  `  if [ -z "$answering" ]; then`,
-  "    if command -v setsid >/dev/null 2>&1; then detach=setsid; else detach=nohup; fi",
-  `    TS_PERMIT_CERT_UID="$user" "$detach" tailscaled --statedir="$dir/state" --socket="$dir/tailscaled.sock" --port=0 </dev/null >"$dir/tailscaled.log" 2>&1 &`,
-  "    started=$!",
-  `    echo "$started" >"$dir/tailscaled.pid"`,
-  "  fi",
-  "  waited=0",
-  String.raw`  until status | grep -Eq '"BackendState": *"(Running|NeedsLogin|NeedsMachineAuth|Stopped)"' || lost || [ "$waited" -ge 150 ] || { [ -n "$started" ] && ! kill -0 "$started" 2>/dev/null; }; do`,
-  "    sleep 0.1",
-  "    waited=$((waited + 1))",
-  "  done",
-  "fi",
-  `case "$joining" in`,
-  "  join | rejoin)",
-  `    key=$(mktemp "$dir/key.XXXXXX")`,
-  `    trap 'rm -f "$key"' EXIT`,
-  `    cat >"$key"`,
-  `    up --auth-key="file:$key"`,
-  "    ;;",
-  "  *)",
-  `    if [ -n "$(status)" ]; then`,
-  "      ts set $prefs",
-  "    fi",
-  "    waited=0",
-  String.raw`    while status | grep -Eq '"BackendState": *"Running"' && status | grep -Eq '"Online": *false' && ! lost && [ "$waited" -lt 100 ]; do`,
-  "      sleep 0.1",
-  "      waited=$((waited + 1))",
-  "    done",
-  "    if lost; then",
-  `      echo '${tailnetMarker}lost'`,
-  "      exit 0",
-  "    fi",
-  "    ;;",
-  "esac",
-  `printf '${tailnetMarker}%s\\n' "$(status)"`,
-  "",
-].join("\n");
-
-const dnsBeforeJoin = `${stateDir}/resolv.conf.before-join`;
-
-export const beforeJoinScript = [
-  "set -eu",
-  "root=${CLANKERBOX_ROOT-}",
-  brewedPath,
-  `mkdir -p "${stateDir}"`,
-  `rm -f "${dnsBeforeJoin}"`,
-  `if [ -e "$root/etc/resolv.conf" ]; then`,
-  `  cat "$root/etc/resolv.conf" >"${dnsBeforeJoin}"`,
-  "fi",
-  "",
-].join("\n");
-
-const scrubMarker = "clankerbox-scrub: ";
-
-export const scrubScript = [
-  "set -eu",
-  "root=${CLANKERBOX_ROOT-}",
-  brewedPath,
-  ...nodeProcess,
-  `case "$comm" in *tailscaled)`,
-  `  if ! tailscale --socket="${tailnetDir}/tailscaled.sock" logout >/dev/null 2>&1; then`,
-  `    echo '${scrubMarker}its logout failed, so its node stays on the tailnet until Tailscale drops it as ephemeral'`,
-  "  fi ;;",
-  "esac",
-  ...dropNode,
-  `if [ -e "${dnsBeforeJoin}" ]; then`,
-  `  if [ "$(cat "${dnsBeforeJoin}")" != "$(cat "$root/etc/resolv.conf" 2>/dev/null || true)" ]; then`,
-  `    if [ "$(uname -s)" = Linux ]; then`,
-  `      cat "${dnsBeforeJoin}" >"$root/etc/resolv.conf"`,
-  `      echo '${scrubMarker}its /etc/resolv.conf still differed after the logout from what it was before the join, so it is restored'`,
-  "    else",
-  `      echo '${scrubMarker}its /etc/resolv.conf differs from what it was before the join, and its build keeps it'`,
-  "    fi",
-  "  fi",
-  `  rm -f "${dnsBeforeJoin}"`,
-  "fi",
-  "",
-].join("\n");
-
-export type TailnetReport =
-  | { readonly state: "missing" }
-  | { readonly state: "lost" }
-  | {
-      readonly state: "reported";
-      readonly backend: string;
-      readonly name: string | undefined;
-    };
-
-const TailscaleStatus = Schema.fromJsonString(
-  Schema.Struct({
-    BackendState: Schema.String,
-    Self: Schema.optionalKey(
-      Schema.NullOr(
-        Schema.Struct({ DNSName: Schema.optionalKey(Schema.String) })
-      )
-    ),
-  })
-);
-
-const decodeStatus = Schema.decodeUnknownOption(TailscaleStatus);
-
-export const tailnetIn = (output: string): TailnetReport | undefined => {
-  const line = output
-    .split("\n")
-    .findLast((candidate) => candidate.startsWith(tailnetMarker))
-    ?.slice(tailnetMarker.length)
-    .trim();
-
-  if (line === undefined) {
-    return undefined;
-  }
-
-  if (line === "missing" || line === "lost") {
-    return { state: line };
-  }
-
-  if (line === "") {
-    return { state: "reported", backend: "unreachable", name: undefined };
-  }
-
-  return Option.getOrUndefined(
-    Option.map(decodeStatus(line), ({ BackendState, Self }): TailnetReport => {
-      const name = Self?.DNSName?.replace(/\.$/u, "");
-
-      return {
-        state: "reported",
-        backend: BackendState,
-        name: name === "" ? undefined : name,
-      };
-    })
-  );
-};
-
-const keyWanted = "$state/host-key-wanted";
-
 export const identityScript = [
   "set -eu",
   "instance=$1",
@@ -480,11 +233,9 @@ export const identityScript = [
   "    fi",
   `    perl -e 'open(my $f, "<", $ARGV[0]) or die "$ARGV[0]: $!\\n"; ioctl($f, 0x5207, 0) or die "RNDRESEEDCRNG: $!\\n"' "$root/dev/urandom"`,
   "  fi",
-  ...dropNode.map((line) => `  ${line}`),
-  `  if ls "$root"/etc/ssh/ssh_host_*_key >/dev/null 2>&1 || [ -e "${keyWanted}" ]; then`,
+  `  if ls "$root"/etc/ssh/ssh_host_*_key >/dev/null 2>&1; then`,
   `    rm -f "$root"/etc/ssh/ssh_host_*`,
   `    ssh-keygen -q -t ed25519 -N '' -f "$root/etc/ssh/ssh_host_ed25519_key"`,
-  `    rm -f "${keyWanted}"`,
   "  fi",
   `  pid=$(cat "$root/run/sshd.pid" 2>/dev/null || true)`,
   `  if [ -n "$pid" ] && [ "$(cat "$root/proc/$pid/comm" 2>/dev/null || true)" = sshd ]; then`,
@@ -577,71 +328,6 @@ export const prepare = (
     { argv: ["/bin/sh", "-c", startScript, "clankerbox-start"] },
     preparationTimeout
   ).pipe(Effect.map(hostKeyIn));
-
-export const tailnetTimeout = Duration.seconds(90);
-
-interface TailnetJoin {
-  readonly key: Redacted.Redacted;
-  readonly rejoin: boolean;
-}
-
-export const checkTailnet = (
-  runtime: Runtime,
-  machine: Target,
-  hostname: string,
-  join?: TailnetJoin
-): Effect.Effect<TailnetReport | undefined, RuntimeError | ScriptFailed> =>
-  runInGuest(
-    runtime,
-    "tailnet",
-    machine,
-    {
-      argv: [
-        "/bin/sh",
-        "-c",
-        tailnetScript,
-        "clankerbox-tailnet",
-        hostname,
-        loginUser,
-        ...(join === undefined ? [] : [join.rejoin ? "rejoin" : "join"]),
-      ],
-      stdin: join === undefined ? undefined : Redacted.value(join.key),
-    },
-    tailnetTimeout
-  ).pipe(Effect.map(tailnetIn));
-
-export const rememberDns = (
-  runtime: Runtime,
-  machine: Target
-): Effect.Effect<void, RuntimeError | ScriptFailed> =>
-  Effect.asVoid(
-    runInGuest(
-      runtime,
-      "tailnet",
-      machine,
-      { argv: ["/bin/sh", "-c", beforeJoinScript, "clankerbox-dns"] },
-      preparationTimeout
-    )
-  );
-
-export const scrubNode = (
-  runtime: Runtime,
-  machine: Target
-): Effect.Effect<readonly string[], RuntimeError | ScriptFailed> =>
-  runInGuest(
-    runtime,
-    "tailnet",
-    machine,
-    { argv: ["/bin/sh", "-c", scrubScript, "clankerbox-scrub"] },
-    tailnetTimeout
-  ).pipe(
-    Effect.map((output) =>
-      output
-        .split("\n")
-        .filter((line) => line.startsWith(scrubMarker))
-        .map((line) => line.slice(scrubMarker.length))
-    )
-  );
 
 const flushScript = ["root=${CLANKERBOX_ROOT-}", guestPath, "sync"].join("\n");
 

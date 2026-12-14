@@ -1,5 +1,3 @@
-import path from "node:path";
-
 import { Effect, Layer } from "effect";
 import type { Duration } from "effect";
 
@@ -9,9 +7,8 @@ import { fakeBoat, fakeBoatSsh } from "./fake-boat.ts";
 import type { FakeBoat } from "./fake-boat.ts";
 import { fakeSmolCloud } from "./fake-smol-cloud.ts";
 import type { FakeSmolCloud } from "./fake-smol-cloud.ts";
-import { fakeTailnet, tailscaleRefuses } from "./serving.ts";
 import type { Provider } from "./serving.ts";
-import { image, writeTailscaleStubs } from "./support.ts";
+import { image } from "./support.ts";
 
 const smolCloudKey = "fake-smol-cloud-key";
 
@@ -25,24 +22,18 @@ export const smolCloud = (): Provider<FakeSmolCloud> => ({
         key: smolCloudKey,
         onCall: record?.call,
       }),
-      (fake) => {
-        if (fakeTailnet) {
-          writeTailscaleStubs(path.join(dir, "bin"), tailscaleRefuses);
-        }
-
-        return {
-          fake,
-          url: fake.url,
-          key: smolCloudKey,
-          faults: fake.faults,
-          holdCapture: fake.holdCapture,
-          drift: {
-            _tag: "never",
-            because:
-              "a smol cloud machine's name holds its instance, which a host isn't told by the machine's name",
-          },
-        };
-      }
+      (fake) => ({
+        fake,
+        url: fake.url,
+        key: smolCloudKey,
+        faults: fake.faults,
+        holdCapture: fake.holdCapture,
+        drift: {
+          _tag: "never",
+          because:
+            "a smol cloud machine's name holds its instance, which a host isn't told by the machine's name",
+        },
+      })
     ),
   layer: (api, host) =>
     SmolCloud.layer({ apiKeyFile: api.keyFile, api: api.url }, host),

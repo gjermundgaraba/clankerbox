@@ -185,7 +185,6 @@ const restoringOf = (sandbox: Sandbox | undefined): Restoring => ({
   hydrated: sandbox?.hydrated !== false,
 });
 
-// A Boat guest joined to the tailnet before hydration can lose its Tailscale socket:
 // https://github.com/gjermundgaraba/clankerbox/commit/76595efc5f688dac1970a2549c8fbe5a99e6d5fe
 const restored = (
   found: Restoring

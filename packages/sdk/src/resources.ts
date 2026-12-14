@@ -136,35 +136,6 @@ export const SshLogin = Schema.Struct({
 
 export type SshLogin = typeof SshLogin.Type;
 
-/**
- * A running machine's place on the tailnet, as its host checked it: `joined` once `tailscaled` runs
- * signed in, with the MagicDNS name Tailscale gave it, if any; `failed` with why; or `missing` when
- * the guest has no `tailscaled`.
- */
-export const TailnetStatus = Schema.Union([
-  Schema.Struct({
-    state: Schema.Literal("joined"),
-    name: Schema.optionalKey(Schema.String),
-  }),
-  Schema.Struct({ state: Schema.Literal("failed"), error: Schema.String }),
-  Schema.Struct({ state: Schema.Literal("missing") }),
-]).annotate({ identifier: "TailnetStatus" });
-
-export type TailnetStatus = typeof TailnetStatus.Type;
-
-/**
- * The place on the tailnet of a machine that requests one: its `TailnetStatus` as its host last
- * checked it while it runs, or `pending` while it doesn't, or hasn't been checked since it last
- * started. Kept in the control plane's memory only: each start checks again, a joined machine is
- * checked again every half hour or so, and a failed one sooner, waiting longer after each failure.
- */
-export const MachineTailnet = Schema.Union([
-  ...TailnetStatus.members,
-  Schema.Struct({ state: Schema.Literal("pending") }),
-]).annotate({ identifier: "MachineTailnet" });
-
-export type MachineTailnet = typeof MachineTailnet.Type;
-
 const buildNumber = /^[1-9][0-9]*$/u;
 
 const isName = Schema.is(Name);
@@ -232,9 +203,8 @@ export type Unasked = typeof Unasked.Type;
  * `<type> <base64>`, is on a machine once preparation has read one from its sshd, which a machine
  * made from a base its host doesn't prepare may lack. `ssh` is the login sshd answers: it is only
  * on a machine with a `hostKey` and an endpoint, while it runs, or while its host can't be read
- * (`state` `unknown`) and it was last read running and is asked to run still. `tailnet` is on a
- * machine that requests the tailnet, as a create from a base asks, its template's build asked, or
- * the source of its fork or restore asked. `boots` counts the cold boots the machine ran in that the
+ * (`state` `unknown`) and it was last read running and is asked to run still.
+ * `boots` counts the cold boots the machine ran in that the
  * control plane knows of: its first, each start that booted it from stopped, and each read that
  * found it running while asked to stay stopped. No runtime reports a reboot in place, or a stop and
  * start it made by itself between two reads, so an unchanged count doesn't prove the machine's
@@ -261,7 +231,6 @@ export const Machine = Schema.Struct({
   unasked: Schema.optionalKey(Unasked),
   ssh: Schema.optionalKey(SshLogin),
   hostKey: Schema.optionalKey(Schema.String),
-  tailnet: Schema.optionalKey(MachineTailnet),
 }).annotate({ identifier: "Machine" });
 
 export type Machine = typeof Machine.Type;
@@ -319,9 +288,9 @@ const BuildPhase = Schema.Literals(["building", "ready", "failed"]);
 
 /**
  * One build of a template: a machine made from `base` on `host` in the size class given, its setup
- * run within `setupTimeoutSeconds`, on the tailnet with `tailnet`, copied and deleted. The copy
- * stays on `host`, and every machine cloned from the build runs there. With `tailnet`, each machine
- * cloned from it joins the tailnet too. A create clones a build only `ready`, at its sizes, or in a
+ * run within `setupTimeoutSeconds`, copied and deleted. The copy
+ * stays on `host`, and every machine cloned from the build runs there.
+ * A create clones a build only `ready`, at its sizes, or in a
  * class with at least its RAM and disk. A failed build, including one cut short by a control plane
  * restart, keeps its `error` until a later build ends. If a host loses the copy, the build still
  * reads `ready` with an `error` and can't be cloned until the template is built again.
@@ -336,7 +305,6 @@ export const Build = Schema.Struct({
   ...Sizes.fields,
   size: Schema.optionalKey(SizeClass),
   setupTimeoutSeconds: Schema.optionalKey(Size),
-  tailnet: Schema.optionalKey(Schema.Literal(true)),
 }).annotate({ identifier: "Build" });
 
 export type Build = typeof Build.Type;
@@ -579,7 +547,6 @@ const fromBase = {
   runtime: RuntimeName,
   size: SizeClass,
   ...placed,
-  tailnet: Schema.optionalKey(Schema.Literal(true)),
 };
 
 /** Clone a template build on its host, at its sizes or in the class given, without running setup. */
@@ -587,9 +554,7 @@ export const TemplateSpec = Schema.Struct(fromTemplate);
 
 /**
  * A base on `runtime`, in the size class given, with no setup run: only a template's build runs one.
- * Only a host of that runtime takes it, a host a full one moves it on to included. With `tailnet`,
- * the machine joins the control plane's tailnet, and only a host that joins machines to it takes
- * it.
+ * Only a host of that runtime takes it, a host a full one moves it on to included.
  */
 export const BaseSpec = Schema.Struct(fromBase);
 
@@ -759,8 +724,7 @@ export type ResizeRequest = typeof ResizeRequest.Type;
 /**
  * A build of `template` from `base` on `runtime` in its size class, with `setup`, on `host` if one is
  * named. Each build gives them all, and a setup without a timeout takes the host's. Each clone
- * runs on the host that built it. With `tailnet`, setup runs on the control plane's tailnet and
- * each clone joins it.
+ * runs on the host that built it.
  */
 export const BuildRequest = Schema.Struct({
   template: Name,

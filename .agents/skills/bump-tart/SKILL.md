@@ -131,8 +131,8 @@ Each: what Tart does, where, and what of ours depends on it.
   (`hasVMsWithMACAddress`, Commands/Clone.swift;
   `hasRunningMACCollision`, Commands/Run.swift). Ours: no `--random-mac`;
   `tart set --random-serial` once per clone.
-- A local VM name only has to be free of `/` (`validate`,
-  Commands/Clone.swift). Ours: `machineName` and `checkpointName`,
+- A local VM name only has to be free of `/` (Commands/Clone.swift).
+  Ours: `machineName` and `checkpointName`,
   `cbx-<host>-{m,c}-<name>-<inst>`.
 - `tart set --disk-size` only grows a disk, in GB (10^9 bytes); a smaller size
   throws "new disk size … should be larger than the current disk size" for a

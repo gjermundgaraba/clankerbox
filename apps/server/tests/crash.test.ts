@@ -80,7 +80,6 @@ const unsent = (
     boot: freshBoot(boot),
     pin: undefined,
     id: `unsent-${name}`,
-    joins: false,
     at: DateTime.makeUnsafe(0),
     stoppedUnasked: new Internal({ message: "stopped unasked" }),
   });
@@ -592,49 +591,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a row an upgrade left with its port and no handle or address is filled from its host's next adopt, and reads the ssh it had",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* running({ recheck: Duration.millis(50) });
-        const client = yield* clientOf(served.url);
-        const [host] = served.hosts;
-
-        const made = yield* createWithLogin(client, "dev");
-
-        const before = Option.getOrThrow(
-          yield* served.store.findMachine("dev")
-        );
-
-        yield* patched(served.store, "dev", {
-          handle: undefined,
-          endpoint: { port: made.ssh?.port ?? 0 },
-        });
-
-        const upgraded = yield* client.getMachine({ id: "dev" });
-
-        yield* restartedHost(host!);
-
-        const filled = yield* eventually(
-          served.store.findMachine("dev"),
-          Option.exists(
-            ({ handle, endpoint }) =>
-              handle !== undefined && endpoint?.host !== undefined
-          )
-        );
-
-        expect(upgraded.ssh).toBeUndefined();
-        expect(
-          Option.map(filled, ({ handle, endpoint }) => ({ handle, endpoint }))
-        ).toStrictEqual(
-          Option.some({ handle: before.handle, endpoint: before.endpoint })
-        );
-        expect((yield* client.getMachine({ id: "dev" })).ssh).toStrictEqual(
-          made.ssh
-        );
-      })
-  );
-
-  it.effect(
     "a relayed host that restarts is told the machines it holds, once, and reaches each again where its row says",
     () =>
       Effect.gen(function* () {
@@ -745,69 +701,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           before[1],
         ]);
         expect(adoptsOf(lines, "broken")).toBe(adopted);
-      })
-  );
-
-  it.effect(
-    "a checkpoint row an upgrade left with no handle, a build's copy or a capture, keeps none, and a create or restore from it reaches it with no search, or is Missing once its files are gone",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* running({ recheck: Duration.millis(50) });
-        const client = yield* clientOf(served.url);
-        const [host] = served.hosts;
-
-        yield* client.buildTemplate({
-          ...request("unused"),
-          template: "web",
-          setup: { script: "#!/bin/sh\n" },
-        });
-        yield* client.createMachine(request("dev"));
-        yield* client.captureCheckpoint({ machine: "dev", name: "snap" });
-        yield* client.captureCheckpoint({ machine: "dev", name: "gone" });
-
-        const handles = Effect.map(served.store.checkpoints, (rows) =>
-          rows.map(({ name, handle }) => [name, handle] as const)
-        );
-
-        const before = yield* handles;
-
-        for (const [name, handle] of before) {
-          host!.fake.failFind(
-            name,
-            new Internal({ message: "database is locked" })
-          );
-          yield* served.store.advance("checkpoint", name, (row) => ({
-            next: { ...row, handle: undefined },
-            finish: false,
-          }));
-
-          if (name === "gone" && handle !== undefined) {
-            yield* host!.fake.lose(handle);
-          }
-        }
-
-        const created = yield* client.createMachine({
-          id: "fast",
-          template: "web",
-        });
-
-        const restored = yield* client.restoreMachine({
-          checkpoint: "snap",
-          name: "copy",
-        });
-
-        const refused = yield* Effect.flip(
-          client.restoreMachine({ checkpoint: "gone", name: "other" })
-        );
-
-        expect([created.phase, restored.phase]).toStrictEqual([
-          "settled",
-          "settled",
-        ]);
-        expect(refused).toMatchObject({ _tag: "Missing", checkpoint: "gone" });
-        expect(yield* handles).toStrictEqual(
-          before.map(([name]) => [name, undefined])
-        );
       })
   );
 

@@ -163,7 +163,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           bases: ["ubuntu"],
           boot: operations.boot,
           pin: "fake 1",
-          joins: false,
         });
       })
   );

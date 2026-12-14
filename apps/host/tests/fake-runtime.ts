@@ -199,10 +199,6 @@ export const furnish = (root: string, stubs: string): void => {
   mkdirSync(path.join(root, "var", "tmp"), { recursive: true });
   mkdirSync(bin, { recursive: true });
   mkdirSync(path.join(root, "etc"), { recursive: true });
-  writeFileSync(
-    path.join(root, "etc", "os-release"),
-    "ID=debian\nVERSION_CODENAME=bookworm\n"
-  );
   symlinkSync(stubs, path.join(root, "usr", "local", "bin"));
   symlinkSync(bin, path.join(root, "bin"));
 
@@ -242,26 +238,8 @@ export const writeStubs = (dir: string, uname = "Linux"): string => {
         'HOME=$CLANKERBOX_ROOT/home/$user CLANKERBOX_USER=$user exec "$@"',
       ].join("\n"),
     ],
-    ["mountpoint", 'grep -qxF -e "$2" "$CLANKERBOX_ROOT/mounted" 2>/dev/null'],
-    [
-      "mount",
-      [
-        'echo "$3" >>"$CLANKERBOX_ROOT/mounted"',
-        'echo "mount $*" >>"$CLANKERBOX_ROOT/mounts"',
-      ].join("\n"),
-    ],
     ["perl", `echo "perl $3" >>"$CLANKERBOX_ROOT/calls"`],
     ["apt-get", `echo "apt-get $*" >>"$CLANKERBOX_ROOT/calls"`],
-    [
-      "curl",
-      [
-        `echo "curl $*" >>"$CLANKERBOX_ROOT/calls"`,
-        'while [ "$#" -gt 0 ]; do',
-        '  if [ "$1" = -o ]; then mkdir -p "${2%/*}" && : >"$2"; fi',
-        "  shift",
-        "done",
-      ].join("\n"),
-    ],
     [
       "useradd",
       [
@@ -269,14 +247,6 @@ export const writeStubs = (dir: string, uname = "Linux"): string => {
         "for user do :; done",
         'mkdir -p "$CLANKERBOX_ROOT/etc" "$CLANKERBOX_ROOT/home/$user"',
         'echo "$user:x:1000:1000::/home/$user:/bin/sh" >>"$CLANKERBOX_ROOT/etc/passwd"',
-      ].join("\n"),
-    ],
-    ["brew", `echo "brew $*" >>"$CLANKERBOX_ROOT/calls"`],
-    [
-      "systemctl",
-      [
-        'if [ "$1" = cat ]; then [ -e "$CLANKERBOX_ROOT/lib/systemd/system/$2" ]; exit; fi',
-        'echo "systemctl $*" >>"$CLANKERBOX_ROOT/calls"',
       ].join("\n"),
     ],
     [
@@ -299,90 +269,6 @@ export const writeStubs = (dir: string, uname = "Linux"): string => {
   }
 
   return bin;
-};
-
-export const baseResolver = "192.168.64.1";
-
-export const tailnetResolver = "100.100.100.100";
-
-export const writeTailscaleStubs = (bin: string, refuses = false): void => {
-  mkdirSync(bin, { recursive: true });
-
-  const running = String.raw`{\n  "BackendState": "Running",\n  "Self": {\n    "ID": "n2",\n    "DNSName": "linux-dev.example.ts.net.",\n    "Online": true\n  }\n}\n`;
-  const offline = String.raw`{\n  "BackendState": "Running",\n  "Self": {\n    "ID": "n2",\n    "DNSName": "linux-dev.example.ts.net.",\n    "Online": false\n  }\n}\n`;
-  const needsLogin = String.raw`{\n  "BackendState": "NeedsLogin",\n  "Self": {\n    "ID": "n1",\n    "DNSName": ""\n  }\n}\n`;
-
-  const stubs: ReadonlyArray<readonly [string, string]> = [
-    [
-      "tailscaled",
-      [
-        'echo "tailscaled $*" >>"$CLANKERBOX_ROOT/calls"',
-        'env >"$CLANKERBOX_ROOT/tailscaled.env"',
-        ': >"$CLANKERBOX_ROOT/daemon"',
-        'mkdir -p "$CLANKERBOX_ROOT/proc/$$"',
-        'echo tailscaled >"$CLANKERBOX_ROOT/proc/$$/comm"',
-      ].join("\n"),
-    ],
-    [
-      "tailscale",
-      [
-        'case " $* " in',
-        '  *" up "*)',
-        '    echo "tailscale $*" >>"$CLANKERBOX_ROOT/calls"',
-        '    for arg in "$@"; do',
-        '      case "$arg" in',
-        "        --auth-key=file:*)",
-        "          key=${arg#--auth-key=file:}",
-        '          cp "$key" "$CLANKERBOX_ROOT/key-seen"',
-        '          ls -l "$key" | cut -c1-10 >"$CLANKERBOX_ROOT/key-mode"',
-        "          ;;",
-        "      esac",
-        "    done",
-        ...(refuses
-          ? [
-              `    echo 'backend error: invalid key: unable to validate API key' >&2`,
-              "    exit 1",
-            ]
-          : []),
-        `    printf '${running}' >"$CLANKERBOX_ROOT/status.json"`,
-        '    rm -f "$CLANKERBOX_ROOT/node-removed"',
-        '    mkdir -p "$CLANKERBOX_ROOT/etc"',
-        `    echo 'nameserver ${tailnetResolver}' >"$CLANKERBOX_ROOT/etc/resolv.conf"`,
-        "    ;;",
-        '  *" logout "*)',
-        '    echo "tailscale $*" >>"$CLANKERBOX_ROOT/calls"',
-        '    rm -f "$CLANKERBOX_ROOT/status.json"',
-        "    ;;",
-        '  *" set "*)',
-        '    echo "tailscale $*" >>"$CLANKERBOX_ROOT/calls"',
-        "    ;;",
-        '  *" status "*)',
-        '    if [ ! -e "$CLANKERBOX_ROOT/daemon" ]; then',
-        '      cat "$CLANKERBOX_ROOT/var/lib/clankerbox/tailscale/tailscaled.pid" 2>/dev/null >>"$CLANKERBOX_ROOT/refused" || echo none >>"$CLANKERBOX_ROOT/refused"',
-        "      exit 1",
-        "    fi",
-        '    if [ ! -e "$CLANKERBOX_ROOT/status.json" ]; then',
-        `      printf '${needsLogin}'`,
-        '    elif [ -e "$CLANKERBOX_ROOT/node-removed" ] && [ -e "$CLANKERBOX_ROOT/var/lib/clankerbox/tailscale/state/tailscaled.state" ]; then',
-        `      echo 'Received error: PollNetMap: initial fetch failed 404: node not found' >>"$CLANKERBOX_ROOT/var/lib/clankerbox/tailscale/tailscaled.log"`,
-        `      printf '${offline}'`,
-        '    elif [ -e "$CLANKERBOX_ROOT/control-unreachable" ]; then',
-        `      printf '${offline}'`,
-        "    else",
-        '      cat "$CLANKERBOX_ROOT/status.json"',
-        "    fi",
-        "    ;;",
-        "esac",
-      ].join("\n"),
-    ],
-  ];
-
-  for (const [name, body] of stubs) {
-    const file = path.join(bin, name);
-
-    writeFileSync(file, `#!/bin/sh\n${body}\n`);
-    chmodSync(file, 0o755);
-  }
 };
 
 interface FakeMachine {
@@ -896,12 +782,6 @@ export const fakeRuntime = (options: FakeOptions) => {
                 images.set(machine.name, image);
                 const root = path.join(options.dir, "roots", machine.instance);
 
-                await mkdir(path.join(root, "dev"), { recursive: true });
-                await mkdir(path.join(root, "etc"), { recursive: true });
-                await writeFile(
-                  path.join(root, "etc", "resolv.conf"),
-                  `nameserver ${baseResolver}\n`
-                );
                 furnish(root, bin);
 
                 if (preset.uname === "Darwin") {

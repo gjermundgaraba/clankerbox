@@ -11,7 +11,6 @@ import * as Machines from "../machines.ts";
 import * as Sqlite from "../platform/sqlite.ts";
 import type { ServerSettings } from "../settings.ts";
 import type { CannotStart, Store } from "../store.ts";
-import type { Tailnet } from "../tailnet.ts";
 import * as Templates from "../templates.ts";
 import type { ServerConfig } from "./config.ts";
 import { serving } from "./routes.ts";
@@ -22,10 +21,7 @@ export const controlPlaneServer = (
 
 export const serverLayer = (
   config: ServerSettings & Pick<ServerConfig, "tokens">,
-  server: ServerLayer,
-  tailnet:
-    | Layer.Layer<Tailnet, never, HttpClient.HttpClient>
-    | Layer.Layer<never>
+  server: ServerLayer
 ): Layer.Layer<
   | HttpServer.HttpServer
   | Machines.Machines
@@ -42,6 +38,5 @@ export const serverLayer = (
     Layer.provideMerge(Checkpoints.layer(config)),
     Layer.provideMerge(Machines.layer(config)),
     Layer.provideMerge(Hosts.layer(config.hosts)),
-    Layer.provideMerge(Sqlite.layer(config)),
-    Layer.provide(tailnet)
+    Layer.provideMerge(Sqlite.layer(config))
   );

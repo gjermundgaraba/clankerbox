@@ -99,16 +99,12 @@ const after = (
   return moved;
 };
 
-const read = (
-  seen: MachineState,
-  joins = false
-): Extract<MachineEvent, { type: "read" }> => ({
+const read = (seen: MachineState): Extract<MachineEvent, { type: "read" }> => ({
   type: "read",
   seen,
   boot: freshBoot("fresh"),
   pin: "new pin",
   id: "new",
-  joins,
   at,
   stoppedUnasked,
 });
@@ -252,7 +248,7 @@ const sentFrom: Partial<Record<Leaf, Leaf>> = {
   "deleting.held": "deleting.sent",
 };
 
-const decidedBy = (from: Leaf, input: Input, joins: boolean): Leaf => {
+const decidedBy = (from: Leaf, input: Input): Leaf => {
   const { seen, prepared, resizing: owing } = input;
   const sent = sentFrom[from];
 
@@ -281,11 +277,8 @@ const decidedBy = (from: Leaf, input: Input, joins: boolean): Leaf => {
   }
 
   const wish = input.desired === "deleted" ? "running" : input.desired;
-  const leaf = decisions[wish][seen][prepared ? 1 : 0];
 
-  return joins && leaf === settles && seen === "running"
-    ? "made.stepping.joining.sent"
-    : leaf;
+  return decisions[wish][seen][prepared ? 1 : 0];
 };
 
 const vmAfter: Partial<Record<Leaf, MachineState>> = {
@@ -313,33 +306,20 @@ const restsWithin = (input: Input, steps: number) => {
 };
 
 describe("a read", () => {
-  it("decides as its table says, from every leaf a read is sent to, joining only where it would settle", () => {
+  it("decides as its table says, from every leaf a read is sent to", () => {
     const table = inputs.flatMap((input) =>
-      inputLeaves(input).flatMap((from) =>
-        flags.map((joins) => ({
-          from,
-          input,
-          joins,
-          chart: leafOf(inputRow(input, from), read(input.seen, joins)),
-          decided: decidedBy(from, input, joins),
-        }))
-      )
+      inputLeaves(input).map((from) => ({
+        from,
+        input,
+        chart: leafOf(inputRow(input, from), read(input.seen)),
+        decided: decidedBy(from, input),
+      }))
     );
 
-    expect(table).toHaveLength(672);
+    expect(table).toHaveLength(336);
     expect(
       table.filter(({ chart, decided }) => chart !== decided)
     ).toStrictEqual([]);
-  });
-
-  it("a completed start settles without another join, and a later due check joins", () => {
-    const observed = after(rowAt("made.stepping.starting"), done);
-    const settled = after(observed, read("running", false));
-
-    expect(settled.state).toBe("made.settled");
-    expect(go(settled, read("running", true)).next).toMatchObject({
-      state: "made.stepping.joining.sent",
-    });
   });
 
   it("a machine asked to be deleted is deleted, whatever else holds", () => {
@@ -576,7 +556,7 @@ describe("a report", () => {
 
   it("what a restarted host holds of a machine fills its row only while the row is that instance", () => {
     const row = rowAt("made.settled", {
-      endpoint: { port: endpoint.port },
+      endpoint: { host: "10.0.0.8", port: endpoint.port },
     });
 
     expect([
@@ -632,7 +612,7 @@ describe("what a write begins and finishes", () => {
     expect(after(rowAt("making.due"), read("unknown")).pin).toBe("new pin");
   });
 
-  it("a make of a copy shares what it copies, and a join shares the machine", () => {
+  it("a make of a copy shares what it copies", () => {
     expect(
       go(
         rowAt("making.due", { source: { kind: "checkpoint", name: "snap" } }),
@@ -642,11 +622,6 @@ describe("what a write begins and finishes", () => {
       { resource: "machine", name: "dev", mode: "own" },
       { resource: "checkpoint", name: "snap", mode: "share" },
     ]);
-
-    expect(
-      go(rowAt("made.observing", { prepared: true }), read("running", true))
-        .begin?.leases
-    ).toStrictEqual([{ resource: "machine", name: "dev", mode: "share" }]);
   });
 
   it("a report finishes the operation, and a delete during a step keeps it in flight", () => {
@@ -727,7 +702,6 @@ describe("a request", () => {
       "made.settled",
       "made.lost",
       "made.failed",
-      "made.stepping.joining.sent",
       "undoing.held",
       "undone",
       "deleting.held",
@@ -766,8 +740,6 @@ const phases: Readonly<Record<Leaf, MachinePhase>> = {
   "made.stepping.starting": "starting",
   "made.stepping.stopping": "stopping",
   "made.stepping.resizing": "resizing",
-  "made.stepping.joining.sent": "settled",
-  "made.stepping.joining.asked": "observing",
   "undoing.due": "observing",
   "undoing.sent": "deleting",
   "undoing.held": "failed",
@@ -833,24 +805,6 @@ const edges: Readonly<Record<Leaf, Edges>> = {
   "made.stepping.starting": stepTo("made.stepping.starting"),
   "made.stepping.stopping": stepTo("made.stepping.stopping"),
   "made.stepping.resizing": stepTo("made.stepping.resizing"),
-  "made.stepping.joining.sent": {
-    ask: "made.stepping.joining.asked",
-    resize: "made.stepping.joining.asked",
-    delete: "deleting.draining",
-    done: "made.settled",
-    failed: "made.settled",
-    cancelled: "made.settled",
-    lost: "made.settled",
-  },
-  "made.stepping.joining.asked": {
-    ask: "made.stepping.joining.asked",
-    resize: "made.stepping.joining.asked",
-    delete: "deleting.draining",
-    done: "made.observing",
-    failed: "made.observing",
-    cancelled: "made.observing",
-    lost: "made.observing",
-  },
   "undoing.due": { delete: "deleting.due" },
   "undoing.sent": {
     delete: "deleting.sent",
@@ -888,7 +842,7 @@ const kindsOf = (state: Leaf) => {
   const { step } = machineChart.metaOf(state);
 
   return step === "any"
-    ? (["make", "start", "stop", "resize", "join"] as const)
+    ? (["make", "start", "stop", "resize"] as const)
     : [step];
 };
 
@@ -1059,12 +1013,6 @@ const factsWritten: readonly Write[] = [
     { state: "made.observing", ...sizes },
   ],
   [
-    "a join's report writes nothing but the rest, whatever it said",
-    rowAt("made.stepping.joining.sent", prepared),
-    failed,
-    { state: "made.settled" },
-  ],
-  [
     "a make that fails says why, and keeps the handle and endpoint it told",
     rowAt("making.sent"),
     report("failed", reach),
@@ -1195,7 +1143,7 @@ const representatives: readonly MachineEvent[] = [
   ...wishes.map(ask),
   removal,
   resizing,
-  ...seens.flatMap((seen) => flags.map((joins) => read(seen, joins))),
+  ...seens.map((seen) => read(seen)),
   { type: "refused", error },
   { type: "ran", ...reach },
   ...["1", "other"].map((instance): MachineEvent => ({
@@ -1262,7 +1210,7 @@ describe("the chart", () => {
       expect.objectContaining({ type: "@xstate.terminate" }),
     ];
 
-    expect(steps.length).toBeGreaterThan(7000);
+    expect(steps.length).toBeGreaterThan(5000);
     expect(steps.some(({ next }) => next === "removed")).toBe(true);
     expect(steps.map(({ effects }) => effects)).toStrictEqual(
       steps.map(({ next }) => (next === "removed" ? ending : []))
@@ -1336,20 +1284,15 @@ describe("the chart", () => {
         : [[row.state, row.desired, row.prepared]];
     });
 
-    const decided = wishes.flatMap((desired) =>
-      flags.map((joins) => [
-        desired,
-        joins,
-        leafOf(madeFrom(desired), read("running", joins)),
-      ])
-    );
+    const decided = wishes.map((desired) => [
+      desired,
+      leafOf(madeFrom(desired), read("running")),
+    ]);
 
     expect(apart).toStrictEqual([]);
     expect(decided).toStrictEqual([
-      ["running", false, "made.settled"],
-      ["running", true, "made.stepping.joining.sent"],
-      ["stopped", false, "made.stepping.stopping"],
-      ["stopped", true, "made.stepping.stopping"],
+      ["running", "made.settled"],
+      ["stopped", "made.stepping.stopping"],
     ]);
   });
 

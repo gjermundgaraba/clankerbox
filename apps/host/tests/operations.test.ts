@@ -21,21 +21,12 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
-import {
-  Deferred,
-  Effect,
-  Exit,
-  Fiber,
-  Logger,
-  Redacted,
-  Ref,
-  Scope,
-} from "effect";
+import { Deferred, Effect, Exit, Fiber, Logger, Ref, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
 import { Handle } from "../src/runtime.ts";
-import { baseResolver, fakeRuntime } from "./fake-runtime.ts";
+import { fakeRuntime } from "./fake-runtime.ts";
 import {
   firstPort,
   relayPorts,
@@ -1685,55 +1676,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 });
 
-const key = Redacted.make("tskey-auth-1");
-
-const buildKey = Redacted.make("tskey-auth-build-1");
-
-const checking: Step = {
-  _tag: "join",
-  machine: ref("dev"),
-  hostname: "linux-dev",
-};
-
-const joining: Step = { ...checking, key };
-
-const joinedAs = { state: "joined", name: "linux-dev.example.ts.net" };
-
-const tailnetDir = "var/lib/clankerbox/tailscale";
-
-const builderMake = (setupBody: string) =>
-  makes("building-1", {
-    setup: {
-      script: [
-        "#!/bin/sh",
-        "set -eu",
-        'echo setup >>"$CLANKERBOX_ROOT/calls"',
-        `tailscale --socket="$CLANKERBOX_ROOT/${tailnetDir}/tailscaled.sock" status --json >"$HOME/status.json" || true`,
-        setupBody,
-        "",
-      ].join("\n"),
-    },
-    tailnet: true,
-    join: { hostname: "cbx-building-1", key: buildKey },
-  });
-
-const inBuilder = (host: Runner, file: string) =>
-  path.join(host.fake.root("building-1") ?? "", file);
-
-const tailnetStep = (line: string) => {
-  if (line === "setup") {
-    return ["setup"];
-  }
-
-  return line.startsWith("tailscale ") ? [line.split(" ")[2] ?? ""] : [];
-};
-
-const tailnetSteps = (host: Runner) =>
-  Effect.map(
-    Effect.orElseSucceed(read(inBuilder(host, "calls")), () => ""),
-    (text) => text.split("\n").flatMap(tailnetStep)
-  );
-
 const rootOf = (host: Runner, file: string) =>
   path.join(host.fake.machines.get("dev")?.root ?? "", file);
 
@@ -1804,51 +1746,27 @@ const hooked = (step: LeavingStep, timeoutSeconds = 30): Step => ({
   hook: { timeoutSeconds },
 });
 
-const runningStatus = (health: readonly string[]) =>
-  JSON.stringify(
-    {
-      BackendState: "Running",
-      Health: health,
-      Self: { ID: "n2", DNSName: "linux-dev.example.ts.net." },
-    },
-    undefined,
-    2
-  );
-
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-  it.effect(
-    "a start resets a copied identity, then runs its hook, and joins nothing",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ tailscale: true });
+  it.effect("a start sets the identity before running its hook", () =>
+    Effect.gen(function* () {
+      const host = yield* runner();
 
-        yield* finished(
-          host,
-          makes("dev", { setup: { script: hostKeySetup } })
-        );
-        yield* mkdir(rootOf(host, "var/lib/clankerbox/tailscale/state"));
-        yield* write(
-          rootOf(host, "var/lib/clankerbox/tailscale/state/source"),
-          "source node"
-        );
-        yield* guestHook(
-          host,
-          "start",
-          [
-            'test ! -e "$CLANKERBOX_ROOT/var/lib/clankerbox/tailscale/state/source"',
-            'test "$(cat "$CLANKERBOX_ROOT/var/lib/clankerbox/instance")" = dev-instance',
-            'echo started >"$CLANKERBOX_ROOT/started"',
-          ].join("\n")
-        );
+      yield* finished(host, makes("dev", { setup: { script: hostKeySetup } }));
+      yield* guestHook(
+        host,
+        "start",
+        [
+          'test "$(cat "$CLANKERBOX_ROOT/var/lib/clankerbox/instance")" = dev-instance',
+          'echo started >"$CLANKERBOX_ROOT/started"',
+        ].join("\n")
+      );
 
-        const report = yield* finished(host, starting, 2);
+      const report = yield* finished(host, starting, 2);
 
-        expect(report.status).toBe("done");
-        expect(report.outcome.tailnet).toBeUndefined();
-        expect(report.outcome.hostKey).toContain("ssh-ed25519");
-        expect(yield* read(rootOf(host, "started"))).toBe("started\n");
-        expect(yield* read(rootOf(host, "calls"))).not.toContain("tailscale");
-      })
+      expect(report.status).toBe("done");
+      expect(report.outcome.hostKey).toContain("ssh-ed25519");
+      expect(yield* read(rootOf(host, "started"))).toBe("started\n");
+    })
   );
 
   for (const { step, sent, hook, ends } of leavings) {
@@ -2228,7 +2146,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(report.status).toBe("done");
         expect(calls.split("\n").filter((line) => line !== "")).toStrictEqual([
           "apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update",
-          "apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates curl openssh-server sudo perl libnss-myhostname",
+          "apt-get -o Acquire::Retries=5 install -y --no-install-recommends openssh-server sudo perl libnss-myhostname",
           "useradd -m -s /bin/bash -U admin",
           `setup in ${path.join(host.fake.root("dev") ?? "", "home/admin")} with 1`,
         ]);
@@ -2247,227 +2165,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       expect(report.status).toBe("done");
       expect(report.outcome.prepared).toBeUndefined();
       expect(report.outcome.hostKey).toBeUndefined();
-    })
-  );
-
-  it.effect(
-    "a machine that needs a login signs in with its join's key, and shows the DNS name it joined as",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ tailscale: true });
-
-        yield* finished(host, makes("dev"));
-
-        const report = yield* finished(host, joining, 2);
-
-        expect(report.status).toBe("done");
-        expect(report.outcome.tailnet).toStrictEqual(joinedAs);
-        expect(yield* read(rootOf(host, "key-seen"))).toBe("tskey-auth-1");
-        expect(
-          (yield* read(rootOf(host, "tailscaled.env"))).split("\n")
-        ).toContain("TS_PERMIT_CERT_UID=admin");
-      })
-  );
-
-  it.effect("a machine still signed in uses no key", () =>
-    Effect.gen(function* () {
-      const host = yield* runner({ tailscale: true });
-
-      yield* finished(host, makes("dev"));
-      yield* finished(host, joining, 2);
-
-      const again = yield* finished(
-        host,
-        { ...checking, key: Redacted.make("tskey-auth-2") },
-        3
-      );
-
-      const keyless = yield* finished(host, checking, 4);
-
-      expect([again.outcome.tailnet, keyless.outcome.tailnet]).toStrictEqual([
-        joinedAs,
-        joinedAs,
-      ]);
-      expect(yield* read(rootOf(host, "key-seen"))).toBe("tskey-auth-1");
-    })
-  );
-
-  it.effect(
-    "a node that needs a login fails a join with no key, saying the next brings one, and signs in with it",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ tailscale: true });
-
-        yield* finished(host, makes("dev"));
-
-        const keyless = yield* finished(host, checking, 2);
-
-        expect(keyless.status).toBe("done");
-        expect(keyless.outcome.tailnet).toStrictEqual({
-          state: "failed",
-          error:
-            "its node is signed out, and this check carried no key: the next one brings one",
-        });
-        expect(yield* exists(rootOf(host, "key-seen"))).toBe(false);
-
-        const keyed = yield* finished(host, joining, 3);
-
-        expect(keyed.outcome.tailnet).toStrictEqual(joinedAs);
-      })
-  );
-
-  it.effect(
-    "a guest that can't sign in fails its join, saying why, and can run again",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ tailscale: "refuses" });
-
-        yield* finished(host, makes("dev"));
-
-        const report = yield* finished(host, joining, 2);
-
-        expect(report.status).toBe("done");
-        expect(report.outcome.tailnet).toMatchObject({ state: "failed" });
-        expect(
-          report.outcome.tailnet?.state === "failed"
-            ? report.outcome.tailnet.error
-            : ""
-        ).toContain("invalid key");
-        expect(
-          (yield* finished(host, joining, 3)).outcome.tailnet
-        ).toMatchObject({ state: "failed" });
-      })
-  );
-
-  it.effect("a guest without tailscaled is missing, and uses no key", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
-
-      yield* finished(host, makes("dev"));
-
-      const report = yield* finished(host, joining, 2);
-
-      expect(report.outcome.tailnet).toStrictEqual({ state: "missing" });
-      expect(yield* exists(rootOf(host, "key-seen"))).toBe(false);
-    })
-  );
-
-  it.effect(
-    "a builder's make joins the tailnet before its setup, and logs its node out and restores its DNS after it",
-    () => {
-      const logged: string[] = [];
-
-      return Effect.gen(function* () {
-        const host = yield* runner({ tailscale: true });
-
-        const report = yield* finished(host, builderMake("echo done"));
-
-        expect(report.status, report.error?.message).toBe("done");
-        expect(yield* tailnetSteps(host)).toStrictEqual([
-          "set",
-          "up",
-          "setup",
-          "logout",
-        ]);
-        expect(yield* read(inBuilder(host, "calls"))).toContain(
-          "--hostname=cbx-building-1"
-        );
-        expect(
-          yield* read(inBuilder(host, "home/admin/status.json"))
-        ).toContain('"BackendState": "Running"');
-        expect(yield* exists(inBuilder(host, tailnetDir))).toBe(false);
-        expect(yield* read(inBuilder(host, "etc/resolv.conf"))).toBe(
-          `nameserver ${baseResolver}\n`
-        );
-        expect(
-          yield* exists(
-            inBuilder(host, "var/lib/clankerbox/resolv.conf.before-join")
-          )
-        ).toBe(false);
-        expect(yield* read(inBuilder(host, "key-seen"))).toBe(
-          "tskey-auth-build-1"
-        );
-        expect(report.outcome.tailnet).toBeUndefined();
-        expect(logged.join("\n")).toContain("so it is restored");
-        expect(logged.join("\n")).not.toContain("tskey-");
-      }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
-    }
-  );
-
-  it.effect("a builder whose setup fails is logged out all the same", () =>
-    Effect.gen(function* () {
-      const host = yield* runner({ tailscale: true });
-
-      const report = yield* finished(host, builderMake("exit 1"));
-
-      expect(errorOf(report)).toStrictEqual(["failed", "ScriptFailed"]);
-      expect(yield* tailnetSteps(host)).toStrictEqual([
-        "set",
-        "up",
-        "setup",
-        "logout",
-      ]);
-      expect(yield* exists(inBuilder(host, tailnetDir))).toBe(false);
-      expect(yield* read(inBuilder(host, "etc/resolv.conf"))).toBe(
-        `nameserver ${baseResolver}\n`
-      );
-    })
-  );
-
-  it.effect(
-    "a builder that can't join fails before its setup, and leaves no node",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ tailscale: "refuses" });
-
-        const report = yield* finished(host, builderMake("echo done"));
-
-        expect(errorOf(report)).toStrictEqual(["failed", "Internal"]);
-        expect(report.error?.message).toContain(
-          "didn't join the tailnet for its setup:"
-        );
-        expect(report.error?.message).toContain("invalid key");
-        expect(yield* tailnetSteps(host)).toStrictEqual([
-          "set",
-          "up",
-          "logout",
-        ]);
-        expect(yield* exists(inBuilder(host, tailnetDir))).toBe(false);
-      })
-  );
-
-  it.effect("a make that asks no join joins nothing, even with a setup", () =>
-    Effect.gen(function* () {
-      const host = yield* runner({ tailscale: true });
-
-      const report = yield* finished(
-        host,
-        makes("building-1", { setup: { script: "#!/bin/sh\necho done\n" } })
-      );
-
-      expect(report.status, report.error?.message).toBe("done");
-      expect(yield* tailnetSteps(host)).toStrictEqual([]);
-    })
-  );
-
-  it.effect("a status longer than an error's tail still reads whole", () =>
-    Effect.gen(function* () {
-      const host = yield* runner({ tailscale: true });
-
-      yield* finished(host, makes("dev"));
-      yield* finished(host, joining, 2);
-
-      const status = runningStatus(
-        Array.from({ length: 60 }, (_, at) => `${at} ${"w".repeat(180)}`)
-      );
-
-      expect(status.length).toBeGreaterThan(10_000);
-
-      yield* write(rootOf(host, "status.json"), status);
-
-      expect((yield* finished(host, joining, 3)).outcome.tailnet).toStrictEqual(
-        joinedAs
-      );
     })
   );
 });

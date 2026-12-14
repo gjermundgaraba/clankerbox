@@ -153,7 +153,7 @@ describe("the boat runtime over fake boat", () => {
           const token = "cbx-setup-5b1d07e3";
           const script = `#!/bin/sh\necho ${token} >"$HOME/setup-ran"\n`;
 
-          yield* prepareBase(runtime, machine, false);
+          yield* prepareBase(runtime, machine);
           yield* runSetup(runtime, machine, { script }, undefined);
 
           expect(

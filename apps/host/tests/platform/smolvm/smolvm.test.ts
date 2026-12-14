@@ -2246,7 +2246,7 @@ layer(NodeServices.layer)((it) => {
   );
 });
 
-const migrated = (name: string, port: number): MachineRef => ({
+const withoutHandle = (name: string, port: number): MachineRef => ({
   name,
   instance: name.padEnd(32, "0"),
   cpu: 1,
@@ -2269,13 +2269,13 @@ const operationsOver = (runtime: Interface) =>
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "a host whose smolvm can't read one migrated machine's status reads the others, counts its capacity, makes another machine and adopts the rest",
+    "a host whose smolvm can't read the status of one machine with no handle reads the others, counts its capacity, makes another machine and adopts the rest",
     () =>
       Effect.gen(function* () {
         const model = smolvmModel();
         const runtime = yield* runtimeOf(yield* prepared(), model.spawner);
-        const dev = migrated("dev", 10_000);
-        const two = migrated("two", 10_001);
+        const dev = withoutHandle("dev", 10_000);
+        const two = withoutHandle("two", 10_001);
 
         for (const each of [dev, two]) {
           model.vms.set(machineName(each), {

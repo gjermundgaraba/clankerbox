@@ -124,14 +124,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(text.stdout.split("\n")).toStrictEqual(
           expect.arrayContaining([
             expect.stringMatching(
-              /^BUILD\s+SIZE\s+CPU\s+RAM\s+DISK\s+SETUP_TIMEOUT\s+TAILNET$/u
+              /^BUILD\s+SIZE\s+CPU\s+RAM\s+DISK\s+SETUP_TIMEOUT$/u
             ),
-            expect.stringMatching(
-              /^web@1\s+small\s+2\s+4G\s+80G\s+1m30s\s+-$/u
-            ),
-            expect.stringMatching(
-              /^web@2\s+medium\s+4\s+8G\s+80G\s+1m30s\s+-$/u
-            ),
+            expect.stringMatching(/^web@1\s+small\s+2\s+4G\s+80G\s+1m30s$/u),
+            expect.stringMatching(/^web@2\s+medium\s+4\s+8G\s+80G\s+1m30s$/u),
           ])
         );
       })

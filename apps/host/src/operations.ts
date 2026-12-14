@@ -29,7 +29,6 @@ import type {
   Missing,
   PinMismatch,
   Sizes,
-  TailnetStatus,
 } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Cause,
@@ -44,25 +43,20 @@ import {
   References,
   Semaphore,
 } from "effect";
-import type { Redacted, Scope } from "effect";
+import type { Scope } from "effect";
 import { Hex } from "effect/encoding";
 
 import { runCommand } from "./exec.ts";
 import type { Leaving } from "./exec.ts";
 import {
-  checkTailnet,
   flush,
   identify,
   addMissingKeys,
   leave,
   prepareBase,
   prepare,
-  rememberDns,
   runSetup,
-  scrubNode,
-  tailnetTimeout,
 } from "./guest.ts";
-import type { TailnetReport } from "./guest.ts";
 import { Reaches } from "./reach.ts";
 import * as Recheck from "./recheck.ts";
 import {
@@ -74,7 +68,6 @@ import {
   sizedBy,
   stateIn,
   targetOf,
-  timeoutFail,
 } from "./runtime.ts";
 import type {
   Booting,
@@ -117,44 +110,11 @@ const refused = (refusal: PinMismatch | undefined) =>
 
 const reportWait = Duration.seconds(5);
 
-const joinTimeout = Duration.times(tailnetTimeout, 2);
-
 const booted = {
   base: "createMachine",
   checkpoint: "restoreMachine",
   machine: "forkMachine",
 } satisfies Record<Source["_tag"], Booting>;
-
-const statusOf = (report: TailnetReport | undefined): TailnetStatus => {
-  if (report === undefined) {
-    return {
-      state: "failed",
-      error: "the tailnet script reported nothing readable",
-    };
-  }
-
-  if (report.state === "missing") {
-    return { state: "missing" };
-  }
-
-  if (report.state === "lost") {
-    return {
-      state: "failed",
-      error: "control no longer has the guest's node",
-    };
-  }
-
-  if (report.backend !== "Running") {
-    return {
-      state: "failed",
-      error: `tailscaled is ${report.backend}, not signed in`,
-    };
-  }
-
-  return report.name === undefined
-    ? { state: "joined" }
-    : { state: "joined", name: report.name };
-};
 
 const keyOf = ({ resource, name }: Resource) => `${resource} ${name}`;
 
@@ -254,8 +214,7 @@ const instanceLeftBy = (step: Step): string | undefined => {
     case "make":
     case "start":
     case "stop":
-    case "resize":
-    case "join": {
+    case "resize": {
       return step.machine.instance;
     }
 
@@ -282,7 +241,6 @@ const leftBy = (
 
     case "make":
     case "start":
-    case "join":
     case "capture":
     case "deleteCheckpoint": {
       return undefined;
@@ -511,62 +469,6 @@ export const make = (
     ) =>
       Effect.scoped(Effect.andThen(admitted(action, machine, machines), act));
 
-    const joined = (
-      machine: Target,
-      hostname: string,
-      key: Redacted.Redacted | undefined
-    ) =>
-      surviving(
-        `tailnet join ${machine.name}`,
-        Effect.gen(function* () {
-          const report = yield* checkTailnet(runtime, machine, hostname);
-
-          const lost = report?.state === "lost";
-
-          if (
-            !lost &&
-            (report?.state !== "reported" || report.backend !== "NeedsLogin")
-          ) {
-            return statusOf(report);
-          }
-
-          if (key === undefined) {
-            return {
-              state: "failed",
-              error: `its node ${lost ? "is gone from the tailnet" : "is signed out"}, and this check carried no key: the next one brings one`,
-            } satisfies TailnetStatus;
-          }
-
-          return statusOf(
-            yield* checkTailnet(runtime, machine, hostname, {
-              key,
-              rejoin: lost,
-            })
-          );
-        })
-      ).pipe(
-        timeoutFail(
-          joinTimeout,
-          () =>
-            new Internal({
-              message: `the join didn't finish within ${Duration.format(joinTimeout)}`,
-            })
-        ),
-        Effect.catch((error) =>
-          Effect.succeed<TailnetStatus>({
-            state: "failed",
-            error: error.message,
-          })
-        ),
-        Effect.tap((status) =>
-          status.state === "failed"
-            ? Effect.logWarning(
-                `tailnet join ${machine.name} failed: ${status.error}`
-              )
-            : Effect.void
-        )
-      );
-
     const readied = (progress: Progress, machine: Target) =>
       Effect.gen(function* () {
         yield* identify(runtime, machine);
@@ -628,50 +530,6 @@ export const make = (
               )
             )
           );
-
-    const scrubbed = (machine: Target) =>
-      Effect.flatMap(scrubNode(runtime, machine), (notes) =>
-        Effect.forEach(
-          notes,
-          (note) => Effect.logWarning(`tailnet scrub ${machine.name}: ${note}`),
-          { discard: true }
-        )
-      );
-
-    const onTailnet = (
-      machine: Target,
-      join: Make["join"],
-      setup: Effect.Effect<void, HostError>
-    ): Effect.Effect<void, HostError> => {
-      if (join === undefined) {
-        return setup;
-      }
-
-      return Effect.gen(function* () {
-        yield* rememberDns(runtime, machine);
-
-        const status = yield* joined(machine, join.hostname, join.key);
-
-        if (status.state !== "joined") {
-          return yield* new Internal({
-            message: `builder ${machine.name} didn't join the tailnet for its setup: ${status.state === "failed" ? status.error : "its guest has no tailscaled"}`,
-          });
-        }
-
-        yield* setup;
-      }).pipe(
-        Effect.onError(() =>
-          scrubbed(machine).pipe(
-            Effect.catch((error) =>
-              Effect.logWarning(
-                `tailnet scrub ${machine.name} failed: ${error.message}`
-              )
-            )
-          )
-        ),
-        Effect.andThen(scrubbed(machine))
-      );
-    };
 
     const relayed = (
       progress: Progress,
@@ -746,7 +604,7 @@ export const make = (
       port: number
     ): Effect.Effect<void, HostError> =>
       Effect.gen(function* () {
-        const { machine, source, machines, authorizedKeys, join, taken } = step;
+        const { machine, source, machines, authorizedKeys, taken } = step;
 
         const origin = yield* originOf(source);
 
@@ -757,7 +615,7 @@ export const make = (
         const { handle, sizes } = yield* Effect.scoped(
           Effect.andThen(
             admitted(booted[source._tag], machine, machines),
-            runtime.make(machine, origin, port, step.tailnet === true)
+            runtime.make(machine, origin, port)
           )
         );
 
@@ -769,19 +627,13 @@ export const make = (
 
         if (
           source._tag === "base" &&
-          (source.setup !== undefined ||
-            runtime.baseImages === "lackLoginUser" ||
-            step.tailnet === true)
+          (source.setup !== undefined || runtime.baseImages === "lackLoginUser")
         ) {
-          yield* prepareBase(runtime, ref, step.tailnet === true);
+          yield* prepareBase(runtime, ref);
         }
 
         if (source._tag === "base" && source.setup !== undefined) {
-          yield* onTailnet(
-            ref,
-            join,
-            runSetup(runtime, ref, source.setup, authorizedKeys)
-          );
+          yield* runSetup(runtime, ref, source.setup, authorizedKeys);
         } else if (authorizedKeys !== undefined) {
           yield* addMissingKeys(runtime, ref, authorizedKeys);
         }
@@ -923,17 +775,6 @@ export const make = (
 
         case "deleteCheckpoint": {
           return checkpointDeleted(step.checkpoint);
-        }
-
-        case "join": {
-          return Effect.gen(function* () {
-            const machine = yield* machineTarget(step.machine);
-
-            progress.outcome = {
-              ...progress.outcome,
-              tailnet: yield* joined(machine, step.hostname, step.key),
-            };
-          });
         }
       }
     };

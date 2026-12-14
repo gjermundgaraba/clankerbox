@@ -6,7 +6,7 @@ import {
   HostError,
   Labels,
   NotFound,
-  Port,
+  SshEndpoint,
   RuntimeName,
   Sizes,
   Unasked,
@@ -31,13 +31,6 @@ import type { CheckpointRow } from "./checkpoint-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 
 export type { MachineState } from "@clankerbox/host-contract";
-
-export const Endpoint = Schema.Struct({
-  host: Schema.optionalKey(Schema.String),
-  port: Port,
-});
-
-export type Endpoint = typeof Endpoint.Type;
 
 export class CannotStart extends Schema.TaggedError<
   CannotStart,
@@ -109,7 +102,7 @@ export const Resize = Schema.Struct({
 export const Operations = {
   machine: Schema.Union([
     Schema.Struct(
-      operationFields("machine", ["make", "start", "stop", "join", "remove"])
+      operationFields("machine", ["make", "start", "stop", "remove"])
     ),
     Resize,
   ]),
@@ -152,11 +145,10 @@ const made = {
 export const Facts = Schema.Struct({
   ...made,
   runtime: RuntimeName,
-  endpoint: UndefinedFromNull(Schema.fromJsonString(Endpoint)),
+  endpoint: UndefinedFromNull(Schema.fromJsonString(SshEndpoint)),
   desired: Desired.pick(["running", "stopped"]),
   prepared: Schema.BooleanFromBit,
   resize: UndefinedFromNull(Schema.fromJsonString(Sizes)),
-  tailnet: Schema.BooleanFromBit,
   source: Schema.fromJsonString(Source),
   hostKey: UndefinedFromNull(Schema.String),
   undoneAt: UndefinedFromNull(Schema.DateTimeUtcFromString),
@@ -176,7 +168,6 @@ export const CheckpointFacts = Schema.Struct({
   failedAt: UndefinedFromNull(Schema.DateTimeUtcFromString),
   expiresAt: UndefinedFromNull(Schema.DateTimeUtcFromString),
   build: UndefinedFromNull(Schema.String),
-  tailnet: Schema.BooleanFromBit,
 });
 
 export type CheckpointFacts = typeof CheckpointFacts.Type;
@@ -193,7 +184,6 @@ export const BuildRow = Schema.Struct({
   ramMib: Schema.Int,
   diskGib: Schema.Int,
   setupTimeoutSeconds: UndefinedFromNull(Schema.Int),
-  tailnet: Schema.BooleanFromBit,
 });
 
 export type BuildRow = typeof BuildRow.Type;

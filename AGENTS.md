@@ -123,7 +123,7 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   controller through `tests/kind/cluster.sh`, and CI runs it as shards of
   `tests/kind` by file, each on its own cluster.
 - `vp run test:live` in `apps/host`, with `SMOL_MACHINES_API_KEY` or
-  `BOAT_API_KEY` (and `BOAT_ENVIRONMENT` for a key limited to one environment), and `TAILSCALE_AUTHKEY`, set, checks the real accounts. It
+  `BOAT_API_KEY` (and `BOAT_ENVIRONMENT` for a key limited to one environment) set, checks the real accounts. It
   never runs in CI. It spends money on the operator's account. To check one
   account, run its suite alone, `CLANKERBOX_LIVE=1 vp test
   tests/live/<runtime>.test.ts`, in a shell that loads the key for that
@@ -171,8 +171,7 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   write. A chart has no `invoke`, no timers and no actors, and what it needs
   from the world rides on its event. Fibers do what takes time, and tell the
   chart what they found as an event. A template's build is no chart: it is an
-  Effect sequence in `templates.ts`. A leaf's name is stored, so renaming one is
-  a migration.
+  Effect sequence in `templates.ts`. A leaf's name is stored.
 - **A machine's row is intent and progress; the VM is always read.** The row
   keeps what was asked (`desired`), its chart's leaf (`state`), and the progress
   no runtime can tell again (`prepared`, the host key, the runtime pin its VM
@@ -245,4 +244,4 @@ Lint comes from `@clanker-stuff/oxlint-config` through `config()` in `oxlint.con
 
 npm dependencies move by hand through the pnpm catalog in `pnpm-workspace.yaml`; Dependabot keeps only the SHA-pinned actions in `.github/workflows` current. Registry releases wait a day (`minimumReleaseAge`), except what `minimumReleaseAgeExclude` lists (the toolchain, Effect, xstate and our own scopes), so their bumps land the day they publish.
 
-`xstate` is pinned to one alpha, on the server alone, and sits on the write path. For a bump, `.agents/skills/verify-machine-answers/model/Chart.tla` is the golden file of what the model holds of a row: a chart that decides differently there changes it. The table leaves out the join, the pin, a resize and the events the model doesn't send, as the skill's bounds say; `apps/server/tests/machine-chart.test.ts` holds those.
+`xstate` is pinned to one alpha, on the server alone, and sits on the write path. For a bump, `.agents/skills/verify-machine-answers/model/Chart.tla` is the golden file of what the model holds of a row: a chart that decides differently there changes it. The table leaves out the pin, a resize and the events the model doesn't send, as the skill's bounds say; `apps/server/tests/machine-chart.test.ts` holds those.

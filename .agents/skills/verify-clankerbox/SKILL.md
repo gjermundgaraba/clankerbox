@@ -80,14 +80,7 @@ a provider, its fake API and the faults it takes, with the fake and the adapter'
 layer `apps/host/tests/providers.ts` defines for each provider.
 
 Each serve program reads its settings from the environment `launch.sh` and
-`fault.sh start-host` run it in. `CLANKERBOX_FAKE_TAILNET=1` gives the control
-plane a fake tailnet, whose every key it mints it appends to
-`evidence/tailnet-mints.txt` as `machine <key>` or `build <key>`, and has each
-host declare `tailnet: true` and give its guests a fake `tailscale`;
-`CLANKERBOX_FAKE_TAILNET=refuses` does the same with a `tailscale up` that
-refuses every key, as a host that declares joins it can't deliver. A host
-started without it declares none, so `fault.sh start-host` without it gives a
-host that takes no machine requesting the tailnet. A fake runtime's host also reads `CLANKERBOX_FAKE_PIN`, the
+`fault.sh start-host` run it in. A fake runtime's host reads `CLANKERBOX_FAKE_PIN`, the
 runtime pin its fake runs.
 
 The budget applies to each `smolvm` host, and other runtimes ignore it. The
@@ -108,7 +101,6 @@ outlives its host as a real runtime's does) and `evidence/`.
 | ------------------- | --------------------------------------------------------------------- |
 | `sources`           | the git tree of the sources built, for the report                     |
 | `build.log`         | the build's output                                                    |
-| `upgrade-build.log` | `upgrade.sh`'s build of the worktree it moves the run to              |
 | `server.log`        | the control plane's log, warnings included                            |
 | `host-<id>.log`     | that host's log                                                       |
 | `runtime-calls.txt` | one line per runtime call as it happens, such as `capture snap`; `find <name>` each time the host searches its runtime for a machine whose handle it wasn't given; and on `tart`, whose fake is relayed as Tart is, `relay <name>` each time a relay opens |
@@ -208,7 +200,7 @@ host logs the answer as a `fault:` line in `host-<id>.log`, with its time, and
 `drift`, as does `smol-cloud`, which isn't told a machine's instance by its
 name, and any host with no running machine of that name; one whose fake marks nothing refuses `land-late`, since nothing would
 sweep what landed; and `boat` refuses `hold-capture`, and `smol-cloud` and `boat` refuse `repin`. A fake runtime's host started with `CLANKERBOX_FAKE_FAIL_FIND` set to
-names, comma-separated, as by `start-host` or `upgrade.sh`, fails each search
+names, comma-separated, as by `start-host`, fails each search
 for a machine of those names, as smolvm does when its database is locked.
 
 What a kill catches decides the outcome:
@@ -233,22 +225,6 @@ So does what a restarted host held:
 Run them with `hold-capture <id>`, then `checkpoint capture <machine> <name>
 --no-wait`, then `kill-host <id>`. For the second, ask `checkpoint delete <name>
 --no-wait` before `start-host <id>`.
-
-## Upgrade
-
-`upgrade.sh <run> <worktree>` moves a run to the build of another tree, as an
-operator upgrades a control plane and its hosts. It stops the run's control
-plane and hosts with `cleanup.sh`, rewrites a run's `kind` file (`linux` or
-`mac`, as launches before runtimes wrote) to its `runtime` (`smolvm` or `tart`),
-as an operator rewrites a host config's `kind`, gives each host of a run
-launched before fleets a `hosts/<id>.runtime` of the run's `runtime`, records the worktree's sources,
-builds it, and starts its hosts under the same IDs and ports and its control
-plane on the same port and state. Run it from the worktree it names, so that
-tree's `cb.sh` drives the run: launch from a trunk worktree, drive it, then
-`$S/upgrade.sh "$RUN" "$PWD"` here. Its `cleanup.sh` stops a `smol-cloud` or
-`boat` run's fake API with the hosts, so every host restarts with no machines,
-whatever its runtime, and each machine reads `missing` while its row keeps what
-the old build stored.
 
 ## Evidence
 
@@ -282,7 +258,6 @@ The fake stands in for the VM, so this proves none of:
 - what a capture, fork or restore copies;
 - setup and preparation in a real guest;
 - `ssh` and `ssh-proxy` (see the index);
-- the tailnet;
 - what a restarted host keeps of its VMs: on `smolvm`, `tart` and `fixed`,
   `start-host` starts a new fake with no machines, so each of its machines reads
   `missing`, where a real runtime keeps its VMs. It keeps every checkpoint the

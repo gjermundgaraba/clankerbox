@@ -1,6 +1,6 @@
 import type { MachineState } from "@clankerbox/host-contract";
 import { loginUser, withClass } from "@gjermundgaraba/clankerbox-sdk";
-import type { Machine, TailnetStatus } from "@gjermundgaraba/clankerbox-sdk";
+import type { Machine } from "@gjermundgaraba/clankerbox-sdk";
 import { Array as Arr, Effect, Result } from "effect";
 
 import type { Interface as Hosts } from "./hosts.ts";
@@ -71,18 +71,13 @@ const loginOf = (found: MachineRow, state: MachineState): Machine["ssh"] => {
       desiredOf(found) === "running" &&
       machineChart.phaseOf(found.state) === "settled");
 
-  return runs && hostKey !== undefined && endpoint?.host !== undefined
+  return runs && hostKey !== undefined && endpoint !== undefined
     ? { user: loginUser, host: endpoint.host, port: endpoint.port }
     : undefined;
 };
 
-export const machineOf = (
-  found: MachineRow,
-  seen: MachineState | undefined,
-  tailnet: TailnetStatus | undefined
-): Machine => {
+export const machineOf = (found: MachineRow, seen?: MachineState): Machine => {
   const state = seen ?? "unknown";
-  const running = state === "running";
   const ssh = loginOf(found, state);
   const template = templateOf(found.source);
 
@@ -102,8 +97,5 @@ export const machineOf = (
     ...(found.unasked === undefined ? {} : { unasked: found.unasked }),
     ...(ssh === undefined ? {} : { ssh }),
     ...(found.hostKey === undefined ? {} : { hostKey: found.hostKey }),
-    ...(found.tailnet
-      ? { tailnet: (running ? tailnet : undefined) ?? { state: "pending" } }
-      : {}),
   };
 };

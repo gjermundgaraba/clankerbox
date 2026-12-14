@@ -52,7 +52,6 @@ export type Move = Pick<Facts, "host" | "instance" | "pin" | "runtime">;
 export interface Read extends Begins {
   readonly seen: MachineState;
   readonly pin: string | undefined;
-  readonly joins: boolean;
   readonly at: Unasked["at"];
   readonly stoppedUnasked: HostError;
 }
@@ -99,8 +98,7 @@ export const wants = (
       return desired !== "deleted";
     }
 
-    case "start":
-    case "join": {
+    case "start": {
       return desired === "running";
     }
 
@@ -162,7 +160,7 @@ const ended =
 
 const decided = ({ context, event }: On<"read">) => {
   const { desired, prepared, resize } = context;
-  const { seen, joins, pin } = event;
+  const { seen, pin } = event;
 
   if (seen === "unknown") {
     return;
@@ -193,9 +191,7 @@ const decided = ({ context, event }: On<"read">) => {
       : ({ target: "#machine.made.stepping.starting" } as const);
   }
 
-  return joins
-    ? ({ target: "#machine.made.stepping.joining" } as const)
-    : ({ target: "#machine.made.settled" } as const);
+  return { target: "#machine.made.settled" } as const;
 };
 
 const noticed = (atRest: boolean) => (args: On<"read">) => {
@@ -397,34 +393,6 @@ export const machine = setup({
                       },
               },
             },
-            joining: {
-              initial: "sent",
-              states: {
-                sent: {
-                  meta: { phase: "settled", step: "join", activity: "follow" },
-                  on: {
-                    ask: (args) => ({
-                      target: "asked",
-                      context: asked(args),
-                    }),
-                    resize: (args) => ({
-                      target: "asked",
-                      context: owed(args),
-                    }),
-                    reported: { target: "#machine.made.settled" },
-                    lost: { target: "#machine.made.settled" },
-                  },
-                },
-                asked: {
-                  meta: {
-                    phase: "observing",
-                    step: "join",
-                    activity: "follow",
-                  },
-                  on: { reported: { target: "#machine.made.observing" } },
-                },
-              },
-            },
           },
         },
       },
@@ -479,7 +447,7 @@ const leasesOf = (
   const self: Lease = {
     resource: "machine",
     name: row.name,
-    mode: kind === "join" ? "share" : "own",
+    mode: "own",
   };
 
   return kind === "make" && "name" in row.source

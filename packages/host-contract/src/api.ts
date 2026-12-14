@@ -16,7 +16,6 @@ import {
   Size,
   Sizes,
   SshEndpoint,
-  TailnetStatus,
   WrongState,
   timedOutExitCode,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -58,8 +57,6 @@ export const MachineState = Machine.fields.state;
 
 export type MachineState = typeof MachineState.Type;
 
-const TailnetKey = Schema.RedactedFromValue(Schema.String);
-
 const bootedUnderPin = { pin: Schema.optionalKey(Schema.String) };
 
 export const Source = Schema.Union([
@@ -89,10 +86,6 @@ export const Step = Schema.Union([
     machine: MachineRef,
     source: Source,
     authorizedKeys: Schema.optionalKey(PublicKeys),
-    tailnet: Schema.optionalKey(Schema.Literal(true)),
-    join: Schema.optionalKey(
-      Schema.Struct({ hostname: Schema.String, key: TailnetKey })
-    ),
     taken: Schema.Array(Port),
     ...otherMachinesOnHost,
   }),
@@ -118,11 +111,6 @@ export const Step = Schema.Union([
     ...bootedUnderPin,
   }),
   Schema.TaggedStruct("deleteCheckpoint", { checkpoint: Ref }),
-  Schema.TaggedStruct("join", {
-    machine: MachineRef,
-    hostname: Schema.String,
-    key: Schema.optionalKey(TailnetKey),
-  }),
 ]);
 
 export type Step = typeof Step.Type;
@@ -150,7 +138,6 @@ export const Outcome = Schema.Struct({
   endpoint: Schema.optionalKey(SshEndpoint),
   hostKey: Schema.optionalKey(Schema.String),
   sizes: Schema.optionalKey(Sizes),
-  tailnet: Schema.optionalKey(TailnetStatus),
   prepared: Schema.optionalKey(Schema.Literal(true)),
   cleared: Schema.optionalKey(Schema.Literal(true)),
 });
@@ -175,7 +162,6 @@ export const HostInfo = Schema.Struct({
   bases: Schema.Array(Schema.String),
   boot: Schema.String,
   pin: Schema.optionalKey(Schema.String),
-  joins: Schema.Boolean,
 }).annotate({ identifier: "HostInfo" });
 
 export type HostInfo = typeof HostInfo.Type;
