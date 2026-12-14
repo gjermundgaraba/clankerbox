@@ -361,14 +361,14 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             yield* hosts.reachAll;
 
             return {
-              known: [before?.pin, hosts.known("old")],
+              known: [before?.id, hosts.known("old")],
               refused: yield* Effect.flip(
                 hosts.call("old", (api) => api.readCapacity({ machines: [] }))
               ),
             };
           }).pipe(Effect.provide(NodeHttpClient.layerNodeHttp));
 
-          expect(known).toStrictEqual(["fake 1", undefined]);
+          expect(known).toStrictEqual(["old", undefined]);
           expect(refused._tag).toBe("Unsent");
         })
     );

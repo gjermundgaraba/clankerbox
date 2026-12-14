@@ -2,7 +2,7 @@ import { it } from "@effect/vitest";
 import { Schema } from "effect";
 import { describe, expect } from "vite-plus/test";
 
-import { CheckpointName, HostId, isBuildCopy, Name } from "../src/index.ts";
+import { HostId, Name } from "../src/index.ts";
 
 describe("ids", () => {
   it("a host ID is a lowercase letter, then up to 31 lowercase letters, digits and '-'", () => {
@@ -51,23 +51,5 @@ describe("ids", () => {
 
     expect(isName("a".repeat(62))).toBe(true);
     expect(isName("a".repeat(63))).toBe(false);
-  });
-
-  it("a checkpoint's name never begins as a build's copy does, and only a name the control plane mints is a copy", () => {
-    const isCheckpointName = Schema.is(CheckpointName);
-
-    for (const name of ["dev", "builtin", "built", "pre-built-1"]) {
-      expect(isCheckpointName(name), name).toBe(true);
-      expect(isBuildCopy(name), name).toBe(false);
-    }
-
-    for (const name of ["built-x", "built-0123456789ABCDEF"]) {
-      expect(isCheckpointName(name), name).toBe(false);
-      expect(isBuildCopy(name), name).toBe(false);
-    }
-
-    expect(isCheckpointName("built-0123456789abcdef")).toBe(false);
-    expect(isBuildCopy("built-0123456789abcdef")).toBe(true);
-    expect(isBuildCopy("built-0123456789abcdef-0f3a9c1e")).toBe(false);
   });
 });

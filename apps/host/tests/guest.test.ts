@@ -740,23 +740,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect(
-    "another instance, as after a fork or a restore under a reused name, re-mints again",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guest();
+  it.effect("another instance under a reused name re-mints again", () =>
+    Effect.gen(function* () {
+      const where = yield* guest();
 
-        yield* withHostKeys(where.root);
+      yield* withHostKeys(where.root);
 
-        const first = yield* prepare(where, "aaaa1111");
-        const second = yield* prepare(where, "bbbb2222");
+      const first = yield* prepare(where, "aaaa1111");
+      const second = yield* prepare(where, "bbbb2222");
 
-        expect(second.code, second.output).toBe(0);
-        expect(hostKeyIn(second.output)).not.toBe(hostKeyIn(first.output));
-        expect(yield* read(where.root, "var/lib/clankerbox/instance")).toBe(
-          "bbbb2222\n"
-        );
-      })
+      expect(second.code, second.output).toBe(0);
+      expect(hostKeyIn(second.output)).not.toBe(hostKeyIn(first.output));
+      expect(yield* read(where.root, "var/lib/clankerbox/instance")).toBe(
+        "bbbb2222\n"
+      );
+    })
   );
 
   it.effect(

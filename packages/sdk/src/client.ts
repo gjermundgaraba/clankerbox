@@ -34,19 +34,8 @@ import {
 } from "./errors.ts";
 import type { ClankerboxError } from "./errors.ts";
 import { version, versionHeader } from "./release.ts";
-import {
-  secretKind,
-  buildRests,
-  checkpointRests,
-  isResting,
-} from "./resources.ts";
-import type {
-  TokenKind,
-  Build,
-  Checkpoint,
-  Machine,
-  Template,
-} from "./resources.ts";
+import { secretKind, buildRests, isResting } from "./resources.ts";
+import type { TokenKind, Build, Machine, Template } from "./resources.ts";
 import { readToken } from "./setup.ts";
 
 const HttpsUrl = Schema.String.check(
@@ -153,7 +142,7 @@ export type ErrorOf<N extends ServerAction> =
 
 export interface Options {
   /**
-   * How long a mutation may take, its reply and its wait for its machine, checkpoint or build to
+   * How long a mutation may take, its reply and its wait for its machine or build to
    * rest together, unbounded by default, as a template's build can take hours. One that outlasts it
    * fails `Unavailable`: one whose reply hadn't come may have run, and one whose wait it cut is saved
    * and still acts on the server. Reads and exec calls do not use this limit.
@@ -168,7 +157,7 @@ export interface Options {
 /** A delete of a resource that is already gone is `absent`: done either way. */
 export type Deleted = "deleted" | "absent";
 
-type Reads = "getMachine" | "getCheckpoint" | "getTemplate";
+type Reads = "getMachine" | "getTemplate";
 
 type Deletes = Extract<ServerAction, `delete${string}`>;
 
@@ -177,15 +166,12 @@ type Waits =
   | "startMachine"
   | "stopMachine"
   | "resizeMachine"
-  | "forkMachine"
-  | "restoreMachine"
-  | "captureCheckpoint"
   | "buildTemplate"
   | Deletes;
 
 /**
  * One method per action, named and typed as in the contract, its input optional where each of its
- * fields is. Each request on a machine, checkpoint or build waits until it rests at what it asked,
+ * fields is. Each request on a machine or build waits until it rests at what it asked,
  * unless `noWait`, failing also `Superseded` by a later request and with what its reads find, such as
  * an error a step leaves on the resource, and a delete answers whether it found the resource. `execMachine` waits
  * `timeoutSeconds`, `endTimeout`, `readTimeout` for a step under way on the machine and the reply
@@ -208,7 +194,7 @@ export type Interface = {
  * to see what happened. Only a wait's reads go on through an outage, of the server or of a
  * machine's host, for two minutes, and then end `Unavailable`, the request saved. A wait follows
  * the machine it asked, by `createdAt`: one deleted and made again under its name is `Superseded`
- * by the delete, and so is a checkpoint's. A delete's wait ends when its row goes.
+ * by the delete. A delete's wait ends when its row goes.
  */
 export class Client extends Context.Service<Client, Interface>()(
   "@gjermundgaraba/clankerbox-sdk/Client"
@@ -355,16 +341,11 @@ const making =
 const mayHaveRun = (error: ClankerboxError): boolean =>
   error._tag === "Unavailable" && !error.readOnly;
 
-const namingWhatMayExist = <
-  A,
-  B,
-  E1 extends ClankerboxError,
-  E2 extends ClankerboxError,
->(
+const namingWhatMayExist = (
   made: string,
-  sent: Effect.Effect<A, E1>,
-  waited: (recorded: A) => Effect.Effect<B, E2>
-): Effect.Effect<B, ClankerboxError> =>
+  sent: Effect.Effect<Machine, ClankerboxError>,
+  waited: (recorded: Machine) => Effect.Effect<Machine, ClankerboxError>
+): Effect.Effect<Machine, ClankerboxError> =>
   Effect.flatMap(
     Effect.mapError(sent, (error) =>
       mayHaveRun(error) ? making(made)(error) : error
@@ -401,21 +382,18 @@ type Verdict<A> = Option.Option<Effect.Effect<A, ClankerboxError>>;
 /** What a wait on a machine waits for: a wish, or a resize, which any wish but a delete lets run first. */
 export type Asked = Machine["desired"] | "resize";
 
-type CheckpointAsked = "ready" | "deleted";
-
-const awaited = (asked: Asked | CheckpointAsked): string =>
+const awaited = (asked: Asked): string =>
   asked === "resize" ? "its resize rested" : `it got to ${asked}`;
 
-const gone = <R>(
-  recorded: R,
-  what: string,
-  asked: Asked | CheckpointAsked
-): Effect.Effect<R, Superseded> =>
+const gone = (
+  recorded: Machine,
+  asked: Asked
+): Effect.Effect<Machine, Superseded> =>
   asked === "deleted"
     ? Effect.succeed(recorded)
     : Effect.fail(
         new Superseded({
-          message: `${what} was deleted before ${awaited(asked)}`,
+          message: `machine ${recorded.id} was deleted before ${awaited(asked)}`,
           by: "deleted",
         })
       );
@@ -466,35 +444,17 @@ const heard = (machine: Machine): Effect.Effect<Machine, Unavailable> =>
       )
     : Effect.succeed(machine);
 
-const ended = <R extends Checkpoint | Build>(
-  row: R,
-  what: string
-): Verdict<R> =>
+const ended = (row: Build): Verdict<Build> =>
   Option.some(
     row.phase === "ready"
       ? Effect.succeed(row)
       : Effect.fail(
           row.error ??
             new Internal({
-              message: `${what} ${row.id} failed, saying nothing`,
+              message: `build ${row.id} failed, saying nothing`,
             })
         )
   );
-
-const checkpointAnswer = <R>(
-  found: Option.Option<Checkpoint>,
-  recorded: R,
-  id: string,
-  asked: CheckpointAsked
-): Verdict<Checkpoint | R> => {
-  if (Option.isNone(found)) {
-    return Option.some(gone(recorded, `checkpoint ${id}`, asked));
-  }
-
-  return checkpointRests(found.value)
-    ? ended(found.value, "checkpoint")
-    : Option.none();
-};
 
 const builtAt =
   (id: string) =>
@@ -511,7 +471,7 @@ const builtAt =
       );
     }
 
-    return buildRests(build) ? ended(build, "build") : Option.none();
+    return buildRests(build) ? ended(build) : Option.none();
   };
 
 interface Deadline {
@@ -520,7 +480,6 @@ interface Deadline {
 }
 
 interface Sent {
-  readonly made?: string | undefined;
   readonly timeout?: Duration.Duration | undefined;
   readonly deadline?: Deadline | undefined;
 }
@@ -600,7 +559,7 @@ export const make = (
       name: N,
       input: Input<N>,
       subject?: string,
-      { made, timeout = reply, deadline }: Sent = {}
+      { timeout = reply, deadline }: Sent = {}
     ): Effect.Effect<Success<N>, ErrorOf<N>> =>
       Effect.flatMap(timeLeft(deadline), (budget) => {
         const cut =
@@ -614,7 +573,7 @@ export const make = (
             : `timed out after ${Duration.format(timeout)}`,
           readOnly: actions[name].readOnly,
           what: subject === undefined ? name : `${name} ${subject}`,
-          target: made ?? subject,
+          target: subject,
         });
       });
 
@@ -681,7 +640,7 @@ export const make = (
             )
           ),
           Option.match({
-            onNone: () => Option.some(gone(recorded, `machine ${id}`, asked)),
+            onNone: () => Option.some(gone(recorded, asked)),
             onSome: (machine) =>
               isResting(machine.phase)
                 ? Option.some(answerOf(machine, asked))
@@ -694,27 +653,6 @@ export const make = (
       );
     };
 
-    const checkpointRest = <R>(
-      id: string,
-      asked: CheckpointAsked,
-      action: ServerAction,
-      recorded: R,
-      deadline: Deadline | undefined
-    ): Effect.Effect<Checkpoint | R, ClankerboxError> =>
-      unlessNoWait<Checkpoint | R>(
-        recorded,
-        rested(
-          heldRead("getCheckpoint", id).pipe(
-            Effect.asSome,
-            Effect.catchTag("NotFound", () => Effect.succeedNone)
-          ),
-          (found) => checkpointAnswer(found, recorded, id, asked),
-          action,
-          id,
-          deadline
-        )
-      );
-
     const asking =
       <N extends "startMachine" | "stopMachine">(
         name: N,
@@ -726,31 +664,6 @@ export const make = (
           machineRest(recorded, desired, name, deadline)
         );
 
-    const stopMachine =
-      (deadline: Deadline | undefined): Interface["stopMachine"] =>
-      (input) => {
-        const { capture } = input;
-
-        return capture === undefined
-          ? asking("stopMachine", "stopped")(deadline)(input)
-          : namingWhatMayExist(
-              capture.name,
-              send("stopMachine", input, input.id, { deadline }),
-              (recorded) =>
-                Effect.tap(
-                  machineRest(recorded, "stopped", "stopMachine", deadline),
-                  () =>
-                    checkpointRest(
-                      capture.name,
-                      "ready",
-                      "stopMachine",
-                      undefined,
-                      deadline
-                    )
-                )
-            );
-      };
-
     const execMachine: Interface["execMachine"] = (input) =>
       send("execMachine", input, input.id, {
         timeout: Duration.sum(execWait(input.timeoutSeconds), reply),
@@ -761,73 +674,26 @@ export const make = (
       getCapacity: (input) => send("getCapacity", input ?? {}),
       listTemplates: (input) => send("listTemplates", input ?? {}),
       listMachines: (input) => send("listMachines", input ?? {}),
-      listCheckpoints: (input) => send("listCheckpoints", input ?? {}),
       getMachine: (input) => send("getMachine", input, input.id),
-      getCheckpoint: (input) => send("getCheckpoint", input, input.id),
       getTemplate: (input) => send("getTemplate", input, input.id),
       execMachine,
       createMachine: bounding(
         (deadline) => (input) =>
           namingWhatMayExist(
             input.id,
-            send("createMachine", input, input.id, {
-              made: input.id,
-              deadline,
-            }),
+            send("createMachine", input, input.id, { deadline }),
             (recorded) =>
               machineRest(recorded, "running", "createMachine", deadline)
           )
       ),
       startMachine: bounding(asking("startMachine", "running")),
-      stopMachine: bounding(stopMachine),
+      stopMachine: bounding(asking("stopMachine", "stopped")),
       resizeMachine: bounding(
         (deadline) => (input) =>
           Effect.flatMap(
             send("resizeMachine", input, input.id, { deadline }),
             (recorded) =>
               machineRest(recorded, "resize", "resizeMachine", deadline)
-          )
-      ),
-      forkMachine: bounding(
-        (deadline) => (input) =>
-          namingWhatMayExist(
-            input.name,
-            send("forkMachine", input, input.machine, {
-              made: input.name,
-              deadline,
-            }),
-            (recorded) =>
-              machineRest(recorded, "running", "forkMachine", deadline)
-          )
-      ),
-      restoreMachine: bounding(
-        (deadline) => (input) =>
-          namingWhatMayExist(
-            input.name,
-            send("restoreMachine", input, input.checkpoint, {
-              made: input.name,
-              deadline,
-            }),
-            (recorded) =>
-              machineRest(recorded, "running", "restoreMachine", deadline)
-          )
-      ),
-      captureCheckpoint: bounding(
-        (deadline) => (input) =>
-          namingWhatMayExist(
-            input.name,
-            send("captureCheckpoint", input, input.machine, {
-              made: input.name,
-              deadline,
-            }),
-            (recorded) =>
-              checkpointRest(
-                recorded.id,
-                "ready",
-                "captureCheckpoint",
-                recorded,
-                deadline
-              )
           )
       ),
       buildTemplate: bounding(
@@ -859,21 +725,6 @@ export const make = (
               send("deleteMachine", { id }, id, { deadline }),
               (recorded) =>
                 machineRest(recorded, "deleted", "deleteMachine", deadline)
-            )
-      ),
-      deleteCheckpoint: bounding(
-        (deadline) =>
-          ({ id }) =>
-            deleting(
-              send("deleteCheckpoint", { id }, id, { deadline }),
-              (recorded) =>
-                checkpointRest(
-                  id,
-                  "deleted",
-                  "deleteCheckpoint",
-                  recorded,
-                  deadline
-                )
             )
       ),
     } satisfies Interface;

@@ -119,20 +119,15 @@ Each: what Tart does, where, and what of ours depends on it.
   garbage-collected (`run` in Commands/Clone.swift;
   `runGarbageCollection` in Root.swift). It doesn't require a stopped source,
   only a stacked one must be stopped ("must be stopped before cloning"). Ours:
-  no checks around clone; fork and capture of a running machine are refused by
-  our own rule, before anything native, since a clone of a stopped disk is consistent
-  and one of a running VM's disk is crash-consistent at best. One whose source
-  began to run while it cloned is refused `WrongState` after the clone, and
-  its copy is left to the fork's undo and the host's discard of a failed
-  capture. A make whose boot Apple refuses fails `Capacity` and leaves its
-  clone to the make's undo, which removes it before the create moves (the
-  tests of Apple's refusal and of a hand run during a copy).
+  publish only from a stopped builder. A running VM's disk is crash-consistent
+  at best. A make whose boot Apple refuses fails `Capacity` and leaves its
+  clone to the make's undo, which removes it before the create moves.
 - Clone regenerates a colliding MAC, checking one Tart home only
   (`hasVMsWithMACAddress`, Commands/Clone.swift;
   `hasRunningMACCollision`, Commands/Run.swift). Ours: no `--random-mac`;
-  `tart set --random-serial` once per clone.
+  `tart set --random-serial` when making a machine, not when publishing a build.
 - A local VM name only has to be free of `/` (Commands/Clone.swift).
-  Ours: `machineName` and `checkpointName`,
+  Ours: `machineName` and `copyName`,
   `cbx-<host>-{m,c}-<name>-<inst>`.
 - `tart set --disk-size` only grows a disk, in GB (10^9 bytes); a smaller size
   throws "new disk size … should be larger than the current disk size" for a
@@ -164,8 +159,8 @@ Each: what Tart does, where, and what of ours depends on it.
   `--cpu` and `--disk-size` parse as `UInt16`, `--memory` as `UInt64` (`Set`).
   Ours: the core stops a running VM before it resizes it, on every runtime,
   once it refused a smaller disk, and the control plane starts it again; `resize` passes the vCPUs, memory and disk the
-  request names, a create's `set` all three, and the `set` after a fork's or
-  restore's clone those that differ from its source's (`sizeFlags`); `set`
+  request names, a create from a base sets all three, and a clone sets only
+  those that differ from its build's (`sizeFlags`); `set`
   makes `minimumRefusal` `Unsizable`, for a create too; the largest size
   class, 16 vCPUs and a 251G disk, is far inside what a `UInt16` holds;
   `sizes` and
@@ -307,39 +302,6 @@ Each: what Tart does, where, and what of ours depends on it.
   refuses; `limitRefusal` reads that refusal from the job's log as
   `Capacity`.
 
-**Suspend and resume**
-
-- `tart suspend` only sends SIGUSR1 to the VM's `tart run` and returns
-  (`Suspend`, Commands/Suspend.swift), so its exit code says nothing of the
-  save. `tart run`'s handler pauses the VM, saves it to `state.vzvmsave`,
-  prints "snapshot created successfully! shutting down the VM..." and ends the
-  run; a save that fails prints "Failed to suspend the VM: …" and exits 1,
-  powering the VM off and possibly leaving a partial `state.vzvmsave`, and a VM
-  run without `--suspendable` fails the same way (the SIGUSR1 handler in `run`,
-  `validateSaveRestoreSupport`, Commands/Run.swift). `--suspendable` also
-  disables or replaces the devices a save can't hold, audio, entropy and some
-  input devices (`suspendable`'s help, Commands/Run.swift). Ours: no job runs
-  `--suspendable` (`program`), so every mac VM boots with those devices, and
-  the host never runs `tart suspend`.
-- `tart run` of a VM with a `state.vzvmsave` turns on `--suspendable` itself,
-  prints "restoring VM state from a snapshot...", removes the file only once
-  the restore succeeds, and on a failed restore prints the error and exits 1
-  (`run`, Commands/Run.swift). Ours: a start boots a VM something else
-  suspended as it boots a stopped one, its log emptied first (`launch`), so
-  Tart restores it.
-- `tart stop` of a suspended VM removes its `state.vzvmsave` and exits 0,
-  booting nothing (`stopSuspended`, Commands/Stop.swift). Ours: `stop` leaves
-  a VM that isn't running as it is, a suspended one included.
-- Virtualization.framework seals saved state with a key in the operator's
-  session keychain: a restore while the session is locked fails, printed by
-  `tart run` as `Error Domain=VZErrorDomain Code=12 "The virtual machine
-  failed to restore with error “permission denied”."`, macOS's English text;
-  the first save, which creates the key, fails too, later saves work locked,
-  and a root LaunchDaemon can't save at all (no keychain, -25291). macOS, not
-  Tart, so re-check it on a macOS upgrade. Ours: the host saves no VM state,
-  and `pin` is `undefined`, as every Tart copy is a `tart clone` of the disk,
-  a running source's included, booted fresh.
-
 **Softnet and the network**
 
 - `--net-softnet-block` implies `--net-softnet` (`netSoftnetBlock`,
@@ -369,8 +331,7 @@ Each: what Tart does, where, and what of ours depends on it.
   of the guest that names none, after it sets the clock; guests can't reach
   any of the Mac's addresses. Measured on the pinned base: `networksetup
   -getdnsservers` printed "There aren't any DNS Servers set on Ethernet." and
-  a lookup timed out at 15 s before, answered in 0.07 s after, and a fork
-  kept them.
+  a lookup timed out at 15 s before, answered in 0.07 s after.
 
 **Exec, the control socket and the guest agent**
 
@@ -506,7 +467,7 @@ times, and the disk's capacity and format)
 - And how the base moves: `tart pull` the new reference as the host's user,
   into its Tart home, then set it as `bases.macos` in the host's config and
   restart the host.
-  Machines and checkpoints made from the old base keep their disks. A template
+  Machines and builds made from the old base keep their disks. A template
   keeps cloning its current build, made from the old base, until
   `clankerbox template build NAME.yaml` runs again; `template get` shows each
   build's `image`. A create from the base, with no template, takes the new

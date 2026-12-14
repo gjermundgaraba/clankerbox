@@ -120,19 +120,14 @@ export type Held =
 
 export type Origin =
   | { readonly _tag: "image"; readonly image: string }
-  | { readonly _tag: "checkpoint"; readonly checkpoint: Sized }
-  | { readonly _tag: "machine"; readonly machine: Sized };
+  | { readonly _tag: "copy"; readonly copy: Sized };
 
 export interface Made {
   readonly handle: Handle;
   readonly sizes: Sizes;
 }
 
-export type Booting =
-  | "createMachine"
-  | "startMachine"
-  | "forkMachine"
-  | "restoreMachine";
+export type Booting = "createMachine" | "startMachine";
 
 export interface Activation {
   readonly action: Booting;
@@ -159,13 +154,13 @@ export const missing = (
     machine: machine.name,
   });
 
-export const missingCheckpoint = (
+export const missingCopy = (
   runtime: RuntimeName,
-  checkpoint: Pick<Ref, "name">
+  copy: Pick<Ref, "name">
 ): Missing =>
   new Missing({
-    message: `checkpoint ${checkpoint.name} is missing from the ${runtime} runtime of this host`,
-    checkpoint: checkpoint.name,
+    message: `copy ${copy.name} is missing from the ${runtime} runtime of this host`,
+    copy: copy.name,
   });
 
 export type Dial = (
@@ -180,24 +175,16 @@ export interface Admission {
   readonly admit: (activation: Activation) => Effect.Effect<void, RoomError>;
 }
 
-export interface Captured {
-  readonly handle: Handle;
-  readonly pin?: string;
-}
-
 export interface Interface {
   readonly traits: RuntimeTraits;
   readonly version: string;
-  readonly pin: string | undefined;
   readonly reach: Reach;
   readonly baseImages: "haveLoginUser" | "lackLoginUser";
   readonly admission: Admission | undefined;
   readonly find: (
     machine: Identity
   ) => Effect.Effect<Handle | undefined, RuntimeError>;
-  readonly derivedCheckpointHandle: (
-    checkpoint: Identity
-  ) => Handle | undefined;
+  readonly derivedCopyHandle: (copy: Identity) => Handle | undefined;
   readonly observe: (
     machines: readonly Target[]
   ) => Effect.Effect<Observed, RuntimeError>;
@@ -216,20 +203,20 @@ export interface Interface {
   readonly delete: (
     machine: Identity & { readonly handle: Handle | undefined }
   ) => Effect.Effect<void, RuntimeError>;
-  readonly checkpointsOf: (
+  readonly copiesOf: (
     machine: Target
   ) => Effect.Effect<readonly Target[], RuntimeError>;
-  readonly capture: (
+  readonly publish: (
     machine: Target,
-    checkpoint: Identity
-  ) => Effect.Effect<Captured, RoomError | StateError>;
+    copy: Identity
+  ) => Effect.Effect<Handle, RoomError | StateError>;
   readonly resize: (
     machine: Sized,
     to: Sizes
   ) => Effect.Effect<void, RuntimeError | Unsizable>;
   readonly sizes: (machine: Target) => Effect.Effect<Sizing, RuntimeError>;
-  readonly deleteCheckpoint: (
-    checkpoint: Target
+  readonly deleteCopy: (
+    copy: Target
   ) => Effect.Effect<void, RuntimeError | Conflict>;
   readonly exec: (
     machine: Target,

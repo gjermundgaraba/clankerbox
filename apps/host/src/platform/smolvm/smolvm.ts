@@ -2,33 +2,27 @@ import { totalmem } from "node:os";
 import path from "node:path";
 
 import { Internal, WrongState } from "@gjermundgaraba/clankerbox-sdk";
-import type {
-  HostError,
-  Missing,
-  Unsizable,
-} from "@gjermundgaraba/clankerbox-sdk";
+import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Duration,
   Effect,
   FileSystem,
   Layer,
-  Match,
   Predicate,
   Schedule,
   Schema,
   Semaphore,
 } from "effect";
-import type { Path, Scope } from "effect";
+import type { Path } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
 import {
   atLeast,
   CannotStart,
-  changes,
   Handle,
   lastLines,
   missing,
-  missingCheckpoint,
+  missingCopy,
   Runtime,
   stateReadWait,
   timeoutFail,
@@ -41,7 +35,6 @@ import type {
   Observed,
   Sizes,
   Sizing,
-  StateError,
   Target,
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
@@ -82,8 +75,7 @@ const defaultStorageGib = 20;
 
 export const pathsIn = (stateDir: string) => ({
   dataDir: path.join(stateDir, "smolvm"),
-  store: path.join(stateDir, "checkpoints"),
-  forks: path.join(stateDir, "forks"),
+  store: path.join(stateDir, "copies"),
 });
 
 export const minimumVersion = "1.37.7";
@@ -95,8 +87,7 @@ const instanceChars = 8;
 const named = (resource: Identity): string =>
   `${resource.name}-${resource.instance.slice(0, instanceChars)}`;
 
-export const checkpointName = (checkpoint: Identity): Handle =>
-  Handle.make(named(checkpoint));
+export const copyName = (copy: Identity): Handle => Handle.make(named(copy));
 
 // smolvm takes a VM whose name begins image-seed- or init-bake- for a builder of its own, and deletes it:
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L1607-L1627
@@ -162,7 +153,6 @@ export const templates = [
 ] as const;
 
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/agent/manager.rs#L392
-// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/agent/fork.rs#L367
 // Linux's limit, past which smolvm reaches a socket through a short alias under /tmp, but for the
 // readiness socket it binds as it is:
 // https://github.com/smol-machines/libkrun/blob/4d910e78891e657072abf9c5de7c7c9af2b63f08/src/socket/src/lib.rs#L35
@@ -184,7 +174,6 @@ export const environment = (settings: Settings) => ({
   HOME: pathsIn(settings.stateDir).dataDir,
   SMOLVM_DATA_DIR: pathsIn(settings.stateDir).dataDir,
   SMOLVM_AGENT_ROOTFS: agentRootfs(settings),
-  SMOLVM_RESTORE_TMPFS: "0",
   SMOLVM_VM_USE_SCOPE: "1",
   SMOLVM_OOM_VICTIM_ORDER: "0",
   SMOLVM_USAGE: "0",
@@ -214,7 +203,6 @@ const decodeStatus = Schema.decodeUnknownEffect(
     Schema.Struct({
       state: RecordState,
       pid: Schema.optionalKey(Schema.NullOr(Schema.Int)),
-      parent_machine: Schema.optionalKey(Schema.NullOr(Schema.String)),
     })
   )
 );
@@ -229,23 +217,11 @@ const decodeList = Schema.decodeUnknownEffect(
   )
 );
 
-// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/vm_common.rs#L2935
-const pinnedRefusal = "is the fork base for";
-
-const checkpointSuffix = ".checkpoint";
-
 // `pack create -o` names the executable stub, and the pack is beside it with this suffix:
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/pack.rs#L702-L719
 const packStub = "machine";
 
 const packSuffix = ".smolmachine";
-
-const freezerOf = (base: string) => `${base}_freeze`;
-
-const basePattern = /^(?<base>base_[^_]+_[^_]+)(?:_freeze)?$/u;
-
-const baseOf = (name: string): string | undefined =>
-  basePattern.exec(name)?.groups?.["base"];
 
 // 16 hex digits of the seed's key, then the calling smolvm's PID, which Linux keeps under 2^22:
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L441-L443
@@ -330,14 +306,10 @@ export const make = (
 ): Effect.Effect<
   Interface,
   HostError | CannotStart,
-  | ChildProcessSpawner.ChildProcessSpawner
-  | FileSystem.FileSystem
-  | Path.Path
-  | Scope.Scope
+  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 > =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const layerScope = yield* Effect.scope;
     const binary = path.join(settings.prefix, "smolvm");
     const paths = pathsIn(settings.stateDir);
     const { run, exec } = yield* cliIn(environment(settings));
@@ -393,7 +365,7 @@ export const make = (
 
     if (withAcl !== undefined) {
       return yield* new CannotStart({
-        message: `smolvm prefix ${settings.prefix} carries POSIX ACLs, as on ${withAcl}, which smolvm's guest kernel can't copy up, so every fork, and every capture of a stopped machine, would fail "Not supported": strip them with setfacl -bR ${settings.prefix}`,
+        message: `smolvm prefix ${settings.prefix} carries POSIX ACLs, as on ${withAcl}, which smolvm's guest kernel can't copy up, so publishing a builder would fail "Not supported": strip them with setfacl -bR ${settings.prefix}`,
       });
     }
 
@@ -407,8 +379,6 @@ export const make = (
       });
     }
 
-    const pin = `smolvm ${version} ${process.platform}-${process.arch}`;
-
     const recordOf = (native: string) =>
       Effect.flatMap(
         smolvm(
@@ -421,17 +391,15 @@ export const make = (
           | {
               readonly state: RecordState;
               readonly pid: number | undefined;
-              readonly parent: string | undefined;
             }
           | "missing",
           Internal
         > => {
           if (ran.exitCode === 0) {
             return decodeStatus(ran.stdout).pipe(
-              Effect.map(({ state, pid, parent_machine }) => ({
+              Effect.map(({ state, pid }) => ({
                 state,
                 pid: pid ?? undefined,
-                parent: parent_machine ?? undefined,
               })),
               Effect.mapError(
                 (error) =>
@@ -492,55 +460,23 @@ export const make = (
     const holdingRam = (machines: readonly Target[]) =>
       observeEach(machines, (machine) => state(machine.handle));
 
-    const copyable = (machine: Target) =>
-      Effect.flatMap(
-        status(machine.handle),
-        (recorded): Effect.Effect<"running" | "stopped", StateError> => {
-          if (recorded === "running") {
-            return Effect.succeed("running");
-          }
+    const requireStopped = Effect.fnUntraced(function* (machine: Target) {
+      const recorded = yield* status(machine.handle);
 
-          if (recorded === "missing") {
-            return Effect.fail(missing(traits.runtime, machine));
-          }
+      if (recorded === "missing") {
+        return yield* missing(traits.runtime, machine);
+      }
 
-          if (!alive.has(recorded)) {
-            return Effect.succeed("stopped");
-          }
+      if (recorded !== "stopped") {
+        return yield* new WrongState({
+          message: `smolvm reads machine ${machine.name} ${recorded}, and publishes only a stopped builder`,
+          machine: machine.name,
+          state: recorded,
+        });
+      }
+    });
 
-          const message =
-            recorded === "unreachable"
-              ? `smolvm reads machine ${machine.name} unreachable: its VM runs, but its agent doesn't answer; start it to boot it again`
-              : `smolvm reads machine ${machine.name} ${recorded}, and copies only a running or stopped machine`;
-
-          return Effect.fail(
-            new WrongState({ message, machine: machine.name, state: recorded })
-          );
-        }
-      );
-
-    const storedAt = (native: string) =>
-      path.join(paths.store, `${native}${checkpointSuffix}`);
-
-    const captureRam = (machine: Target, store: string, output: string) => {
-      const native = machine.handle;
-
-      return call(
-        [
-          "machine",
-          "checkpoint",
-          "--name",
-          native,
-          "--store",
-          store,
-          "--output",
-          output,
-          "--history",
-          "0",
-        ],
-        `machine checkpoint ${native}`
-      );
-    };
+    const storedAt = (native: string) => path.join(paths.store, native);
 
     // A stop whose VMM outlives its SIGKILL succeeds, saying so on stderr, and the
     // stopped record keeps that PID until a start finds it gone:
@@ -658,10 +594,7 @@ export const make = (
     );
 
     const boot = (native: string) =>
-      call(
-        ["machine", "start", "--name", native, "--branchable"],
-        `machine start ${native}`
-      );
+      call(["machine", "start", "--name", native], `machine start ${native}`);
 
     // A stopped machine is copied as a pack, which smolvm makes in a helper VM of its own that
     // reads a copy-on-write view of the machine's storage disk, so the machine itself never boots
@@ -695,16 +628,14 @@ export const make = (
           `pack create ${machine.handle}`
         );
         yield* removeAll(stub);
-
-        return `${stub}${packSuffix}`;
       });
 
     // A create from a pack takes the sizes, network and ports a create from an image does, the
     // pack's own sizes only its defaults:
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/machine_spec.rs#L1111-L1239
-    const unpacked = (
+    const created = (
       native: string,
-      pack: string,
+      source: readonly [flag: "--image" | "--from", value: string],
       machine: Sizes,
       port: number
     ) =>
@@ -715,8 +646,7 @@ export const make = (
             "create",
             "--name",
             native,
-            "--from",
-            pack,
+            ...source,
             "--cpus",
             String(machine.cpu),
             "--mem",
@@ -751,116 +681,9 @@ export const make = (
           );
     };
 
-    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/machine_spec.rs#L1440
-    const createdFrom = (
-      native: string,
-      from: string,
-      forwards: readonly string[]
-    ) =>
-      call(
-        [
-          "machine",
-          "create",
-          "--name",
-          native,
-          "--from",
-          from,
-          ...forwards.flatMap((forward) => ["-p", forward]),
-          "--restore-cache-entries",
-          "0",
-        ],
-        `machine create ${native}`
-      );
-
-    const rebootedFrom = (
-      from: string,
-      source: Sizes,
-      machine: Identity & Sizes,
-      port: number
-    ) =>
-      Effect.gen(function* () {
-        const native = machineName(machine);
-
-        yield* createdFrom(native, from, [forwarded(port)]);
-        yield* boot(native);
-        yield* halt(native);
-        yield* updated(native, changes(source, machine));
-        yield* boot(native);
-      });
-
-    const stored = (native: string) =>
-      files(`couldn't check ${storedAt(native)}`, fs.exists(storedAt(native)));
-
-    const retire = (base: string) =>
-      Effect.gen(function* () {
-        yield* removeNative(freezerOf(base));
-
-        if ((yield* status(base)) === "missing") {
-          return;
-        }
-
-        const ran = yield* smolvm(
-          ["machine", "delete", "--name", base, "--force"],
-          `machine delete ${base}`
-        );
-
-        if (ran.exitCode !== 0 && ran.stderr.includes(pinnedRefusal)) {
-          return;
-        }
-
-        if (ran.exitCode !== 0) {
-          return yield* failure(`smolvm machine delete ${base}`, ran);
-        }
-
-        yield* Effect.ignore(
-          systemctl(
-            ["reset-failed", scopeName(base)],
-            `reset-failed ${scopeName(base)}`
-          )
-        );
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning(`retire ${base}: ${error.message}`)
-        )
-      );
-
-    const retireBases = Effect.flatMap(listed, (vms) =>
-      Effect.forEach(
-        new Set(vms.flatMap(({ name }) => baseOf(name) ?? [])),
-        retire,
-        { discard: true }
-      )
-    );
-
-    const orphaned = (parent: string) => {
-      const base = baseOf(parent);
-
-      return base === undefined ? Effect.void : retire(base);
-    };
-
-    const objects = path.join(paths.store, "objects");
-
-    const prune = Effect.gen(function* () {
-      // https://github.com/smol-machines/smolvm/blob/v1.37.7/crates/smolvm-checkpoint/src/store.rs#L1677-L1683
-      if (yield* files(`couldn't check ${objects}`, fs.exists(objects))) {
-        yield* call(
-          ["machine", "checkpoint-prune", "--store", paths.store],
-          "machine checkpoint-prune"
-        );
-      }
-    });
-
-    const settle = Effect.andThen(retireBases, prune).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning(`retire the parked bases: ${error.message}`)
-      )
-    );
-
     const heldMib = Effect.gen(function* () {
       const held = (yield* listed).flatMap(({ name }) =>
-        baseOf(name) === undefined && seedCaller(name) === undefined
-          ? []
-          : [scopeName(name)]
+        seedCaller(name) === undefined ? [] : [scopeName(name)]
       );
 
       if (held.length === 0) {
@@ -869,7 +692,7 @@ export const make = (
 
       const shown = yield* systemctl(
         ["show", "--property=MemoryCurrent", "--value", ...held],
-        "show the parked bases' memory"
+        "show the image seeds' memory"
       );
 
       const bytes = shown.stdout
@@ -900,105 +723,8 @@ export const make = (
         )
     );
 
-    const created = (machine: Identity & Sizes, image: string, port: number) =>
-      Effect.gen(function* () {
-        const native = machineName(machine);
-
-        yield* call(
-          [
-            "machine",
-            "create",
-            "--name",
-            native,
-            "--image",
-            image,
-            "--cpus",
-            String(machine.cpu),
-            "--mem",
-            String(machine.ramMib),
-            "--net",
-            "--net-backend",
-            "virtio-net",
-            "-p",
-            forwarded(port),
-            "--storage",
-            String(machine.diskGib),
-          ],
-          `machine create ${native}`
-        );
-
-        yield* boot(native);
-      });
-
-    const restored = (
-      checkpoint: Target & Sizes,
-      machine: Identity & Sizes,
-      port: number
-    ) =>
-      Effect.gen(function* () {
-        const native = machineName(machine);
-
-        const pack = path.join(
-          storedAt(checkpoint.handle),
-          `${packStub}${packSuffix}`
-        );
-
-        yield* (yield* files(`couldn't check ${pack}`, fs.exists(pack)))
-          ? unpacked(native, pack, machine, port)
-          : rebootedFrom(
-              storedAt(checkpoint.handle),
-              checkpoint,
-              machine,
-              port
-            );
-      });
-
-    const forked = (
-      source: Target & Sizes,
-      machine: Identity & Sizes,
-      port: number
-    ) => {
-      const native = machineName(machine);
-      const store = path.join(paths.forks, native);
-
-      return Effect.flatMap(copyable(source), (held) => {
-        if (held === "stopped") {
-          return Effect.flatMap(packed(source, store), (pack) =>
-            unpacked(native, pack, machine, port)
-          );
-        }
-
-        const output = path.join(store, `${native}${checkpointSuffix}`);
-
-        return Effect.andThen(
-          captureRam(source, store, output),
-          rebootedFrom(output, source, machine, port)
-        );
-      }).pipe(
-        Effect.ensuring(
-          removeAll(store).pipe(
-            Effect.catch((error) =>
-              Effect.logWarning(`fork ${machine.name}: ${error.message}`)
-            )
-          )
-        )
-      );
-    };
-
-    yield* removeAll(paths.forks);
-
-    for (const dir of [paths.store, paths.forks]) {
-      yield* files(
-        `couldn't create ${dir}`,
-        fs.makeDirectory(dir, { recursive: true, mode: 0o700 })
-      );
-    }
-
-    yield* Effect.forkIn(settle, layerScope);
-
     return {
       version,
-      pin,
       baseImages: "haveLoginUser",
       reach: { _tag: "published" },
       admission: {
@@ -1016,49 +742,48 @@ export const make = (
           recorded === "missing" ? undefined : handle
         );
       }),
-      derivedCheckpointHandle: checkpointName,
+      derivedCopyHandle: copyName,
       observe: Effect.fn("Smolvm.observe")(observe),
       capacity: Effect.fn("Smolvm.capacity")((machines) =>
         Effect.map(inUse(machines, holdingRam), ({ running, unread }) =>
           budgeted(running, unread, settings.ramBudgetMib)
         )
       ),
-      capture: Effect.fn("Smolvm.capture")(function* (machine, checkpoint) {
-        const handle = checkpointName(checkpoint);
+      publish: Effect.fn("Smolvm.publish")(function* (machine, copy) {
+        const handle = copyName(copy);
 
-        if ((yield* copyable(machine)) === "running") {
-          yield* captureRam(machine, paths.store, storedAt(handle));
-
-          return { handle, pin };
-        }
-
+        yield* requireStopped(machine);
         yield* packed(machine, storedAt(handle)).pipe(
           Effect.onError(() =>
             leftBehind(
-              `remove what capture ${checkpoint.name} left`,
+              `remove incomplete copy ${copy.name}`,
               removeAll(storedAt(handle))
             )
           )
         );
 
-        return { handle };
+        return handle;
       }),
       make: Effect.fn("Smolvm.make")(function* (machine, origin, port) {
-        yield* Match.valueTags(origin, {
-          image: ({ image }) => created(machine, image, port),
-          checkpoint: ({ checkpoint }) =>
-            Effect.flatMap(
-              stored(checkpoint.handle),
-              (held): Effect.Effect<void, Internal | Missing | Unsizable> =>
-                held
-                  ? restored(checkpoint, machine, port)
-                  : Effect.fail(missingCheckpoint(traits.runtime, checkpoint))
-            ),
-          machine: (source) => forked(source.machine, machine, port),
-        });
+        const native = machineName(machine);
+
+        if (origin._tag === "image") {
+          yield* created(native, ["--image", origin.image], machine, port);
+        } else {
+          const pack = path.join(
+            storedAt(origin.copy.handle),
+            `${packStub}${packSuffix}`
+          );
+
+          if (!(yield* files(`couldn't check ${pack}`, fs.exists(pack)))) {
+            return yield* missingCopy(traits.runtime, origin.copy);
+          }
+
+          yield* created(native, ["--from", pack], machine, port);
+        }
 
         return {
-          handle: machineName(machine),
+          handle: native,
           sizes: {
             cpu: machine.cpu,
             ramMib: machine.ramMib,
@@ -1066,8 +791,8 @@ export const make = (
           },
         };
       }),
-      deleteCheckpoint: Effect.fn("Smolvm.deleteCheckpoint")((checkpoint) =>
-        Effect.andThen(removeAll(storedAt(checkpoint.handle)), prune)
+      deleteCopy: Effect.fn("Smolvm.deleteCopy")((copy) =>
+        removeAll(storedAt(copy.handle))
       ),
       start: Effect.fn("Smolvm.start")((machine) =>
         Effect.gen(function* () {
@@ -1126,34 +851,10 @@ export const make = (
             )
         );
       }),
-      delete: Effect.fn("Smolvm.delete")((machine) =>
-        Effect.gen(function* () {
-          const native = machine.handle;
-
-          if (native === undefined) {
-            return;
-          }
-
-          const found = yield* recordOf(native);
-
-          if (found === "missing") {
-            return yield* retireBases.pipe(
-              Effect.catch((error) =>
-                Effect.logWarning(
-                  `retire the bases ${native} may have kept: ${error.message}`
-                )
-              )
-            );
-          }
-
-          yield* removing(native, found.state);
-
-          if (found.parent !== undefined) {
-            yield* orphaned(found.parent);
-          }
-        })
+      delete: Effect.fn("Smolvm.delete")(({ handle }) =>
+        handle === undefined ? Effect.void : removeNative(handle)
       ),
-      checkpointsOf: () => Effect.succeed([]),
+      copiesOf: () => Effect.succeed([]),
       exec: execIn,
     } satisfies Interface;
   });

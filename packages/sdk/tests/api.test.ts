@@ -130,7 +130,6 @@ describe("api", () => {
   it("the reads refuse undeclared fields with InvalidInput", async () => {
     for (const [path, body] of [
       ["getMachine", { id: "dev", extra: 1 }],
-      ["getCheckpoint", { id: "dev", extra: 1 }],
       ["getTemplate", { id: "dev", extra: 1 }],
       ["listHosts", { extra: 1 }],
       ["getCapacity", { extra: 1 }],
@@ -151,10 +150,7 @@ describe("api", () => {
       ["createMachine", { ...create, id: "2dev" }],
       ["createMachine", { ...create, id: "a".repeat(63) }],
       ["createMachine", { ...create, size: "tiny" }],
-      ["forkMachine", { machine: "dev", name: "a.b" }],
       ["resizeMachine", { id: "dev" }],
-      ["forkMachine", { machine: "dev", name: "copy", size: "tiny" }],
-      ["restoreMachine", { checkpoint: "snap", name: "copy", size: "tiny" }],
     ] as const) {
       const answer = await post(path, body);
 

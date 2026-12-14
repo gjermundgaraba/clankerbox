@@ -136,7 +136,7 @@ jobs:
           sudo HOME="$SMOLVM_PREFIX" bash "$RUNNER_TEMP/install.sh" --version "$SMOLVM_VERSION" --prefix "$SMOLVM_PREFIX" --no-modify-path
           acls=$(sudo getfacl -Rsp "$SMOLVM_PREFIX" | grep '^# file:' || true)
           if [ -n "$acls" ]; then
-            echo "::error::$SMOLVM_PREFIX carries POSIX ACLs, which break every smolvm fork and stopped capture; strip them with setfacl -bR:"
+            echo "::error::$SMOLVM_PREFIX carries POSIX ACLs, which break smolvm builder packs; strip them with setfacl -bR:"
             echo "$acls"
             exit 1
           fi
@@ -161,8 +161,8 @@ jobs:
           sudo env "PATH=$PATH" "SMOLVM_PREFIX=$SMOLVM_PREFIX" CLANKERBOX_LIVE=1 vp test run tests/live/smolvm.test.ts --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/smolvm.json"
       - name: Check that the suite ran its test and skipped none
         run: jq -e '[.testResults[].assertionResults[]] | length > 0 and all(.status == "passed")' "$RUNNER_TEMP/smolvm.json"
-      - name: Stop a machine with --capture through the host, control plane and CLI, and restore it
-        run: bash .github/smolvm-stop-capture.sh "$SMOLVM_PREFIX"
+      - name: Stop and restart a machine through the host, control plane and CLI
+        run: bash .github/smolvm-stop-start.sh "$SMOLVM_PREFIX"
 
   smolvm:
     needs: [cold-starts, live]

@@ -119,8 +119,7 @@ const sshArguments = (
  * ssh's arguments to the target's address, pinned to its host key through a known-hosts file that
  * lasts as long as the scope, which must outlast the ssh, in a temporary directory of its own, or
  * in `directory`, which the caller keeps. The destination is the address, not the ID, so no
- * ssh_config block for the ID applies. Ports change on fork and restore, so read the target anew
- * for each ssh.
+ * ssh_config block for the ID applies. Read the current target for each ssh.
  */
 export const pinnedSsh = (
   target: SshTarget,

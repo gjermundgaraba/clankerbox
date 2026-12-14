@@ -457,24 +457,24 @@ describe.runIf(live)("boat, against the real account", () => {
 
         const b = minted("live");
 
-        const restored = yield* boat.create(
+        const consumer = yield* boat.create(
           { type: "small", labels: labels(b), from: snapshot },
           b
         );
 
-        made.push(restored.id);
-        note("sandbox", restored.id);
-        yield* until(restored.id, running);
+        made.push(consumer.id);
+        note("sandbox", consumer.id);
+        yield* until(consumer.id, running);
         yield* boat.unsave(snapshot);
 
         const gone = yield* boat.saved(snapshot);
 
         yield* finding(
-          `a restore from the snapshot ran; once deleted, the snapshot reads ${gone === undefined ? "404" : gone.status}`
+          `a machine from the snapshot ran; once deleted, the snapshot reads ${gone === undefined ? "404" : gone.status}`
         );
         expect(gone).toBeUndefined();
 
-        yield* stopped(restored.id);
+        yield* stopped(consumer.id);
 
         const stoppedAt = Date.now();
 
@@ -488,12 +488,11 @@ describe.runIf(live)("boat, against the real account", () => {
         );
         expect(deleted).toBeUndefined();
 
-        const restoredKey = yield* Effect.flatMap(
-          boat.resume(restored.id),
-          () => until(restored.id, running)
+        const newKey = yield* Effect.flatMap(boat.resume(consumer.id), () =>
+          until(consumer.id, running)
         ).pipe(
-          Effect.andThen(boat.sshKey(restored.id, identity.publicKey)),
-          Effect.tap(() => stopped(restored.id))
+          Effect.andThen(boat.sshKey(consumer.id, identity.publicKey)),
+          Effect.tap(() => stopped(consumer.id))
         );
 
         yield* Effect.sleep(
@@ -502,16 +501,16 @@ describe.runIf(live)("boat, against the real account", () => {
           )
         );
 
-        const cold = yield* resumed(restored.id);
+        const cold = yield* resumed(consumer.id);
 
         yield* finding(
-          `a plain resume 11 minutes after a stop answered ${cold.answer}, spent ${cold.spent} start, ${cold.key.hostKey === restoredKey.hostKey ? "the same" : "a new"} host key and ${Boat.endpointOf(cold.key)?.host === Boat.endpointOf(restoredKey)?.host ? "the same" : "a new"} address`
+          `a plain resume 11 minutes after a stop answered ${cold.answer}, spent ${cold.spent} start, ${cold.key.hostKey === newKey.hostKey ? "the same" : "a new"} host key and ${Boat.endpointOf(cold.key)?.host === Boat.endpointOf(newKey)?.host ? "the same" : "a new"} address`
         );
       }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 40 * 60 * 1000 }
   );
   it.live(
-    "makes, prepares, restarts and forks a machine through the boat runtime",
+    "starts a machine from the published disk after deleting its stopped builder",
     () =>
       Effect.gen(function* () {
         const { api: boat, dir } = yield* client;
@@ -595,31 +594,6 @@ describe.runIf(live)("boat, against the real account", () => {
 
         yield* runtime.stop(ci);
 
-        const twin = {
-          name: "twin",
-          instance: liveInstance(),
-          ...sizeClasses.small,
-        };
-
-        const forked = yield* runtime.make(
-          twin,
-          { _tag: "machine", machine: { ...ci, ...sizeClasses.small } },
-          10_022
-        );
-
-        const copy: Target = { ...twin, handle: forked.handle };
-
-        note("sandbox", forked.handle);
-
-        yield* identify(runtime, copy);
-
-        const copyKey = yield* prepare(runtime, copy);
-
-        yield* finding(
-          `the fork's start script key ${copyKey === (yield* providerKey(copy)) ? "equals" : "differs from"} /sshkey's, ${copyKey === started ? "the same as" : "unlike"} its source's`
-        );
-        expect(copyKey).toBe(yield* providerKey(copy));
-
         yield* runtime.resize(
           { ...ci, ...sizeClasses.small },
           sizeClasses.medium
@@ -642,28 +616,53 @@ describe.runIf(live)("boat, against the real account", () => {
 
         note("snapshot", `cbx-${snapInstance}`);
 
-        const { handle: snapshot } = yield* runtime.capture(ci, {
-          name: "snap",
-          instance: snapInstance,
-        });
-
-        yield* finding(`a capture of the stopped machine saved ${snapshot}`);
+        const build = { name: "build", instance: snapInstance };
+        const snapshot = yield* runtime.publish(ci, build);
+        yield* finding(`the stopped builder published ${snapshot}`);
 
         yield* runtime.delete(ci);
         yield* runtime.delete(ci);
+
+        const twin = {
+          name: "twin",
+          instance: liveInstance(),
+          ...sizeClasses.medium,
+        };
+
+        const created = yield* runtime.make(
+          twin,
+          {
+            _tag: "copy",
+            copy: { ...build, handle: snapshot, ...sizeClasses.medium },
+          },
+          10_022
+        );
+
+        const copy: Target = { ...twin, handle: created.handle };
+
+        note("sandbox", created.handle);
+
+        yield* identify(runtime, copy);
+
+        const copyKey = yield* prepare(runtime, copy);
+
+        yield* finding(
+          `the new machine's start script key ${copyKey === (yield* providerKey(copy)) ? "equals" : "differs from"} /sshkey's, ${copyKey === started ? "the same as" : "unlike"} its source's`
+        );
+        expect(copyKey).toBe(yield* providerKey(copy));
         yield* runtime.delete(copy);
 
         const gone = yield* runtime.find(ci);
-        const left = yield* runtime.checkpointsOf(ci);
+        const left = yield* runtime.copiesOf(ci);
 
-        yield* Effect.forEach(left, runtime.deleteCheckpoint, {
+        yield* Effect.forEach(left, runtime.deleteCopy, {
           discard: true,
         });
 
         const snapshotGone = yield* boat.saved(snapshot);
 
         yield* finding(
-          `after two deletes the machine is ${gone === undefined ? "gone" : "still found"}, its checkpoints list ${left.map(({ handle }) => handle).join(", ") || "nothing"}, and once each is deleted its snapshot is ${snapshotGone === undefined ? "gone" : "still found"}`
+          `after two deletes the machine is ${gone === undefined ? "gone" : "still found"}, its copies list ${left.map(({ handle }) => handle).join(", ") || "nothing"}, and once each is deleted its snapshot is ${snapshotGone === undefined ? "gone" : "still found"}`
         );
         expect(gone).toBeUndefined();
         expect(left.map(({ handle }) => handle)).toStrictEqual([snapshot]);

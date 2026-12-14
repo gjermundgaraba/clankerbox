@@ -63,10 +63,7 @@ const SavedSnapshot = Schema.Struct({
   status: Schema.String,
   sourceSandboxId: Schema.optionalKey(Schema.String),
   error: Schema.optionalKey(Schema.String),
-  snapshotId: Schema.optionalKey(Schema.String),
 });
-
-export type SavedSnapshot = typeof SavedSnapshot.Type;
 
 const ListedSnapshot = Schema.Struct({
   name: Schema.String,
@@ -234,15 +231,6 @@ export const make = (
               environment === undefined ? body : { ...body, environment },
               idempotencyKey
             ),
-            One,
-            "once"
-          ),
-          ({ sandbox }) => sandbox
-        ),
-      fork: (source: string, body: Body, idempotencyKey: string) =>
-        Effect.map(
-          done(
-            keyed(`/sandboxes/${source}/fork`, body, idempotencyKey),
             One,
             "once"
           ),

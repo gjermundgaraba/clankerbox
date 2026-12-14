@@ -131,7 +131,7 @@ export const mutationFlags = {
   timeout: Flag.String("timeout").pipe(
     Flag.withMetavar("DURATION"),
     Flag.withDescription(
-      "Stop waiting after this long, for the reply and for the machine, checkpoint or build to rest together, such as 90s or 10m; unbounded by default. A request the control plane answered stays saved and still acts."
+      "Stop waiting after this long, for the reply and for the machine or build to rest together, such as 90s or 10m; unbounded by default. A request the control plane answered stays saved and still acts."
     ),
     Flag.optional
   ),
@@ -185,7 +185,7 @@ export const parsePairs = (
 export const labelFlag = Flag.String("label").pipe(
   Flag.withMetavar("KEY=VALUE"),
   Flag.withDescription(
-    "A label to carry, to find it by; repeat for more. Labels are set when the resource is made."
+    "A label to find the machine by; repeat for more. Labels are set at creation."
   ),
   Flag.atLeast(0)
 );
@@ -193,7 +193,7 @@ export const labelFlag = Flag.String("label").pipe(
 export const labelFilterFlag = Flag.String("label").pipe(
   Flag.withMetavar("KEY=VALUE"),
   Flag.withDescription(
-    "List only what carries this label, with this value; repeat to require more."
+    "List only machines with this label and value; repeat to require more."
   ),
   Flag.atLeast(0)
 );
@@ -204,32 +204,6 @@ export const labelled = (
   Effect.map(parsePairs("--label", texts), (labels) =>
     labels === undefined ? {} : { labels }
   );
-
-export const expiresFlag = Flag.String("expires").pipe(
-  Flag.withMetavar("DURATION"),
-  Flag.withDescription(
-    "Delete the checkpoint this long after now, such as 7d or 12h, once it is ready."
-  ),
-  Flag.optional
-);
-
-export const expiring = (
-  flag: Option.Option<string>
-): Effect.Effect<{ readonly expiresAt?: DateTime.Utc }, Invalid> =>
-  Effect.gen(function* () {
-    const seconds = yield* parsed(flag, "--expires", parseSeconds);
-
-    if (Option.isNone(seconds)) {
-      return {};
-    }
-
-    return {
-      expiresAt: DateTime.addDuration(
-        yield* DateTime.now,
-        Duration.seconds(seconds.value)
-      ),
-    };
-  });
 
 export const pairsText = (
   pairs: Readonly<Record<string, string>> | undefined
@@ -319,14 +293,6 @@ export const machineArgument = Argument.String("machine").pipe(
   Argument.withDescription("The machine's name.")
 );
 
-export const checkpointArgument = Argument.String("checkpoint").pipe(
-  Argument.withDescription("The checkpoint's name.")
-);
-
-export const nameArgument = Argument.String("name").pipe(
-  Argument.withDescription("The new resource's name.")
-);
-
 interface Listing<A> {
   readonly key: string;
   readonly encode: (answer: A) => object;
@@ -369,30 +335,6 @@ export const listCommand = <A>(
         printList(flags.json, options, answers)
       )
     )
-  ).pipe(Command.withDescription(options.description));
-
-export const filteredListCommand = <A>(
-  options: Listing<A> & {
-    readonly name: string;
-    readonly description: string;
-    readonly read: (
-      client: Client.Interface,
-      filter: { readonly labels?: Labels }
-    ) => Effect.Effect<readonly A[], ClankerboxError>;
-  }
-) =>
-  Command.make(
-    options.name,
-    { ...clientFlags, label: labelFilterFlag },
-    (flags) =>
-      withClient(flags, (client) =>
-        Effect.gen(function* () {
-          const filter = yield* labelled(flags.label);
-          const answers = yield* options.read(client, filter);
-
-          yield* printList(flags.json, options, answers);
-        })
-      )
   ).pipe(Command.withDescription(options.description));
 
 export const printResource = <A, R>(

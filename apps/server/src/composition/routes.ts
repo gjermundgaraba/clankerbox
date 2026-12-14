@@ -3,7 +3,6 @@ import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import { Effect } from "effect";
 
-import { Checkpoints } from "../checkpoints.ts";
 import { Hosts, listed } from "../hosts.ts";
 import { Machines } from "../machines.ts";
 import { Templates } from "../templates.ts";
@@ -12,7 +11,6 @@ const app = Action.implement(
   Http.actions,
   Effect.gen(function* () {
     const machines = yield* Machines;
-    const checkpoints = yield* Checkpoints;
     const templates = yield* Templates;
     const hosts = yield* Hosts;
 
@@ -21,15 +19,9 @@ const app = Action.implement(
       getMachine: ({ id, holdSeconds }) => machines.get(id, holdSeconds),
       createMachine: (request) => machines.create(request),
       startMachine: ({ id }) => machines.start(id),
-      stopMachine: checkpoints.stop,
+      stopMachine: ({ id }) => machines.stop(id),
       resizeMachine: machines.resize,
       deleteMachine: ({ id }) => machines.delete(id),
-      forkMachine: machines.fork,
-      restoreMachine: machines.restore,
-      listCheckpoints: checkpoints.list,
-      getCheckpoint: ({ id, holdSeconds }) => checkpoints.get(id, holdSeconds),
-      captureCheckpoint: checkpoints.capture,
-      deleteCheckpoint: ({ id }) => checkpoints.delete(id),
       buildTemplate: templates.build,
       listTemplates: () => templates.list,
       getTemplate: ({ id, holdSeconds }) => templates.get(id, holdSeconds),

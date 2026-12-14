@@ -35,7 +35,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const removed = yield* finished(
           host,
-          { _tag: "remove", machine: dev, keep: [] },
+          { _tag: "remove", machine: dev },
           2
         );
 
@@ -148,7 +148,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const removed = yield* finished(
           host,
-          { _tag: "remove", machine: gone, keep: [] },
+          { _tag: "remove", machine: gone },
           2
         );
 

@@ -33,7 +33,7 @@ import { runCommand } from "../../../src/exec.ts";
 import * as Operations from "../../../src/operations.ts";
 import * as Relay from "../../../src/platform/relay.ts";
 import {
-  checkpointName,
+  copyName,
   macosDateArgument,
   diskGb,
   environment,
@@ -49,7 +49,6 @@ import { diskGibOf } from "../../../src/platform/tart/traits.ts";
 import * as Reach from "../../../src/reach.ts";
 import { Runtime } from "../../../src/runtime.ts";
 import type {
-  Activation,
   Held,
   Identity,
   Interface,
@@ -69,9 +68,9 @@ const vmFor = (ref: Identity & Sizes): Sized => ({
   handle: machineName("mac", ref),
 });
 
-const checkpointFor = (ref: Identity & Sizes): Sized => ({
+const copyFor = (ref: Identity & Sizes): Sized => ({
   ...ref,
-  handle: checkpointName("mac", ref),
+  handle: copyName("mac", ref),
 });
 
 const machineOn = (name: string) =>
@@ -87,18 +86,13 @@ const sshPort = 10_022;
 
 const fromImage = (image: string): Origin => ({ _tag: "image", image });
 
-const fromCheckpoint = (checkpoint: Sized): Origin => ({
-  _tag: "checkpoint",
-  checkpoint,
-});
-
-const fromMachine = (source: Sized): Origin => ({
-  _tag: "machine",
-  machine: source,
+const fromCopy = (copy: Sized): Origin => ({
+  _tag: "copy",
+  copy,
 });
 
 const snapOf = () =>
-  checkpointFor({
+  copyFor({
     name: "snap",
     instance: "fedcba9876543210fedcba9876543210",
     cpu: 4,
@@ -209,7 +203,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     const ref = { name: "dev", instance: "0123456789abcdef0123456789abcdef" };
 
     expect(machineName("mac", ref)).toBe("cbx-mac-m-dev-01234567");
-    expect(checkpointName("mac", ref)).toBe("cbx-mac-c-dev-01234567");
+    expect(copyName("mac", ref)).toBe("cbx-mac-c-dev-01234567");
     expect([diskGb(1), diskGb(46), diskGb(47), diskGb(50)]).toStrictEqual([
       2, 50, 51, 54,
     ]);
@@ -315,7 +309,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { mac, runtime } = yield* runtimeOn();
 
         expect(runtime.version).toBe("2.42.0");
-        expect(runtime.pin).toBeUndefined();
 
         expect(mac.spawner.calls.map(({ file }) => file)).toStrictEqual([
           binary,
@@ -926,37 +919,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect(
-    "a fork's source and a capture's machine that are missing are refused before a clone",
-    () =>
-      Effect.gen(function* () {
-        const { mac, runtime } = yield* runtimeOn();
-        const [source, copy] = [machineOn("src"), machineOn("copy")];
-        const checkpoint = snapOf();
+  it.effect("a missing builder is refused before a clone", () =>
+    Effect.gen(function* () {
+      const { mac, runtime } = yield* runtimeOn();
+      const source = machineOn("src");
+      const copy = snapOf();
 
-        const fork = yield* Effect.flip(
-          runtime.make(copy, fromMachine(source), sshPort)
-        );
+      const missing = yield* Effect.flip(runtime.publish(source, copy));
 
-        const missing = yield* Effect.flip(runtime.capture(source, checkpoint));
-
-        expect([fork, missing].map(failure)).toStrictEqual([
-          [
-            "Missing",
-            "machine src is missing from the tart runtime; delete it",
-          ],
-          [
-            "Missing",
-            "machine src is missing from the tart runtime; delete it",
-          ],
-        ]);
-        expect(calls(mac)).toStrictEqual([]);
-        expect(
-          existsSync(
-            path.join(jobsDir(mac.settings.stateDir), `${vmOf(copy)}.plist`)
-          )
-        ).toBe(false);
-      })
+      expect(failure(missing)).toStrictEqual([
+        "Missing",
+        "machine src is missing from the tart runtime; delete it",
+      ]);
+      expect(calls(mac)).toStrictEqual([]);
+    })
   );
 
   it("a disk's size in GB, as tart get reads it, gives back the GiB a create or resize asked for", () => {
@@ -1038,67 +1014,30 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a fork counts only the copy as booting, not its stopped source",
-    () =>
-      Effect.gen(function* () {
-        const { mac, runtime } = yield* runtimeOn();
-        const [source, copy] = [machineOn("src"), machineOn("copy")];
-
-        const forking: Activation = {
-          action: "forkMachine",
-          machine: copy,
-          machines: [
-            { _tag: "found", machine: source },
-            { _tag: "booting", machine: copy },
-          ],
-        };
-
-        mac.vms.set(vmOf(source), "stopped");
-        mac.vms.set("operators-own", "running");
-        yield* admitOn(runtime)(forking);
-
-        mac.vms.set("operators-other", "running");
-
-        expect((yield* Effect.flip(admitOn(runtime)(forking)))._tag).toBe(
-          "Capacity"
-        );
-      })
-  );
-
-  it.effect(
-    "capture clones the machine to the checkpoint's name; fork and restore clone into the new machine",
+    "publish clones the stopped builder and create clones the published disk",
     () =>
       Effect.gen(function* () {
         const { mac, runtime } = yield* runtimeOn();
 
-        const [source, forked, restored] = [
-          machineOn("src"),
-          machineOn("forked"),
-          machineOn("restored"),
-        ];
+        const [source, created] = [machineOn("src"), machineOn("created")];
 
-        const checkpoint = snapOf();
-        const snap = checkpointName("mac", checkpoint);
+        const copy = snapOf();
+        const snap = copyName("mac", copy);
 
         mac.vms.set(vmOf(source), "stopped");
-        yield* runtime.capture(source, checkpoint);
-        yield* runtime.make(forked, fromMachine(source), sshPort);
-        yield* runtime.make(restored, fromCheckpoint(checkpoint), sshPort);
-        yield* runtime.deleteCheckpoint(checkpoint);
-        yield* runtime.deleteCheckpoint(checkpoint);
+        yield* runtime.publish(source, copy);
+        yield* runtime.make(created, fromCopy(copy), sshPort);
+        yield* runtime.deleteCopy(copy);
+        yield* runtime.deleteCopy(copy);
 
         expect(
           calls(mac).filter((line) => line.startsWith("tart"))
         ).toStrictEqual([
           `tart clone ${vmOf(source)} ${snap}`,
-          `tart clone ${vmOf(source)} ${vmOf(forked)}`,
-          `tart set ${vmOf(forked)} --random-serial`,
-          `tart exec ${vmOf(forked)} true`,
-          `tart exec ${vmOf(forked)} sudo -n settle <now>`,
-          `tart clone ${snap} ${vmOf(restored)}`,
-          `tart set ${vmOf(restored)} --random-serial`,
-          `tart exec ${vmOf(restored)} true`,
-          `tart exec ${vmOf(restored)} sudo -n settle <now>`,
+          `tart clone ${snap} ${vmOf(created)}`,
+          `tart set ${vmOf(created)} --random-serial`,
+          `tart exec ${vmOf(created)} true`,
+          `tart exec ${vmOf(created)} sudo -n settle <now>`,
           `tart delete ${snap}`,
           `tart delete ${snap}`,
         ]);
@@ -1127,36 +1066,22 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect(
-    "a fork or restore sets the copy's sizes that differ from its source's",
-    () =>
-      Effect.gen(function* () {
-        const { mac, runtime } = yield* runtimeOn();
-        const source = machineOn("src");
+  it.effect("create sets sizes that differ from the build copy", () =>
+    Effect.gen(function* () {
+      const { mac, runtime } = yield* runtimeOn();
+      const created = { ...machineOn("created"), cpu: 2, ramMib: 4096 };
 
-        const forked = {
-          ...machineOn("forked"),
-          cpu: 6,
-          ramMib: 16_384,
-          diskGib: 100,
-        };
+      const copy = snapOf();
 
-        const restored = { ...machineOn("restored"), cpu: 2, ramMib: 4096 };
+      mac.vms.set(copyName("mac", copy), "stopped");
+      yield* runtime.make(created, fromCopy(copy), sshPort);
 
-        const checkpoint = snapOf();
-
-        mac.vms.set(vmOf(source), "stopped");
-        mac.vms.set(checkpointName("mac", checkpoint), "stopped");
-        yield* runtime.make(forked, fromMachine(source), sshPort);
-        yield* runtime.make(restored, fromCheckpoint(checkpoint), sshPort);
-
-        expect(
-          calls(mac).filter((line) => line.startsWith("tart set"))
-        ).toStrictEqual([
-          `tart set ${vmOf(forked)} --random-serial --cpu 6 --memory 16384 --disk-size 108`,
-          `tart set ${vmOf(restored)} --random-serial --cpu 2 --memory 4096`,
-        ]);
-      })
+      expect(
+        calls(mac).filter((line) => line.startsWith("tart set"))
+      ).toStrictEqual([
+        `tart set ${vmOf(created)} --random-serial --cpu 2 --memory 4096`,
+      ]);
+    })
   );
 
   it.effect(
@@ -1828,11 +1753,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a lock read that fails, or answers short, fails a read, a start, a stop, a pause, a capture and a fork as Internal, and signals or copies nothing",
+    "a lock read that fails, or answers short, fails a read, a start, a stop, and publication as Internal, and signals or copies nothing",
     () =>
       Effect.gen(function* () {
         const { mac, runtime } = yield* runtimeOn();
-        const [machine, copy] = [machineOn("dev"), machineOn("copy")];
+        const machine = machineOn("dev");
         const vm = vmOf(machine);
 
         const config = path.join(
@@ -1871,14 +1796,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               yield* Effect.flip(runtime.observe([machine])),
               yield* Effect.flip(runtime.start(machine)),
               yield* Effect.flip(runtime.stop(machine)),
-              yield* Effect.flip(runtime.stop(machine)),
-              yield* Effect.flip(runtime.capture(machine, snapOf())),
-              yield* Effect.flip(
-                runtime.make(copy, fromMachine(machine), sshPort)
-              ),
+              yield* Effect.flip(runtime.publish(machine, snapOf())),
             ].map(failure)
           ).toStrictEqual(
-            Array.from({ length: 6 }, () => ["Internal", message])
+            Array.from({ length: 4 }, () => ["Internal", message])
           );
         }
 
@@ -2211,7 +2132,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const undone = yield* ended("undo", 2, {
           _tag: "remove",
           machine: identity,
-          keep: [],
         });
 
         expect([
@@ -2278,7 +2198,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const undone = yield* ended("undo", 2, {
           _tag: "remove",
           machine: identity,
-          keep: [],
         });
 
         expect([made.status, made.outcome.handle, left]).toStrictEqual([

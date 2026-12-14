@@ -3,12 +3,11 @@ import {
   formatCpu,
   formatGib,
   formatMib,
-  PinMismatch,
   RuntimeName,
   SizeClass,
   Unsizable,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Machine, Sizes } from "@gjermundgaraba/clankerbox-sdk";
+import type { Sizes } from "@gjermundgaraba/clankerbox-sdk";
 import { Schema } from "effect";
 
 export const RuntimeTraits = Schema.Struct({
@@ -44,29 +43,6 @@ export const sizeRefusal = (
         message: `machine ${name} takes at least ${formatMib(from.ramMib)} of RAM and ${formatGib(from.diskGib)} of disk, and size class ${size} gives ${formatMib(to.ramMib)} and ${formatGib(to.diskGib)}`,
       });
 };
-
-export const runningCopyRefusal = (
-  machine: string,
-  state: Machine["state"],
-  savedStatePin: string | undefined,
-  hostPin: string | undefined
-): PinMismatch | undefined =>
-  state === "running" && savedStatePin !== hostPin
-    ? new PinMismatch({
-        message: `machine ${machine}'s VM booted under ${savedStatePin ?? "an older host"}, and this host runs ${hostPin ?? "no pin"}, so a copy of it running would restore its saved state under the wrong one: stop it, then copy it stopped, or start it again first`,
-      })
-    : undefined;
-
-export const restoreRefusal = (
-  checkpoint: string,
-  savedStatePin: string | undefined,
-  hostPin: string | undefined
-): PinMismatch | undefined =>
-  savedStatePin === undefined || savedStatePin === hostPin
-    ? undefined
-    : new PinMismatch({
-        message: `checkpoint ${checkpoint} holds RAM state saved under ${savedStatePin}, and this host runs ${hostPin ?? "no pin"}; it restores only under the same one`,
-      });
 
 export const idLength = 32;
 

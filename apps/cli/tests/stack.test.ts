@@ -428,75 +428,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "fork, checkpoint capture, list, get and delete, and restore all work by bare name",
-    () =>
-      Effect.gen(function* () {
-        const { run } = yield* setUp();
-
-        yield* run(["create", "dev", ...sizes]);
-
-        const forked = yield* run(["fork", "dev", "copy"]);
-        const captured = yield* run(["checkpoint", "capture", "dev", "snap"]);
-        const listed = yield* run(["checkpoint", "list"]);
-        const got = yield* run(["checkpoint", "get", "snap", "--json"]);
-        const fields = yield* run(["checkpoint", "get", "snap"]);
-        const removed = yield* run(["delete", "dev"]);
-        const restored = yield* run(["restore", "snap", "dev"]);
-        const machines = yield* run(["machines"]);
-
-        const checkpointRemoved = yield* run([
-          "checkpoint",
-          "delete",
-          "snap",
-          "--json",
-        ]);
-
-        const again = yield* run(["checkpoint", "delete", "snap"]);
-        const checkpointsAfter = yield* run(["checkpoint", "list"]);
-
-        expect(forked).toMatchObject({ code: 0, stdout: "copy" });
-        expect(captured).toMatchObject({ code: 0, stdout: "snap" });
-        expect(listed.stdout).toMatch(/^snap\s+ready\s+dev\s/mu);
-        expect(
-          yield* decodeJson(
-            Schema.Struct({
-              id: Schema.String,
-              machine: Schema.String,
-              phase: Schema.String,
-            }),
-            got.stdout
-          )
-        ).toStrictEqual({
-          id: "snap",
-          machine: "dev",
-          phase: "ready",
-        });
-        expect(fieldsOf(fields.stdout)).toStrictEqual(
-          expect.arrayContaining([
-            ["ID", "snap"],
-            ["MACHINE", "dev"],
-            ["SIZE", "small"],
-            ["RAM", "4G"],
-            ["DISK", "80G"],
-          ])
-        );
-        expect(removed).toMatchObject({ code: 0, stdout: "dev" });
-        expect(restored).toMatchObject({ code: 0, stdout: "dev" });
-        expect(machines.stdout).toMatch(/^copy\s/mu);
-        expect(machines.stdout).toMatch(/^dev\s/mu);
-        expect(checkpointRemoved).toMatchObject({
-          code: 0,
-          stdout: JSON.stringify({ deleted: "snap" }),
-        });
-        expect(again.stderr).toContain("already gone");
-        expect(checkpointsAfter).toMatchObject({
-          stdout: "",
-          stderr: "clankerbox: no checkpoints to list",
-        });
-      })
-  );
-
-  it.effect(
     "a clone of a build whose setup succeeded holds what the setup did, records the host key, and ssh-known-hosts prints it for a .cbx name",
     () =>
       Effect.gen(function* () {
@@ -560,14 +491,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a create from a template, also at larger sizes, runs no setup, and the build's copy lists as no checkpoint",
+    "a create from a template, also at larger sizes, runs no setup",
     () =>
       Effect.gen(function* () {
         const { dir, run } = yield* setUp();
         const file = yield* countedTemplate(dir);
         const built = yield* run(["template", "build", file]);
 
-        const checkpoints = yield* run(["checkpoint", "list"]);
         const fast = yield* run(["create", "fast", "--template", "web"]);
 
         const large = yield* run([
@@ -585,43 +515,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         expect(built).toMatchObject({ code: 0, stdout: "web@1" });
-        expect(checkpoints).toMatchObject({
-          code: 0,
-          stderr: "clankerbox: no checkpoints to list",
-        });
         expect([fast.code, fast.stdout]).toStrictEqual([0, "fast"]);
         expect([large.code, large.stdout]).toStrictEqual([0, "large"]);
         expect(got).toStrictEqual({ template: "web@1", ramMib: 8192 });
         expect(yield* setupRuns(dir)).toBe(1);
       })
-  );
-
-  it.effect("a create from a template sends no setup and no start", () =>
-    Effect.gen(function* () {
-      const { dir, hosts, run } = yield* setUp();
-      yield* run(["template", "build", yield* countedTemplate(dir)]);
-
-      const created = yield* run(["create", "box", "--template", "web"]);
-
-      const got = yield* decodeJson(
-        MachineJson,
-        (yield* run(["get", "box", "--json"])).stdout
-      );
-
-      expect([created.code, created.stdout]).toStrictEqual([0, "box"]);
-      expect([got.state, got.phase]).toStrictEqual(["running", "settled"]);
-      expect(got.hostKey).toMatch(/^ssh-ed25519 /u);
-      expect(
-        hosts[0]?.fake.calls.filter((call) => call.endsWith(" box"))
-      ).toStrictEqual([
-        "admit box",
-        "restore box",
-        "exec box",
-        "exec box",
-        "exec box",
-      ]);
-      expect(yield* setupRuns(dir)).toBe(1);
-    })
   );
 
   it.effect(
@@ -632,7 +530,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* run(["template", "build", yield* countedTemplate(dir)]);
 
         const holds = ({ fake }: (typeof hosts)[number]) =>
-          fake.calls.some((call) => call.startsWith("capture "));
+          fake.calls.some((call) => call.startsWith("publish "));
 
         const holder = hosts.filter(holds);
         const others = hosts.filter((host) => !holds(host));
@@ -881,49 +779,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             mayStillRun: "the guest went away",
           },
         ]);
-      })
-  );
-
-  it.effect(
-    "stop --capture stops the VM and then captures its disk in a labelled checkpoint, which machines and checkpoint list find by label",
-    () =>
-      Effect.gen(function* () {
-        const { hosts, run } = yield* setUp();
-
-        yield* run(["create", "dev", ...sizes, "--label", "app=web"]);
-        hosts[0]?.fake.calls.splice(0);
-
-        const stopped = yield* run([
-          "stop",
-          "dev",
-          "--capture",
-          "snap",
-          "--label",
-          "app=web",
-          "--expires",
-          "1d",
-        ]);
-
-        const machines = yield* run(["machines", "--label", "app=web"]);
-        const none = yield* run(["machines", "--label", "app=api"]);
-        const listed = yield* run(["checkpoint", "list", "--label", "app=web"]);
-        const got = yield* run(["get", "dev"]);
-
-        expect(stopped).toMatchObject({ code: 0, stdout: "dev stopped" });
-        expect(hosts[0]?.fake.calls).toStrictEqual([
-          "exec dev",
-          "stop dev",
-          "capture snap",
-        ]);
-        expect(machines.stdout).toContain("dev");
-        expect(none.stderr).toBe("clankerbox: no machines to list");
-        expect(listed.stdout).toContain("snap");
-        expect(fieldsOf(got.stdout)).toStrictEqual(
-          expect.arrayContaining([
-            ["STATE", "stopped"],
-            ["LABELS", "app=web"],
-          ])
-        );
       })
   );
 

@@ -8,6 +8,7 @@ import {
   formatMib,
   Internal,
   Unsizable,
+  WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
 import {
@@ -31,7 +32,7 @@ import {
   changes,
   Handle,
   missing,
-  missingCheckpoint,
+  missingCopy,
   Runtime,
   timeoutFail,
 } from "../../runtime.ts";
@@ -44,7 +45,6 @@ import type {
   Observed,
   Sizes,
   Sizing,
-  StateError,
   Target,
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
@@ -139,10 +139,8 @@ export const environment = (settings: Pick<Settings, "tartHome">) => ({
 export const machineName = (host: string, machine: Identity): Handle =>
   Handle.make(`cbx-${host}-m-${machine.name}-${machine.instance.slice(0, 8)}`);
 
-export const checkpointName = (host: string, checkpoint: Identity): Handle =>
-  Handle.make(
-    `cbx-${host}-c-${checkpoint.name}-${checkpoint.instance.slice(0, 8)}`
-  );
+export const copyName = (host: string, copy: Identity): Handle =>
+  Handle.make(`cbx-${host}-c-${copy.name}-${copy.instance.slice(0, 8)}`);
 
 export const jobsDir = (stateDir: string): string =>
   path.join(stateDir, "launchd");
@@ -278,8 +276,7 @@ export const make = (
     const domain = `gui/${settings.uid}`;
     const vmOf = (machine: Identity) => machineName(settings.hostId, machine);
 
-    const checkpointVm = (checkpoint: Identity) =>
-      checkpointName(settings.hostId, checkpoint);
+    const copyVm = (copy: Identity) => copyName(settings.hostId, copy);
 
     const tart = (args: readonly string[], what: string) =>
       run(settings.binary, args, `tart ${what}`);
@@ -751,14 +748,14 @@ export const make = (
       Effect.asVoid(call(["clone", from, into], `clone ${from} ${into}`));
 
     const cloneInto = (
-      copy: (into: Handle) => Effect.Effect<void, Internal | StateError>,
+      from: string,
       machine: Identity & Sizes,
       sizes: readonly string[]
     ) => {
       const made = { ...machine, handle: vmOf(machine) };
 
       return Effect.gen(function* () {
-        yield* copy(made.handle);
+        yield* clone(from, made.handle);
         yield* set(made, machine, ["--random-serial", ...sizes]);
         yield* boot(made);
 
@@ -766,54 +763,24 @@ export const make = (
       });
     };
 
-    const copyable = (machine: Target) =>
-      Effect.flatMap(state(machine.handle), (observed) =>
-        observed === "missing"
-          ? Effect.fail(missing(traits.runtime, machine))
-          : Effect.void
-      );
-
-    const copied = (source: Target, into: string) =>
+    const made = (machine: Identity & Sizes, origin: Origin) =>
       Effect.gen(function* () {
-        yield* copyable(source);
-        yield* clone(source.handle, into);
+        if (origin._tag === "image") {
+          return yield* cloneInto(origin.image, machine, sizeFlags(machine));
+        }
+
+        const { copy } = origin;
+
+        if (!(yield* home.countsAsVm(copy.handle))) {
+          return yield* missingCopy(traits.runtime, copy);
+        }
+
+        return yield* cloneInto(
+          copy.handle,
+          machine,
+          sizeFlags(changes(copy, machine))
+        );
       });
-
-    const made = (machine: Identity & Sizes, origin: Origin) => {
-      switch (origin._tag) {
-        case "image": {
-          return cloneInto(
-            (into) => clone(origin.image, into),
-            machine,
-            sizeFlags(machine)
-          );
-        }
-
-        case "checkpoint": {
-          const { checkpoint } = origin;
-
-          return Effect.flatMap(home.countsAsVm(checkpoint.handle), (held) =>
-            held
-              ? cloneInto(
-                  (into) => clone(checkpoint.handle, into),
-                  machine,
-                  sizeFlags(changes(checkpoint, machine))
-                )
-              : Effect.fail(missingCheckpoint(traits.runtime, checkpoint))
-          );
-        }
-
-        case "machine": {
-          const source = origin.machine;
-
-          return cloneInto(
-            (into) => copied(source, into),
-            machine,
-            sizeFlags(changes(source, machine))
-          );
-        }
-      }
-    };
 
     yield* files(
       `couldn't create ${jobs}`,
@@ -822,7 +789,6 @@ export const make = (
 
     return {
       version: reported,
-      pin: undefined,
       baseImages: "haveLoginUser",
       reach: {
         _tag: "relayed",
@@ -867,7 +833,7 @@ export const make = (
 
         return undefined;
       }),
-      derivedCheckpointHandle: checkpointVm,
+      derivedCopyHandle: copyVm,
       observe: Effect.fn("Tart.observe")(states),
       capacity: Effect.fn("Tart.capacity")((machines) =>
         Effect.gen(function* () {
@@ -914,11 +880,26 @@ export const make = (
       delete: Effect.fn("Tart.delete")((machine) =>
         machine.handle === undefined ? Effect.void : removed(machine.handle)
       ),
-      checkpointsOf: () => Effect.succeed([]),
-      capture: Effect.fn("Tart.capture")((machine, checkpoint) => {
-        const handle = checkpointVm(checkpoint);
+      copiesOf: () => Effect.succeed([]),
+      publish: Effect.fn("Tart.publish")(function* (machine, copy) {
+        const observed = yield* state(machine.handle);
 
-        return Effect.as(copied(machine, handle), { handle });
+        if (observed === "missing") {
+          return yield* missing(traits.runtime, machine);
+        }
+
+        if (observed !== "stopped") {
+          return yield* new WrongState({
+            message: `Tart reads machine ${machine.name} ${observed}, and publishes only a stopped builder`,
+            machine: machine.name,
+            state: observed,
+          });
+        }
+
+        const handle = copyVm(copy);
+        yield* clone(machine.handle, handle);
+
+        return handle;
       }),
       resize: Effect.fn("Tart.resize")((machine, to) =>
         set(machine, to, sizeFlags(to))
@@ -944,13 +925,9 @@ export const make = (
             )
         );
       }),
-      deleteCheckpoint: Effect.fn("Tart.deleteCheckpoint")((checkpoint) =>
+      deleteCopy: Effect.fn("Tart.deleteCopy")((copy) =>
         Effect.asVoid(
-          call(
-            ["delete", checkpoint.handle],
-            `delete ${checkpoint.handle}`,
-            [0, 2]
-          )
+          call(["delete", copy.handle], `delete ${copy.handle}`, [0, 2])
         )
       ),
       exec: Effect.fn("Tart.exec")((machine, { argv, stdin }) => {

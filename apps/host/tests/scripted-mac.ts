@@ -22,7 +22,7 @@ export const launchctl = "/bin/launchctl";
 
 export const ps = "/bin/ps";
 
-type VmState = "running" | "stopped" | "suspended";
+type VmState = "running" | "stopped";
 
 interface Run {
   readonly pid: number;
@@ -38,7 +38,6 @@ interface Hooks {
   set?: (vm: string) => Reply | undefined;
   clone?: (from: string, to: string) => Reply | undefined;
   delete?: (vm: string) => Reply | undefined;
-  suspend?: (vm: string) => void;
   print?: (vm: string) => Reply | undefined;
   get?: (vm: string) => Reply;
   locks?: () => Reply | undefined;
@@ -108,7 +107,6 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
   const hooks: Hooks = {};
   const tartHome = path.join(path.dirname(stateDir), "tart");
   const dirOf = (vm: string) => path.join(tartHome, "vms", vm);
-  const stateFile = (vm: string) => path.join(dirOf(vm), "state.vzvmsave");
 
   const logOf = (vm: string) => path.join(jobsDir(stateDir), `${vm}.log`);
 
@@ -137,7 +135,6 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
     "run",
     "--no-graphics",
     "--net-softnet-block=@host",
-    "--suspendable",
     vm,
   ];
 
@@ -151,7 +148,7 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
         return "running";
       }
 
-      return existsSync(stateFile(vm)) ? "suspended" : "stopped";
+      return "stopped";
     },
     has: held,
     keys: () =>
@@ -165,12 +162,6 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
         if (!existsSync(path.join(dirOf(vm), file))) {
           writeFileSync(path.join(dirOf(vm), file), "");
         }
-      }
-
-      if (state === "suspended") {
-        writeFileSync(stateFile(vm), "");
-      } else {
-        rmSync(stateFile(vm), { force: true });
       }
 
       if (state === "running") {
@@ -344,37 +335,11 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
           return hooked;
         }
 
-        if (vms.get(target) === "suspended" && !rest.includes("--timeout")) {
-          rmSync(stateFile(target), { force: true });
-
-          return undefined;
-        }
-
         if (!runs.has(target)) {
           return { exitCode: 2 };
         }
 
         ended(target);
-
-        return undefined;
-      }
-
-      case "suspend": {
-        if (!runs.has(vm)) {
-          return { exitCode: 2, stderr: `VM "${vm}" is not running\n` };
-        }
-
-        if (hooks.suspend === undefined) {
-          appendFileSync(
-            logOf(vm),
-            "pausing VM to take a snapshot...\ncreating a snapshot...\nsnapshot created successfully! shutting down the VM...\n"
-          );
-          writeFileSync(stateFile(vm), "");
-        } else {
-          hooks.suspend(vm);
-        }
-
-        ended(vm);
 
         return undefined;
       }

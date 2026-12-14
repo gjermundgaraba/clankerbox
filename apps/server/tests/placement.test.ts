@@ -539,7 +539,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(machine.template).toBe("web@1");
         expect(yield* hostOf(served, "dev")).toStrictEqual(Option.some("b"));
-        expect(second?.fake.calls).toContain("restore dev");
+        expect(second?.fake.calls).toContain("create dev");
       })
   );
 

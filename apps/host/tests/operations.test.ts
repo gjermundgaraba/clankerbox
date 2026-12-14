@@ -32,13 +32,12 @@ import {
   relayPorts,
   runner,
   ref,
-  checkpoint,
   reached,
   portIn,
   keptByRuntime,
-  capturingSnap,
+  publishing,
   stored,
-  ofSnap,
+  ofBuild,
   makes,
   delivery,
   deliver,
@@ -96,7 +95,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host,
           {
             _tag: "remove",
-            keep: [],
             machine: { name: "dev", instance: "an-earlier-one" },
           },
           2
@@ -108,7 +106,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host,
           {
             _tag: "remove",
-            keep: [],
             machine: { name: "dev", instance: "dev-instance" },
           },
           3
@@ -125,7 +122,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a start and a remove delete the machine's checkpoints keep lacks and spare those it holds; a refused prune leaves the start done and fails the remove after its delete, which finishes when sent again",
+    "removing a builder spares the published copy and retries a failed prune after deleting the builder",
     () =>
       Effect.gen(function* () {
         const host = yield* runner({ as: "fixed" });
@@ -137,38 +134,24 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const dev = ref("dev", { handle });
 
-        const captured = (name: string) =>
+        yield* finished(host, { _tag: "stop", machine: dev }, 2);
+
+        const published = (name: string) =>
           Effect.flatMap(
             finished(host, {
-              _tag: "capture",
+              _tag: "publish",
               machine: dev,
-              checkpoint: checkpoint(name),
+              copy: ref(name),
             }),
             (report) =>
               Effect.orDie(Effect.fromNullishOr(report.outcome.handle))
           );
 
-        const keep = [yield* captured("kept")];
+        const keep = [yield* published("kept")];
 
-        yield* captured("lost");
+        yield* published("lost");
 
-        host.fake.failNext(
-          "deleteCheckpoint",
-          new Internal({ message: "refused" })
-        );
-
-        const started = yield* finished(
-          host,
-          { _tag: "start", machine: dev, keep, machines: [] },
-          2
-        );
-
-        const afterStart = yield* stored(host, "lost");
-
-        host.fake.failNext(
-          "deleteCheckpoint",
-          new Internal({ message: "refused" })
-        );
+        host.fake.failNext("deleteCopy", new Internal({ message: "refused" }));
 
         const refused = yield* finished(
           host,
@@ -184,7 +167,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           4
         );
 
-        expect([started.status, afterStart]).toStrictEqual(["done", true]);
         expect([refused.status, lostAfterRefusal]).toStrictEqual([
           "failed",
           true,
@@ -229,26 +211,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const host = yield* runner();
 
-        yield* finished(
-          host,
-          { _tag: "remove", machine: ref("dev"), keep: [] },
-          5
-        );
+        yield* finished(host, { _tag: "remove", machine: ref("dev") }, 5);
 
         const calls = [...host.fake.calls];
 
         const equal = yield* Effect.flip(
-          deliver(
-            host,
-            delivery({ _tag: "remove", machine: ref("dev"), keep: [] }, 5)
-          )
+          deliver(host, delivery({ _tag: "remove", machine: ref("dev") }, 5))
         );
 
         const lower = yield* Effect.flip(
-          deliver(
-            host,
-            delivery({ _tag: "remove", machine: ref("dev"), keep: [] }, 4)
-          )
+          deliver(host, delivery({ _tag: "remove", machine: ref("dev") }, 4))
         );
 
         expect([equal._tag, lower._tag]).toStrictEqual([
@@ -264,15 +236,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const host = yield* runner();
 
-      yield* finished(
-        host,
-        { _tag: "remove", machine: ref("dev"), keep: [] },
-        5
-      );
+      yield* finished(host, { _tag: "remove", machine: ref("dev") }, 5);
 
       const other = yield* finished(
         host,
-        { _tag: "remove", machine: ref("other"), keep: [] },
+        { _tag: "remove", machine: ref("other") },
         1
       );
 
@@ -312,10 +280,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const stopping = delivery({ _tag: "stop", machine: ref("dev") }, 2);
 
-        const removing = delivery(
-          { _tag: "remove", machine: ref("dev"), keep: [] },
-          3
-        );
+        const removing = delivery({ _tag: "remove", machine: ref("dev") }, 3);
 
         yield* deliver(host, stopping);
         yield* entered;
@@ -356,15 +321,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* deliver(host, delivery(stop, 2));
         yield* entered;
 
-        const second = delivery(
-          { _tag: "remove", machine: ref("dev"), keep: [] },
-          3
-        );
+        const second = delivery({ _tag: "remove", machine: ref("dev") }, 3);
 
-        const third = delivery(
-          { _tag: "remove", machine: ref("dev"), keep: [] },
-          4
-        );
+        const third = delivery({ _tag: "remove", machine: ref("dev") }, 4);
 
         yield* deliver(host, second);
         yield* pause;
@@ -510,7 +469,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host,
           {
             _tag: "remove",
-            keep: [],
             machine: { name: "one", instance: "one-instance" },
           },
           2
@@ -610,36 +568,36 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a fake runtime made again over the same directory holds the checkpoints the last one made, as a runtime keeps them on disk, so a host restarted over it restores from one",
+    "a fake runtime made again over the same directory holds the copies the last one made, as a runtime keeps them on disk, so a host restarted over it creates from one",
     () =>
       Effect.gen(function* () {
         const before = yield* runner();
 
         yield* finished(before, makes("dev"));
+        yield* finished(before, { _tag: "stop", machine: ref("dev") }, 2);
 
-        const captured = yield* finished(before, capturingSnap);
+        const published = yield* finished(before, publishing);
 
         const host = yield* runner({
           fake: fakeRuntime({ dir: before.dir, as: "smolvm" }),
         });
 
-        const restored = yield* finished(
+        const created = yield* finished(
           host,
           makes("web", {
             source: {
-              _tag: "checkpoint",
-              checkpoint: {
-                ...checkpoint("snap"),
-                ...(captured.outcome.handle === undefined
+              _tag: "copy",
+              copy: {
+                ...ref("build"),
+                ...(published.outcome.handle === undefined
                   ? {}
-                  : { handle: captured.outcome.handle }),
+                  : { handle: published.outcome.handle }),
               },
-              pin: "fake 1",
             },
           })
         );
 
-        expect([captured.status, errorOf(restored)]).toStrictEqual([
+        expect([published.status, errorOf(created)]).toStrictEqual([
           "done",
           ["done", undefined],
         ]);
@@ -647,7 +605,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a make gives the runtime the port it reports, from a base, a checkpoint or a machine",
+    "a make gives the runtime the port it reports, from a base or a build copy",
     () =>
       Effect.gen(function* () {
         const given: Array<readonly [string, string, number]> = [];
@@ -666,36 +624,28 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         const dev = yield* finished(host, makes("dev"));
+        yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
 
-        yield* finished(host, capturingSnap);
+        yield* finished(host, publishing);
 
-        const restored = yield* finished(
+        const created = yield* finished(
           host,
           makes("web", {
+            taken: [firstPort],
             source: {
-              _tag: "checkpoint",
-              checkpoint: checkpoint("snap"),
-              pin: "fake 1",
+              _tag: "copy",
+              copy: ref("build"),
             },
           })
         );
 
-        const forked = yield* finished(
-          host,
-          makes("twin", {
-            source: { _tag: "machine", machine: ref("dev"), pin: "fake 1" },
-          })
-        );
-
-        expect([dev, restored, forked].map(portOf)).toStrictEqual([
+        expect([dev, created].map(portOf)).toStrictEqual([
           firstPort,
           firstPort + 1,
-          firstPort + 2,
         ]);
         expect(given).toStrictEqual([
           ["dev", "image", firstPort],
-          ["web", "checkpoint", firstPort + 1],
-          ["twin", "machine", firstPort + 2],
+          ["web", "copy", firstPort + 1],
         ]);
       })
   );
@@ -988,7 +938,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
                 host,
                 {
                   _tag: "start",
-                  keep: [],
                   machine: dev,
                   machines: [other],
                 },
@@ -998,7 +947,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
                 host,
                 {
                   _tag: "start",
-                  keep: [],
                   machine: other,
                   machines: [dev],
                 },
@@ -1148,7 +1096,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
   const leavingSteps = {
     stopping: { _tag: "stop", machine: ref("dev") },
-    deleting: { _tag: "remove", machine: ref("dev"), keep: [] },
+    deleting: { _tag: "remove", machine: ref("dev") },
   } as const satisfies Record<string, Step>;
 
   for (const [phase, leaving] of Object.entries(leavingSteps)) {
@@ -1204,50 +1152,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     );
   }
 
-  it.effect("a checkpoint restores only under the pin it was saved under", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
-
-      const report = yield* finished(
-        host,
-        makes("dev", {
-          source: {
-            _tag: "checkpoint",
-            checkpoint: checkpoint("snap"),
-            pin: "fake 0",
-          },
-        })
-      );
-
-      expect(errorOf(report)).toStrictEqual(["failed", "PinMismatch"]);
-      expect(report.error?.message).toContain("fake 0");
-      expect(host.fake.calls).not.toContain("restore dev");
-    })
-  );
-
-  it.effect("a fork copies a running VM only under the host's pin", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
-
-      yield* finished(host, makes("dev"));
-
-      const report = yield* finished(
-        host,
-        makes("copy", {
-          source: { _tag: "machine", machine: ref("dev"), pin: "fake 0" },
-        })
-      );
-
-      expect(errorOf(report)).toStrictEqual(["failed", "PinMismatch"]);
-      expect(report.error?.message).toContain(
-        "copy it stopped, or start it again first"
-      );
-      expect(host.fake.calls).not.toContain("fork copy");
-    })
-  );
-
   it.effect(
-    "a copy from a template's build installs the step's keys once, however often it runs",
+    "a machine from a template build installs the step's keys without changing the builder",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
@@ -1268,96 +1174,77 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host,
           makes("builder", { setup: { script: hostKeySetup } })
         );
+        yield* finished(host, { _tag: "stop", machine: ref("builder") }, 2);
         yield* finished(host, {
-          _tag: "capture",
+          _tag: "publish",
           machine: ref("builder"),
-          checkpoint: checkpoint("built"),
-          pin: "fake 1",
+          copy: ref("built"),
         });
 
         const authorizedKeys = `${operatorKey}\n\n${secondKey}\n`;
 
-        const restored = yield* finished(
+        const created = yield* finished(
           host,
           makes("dev", {
             source: {
-              _tag: "checkpoint",
-              checkpoint: checkpoint("built"),
-              pin: "fake 1",
+              _tag: "copy",
+              copy: ref("built"),
             },
-            authorizedKeys,
-          })
-        );
-
-        const forked = yield* finished(
-          host,
-          makes("copy", {
-            source: { _tag: "machine", machine: ref("dev"), pin: "fake 1" },
             authorizedKeys,
           })
         );
 
         const installed = `\n${operatorKey}\n\n${secondKey}\n`;
 
-        expect([restored.status, forked.status]).toStrictEqual([
-          "done",
-          "done",
-        ]);
+        expect(created.status).toBe("done");
         expect(yield* exists(keysOf("builder"))).toBe(false);
         expect(yield* read(keysOf("dev"))).toBe(installed);
-        expect(yield* read(keysOf("copy"))).toBe(installed);
       })
   );
 
   it.effect(
-    "a capture copies only a VM booted under the host's pin, and says a refusal left nothing",
+    "publication refuses a running builder and says it left nothing",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
 
         yield* finished(host, makes("dev"));
 
-        const report = yield* finished(host, {
-          _tag: "capture",
-          machine: ref("dev"),
-          checkpoint: checkpoint("snap"),
-          pin: "fake 0",
-        });
+        const report = yield* finished(host, publishing);
 
-        expect(errorOf(report)).toStrictEqual(["failed", "PinMismatch"]);
-        expect(host.fake.calls).not.toContain("capture snap");
-        expect(host.fake.calls).not.toContain("deleteCheckpoint snap");
+        expect(errorOf(report)).toStrictEqual(["failed", "WrongState"]);
+        expect(host.fake.calls).not.toContain("publish build");
+        expect(host.fake.calls).not.toContain("deleteCopy build");
         expect(report.outcome.cleared).toBe(true);
       })
   );
 
-  it.effect("a capture that fails clears what it left", () =>
+  it.effect("a publication that fails clears what it left", () =>
     Effect.gen(function* () {
       const host = yield* runner();
 
       yield* finished(host, makes("dev"));
-      host.fake.failNext("capture", new Internal({ message: "no disk" }));
+      yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
+      host.fake.failNext("publish", new Internal({ message: "no disk" }));
 
-      const report = yield* finished(host, capturingSnap);
+      const report = yield* finished(host, publishing);
 
       expect(errorOf(report)).toStrictEqual(["failed", "Internal"]);
-      expect(host.fake.calls).toContain("deleteCheckpoint snap");
+      expect(host.fake.calls).toContain("deleteCopy build");
       expect(report.outcome.cleared).toBe(true);
     })
   );
 
-  it.effect("a capture whose clearing fails doesn't say it cleared", () =>
+  it.effect("a publication whose clearing fails doesn't say it cleared", () =>
     Effect.gen(function* () {
       const host = yield* runner();
 
       yield* finished(host, makes("dev"));
-      host.fake.failNext("capture", new Internal({ message: "no disk" }));
-      host.fake.failNext(
-        "deleteCheckpoint",
-        new Internal({ message: "EBUSY" })
-      );
+      yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
+      host.fake.failNext("publish", new Internal({ message: "no disk" }));
+      host.fake.failNext("deleteCopy", new Internal({ message: "EBUSY" }));
 
-      const report = yield* finished(host, capturingSnap);
+      const report = yield* finished(host, publishing);
 
       expect(errorOf(report)).toStrictEqual(["failed", "Internal"]);
       expect(report.outcome.cleared).toBeUndefined();
@@ -1365,35 +1252,37 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a capture that ends done keeps its checkpoint and leaves nothing to clear",
+    "a publication that ends done keeps its copy and leaves nothing to clear",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
 
         yield* finished(host, makes("dev"));
+        yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
 
-        const report = yield* finished(host, capturingSnap);
+        const report = yield* finished(host, publishing);
 
         expect(report.status).toBe("done");
         expect(report.outcome.cleared).toBeUndefined();
-        expect(host.fake.calls).not.toContain("deleteCheckpoint snap");
-        expect(yield* stored(host, "snap")).toBe(true);
+        expect(host.fake.calls).not.toContain("deleteCopy build");
+        expect(yield* stored(host, "build")).toBe(true);
       })
   );
 
   it.effect(
-    "a capture cut short after it copied ends cancelled, deletes its checkpoint, and says it cleared",
+    "a publication cut short after it copied ends cancelled, deletes its copy, and says it cleared",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
 
         yield* finished(host, makes("dev"));
+        yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
 
-        const { entered, release } = host.fake.holdNext("capture", {
+        const { entered, release } = host.fake.holdNext("publish", {
           runsOn: true,
         });
 
-        const operation = delivery(capturingSnap);
+        const operation = delivery(publishing);
 
         yield* deliver(host, operation);
         yield* entered;
@@ -1404,30 +1293,31 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(report.status).toBe("cancelled");
         expect(report.outcome.cleared).toBe(true);
-        expect(ofSnap(host)).toStrictEqual([
-          "capture snap",
-          "deleteCheckpoint snap",
+        expect(ofBuild(host)).toStrictEqual([
+          "publish build",
+          "deleteCopy build",
         ]);
-        expect(yield* stored(host, "snap")).toBe(false);
+        expect(yield* stored(host, "build")).toBe(false);
       })
   );
 
   it.effect(
-    "a host that stops during a capture deletes what the capture copied before it has stopped",
+    "a host that stops during a publication deletes what the publication copied before it has stopped",
     () =>
       Effect.gen(function* () {
         const scope = yield* Scope.make();
         const host = yield* runner().pipe(Scope.provide(scope));
 
         yield* finished(host, makes("dev"));
+        yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
 
-        const { entered, release } = host.fake.holdNext("capture", {
+        const { entered, release } = host.fake.holdNext("publish", {
           runsOn: true,
         });
 
-        const deleting = host.fake.holdNext("deleteCheckpoint");
+        const deleting = host.fake.holdNext("deleteCopy");
 
-        yield* deliver(host, delivery(capturingSnap));
+        yield* deliver(host, delivery(publishing));
         yield* entered;
 
         const stopping = yield* Effect.forkChild(Scope.close(scope, Exit.void));
@@ -1442,9 +1332,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* Fiber.join(stopping);
 
         expect(stoppedFirst).toBe(false);
-        expect(ofSnap(host)).toStrictEqual([
-          "capture snap",
-          "deleteCheckpoint snap",
+        expect(ofBuild(host)).toStrictEqual([
+          "publish build",
+          "deleteCopy build",
         ]);
       })
   );
@@ -1636,14 +1526,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const host = yield* runner();
 
       yield* finished(host, makes("dev"));
+      yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
 
-      const { entered, release } = host.fake.holdNext("capture", {
+      const { entered, release } = host.fake.holdNext("publish", {
         runsOn: true,
       });
 
-      host.fake.dieNext("deleteCheckpoint", "the cleanup blew up");
+      host.fake.dieNext("deleteCopy", "the cleanup blew up");
 
-      const operation = delivery(capturingSnap);
+      const operation = delivery(publishing);
 
       yield* deliver(host, operation);
       yield* entered;
@@ -1681,7 +1572,6 @@ const rootOf = (host: Runner, file: string) =>
 
 const starting: Step = {
   _tag: "start",
-  keep: [],
   machine: ref("dev"),
   machines: [],
 };
@@ -1727,7 +1617,6 @@ const stopping: LeavingStep = { _tag: "stop", machine: ref("dev") };
 
 const removing: LeavingStep = {
   _tag: "remove",
-  keep: [],
   machine: { name: "dev", instance: "dev-instance" },
 };
 
@@ -2077,11 +1966,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           '#!/bin/sh\nset -eu\ncat "$CLANKERBOX_ROOT/var/lib/clankerbox/instance" >"$CLANKERBOX_ROOT/started"\n'
         );
         yield* chmod(hook, 0o755);
+        yield* finished(host, { _tag: "stop", machine: ref("builder") }, 2);
         yield* finished(host, {
-          _tag: "capture",
+          _tag: "publish",
           machine: ref("builder"),
-          checkpoint: checkpoint("built"),
-          pin: "fake 1",
+          copy: ref("built"),
         });
 
         host.fake.calls.length = 0;
@@ -2090,9 +1979,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host,
           makes("dev", {
             source: {
-              _tag: "checkpoint",
-              checkpoint: checkpoint("built"),
-              pin: "fake 1",
+              _tag: "copy",
+              copy: ref("built"),
             },
             authorizedKeys: `${operatorKey}\n`,
           })
@@ -2114,7 +2002,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
         expect(host.fake.calls).toStrictEqual([
           "admit dev",
-          "restore dev",
+          "create dev",
           "exec dev",
           "exec dev",
           "exec dev",
@@ -2313,17 +2201,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         host.fake.failNext("delete", new Internal({ message: "EBUSY" }));
 
-        const kept = yield* finished(
-          host,
-          { _tag: "remove", machine: app, keep: [] },
-          3
-        );
+        const kept = yield* finished(host, { _tag: "remove", machine: app }, 3);
 
         const keptListening = yield* accepts(portIn(app));
 
         const removed = yield* finished(
           host,
-          { _tag: "remove", machine: app, keep: [] },
+          { _tag: "remove", machine: app },
           4
         );
 
@@ -2363,7 +2247,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const opening = delivery({
           _tag: "start",
-          keep: [],
           machine: restarted("dev", dev, relayPorts + 5),
           machines: [],
         });
@@ -2385,7 +2268,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             holding(portIn(blocked)),
             finished(host, {
               _tag: "start",
-              keep: [],
               machine: blocked,
               machines: [other],
             })
@@ -2415,73 +2297,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const refused = yield* finished(host, {
           _tag: "start",
-          keep: [],
           machine: ghost,
           machines: [],
         });
 
         expect(errorOf(refused)).toStrictEqual(["failed", "Missing"]);
         expect(yield* accepts(portIn(ghost))).toBe(false);
-      })
-  );
-
-  it.effect(
-    "a fork or a restore refused for the pin opens no relay, and its remove is done",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ relayed: true, as: "fixed" });
-        const src = ref("src", reached(relayPorts));
-
-        yield* finished(host, makes("src"));
-
-        const forkPinned = yield* finished(
-          host,
-          makes("pinned", {
-            source: { _tag: "machine", machine: src, pin: "fake 0" },
-            taken: [],
-          })
-        );
-
-        const restorePinned = yield* finished(
-          host,
-          makes("copy", {
-            source: {
-              _tag: "checkpoint",
-              checkpoint: checkpoint("snap"),
-              pin: "fake 0",
-            },
-            taken: [relayPorts + 1],
-          })
-        );
-
-        const refused = [
-          { name: "pinned", report: forkPinned },
-          { name: "copy", report: restorePinned },
-        ];
-
-        const open = yield* Effect.forEach(refused, ({ report }) =>
-          accepts(portOf(report) ?? 0)
-        );
-
-        const removed = yield* Effect.forEach(refused, ({ name }) =>
-          finished(host, { _tag: "remove", machine: ref(name), keep: [] }, 2)
-        );
-
-        expect(refused.map(({ report }) => errorOf(report))).toStrictEqual([
-          ["failed", "PinMismatch"],
-          ["failed", "PinMismatch"],
-        ]);
-        expect(refused.map(({ report }) => portOf(report))).toStrictEqual([
-          relayPorts + 1,
-          relayPorts + 2,
-        ]);
-        expect([open, removed.map(({ status }) => status)]).toStrictEqual([
-          [false, false],
-          ["done", "done"],
-        ]);
-        expect(
-          host.fake.calls.filter((call) => call.startsWith("delete"))
-        ).toStrictEqual([]);
       })
   );
 });
@@ -2573,7 +2394,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host,
           {
             _tag: "start",
-            keep: [],
             machine: dev,
             machines: [broken, gone],
           },
@@ -2609,7 +2429,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const started = yield* finished(host, {
           _tag: "start",
-          keep: [],
           machine: ref("broken"),
           machines: [],
         });
@@ -2618,7 +2437,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host,
           {
             _tag: "remove",
-            keep: [],
             machine: { name: "broken", instance: "broken-instance" },
           },
           2
@@ -2634,29 +2452,29 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a step whose checkpoint carries no handle reaches the one its runtime derives, with no search that could fail, and on a runtime that derives none a make from it is Missing",
+    "a step whose copy carries no handle reaches the one its runtime derives, with no search that could fail, and on a runtime that derives none a make from it is Missing",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
 
         yield* finished(host, makes("dev"));
-        yield* finished(host, capturingSnap);
-        host.fake.failFind("snap", locked);
+        yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
+        yield* finished(host, publishing);
+        host.fake.failFind("build", locked);
 
-        const restored = yield* finished(
+        const created = yield* finished(
           host,
           makes("copy", {
             source: {
-              _tag: "checkpoint",
-              checkpoint: checkpoint("snap"),
-              pin: "fake 1",
+              _tag: "copy",
+              copy: ref("build"),
             },
           })
         );
 
         const deleted = yield* finished(
           host,
-          { _tag: "deleteCheckpoint", checkpoint: checkpoint("snap") },
+          { _tag: "deleteCopy", copy: ref("build") },
           2
         );
 
@@ -2665,18 +2483,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const refused = yield* finished(
           rented,
           makes("copy", {
-            source: { _tag: "checkpoint", checkpoint: checkpoint("snap") },
+            source: { _tag: "copy", copy: ref("build") },
           })
         );
 
-        expect([restored.status, deleted.status]).toStrictEqual([
+        expect([created.status, deleted.status]).toStrictEqual([
           "done",
           "done",
         ]);
-        expect(yield* stored(host, "snap")).toBe(false);
+        expect(yield* stored(host, "build")).toBe(false);
         expect(errorOf(refused)).toStrictEqual(["failed", "Missing"]);
-        expect(refused.error).toMatchObject({ checkpoint: "snap" });
-        expect(rented.fake.calls).not.toContain("restore copy");
+        expect(refused.error).toMatchObject({ copy: "build" });
+        expect(rented.fake.calls).not.toContain("create copy");
       })
   );
 });

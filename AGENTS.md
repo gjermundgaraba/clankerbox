@@ -129,8 +129,8 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
 - `tests/live/smolvm.test.ts` drives the real smolvm runtime, as root, with
   `CLANKERBOX_LIVE=1` and `SMOLVM_PREFIX` naming an install that carries no
   POSIX ACL. CI runs it under nested KVM, followed by
-  `.github/smolvm-stop-capture.sh`, a `stop --capture` and its restore through
-  the built host, control plane and CLI. The three rounds of
+  `.github/smolvm-stop-start.sh`, which checks a disk marker across stop and
+  start through the built host, control plane and CLI. The three rounds of
   `.github/smolvm-concurrent-first-starts.sh` need a separate installation
   because each round removes the expanded templates before starting VMs.
 - A fake of a provider is written from what we believe of it, so a test against
@@ -156,8 +156,8 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   `Declared<action>`.
 - **Errors carry context.** Each failure a caller can act on is its own tagged
   error with fields. The client sets `action`; `id` is the resource the error
-  is about, and `made` the resource a create, fork, restore or capture made or
-  may have made, never set on a refusal. A file is `Invalid` with its `file`.
+  is about, and `made` the machine a create made or may have
+  made, never set on a refusal. A file is `Invalid` with its `file`.
 - **Tests are Effects** under `@effect/vitest`, on the test clock, except the
   suites that serve a host or a control plane or run scripts in real time, which
   pass `excludeTestServices: true`. Effect is run by hand only where
@@ -172,10 +172,10 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   Effect sequence in `templates.ts`. A leaf's name is stored.
 - **A machine's row is intent and progress; the VM is always read.** The row
   keeps what was asked (`desired`), its chart's leaf (`state`), and the progress
-  no runtime can tell again (`prepared`, the host key, the runtime pin its VM
-  booted under, the `handle` and the `endpoint`). What the VM is doing is read
-  from its host, never stored. A request takes the row out of rest in the write
-  that records it, and a client waits by reading.
+  no runtime can tell again (`prepared`, the host key, the `handle` and the
+  `endpoint`). What the VM is doing is read from its host, never stored. A
+  request takes the row out of rest in the write that records it, and a client
+  waits by reading.
 - **The wire says whether a 503 may have run.** A server site that refuses
   before it records or sends anything fails with effect-actions' built-in
   `Action.Unavailable`, which a generic client retries. One that sent the call
@@ -242,4 +242,4 @@ Lint comes from `@clanker-stuff/oxlint-config` through `config()` in `oxlint.con
 
 npm dependencies move by hand through the pnpm catalog in `pnpm-workspace.yaml`; Dependabot keeps only the SHA-pinned actions in `.github/workflows` current. Registry releases wait a day (`minimumReleaseAge`), except what `minimumReleaseAgeExclude` lists (the toolchain, Effect, xstate and our own scopes), so their bumps land the day they publish.
 
-`xstate` is pinned to one alpha, on the server alone, and sits on the write path. For a bump, `.agents/skills/verify-machine-answers/model/Chart.tla` is the golden file of what the model holds of a row: a chart that decides differently there changes it. The table leaves out the pin, a resize and the events the model doesn't send, as the skill's bounds say; `apps/server/tests/machine-chart.test.ts` holds those.
+`xstate` is pinned to one alpha, on the server alone, and sits on the write path. For a bump, `.agents/skills/verify-machine-answers/model/Chart.tla` is the golden file of what the model holds of a row: a chart that decides differently there changes it. The table leaves out a resize and the events the model doesn't send, as the skill's bounds say; `apps/server/tests/machine-chart.test.ts` holds those.

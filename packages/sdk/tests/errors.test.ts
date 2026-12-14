@@ -9,7 +9,6 @@ import {
   Internal,
   Invalid,
   located,
-  Missing,
   NotFound,
   NotOffered,
   retryable,
@@ -22,39 +21,6 @@ const wire = Schema.fromJsonString(HostError);
 const encode = Schema.encodeEffect(HostError);
 
 describe("errors", () => {
-  it.effect(
-    "Missing names a machine as a 0.40 row stored it, or a checkpoint a create's host no longer holds",
-    () =>
-      Effect.gen(function* () {
-        const decode = Schema.decodeUnknownEffect(wire);
-
-        const stored = yield* decode(
-          JSON.stringify({
-            _tag: "Missing",
-            message:
-              "machine dev is missing from the smolvm runtime; delete it",
-            machine: "dev",
-          })
-        );
-
-        const source = new Missing({
-          message: "checkpoint web@2 is missing from the smolvm runtime",
-          checkpoint: "web@2",
-        });
-
-        const sent = yield* decode(yield* Schema.encodeEffect(wire)(source));
-
-        expect(stored).toStrictEqual(
-          new Missing({
-            message:
-              "machine dev is missing from the smolvm runtime; delete it",
-            machine: "dev",
-          })
-        );
-        expect(sent).toStrictEqual(source);
-      })
-  );
-
   it("retryable follows the tag", () => {
     const message = "m";
 

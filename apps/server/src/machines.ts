@@ -1,10 +1,5 @@
 import type { HostInfo, MachineState, Report } from "@clankerbox/host-contract";
-import {
-  newId,
-  restoreRefusal,
-  runningCopyRefusal,
-  sizeRefusal,
-} from "@clankerbox/host-contract/traits";
+import { newId, sizeRefusal } from "@clankerbox/host-contract/traits";
 import {
   buildId,
   execWait,
@@ -26,13 +21,11 @@ import type {
   Declared,
   Executed,
   ExecRequest,
-  ForkRequest,
   HostError,
   Labels,
   ListFilter,
   Machine,
   ResizeRequest,
-  RestoreRequest,
   Setup,
   Internal,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -49,10 +42,9 @@ import {
 import type { Duration, Scope } from "effect";
 
 import { advancing } from "./chart.ts";
-import { checkpointChart, fromBuild, heldCopy } from "./checkpoint-chart.ts";
-import type { CheckpointRow } from "./checkpoint-chart.ts";
-import { copied, sourceGone } from "./copies.ts";
-import type { Spec } from "./copies.ts";
+import { copyChart } from "./copy-chart.ts";
+import { copied, sourceGone } from "./copy-source.ts";
+import type { Spec } from "./copy-source.ts";
 import { driver, hold, recording, untilRest } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
@@ -117,12 +109,6 @@ export interface Interface {
   readonly delete: (
     id: string
   ) => Effect.Effect<Machine | null, Declared<"deleteMachine">>;
-  readonly fork: (
-    request: ForkRequest
-  ) => Effect.Effect<Machine, Answered<"forkMachine">>;
-  readonly restore: (
-    request: RestoreRequest
-  ) => Effect.Effect<Machine, Answered<"restoreMachine">>;
   readonly exec: (
     request: ExecRequest
   ) => Effect.Effect<Executed, Answered<"execMachine">>;
@@ -246,7 +232,7 @@ const unmade = (found: MachineRow): NotMade | NotFound =>
       })
     : absent(found);
 
-export const madeMachine = (
+const madeMachine = (
   store: StoreInterface,
   name: string
 ): Effect.Effect<MachineRow, NotMade | NotFound | Internal> =>
@@ -263,50 +249,6 @@ export const madeMachine = (
 
     return found.value;
   });
-
-const restorable = (
-  name: string,
-  found: Option.Option<CheckpointRow>
-): Result.Result<CheckpointRow, NotMade | NotFound> => {
-  if (Option.isNone(found) || fromBuild(found.value)) {
-    return Result.fail(notFound("checkpoint", name));
-  }
-
-  const record = found.value;
-
-  switch (checkpointChart.phaseOf(record.state)) {
-    case "ready": {
-      return Result.succeed(record);
-    }
-
-    case "capturing": {
-      return Result.fail(
-        new NotMade({
-          message: `checkpoint ${name} isn't made yet: its capture still runs`,
-          checkpoint: name,
-        })
-      );
-    }
-
-    case "failed": {
-      return Result.fail(
-        new NotFound({
-          message: `checkpoint ${name} failed, so nothing restores it: ${record.error?.message ?? "its capture ended"}; delete it`,
-          id: name,
-        })
-      );
-    }
-
-    case "deleting": {
-      return Result.fail(
-        new NotFound({
-          message: `checkpoint ${name} is being deleted`,
-          id: name,
-        })
-      );
-    }
-  }
-};
 
 export const make = (
   settings: Settings
@@ -343,7 +285,6 @@ export const make = (
             host: info.id,
             instance: newId(),
             runtime: info.traits.runtime,
-            pin: info.pin,
           };
     };
 
@@ -378,9 +319,9 @@ export const make = (
       error: Report["error"],
       at: DateTime.Utc
     ) =>
-      error?._tag === "Missing" && error.checkpoint !== undefined
+      error?._tag === "Missing" && error.copy !== undefined
         ? Effect.asVoid(
-            advancing(store, checkpointChart)(error.checkpoint, {
+            advancing(store, copyChart)(error.copy, {
               type: "missing",
               host,
               error,
@@ -517,7 +458,6 @@ export const make = (
           type: "read",
           seen,
           boot: info.boot,
-          pin: info.pin,
           id: newId(),
           at: yield* DateTime.now,
           stoppedUnasked: stoppedUnasked(name),
@@ -594,7 +534,6 @@ export const make = (
           resize: undefined,
           source: origin.kind === "build" ? { kind: "build" } : origin,
           hostKey: undefined,
-          pin: info.pin,
           undoneAt: undefined,
           boots: 0,
           booting: false,
@@ -622,16 +561,6 @@ export const make = (
           ? machineOf(next)
           : yield* absent(next);
       });
-
-    const copy = (
-      name: string,
-      made: Made,
-      info: HostInfo,
-      origin: Exclude<Origin, { readonly kind: "base" | "build" }>
-    ) =>
-      Effect.map(born(name, made, origin, info, []), (created) =>
-        machineOf(created)
-      );
 
     const fromBase = (
       request: BaseCreate,
@@ -677,7 +606,9 @@ export const make = (
           });
         }
 
-        const held = heldCopy(yield* store.checkpoints, build, made.host);
+        const held = Option.getOrUndefined(
+          yield* store.findBuildCopy(build, made.host)
+        );
 
         if (held?.state !== "ready") {
           return yield* new NotBuilt({
@@ -688,15 +619,18 @@ export const make = (
 
         const info = yield* answering(hosts, made.host);
 
-        return yield* copy(
+        const created = yield* born(
           name,
           {
             spec: yield* copied(name, held, size, info.traits),
             labels,
           },
+          { kind: "copy", name: held.name, template: build },
           info,
-          { kind: "checkpoint", name: held.name, template: build }
+          []
         );
+
+        return machineOf(created);
       });
 
     const create: Interface["create"] = (request) =>
@@ -708,55 +642,6 @@ export const make = (
 
     const build: Interface["build"] = ({ setup, ...request }) =>
       fromBase(request, { kind: "build", setup });
-
-    const fork = ({ machine: id, name, labels, size }: ForkRequest) =>
-      Effect.gen(function* () {
-        const from = yield* madeMachine(store, id);
-
-        const info = yield* answering(hosts, from.host);
-        const spec = yield* copied(name, from, size, info.traits);
-
-        const refusal = runningCopyRefusal(
-          id,
-          yield* stateOf(hosts, from),
-          from.pin,
-          info.pin
-        );
-
-        if (refusal !== undefined) {
-          return yield* refusal;
-        }
-
-        return yield* copy(name, { spec, labels }, info, {
-          kind: "machine",
-          name: id,
-        });
-      });
-
-    const restore = ({ checkpoint, name, labels, size }: RestoreRequest) =>
-      Effect.gen(function* () {
-        const record = yield* Effect.fromResult(
-          restorable(checkpoint, yield* store.findCheckpoint(checkpoint))
-        );
-
-        const info = yield* answering(hosts, record.host);
-
-        const refusal = restoreRefusal(checkpoint, record.pin, info.pin);
-
-        if (refusal !== undefined) {
-          return yield* refusal;
-        }
-
-        return yield* copy(
-          name,
-          {
-            spec: yield* copied(name, record, size, info.traits),
-            labels,
-          },
-          info,
-          { kind: "checkpoint", name: checkpoint }
-        );
-      });
 
     const stepless = (name: string) =>
       readUntil(
@@ -960,8 +845,6 @@ export const make = (
       stop: Effect.fn("Machines.stop")((id) => asked(id, "stopped")),
       resize: Effect.fn("Machines.resize")(resize),
       delete: Effect.fn("Machines.delete")(remove),
-      fork: Effect.fn("Machines.fork")(fork),
-      restore: Effect.fn("Machines.restore")(restore),
       exec: Effect.fn("Machines.exec")(exec),
       capacity: capacity(store, hosts).pipe(
         Effect.withSpan("Machines.capacity")

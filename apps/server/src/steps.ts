@@ -1,9 +1,4 @@
-import type {
-  CheckpointRef,
-  MachineRef,
-  Ref,
-  Step,
-} from "@clankerbox/host-contract";
+import type { CopyRef, MachineRef, Ref, Step } from "@clankerbox/host-contract";
 import type {
   Internal,
   Setup,
@@ -11,7 +6,7 @@ import type {
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Option } from "effect";
 
-import type { CheckpointRow } from "./checkpoint-chart.ts";
+import type { CopyRow } from "./copy-chart.ts";
 import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { Unsendable } from "./operations.ts";
@@ -21,7 +16,7 @@ export const identityOf = ({
   name,
   instance,
   handle,
-}: MachineRow | CheckpointRow): Ref => ({
+}: MachineRow | CopyRow): Ref => ({
   name,
   instance,
   ...(handle === undefined ? {} : { handle }),
@@ -35,7 +30,7 @@ export const refOf = (row: MachineRow): MachineRef => ({
   ...(row.endpoint === undefined ? {} : { port: row.endpoint.port }),
 });
 
-const checkpointRefOf = (record: CheckpointRow): CheckpointRef => ({
+const copyRefOf = (record: CopyRow): CopyRef => ({
   ...identityOf(record),
   cpu: record.cpu,
   ramMib: record.ramMib,
@@ -50,21 +45,13 @@ export const hasEndpoint = (
 export const mayHoldVm = (row: MachineRow): boolean =>
   machineChart.stageOf(row.state) !== "undone";
 
-export const keptOn = (store: Store, host: string) =>
-  Effect.map(store.checkpoints, (rows) =>
+const keptBy = (store: Store, builder: MachineRow) =>
+  Effect.map(store.copies, (rows) =>
     rows.flatMap((row) =>
-      row.host === host && row.handle !== undefined ? [row.handle] : []
+      row.builderInstance === builder.instance && row.handle !== undefined
+        ? [row.handle]
+        : []
     )
-  );
-
-const pinned = (pin: string | undefined) => (pin === undefined ? {} : { pin });
-
-const copyOf = (found: Option.Option<MachineRow>) =>
-  Option.getOrUndefined(
-    Option.map(Option.filter(found, hasEndpoint), (from) => ({
-      machine: refOf(from),
-      ...pinned(from.pin),
-    }))
   );
 
 const others = (store: Store, found: MachineRow) =>
@@ -113,28 +100,19 @@ const fromSource = (
         } as const;
       }
 
-      case "machine": {
-        const from = copyOf(yield* store.findMachine(source.name));
-
-        return from === undefined
-          ? yield* new Unsendable({ why: `its source ${source.name} went` })
-          : ({ source: { _tag: "machine", ...from } } as const);
-      }
-
-      case "checkpoint": {
-        const from = yield* store.findCheckpoint(source.name);
+      case "copy": {
+        const from = yield* store.findCopy(source.name);
 
         return Option.isSome(from)
           ? ({
               source: {
-                _tag: "checkpoint",
-                checkpoint: checkpointRefOf(from.value),
-                ...pinned(from.value.pin),
+                _tag: "copy",
+                copy: copyRefOf(from.value),
               },
-              ...(source.template === undefined ? {} : { authorizedKeys }),
+              authorizedKeys,
             } as const)
           : yield* new Unsendable({
-              why: `its checkpoint ${source.name} went`,
+              why: `its copy ${source.name} went`,
             });
       }
     }
@@ -163,7 +141,7 @@ export const machineStep = (
         return {
           _tag: "remove",
           machine: identityOf(found),
-          keep: yield* keptOn(store, found.host),
+          ...(building ? { keep: yield* keptBy(store, found) } : {}),
           ...hook,
         };
       }
@@ -182,7 +160,6 @@ export const machineStep = (
         return {
           _tag: "start",
           machine: ref,
-          keep: yield* keptOn(store, found.host),
           machines,
         };
       }
@@ -201,23 +178,35 @@ export const machineStep = (
     }
   });
 
-export const checkpointStep = (
+export const copyStep = (
   store: Store,
-  record: CheckpointRow,
-  op: OperationOn<"checkpoint">
+  record: CopyRow,
+  op: OperationOn<"copy">
 ): Effect.Effect<Step, Internal | Unsendable> =>
   Effect.gen(function* () {
     switch (op.kind) {
-      case "deleteCheckpoint": {
-        return { _tag: "deleteCheckpoint", checkpoint: identityOf(record) };
+      case "deleteCopy": {
+        return { _tag: "deleteCopy", copy: identityOf(record) };
       }
 
-      case "capture": {
-        const from = copyOf(yield* store.findMachine(record.machine));
+      case "publish": {
+        const builder = yield* store.findMachine(record.machine);
 
-        return from === undefined
-          ? yield* new Unsendable({ why: `its machine ${record.machine} went` })
-          : { _tag: "capture", checkpoint: checkpointRefOf(record), ...from };
+        if (
+          Option.isNone(builder) ||
+          builder.value.instance !== record.builderInstance ||
+          builder.value.source.kind !== "build"
+        ) {
+          return yield* new Unsendable({
+            why: `its builder ${record.machine} went`,
+          });
+        }
+
+        return {
+          _tag: "publish",
+          copy: copyRefOf(record),
+          machine: refOf(builder.value),
+        };
       }
     }
   });

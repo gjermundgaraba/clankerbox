@@ -28,18 +28,6 @@ export const sizeFlag = (description: string) =>
     )
   );
 
-export const copySizeArgument = {
-  size: sizeFlag(
-    "The copy's size class, with at least its source's RAM and disk; its source's sizes by default."
-  ).pipe(Flag.optional),
-};
-
-export const withSize = (size: Option.Option<SizeClass>) =>
-  Option.match(size, {
-    onNone: () => ({}),
-    onSome: (given) => ({ size: given }),
-  });
-
 export const hostArgument = {
   host: Flag.String("host").pipe(
     Flag.withDescription(

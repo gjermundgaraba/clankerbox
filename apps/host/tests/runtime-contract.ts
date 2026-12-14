@@ -102,8 +102,6 @@ const fourth = "89abcdef".repeat(4);
 
 const fifth = "13579bdf".repeat(4);
 
-const sixth = "02468ace".repeat(4);
-
 const outputOf = (execution: Execution) =>
   Stream.mkString(Stream.decodeText(execution.output));
 
@@ -250,35 +248,36 @@ export const runtimeContract = (subject: Subject): void => {
     );
 
     it.live(
-      "captures a stopped machine, leaving it stopped, and makes a machine of the checkpoint",
+      "publishes a stopped builder without starting it and creates from the copy after deleting the builder",
       () =>
         withFixture(({ runtime }) =>
           Effect.gen(function* () {
             const machine = yield* made(runtime, "dev");
-            const snap = { name: "snap", instance: second };
+            const build = { name: "build", instance: second };
 
             yield* runtime.stop(machine);
 
-            const { handle } = yield* runtime.capture(machine, snap);
-            const after = yield* stateOf(runtime, machine);
+            const handle = yield* runtime.publish(machine, build);
+            expect(yield* stateOf(runtime, machine)).toBe("stopped");
+            yield* runtime.delete(machine);
+
             const copy = sized("copy", third);
 
-            const restored = yield* runtime.make(
+            const created = yield* runtime.make(
               copy,
               {
-                _tag: "checkpoint",
-                checkpoint: { ...snap, ...subject.sizes, handle },
+                _tag: "copy",
+                copy: { ...build, ...subject.sizes, handle },
               },
               nextFree()
             );
 
-            expect(after).toBe("stopped");
-            expect(yield* runtime.find(copy)).toBe(restored.handle);
+            expect(yield* runtime.find(copy)).toBe(created.handle);
 
-            yield* runtime.stop({ ...copy, handle: restored.handle });
-            yield* runtime.delete({ ...copy, handle: restored.handle });
-            yield* runtime.deleteCheckpoint({ ...snap, handle });
-            yield* runtime.deleteCheckpoint({ ...snap, handle });
+            yield* runtime.stop({ ...copy, handle: created.handle });
+            yield* runtime.delete({ ...copy, handle: created.handle });
+            yield* runtime.deleteCopy({ ...build, handle });
+            yield* runtime.deleteCopy({ ...build, handle });
           })
         )
     );
@@ -286,7 +285,7 @@ export const runtimeContract = (subject: Subject): void => {
     const guestRuns = subject.runsNoGuest === undefined;
 
     it.live.skipIf(!guestRuns)(
-      `forks a running and a stopped machine, and restores its checkpoint, into machines booted from a copy of its disk at larger sizes where the runtime takes them, holding none of its memory, leaving the source as it was${guestRuns ? "" : `: ${subject.runsNoGuest}`}`,
+      `boots independent machines from the same build disk at larger sizes${guestRuns ? "" : `: ${subject.runsNoGuest}`}`,
       () =>
         withFixture(({ runtime }) =>
           Effect.gen(function* () {
@@ -302,144 +301,90 @@ export const runtimeContract = (subject: Subject): void => {
               ].join("\n")
             );
 
-            const copyOf = (
-              name: string,
-              instance: string,
-              origin: Origin,
-              sizes = subject.sizes
-            ) =>
-              Effect.map(
-                runtime.make(
-                  { ...sized(name, instance), ...sizes },
-                  origin,
-                  nextFree()
-                ),
-                (answer) => ({
-                  ...sized(name, instance),
-                  ...sizes,
-                  handle: answer.handle,
-                  answered: answer.sizes,
-                })
-              );
-
+            yield* runtime.stop(source);
+            const build = { name: "build", instance: second };
+            const handle = yield* runtime.publish(source, build);
             const larger = largerCopy(runtime, subject.sizes);
 
-            const forked = yield* copyOf("fork", third, {
-              _tag: "machine",
-              machine: source,
+            const create = Effect.fnUntraced(function* (
+              name: string,
+              instance: string
+            ) {
+              const machine = { ...sized(name, instance), ...larger };
+
+              const answer = yield* runtime.make(
+                machine,
+                { _tag: "copy", copy: { ...build, ...subject.sizes, handle } },
+                nextFree()
+              );
+
+              expect(answer.sizes).toStrictEqual(larger);
+
+              return { ...machine, handle: answer.handle };
             });
 
-            const snap = { name: "snap", instance: fifth };
-            const { handle } = yield* runtime.capture(source, snap);
+            const dev = yield* create("work", third);
 
-            const restored = yield* copyOf(
-              "restored",
-              sixth,
-              {
-                _tag: "checkpoint",
-                checkpoint: { ...snap, ...subject.sizes, handle },
-              },
-              larger
-            );
+            expect(wrote).toBe("0: ");
+            expect(yield* marks(runtime, dev)).toBe("0: disk,,");
+            expect(
+              yield* shell(
+                runtime,
+                dev,
+                `printf edited >"$root/etc/clankerbox-mark"`
+              )
+            ).toBe("0: ");
 
-            const kept = {
-              source: yield* stateOf(runtime, source),
-              fork: yield* stateOf(runtime, forked),
-              copied: yield* marks(runtime, forked),
-              restored: yield* marks(runtime, restored),
-              restoredSized: restored.answered,
-            };
+            const later = yield* create("later", fourth);
 
-            yield* shell(
-              runtime,
-              forked,
-              `printf fork >"$root/etc/clankerbox-mark"`
-            );
+            expect(yield* marks(runtime, later)).toBe("0: disk,,");
 
-            const sourceAfter = yield* marks(runtime, source);
-            const copies = [forked, restored];
-
-            yield* runtime.stop(source);
-
-            const laterSizes = largerCopy(runtime, subject.sizes);
-
-            const later = yield* copyOf(
-              "later",
-              fourth,
-              { _tag: "machine", machine: source },
-              laterSizes
-            );
-
-            copies.push(later);
-
-            expect({
-              wrote,
-              ...kept,
-              sourceAfter,
-              stoppedSource: yield* stateOf(runtime, source),
-              laterFork: yield* stateOf(runtime, later),
-              laterCopied: yield* marks(runtime, later),
-              laterSized: later.answered,
-            }).toStrictEqual({
-              wrote: "0: ",
-              source: "running",
-              fork: "running",
-              copied: "0: disk,,",
-              restored: "0: disk,,",
-              restoredSized: larger,
-              sourceAfter: "0: disk,memory,",
-              stoppedSource: "stopped",
-              laterFork: "running",
-              laterCopied: "0: disk,,",
-              laterSized: laterSizes,
-            });
-
-            for (const copy of copies) {
-              yield* runtime.stop(copy);
-              yield* runtime.delete(copy);
+            for (const machine of [dev, later]) {
+              yield* runtime.stop(machine);
+              yield* runtime.delete(machine);
             }
 
-            yield* runtime.deleteCheckpoint({ ...snap, handle });
+            yield* runtime.deleteCopy({ ...build, handle });
           })
         )
     );
 
     it.live(
-      "answers a capture with the handle it derives from the checkpoint's identity, where it derives one, and a delete of a derived one it doesn't hold is done",
+      "answers publication with the handle it derives from the copy's identity, where it derives one, and a delete of a derived one it doesn't hold is done",
       () =>
         withFixture(({ runtime }) =>
           Effect.gen(function* () {
             const machine = yield* made(runtime, "dev");
-            const snap = { name: "snap", instance: second };
+            const build = { name: "build", instance: second };
             const unheld = { name: "other", instance: third };
 
-            const { handle } = yield* runtime.capture(machine, snap);
-            const absent = runtime.derivedCheckpointHandle(unheld);
+            yield* runtime.stop(machine);
+            const handle = yield* runtime.publish(machine, build);
+            const absent = runtime.derivedCopyHandle(unheld);
 
             if (absent !== undefined) {
-              yield* runtime.deleteCheckpoint({ ...unheld, handle: absent });
+              yield* runtime.deleteCopy({ ...unheld, handle: absent });
             }
 
-            yield* runtime.deleteCheckpoint({ ...snap, handle });
+            yield* runtime.deleteCopy({ ...build, handle });
 
-            expect(runtime.derivedCheckpointHandle(snap) ?? handle).toBe(
-              handle
-            );
+            expect(runtime.derivedCopyHandle(build) ?? handle).toBe(handle);
           })
         )
     );
 
     it.live(
-      "refuses a make from a checkpoint it no longer holds as Missing, naming the checkpoint, and makes nothing",
+      "refuses a make from a copy it no longer holds as Missing, naming the copy, and makes nothing",
       () =>
         withFixture(({ runtime }) =>
           Effect.gen(function* () {
             const machine = yield* made(runtime, "dev");
-            const snap = { name: "snap", instance: second };
+            const build = { name: "build", instance: second };
 
-            const { handle } = yield* runtime.capture(machine, snap);
+            yield* runtime.stop(machine);
+            const handle = yield* runtime.publish(machine, build);
 
-            yield* runtime.deleteCheckpoint({ ...snap, handle });
+            yield* runtime.deleteCopy({ ...build, handle });
 
             const copy = sized("copy", third);
 
@@ -447,15 +392,15 @@ export const runtimeContract = (subject: Subject): void => {
               runtime.make(
                 copy,
                 {
-                  _tag: "checkpoint",
-                  checkpoint: { ...snap, ...subject.sizes, handle },
+                  _tag: "copy",
+                  copy: { ...build, ...subject.sizes, handle },
                 },
                 nextFree()
               )
             );
 
             expect(refused).toBeInstanceOf(Missing);
-            expect(refused).toMatchObject({ checkpoint: "snap" });
+            expect(refused).toMatchObject({ copy: "build" });
             expect(yield* runtime.find(copy)).toBeUndefined();
           })
         )
@@ -589,7 +534,7 @@ export const runtimeContract = (subject: Subject): void => {
     );
 
     it.live(
-      "finds each checkpoint captured from a machine by its row's name or among the machine's checkpoints, which list only its own, after its delete too, and deletes each it lists",
+      "finds each copy published from a machine by its row's name or among the machine's copies, which list only its own, after its delete too, and deletes each it lists",
       () =>
         withFixture(({ runtime }) =>
           Effect.gen(function* () {
@@ -599,21 +544,21 @@ export const runtimeContract = (subject: Subject): void => {
             yield* runtime.stop(machine);
             yield* runtime.stop(other);
 
-            const captured = yield* Effect.forEach(
+            const published = yield* Effect.forEach(
               [
                 { name: "kept", instance: third },
-                { name: "snap", instance: fourth },
+                { name: "build", instance: fourth },
               ],
-              (checkpoint) =>
-                Effect.map(
-                  runtime.capture(machine, checkpoint),
-                  ({ handle }) => ({ checkpoint, handle })
-                )
+              (copy) =>
+                Effect.map(runtime.publish(machine, copy), (handle) => ({
+                  copy,
+                  handle,
+                }))
             );
 
-            yield* runtime.capture(other, { name: "theirs", instance: fifth });
+            yield* runtime.publish(other, { name: "theirs", instance: fifth });
 
-            const listed = Effect.map(runtime.checkpointsOf(machine), (held) =>
+            const listed = Effect.map(runtime.copiesOf(machine), (held) =>
               held.map(({ handle }) => handle).toSorted()
             );
 
@@ -621,23 +566,23 @@ export const runtimeContract = (subject: Subject): void => {
 
             yield* runtime.delete(machine);
 
-            const unfound = captured.filter(
-              ({ checkpoint, handle }) =>
-                runtime.derivedCheckpointHandle(checkpoint) !== handle &&
+            const unfound = published.filter(
+              ({ copy, handle }) =>
+                runtime.derivedCopyHandle(copy) !== handle &&
                 !before.includes(handle)
             );
 
             expect(unfound).toStrictEqual([]);
             expect(
               before.filter(
-                (handle) => !captured.some((each) => each.handle === handle)
+                (handle) => !published.some((each) => each.handle === handle)
               )
             ).toStrictEqual([]);
             expect(yield* listed).toStrictEqual(before);
 
             yield* Effect.forEach(
-              yield* runtime.checkpointsOf(machine),
-              runtime.deleteCheckpoint,
+              yield* runtime.copiesOf(machine),
+              runtime.deleteCopy,
               { discard: true }
             );
 

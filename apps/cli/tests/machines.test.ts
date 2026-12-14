@@ -5,7 +5,6 @@ import type { Executed } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   build,
-  checkpoint,
   machine,
   template,
 } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
@@ -39,12 +38,6 @@ const listedIds = (text: string) =>
   Effect.map(decodeJson(Listed, text), ({ machines }) =>
     machines.map(({ id }) => id)
   );
-
-const CheckpointJson = Schema.Struct({
-  machine: Schema.String,
-  labels: Schema.Record(Schema.String, Schema.String),
-  expiresAt: Schema.DateTimeUtcFromString,
-});
 
 const execOn = (
   args: readonly string[],
@@ -456,7 +449,7 @@ describe("machines", () => {
     );
 
     it.effect(
-      "start, stop and fork each wait for the machine to rest, and print where it came to",
+      "start and stop each wait for the machine to rest, and print where it came to",
       () =>
         Effect.gen(function* () {
           const dir = yield* scratch;
@@ -466,16 +459,12 @@ describe("machines", () => {
           const runs = [
             yield* cli(["start", "dev", "--config", config], { server: stub }),
             yield* cli(["stop", "dev", "--config", config], { server: stub }),
-            yield* cli(["fork", "dev", "copy", "--config", config], {
-              server: stub,
-            }),
           ];
 
-          expect(runs.map(({ code }) => code)).toStrictEqual([0, 0, 0]);
+          expect(runs.map(({ code }) => code)).toStrictEqual([0, 0]);
           expect(runs.map(({ stdout }) => stdout)).toStrictEqual([
             "dev running",
             "dev stopped",
-            "copy",
           ]);
         })
     );
@@ -497,64 +486,6 @@ describe("machines", () => {
           expect(stderr).toBe("");
           expect(code).toBe(0);
           expect(stdout).toBe("dev large: 8 vCPUs, 16G RAM, 149G disk");
-        })
-    );
-
-    it.effect(
-      "fork and restore send the size class they are given, and keep their source's sizes without one",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-
-          const stub = server({
-            machines: [machine("dev")],
-            checkpoints: [checkpoint("snap")],
-          });
-
-          const runs = [
-            yield* cli(
-              [
-                "fork",
-                "dev",
-                "copy",
-                "--size",
-                "small",
-                "--json",
-                "--config",
-                config,
-              ],
-              { server: stub }
-            ),
-            yield* cli(
-              ["restore", "snap", "again", "--json", "--config", config],
-              { server: stub }
-            ),
-          ];
-
-          const decodeSizes = Schema.decodeUnknownEffect(
-            Schema.fromJsonString(
-              Schema.Struct({
-                cpu: Schema.Finite,
-                ramMib: Schema.Finite,
-                diskGib: Schema.Finite,
-              })
-            )
-          );
-
-          const printed = yield* Effect.forEach(runs, ({ stdout }) =>
-            Effect.map(decodeSizes(stdout), ({ cpu, ramMib, diskGib }) => [
-              cpu,
-              ramMib,
-              diskGib,
-            ])
-          );
-
-          expect(runs.map(({ code }) => code)).toStrictEqual([0, 0]);
-          expect(printed).toStrictEqual([
-            [2, 4096, 80],
-            [1, 1024, 10],
-          ]);
         })
     );
 
@@ -825,77 +756,6 @@ describe("machines", () => {
           expect(yield* listedIds(web.stdout)).toStrictEqual(["dev"]);
           expect(none.stderr).toBe("clankerbox: no machines to list");
           expect(yield* listedIds(all.stdout)).toStrictEqual(["other", "dev"]);
-        })
-    );
-
-    it.effect(
-      "stop --capture stops, then captures, with --label and --expires on the checkpoint",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-          const stub = server({ machines: [machine("dev")] });
-          const before = yield* DateTime.now;
-
-          const stopped = yield* cli(
-            [
-              "stop",
-              "dev",
-              "--capture",
-              "snap",
-              "--label",
-              "app=web",
-              "--expires",
-              "1h",
-              "--config",
-              config,
-            ],
-            { server: stub }
-          );
-
-          const snap = yield* cli(
-            ["checkpoint", "get", "snap", "--json", "--config", config],
-            { server: stub }
-          );
-
-          const {
-            labels,
-            expiresAt,
-            machine: source,
-          } = yield* decodeJson(CheckpointJson, snap.stdout);
-
-          const hour =
-            DateTime.toEpochMillis(expiresAt) - DateTime.toEpochMillis(before);
-
-          expect(stopped).toMatchObject({ code: 0, stdout: "dev stopped" });
-          expect([source, labels]).toStrictEqual(["dev", { app: "web" }]);
-          expect(hour).toBeGreaterThanOrEqual(3_600_000);
-          expect(hour).toBeLessThan(3_660_000);
-          expect(stub.calls).toStrictEqual([
-            "machine.stop",
-            "machine.get",
-            "checkpoint.get",
-            "checkpoint.get",
-          ]);
-        })
-    );
-
-    it.effect(
-      "stop --label or --expires without --capture is refused before any call",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-          const stub = server({ machines: [machine("dev")] });
-
-          const { code, stderr } = yield* cli(
-            ["stop", "dev", "--label", "app=web", "--config", config],
-            { server: stub }
-          );
-
-          expect(code).toBe(1);
-          expect(stderr).toContain("give --capture NAME");
-          expect(stub.calls).toStrictEqual([]);
         })
     );
   });

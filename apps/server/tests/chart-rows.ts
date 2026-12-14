@@ -3,7 +3,7 @@ import { Internal, sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
 import { Brand, DateTime } from "effect";
 
 import type { FreshBoot } from "../src/hosts.ts";
-import type { CheckpointFacts, Facts, OperationOn } from "../src/store.ts";
+import type { CopyFacts, Facts, OperationOn } from "../src/store.ts";
 
 export const freshBoot = Brand.nominal<FreshBoot>();
 
@@ -29,7 +29,6 @@ export const facts = (fields?: Partial<Facts>): Facts => ({
   resize: undefined,
   source: { kind: "base" },
   hostKey: undefined,
-  pin: "pin",
   undoneAt: undefined,
   labels: undefined,
   boots: 0,
@@ -56,27 +55,23 @@ export const flight = (
     : { ...machine, kind };
 };
 
-export const checkpointFlight = (
-  kind: OperationOn<"checkpoint">["kind"],
-  fields?: Partial<OperationOn<"checkpoint">>
-): OperationOn<"checkpoint"> => ({
+export const copyFlight = (
+  kind: OperationOn<"copy">["kind"],
+  fields?: Partial<OperationOn<"copy">>
+): OperationOn<"copy"> => ({
   ...operation,
   kind,
-  resource: "checkpoint",
+  resource: "copy",
   name: "snap",
   ...fields,
 });
 
-export const checkpointFacts = (
-  fields?: Partial<CheckpointFacts>
-): CheckpointFacts => ({
+export const copyFacts = (fields?: Partial<CopyFacts>): CopyFacts => ({
   name: "snap",
   instance: "1",
   createdAt: DateTime.makeUnsafe(0),
   machine: "dev",
   host: "linux",
-  runtime: presets.smolvm.traits.runtime,
-  pin: "pin",
   handle: undefined,
   base: "ubuntu",
   cpu: 1,
@@ -84,8 +79,7 @@ export const checkpointFacts = (
   diskGib: 10,
   error: undefined,
   failedAt: undefined,
-  labels: undefined,
-  expiresAt: undefined,
-  build: undefined,
+  build: "web@1",
+  builderInstance: "builder-1",
   ...fields,
 });

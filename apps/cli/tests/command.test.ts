@@ -37,12 +37,7 @@ describe("commands", () => {
           const dir = yield* scratch;
           const config = yield* writeConfig(dir);
 
-          for (const command of [
-            ["machines"],
-            ["hosts"],
-            ["capacity"],
-            ["checkpoint", "list"],
-          ]) {
+          for (const command of [["machines"], ["hosts"], ["capacity"]]) {
             const { code, stdout, stderr } = yield* cli(
               [...command, "--config", config],
               { server: "down" }

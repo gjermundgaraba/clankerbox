@@ -434,7 +434,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "a capture whose save answer was lost reads the snapshot by its name, sends the save once, and answers the snapshot",
+    "when the save answer is lost, publish reads the snapshot by name instead of sending a second save",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -443,12 +443,12 @@ describe("the boat runtime over fake boat", () => {
           yield* runtime.stop(machine);
           yield* boat.dropAnswer("save");
 
-          const { handle: checkpoint } = yield* runtime.capture(machine, {
+          const copy = yield* runtime.publish(machine, {
             name: "snap",
             instance: instanceOf("snap"),
           });
 
-          expect(boat.snapshots.get(checkpoint)?.status).toBe("ready");
+          expect(boat.snapshots.get(copy)?.status).toBe("ready");
           expect(
             boat.calls.filter((line) =>
               line.startsWith("POST /saved-snapshots")
@@ -460,21 +460,26 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "a capture whose name boat is still saving from its machine joins that save, posting none, as a capture cut in its wait and sent again does",
+    "publish joins a pending save of this builder, but refuses the same name for a different builder",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
           const machine = yield* made(runtime, "dev");
-          const checkpoint = { name: "snap", instance: instanceOf("snap") };
-          const name = `cbx-${checkpoint.instance}`;
+          const copy = { name: "snap", instance: instanceOf("snap") };
+          const name = `cbx-${copy.instance}`;
 
           yield* runtime.stop(machine);
           yield* boat.saveAs(machine.handle, name, "2 seconds");
 
-          const { handle } = yield* runtime.capture(machine, checkpoint);
+          const handle = yield* runtime.publish(machine, copy);
 
           expect(handle).toBe(name);
           expect(boat.snapshots.get(handle)?.status).toBe("ready");
+          const other = yield* made(runtime, "other");
+          yield* runtime.stop(other);
+          expect((yield* Effect.flip(runtime.publish(other, copy)))._tag).toBe(
+            "Internal"
+          );
           expect(posts(boat, "/saved-snapshots")).toStrictEqual([]);
         })
       ),
@@ -482,7 +487,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "a restore and a fork copy their source's disk, each at one start and with a host key of its own",
+    "a machine boots once with the builder’s disk and a host key of its own",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -500,214 +505,77 @@ describe("the boat runtime over fake boat", () => {
 
           expect(refused.message).toContain("Connection refused");
 
-          const { handle } = yield* runtime.capture(source, {
-            name: "snap",
-            instance: instanceOf("snap"),
-          });
+          const build = { name: "build", instance: instanceOf("build") };
+          const handle = yield* runtime.publish(source, build);
 
-          const copies = [
-            {
-              name: "restored",
-              origin: { _tag: "checkpoint", checkpoint: { ...source, handle } },
-            },
-            { name: "forked", origin: { _tag: "machine", machine: source } },
-          ] as const;
+          const origin = {
+            _tag: "copy",
+            copy: { ...build, ...sizeClasses.small, handle },
+          } as const;
 
-          for (const { name, origin } of copies) {
-            const from = boat.calls.length;
-
-            const machine = {
-              name,
-              instance: instanceOf(name),
-              ...sizeClasses.small,
-            };
-
-            const copy = yield* runtime.make(machine, origin, 10_022);
-
-            expect(startsSince(boat, from)).toBe(1);
-            expect(
-              readFileSync(
-                path.join(rootOf(boat, copy.handle), "marker"),
-                "utf8"
-              )
-            ).toBe("kept\n");
-            expect(hostKeyOf(boat, copy.handle)).not.toBe(
-              hostKeyOf(boat, source.handle)
-            );
-          }
-        })
-      ),
-    30_000
-  );
-
-  it.live(
-    "a fork of a running machine makes it from a fresh save, at one start, and deletes the save once the fork is ready, leaving the source running",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const source = yield* made(runtime, "dev");
-
-          yield* runCommand(runtime, {
-            machine: source,
-            argv: ["/bin/sh", "-c", 'echo fresh >"$CLANKERBOX_ROOT/marker"'],
-          });
-
+          const name = "working";
           const from = boat.calls.length;
 
           const machine = {
-            name: "fork",
-            instance: instanceOf("fork"),
-            ...sizeClasses.small,
+            name,
+            instance: instanceOf(name),
+            ...sizeClasses.medium,
           };
 
-          const fork = yield* runtime.make(
-            machine,
-            { _tag: "machine", machine: source },
-            10_022
+          const copy = yield* runtime.make(machine, origin, 10_022);
+
+          expect(startsSince(boat, from)).toBe(1);
+          expect(
+            yield* runtime.sizes({ ...machine, handle: copy.handle })
+          ).toStrictEqual(sizeClasses.medium);
+          expect(
+            readFileSync(path.join(rootOf(boat, copy.handle), "marker"), "utf8")
+          ).toBe("kept\n");
+          expect(hostKeyOf(boat, copy.handle)).not.toBe(
+            hostKeyOf(boat, source.handle)
           );
-
-          const save = `cbx-${machine.instance}`;
-
-          expect({
-            sent: boat.calls
-              .slice(from)
-              .filter(
-                (line) => line.startsWith("POST") || line.startsWith("DELETE")
-              ),
-            starts: startsSince(boat, from),
-            marker: readFileSync(
-              path.join(rootOf(boat, fork.handle), "marker"),
-              "utf8"
-            ),
-            saves: [...boat.snapshots.keys()],
-            source: yield* runtime.observe([source]),
-          }).toStrictEqual({
-            sent: [
-              "POST /saved-snapshots 202",
-              "POST /sandboxes 202 start",
-              `POST /sandboxes/${fork.handle}/sshkey 200`,
-              `DELETE /saved-snapshots/${save} 200`,
-            ],
-            starts: 1,
-            marker: "fresh\n",
-            saves: [],
-            source: new Map([[source.name, "running"]]),
-          });
         })
       ),
     30_000
   );
 
   it.live(
-    "a fork of a stopped machine takes a larger type, its source left as it was",
+    "a cut publication leaves its save among the builder’s copies, where deletion conflicts until the save ends",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
           const source = yield* made(runtime, "dev");
-
           yield* runtime.stop(source);
-
-          const fork = yield* runtime.make(
-            { name: "big", instance: instanceOf("big"), ...sizeClasses.large },
-            { _tag: "machine", machine: source },
-            10_022
-          );
-
-          expect(yield* runtime.sizes({ ...source, ...fork })).toStrictEqual(
-            sizeClasses.large
-          );
-          expect(boat.sandboxes.get(source.handle)).toMatchObject({
-            type: "small",
-            running: false,
-          });
-        })
-      ),
-    30_000
-  );
-
-  it.live(
-    "a fork of a running machine cut while boat saves ends at once, leaving its save among its source's checkpoints, whose delete is a Conflict until the save ends",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const source = yield* made(runtime, "dev");
-
           yield* boat.savesLast("3 seconds");
 
-          const forking = yield* Effect.forkChild(
-            runtime.make(
-              {
-                name: "fork",
-                instance: instanceOf("fork"),
-                ...sizeClasses.small,
-              },
-              { _tag: "machine", machine: source },
-              10_022
-            )
+          const publishing = yield* Effect.forkChild(
+            runtime.publish(source, {
+              name: "build",
+              instance: instanceOf("build"),
+            })
           );
 
           yield* Effect.sleep("1 second");
 
           const cutAt = Date.now();
 
-          yield* Fiber.interrupt(forking);
+          yield* Fiber.interrupt(publishing);
 
           expect(Date.now() - cutAt).toBeLessThan(1000);
 
-          const [saving] = yield* runtime.checkpointsOf(source);
+          const [saving] = yield* runtime.copiesOf(source);
           const left = yield* Effect.orDie(Effect.fromNullishOr(saving));
-          const refused = yield* Effect.flip(runtime.deleteCheckpoint(left));
+          const refused = yield* Effect.flip(runtime.deleteCopy(left));
 
-          yield* runtime.deleteCheckpoint(left).pipe(
+          yield* runtime.deleteCopy(left).pipe(
             Effect.retry({
               schedule: Schedule.spaced("200 millis"),
               times: 50,
             })
           );
 
-          expect(left.handle).toBe(`cbx-${instanceOf("fork")}`);
+          expect(left.handle).toBe(`cbx-${instanceOf("build")}`);
           expect(refused._tag).toBe("Conflict");
-          expect([...boat.snapshots.keys()]).toStrictEqual([]);
-        })
-      ),
-    30_000
-  );
-
-  it.live(
-    "a fork of a running machine cut while boat saves, and asked again, waits for the save already running rather than saving afresh",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const source = yield* made(runtime, "dev");
-
-          const machine = {
-            name: "fork",
-            instance: instanceOf("fork"),
-            ...sizeClasses.small,
-          };
-
-          yield* boat.savesLast("3 seconds");
-
-          const forking = yield* Effect.forkChild(
-            runtime.make(machine, { _tag: "machine", machine: source }, 10_022)
-          );
-
-          yield* Effect.sleep("1 second");
-          yield* Fiber.interrupt(forking);
-
-          const from = boat.starts();
-
-          const fork = yield* runtime.make(
-            machine,
-            { _tag: "machine", machine: source },
-            10_022
-          );
-
-          expect(posts(boat, "/saved-snapshots")).toStrictEqual([
-            "POST /saved-snapshots 202",
-          ]);
-          expect(boat.starts() - from).toBe(1);
-          expect(boat.sandboxes.get(fork.handle)?.running).toBe(true);
           expect([...boat.snapshots.keys()]).toStrictEqual([]);
         })
       ),
@@ -845,7 +713,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "a save that lands while its sandbox is deleted is among its checkpoints once the sandbox is gone",
+    "a save that lands while its sandbox is deleted is among its copies once the sandbox is gone",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -854,7 +722,7 @@ describe("the boat runtime over fake boat", () => {
           yield* runtime.stop(machine);
           yield* boat.landSaveDuringDelete;
           yield* Effect.flip(
-            runtime.capture(machine, {
+            runtime.publish(machine, {
               name: "snap",
               instance: instanceOf("snap"),
             })
@@ -866,7 +734,7 @@ describe("the boat runtime over fake boat", () => {
 
           expect(boat.sandboxes.has(machine.handle)).toBe(false);
           expect(
-            (yield* runtime.checkpointsOf(machine)).map(({ handle }) => handle)
+            (yield* runtime.copiesOf(machine)).map(({ handle }) => handle)
           ).toStrictEqual([...boat.snapshots.keys()]);
           expect(boat.snapshots.size).toBe(1);
         })
@@ -968,7 +836,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "lists no snapshot named cbx- by hand among a machine's checkpoints, and asks for saved snapshots by name prefix alone",
+    "lists no snapshot named cbx- by hand among a machine's copies, and asks for saved snapshots by name prefix alone",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -977,7 +845,7 @@ describe("the boat runtime over fake boat", () => {
           yield* runtime.stop(machine);
           yield* boat.saveAs(machine.handle, "cbx-before-upgrade");
 
-          expect(yield* runtime.checkpointsOf(machine)).toStrictEqual([]);
+          expect(yield* runtime.copiesOf(machine)).toStrictEqual([]);
           expect(
             new Set(
               boat.requests.flatMap(({ method, path: at }) =>
@@ -993,7 +861,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "reads of a saved snapshot only its name and source, and fails a list of a machine's checkpoints on one it can't read only when the mark claims it",
+    "reads of a saved snapshot only its name and source, and fails a list of a machine's copies on one it can't read only when the mark claims it",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -1005,11 +873,11 @@ describe("the boat runtime over fake boat", () => {
           yield* boat.malformedSnapshot(elsewhere, "bx_other");
           yield* boat.malformedSnapshot("cbx-by-hand", 7);
 
-          const listed = yield* runtime.checkpointsOf(other);
+          const listed = yield* runtime.copiesOf(other);
 
           yield* boat.malformedSnapshot(broken, 7);
 
-          const failed = yield* Effect.flip(runtime.checkpointsOf(machine));
+          const failed = yield* Effect.flip(runtime.copiesOf(machine));
 
           expect(listed).toStrictEqual([]);
           expect(failed.message).toContain(broken);
@@ -1128,8 +996,8 @@ describe("each boat goal from each state boat holds", () => {
                       (yield* runtime.find(read)) === read.handle
                         ? "found"
                         : "none",
-                    capture: yield* outcome(
-                      runtime.capture(read, {
+                    publish: yield* outcome(
+                      runtime.publish(read, {
                         name: "snap",
                         instance: instanceOf(`${held}-snap`),
                       })
@@ -1147,7 +1015,7 @@ describe("each boat goal from each state boat holds", () => {
             running: {
               observe: "running",
               find: "found",
-              capture: "done",
+              publish: "WrongState running",
               start: "done",
               stop: "done",
               delete: "done",
@@ -1155,7 +1023,7 @@ describe("each boat goal from each state boat holds", () => {
             archiving: {
               observe: "stopped",
               find: "found",
-              capture: "done",
+              publish: "done",
               start: "done",
               stop: "done",
               delete: "done",
@@ -1163,7 +1031,7 @@ describe("each boat goal from each state boat holds", () => {
             stopped: {
               observe: "stopped",
               find: "found",
-              capture: "done",
+              publish: "done",
               start: "done",
               stop: "done",
               delete: "done",
@@ -1171,7 +1039,7 @@ describe("each boat goal from each state boat holds", () => {
             expired: {
               observe: "missing",
               find: "found",
-              capture: "Missing",
+              publish: "Missing",
               start: "Missing",
               stop: "done",
               delete: "done",
@@ -1179,7 +1047,7 @@ describe("each boat goal from each state boat holds", () => {
             error: {
               observe: "stopped",
               find: "found",
-              capture: "WrongState error",
+              publish: "WrongState error",
               start: "done",
               stop: "done",
               delete: "done",
@@ -1187,7 +1055,7 @@ describe("each boat goal from each state boat holds", () => {
             cancelled: {
               observe: "missing",
               find: "none",
-              capture: "Missing",
+              publish: "Missing",
               start: "Missing",
               stop: "done",
               delete: "done",
@@ -1195,7 +1063,7 @@ describe("each boat goal from each state boat holds", () => {
             gone: {
               observe: "missing",
               find: "none",
-              capture: "Missing",
+              publish: "Missing",
               start: "Missing",
               stop: "done",
               delete: "done",
@@ -1730,7 +1598,7 @@ describe("a boat saved-snapshot list holding a record the host can't read", () =
               : undefined;
           });
 
-          yield* Effect.exit(runtime.checkpointsOf(bx1)).pipe(
+          yield* Effect.exit(runtime.copiesOf(bx1)).pipe(
             Effect.provide(
               Logger.layer([
                 Logger.make(({ message }) => {

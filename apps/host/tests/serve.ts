@@ -14,7 +14,7 @@ import { runServe, serveHost, taking } from "./serving.ts";
 import { presets, image as ubuntu, startHost } from "./support.ts";
 
 const usage =
-  "usage: serve.ts <run-dir> <host-id> [smolvm|tart|fixed] [ram-budget-mib], with CLANKERBOX_FAKE_FAIL_FIND (names whose search fails), CLANKERBOX_FAKE_PIN and CLANKERBOX_HOST_CONFIG (a host config whose listen, publish address and credentials the host takes) optional";
+  "usage: serve.ts <run-dir> <host-id> [smolvm|tart|fixed] [ram-budget-mib], with CLANKERBOX_FAKE_FAIL_FIND (names whose search fails) and CLANKERBOX_HOST_CONFIG (a host config whose listen, publish address and credentials the host takes) optional";
 
 const [runArg, idArg, runtimeArg = "smolvm", budgetArg] = process.argv.slice(2);
 
@@ -92,7 +92,6 @@ runServe(
             dir: kept,
             as: runtime,
             ramBudgetMib,
-            pin: process.env["CLANKERBOX_FAKE_PIN"],
             onCall: (call) => {
               appendFileSync(
                 path.join(evidence, "runtime-calls.txt"),
@@ -119,9 +118,6 @@ runServe(
           take: taking({
             name: `host ${id}`,
             faults: host.fake.faults,
-            holdCapture: Effect.sync(() => {
-              host.fake.holdNext("capture");
-            }),
             drift: stopsOnItsOwn
               ? {
                   _tag: "by-name",
@@ -138,10 +134,6 @@ runServe(
                   because: `host ${id} fakes ${runtime}, whose machines never stop on their own`,
                 },
             sweeps: owned,
-            repin: (pin) =>
-              Effect.sync(() => {
-                host.fake.repin(pin);
-              }),
           }),
         };
       })

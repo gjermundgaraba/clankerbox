@@ -26,7 +26,6 @@ const app = (config: Served) =>
             runtimeVersion: runtime.version,
             bases: [...config.bases.keys()],
             boot: operations.boot,
-            ...(runtime.pin === undefined ? {} : { pin: runtime.pin }),
           }),
         readMachines: ({ machines }) =>
           Effect.map(operations.read(machines), (observed) =>

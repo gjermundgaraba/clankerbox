@@ -15,7 +15,7 @@ separately, and don't deploy, change production hosts, or commit unless asked.
 
 ## Source and scope
 
-- **Pinned in this repo:** `minimumVersion` and `pin` in
+- **Pinned in this repo:** `minimumVersion` in
   `apps/host/src/platform/smolvm/smolvm.ts`. The floor is 1.37.7, the tested
   release, as the code takes the not-found text of 1.37.0, the templates'
   unshared expansion of 1.37.0 and live vCPUs on Linux aarch64 of 1.37.2 (each
@@ -52,15 +52,12 @@ as it is.
   (`environment` in `smolvm.ts`): a fixed `PATH` (`searchPath`), `HOME` and
   `SMOLVM_DATA_DIR` at `<stateDir>/smolvm` (one inventory per host),
   `SMOLVM_AGENT_ROOTFS` in the prefix, `SMOLVM_PUBLISH_ADDR` at the host's
-  `listen.address`, `SMOLVM_EGRESS_FLOOR=strict`, `SMOLVM_RESTORE_TMPFS=0`
-  (otherwise every root restore leaves `/dev/shm/smolvm-restore`),
+  `listen.address`, `SMOLVM_EGRESS_FLOOR=strict`,
   `SMOLVM_VM_USE_SCOPE=1`, `SMOLVM_OOM_VICTIM_ORDER=0`, `SMOLVM_USAGE=0` and
   `NO_COLOR=1`; never `SMOLVM_BOOT_BINARY` or `SMOLVM_MACHINE_NAME` (the
   default of every `--name`, `ENV_SMOLVM_MACHINE_NAME`, src/data/consts.rs).
   The claims below give each variable's reason; re-check the set as a whole,
-  and any variable the target adds. `SMOLVM_CHECKPOINT_STORE_RETENTION`,
-  `_MAX_BYTES`, `_MAX_AGE_SECS` and `_GRACE_SECS` are read only by `serve`'s
-  retention (`start_background`, src/checkpoint_retention.rs), so none is set.
+  and any variable the target adds.
   Of the other variables smolvm reads, smolvm sets `SMOLVM_BOOT_CONFIG_SHA256`,
   `SMOLVM_BOOT_STARTUP_PARENT`, `SMOLVM_INHERITED_OPERATION_LOCKS` and
   `SMOLVM_SSH_STARTUP_*` for its own children, the guest reads
@@ -114,7 +111,7 @@ as it is.
   clean. On 1.37.7 they don't: CI runs
   `.github/smolvm-concurrent-first-starts.sh`, three rounds of six machines
   created from `ubuntu`, with neither plain template in the prefix, then
-  started `--branchable` at once, and fails unless every start and an exec in
+  started at once, and fails unless every start and an exec in
   each succeed, both templates match `zstd -d --sparse` of their `.zst`, and
   no `.smolvm-template-*` file is left. If it fails at a bump, pre-expand at
   install again.
@@ -174,7 +171,7 @@ as it is.
   `[A-Za-z0-9_-]`, has no `--` and no trailing `-` (`validate_vm_name`,
   src/data/mod.rs); the scope name `smolvm-vm-<name>.scope` adds nothing
   stricter (`scope_name`, src/systemd_scope.rs). Ours: the contract's `Name`
-  rule; `machineName`, `checkpointName` and `scopeName` in `smolvm.ts`, and
+  rule; `machineName` and `scopeName` in `smolvm.ts`, and
   `smolvmAccepts` in its test.
 - smolvm deletes a VM whose name begins `image-seed-` once it is 30 minutes
   old or the process whose PID its name ends with has gone, at its next seed
@@ -217,7 +214,7 @@ as it is.
   from src/internal_boot.rs). The ready wait fails after 30 s
   without boot progress (the console log growing, or a VMM thread in disk
   wait) or at 180 s (`AGENT_READY_TIMEOUT`, `AGENT_READY_MAX`,
-  `BootProgress`). Ours: no bound on start, create or restore.
+  `BootProgress`). Ours: no bound on start or create.
 - `machine start` resolves the state with an agent ping first (`resolve_state`,
   src/agent/state_probe.rs): `running` returns at once, `unreachable` (VMM
   alive, agent silent) has its VMM killed and its record cleared, then starts
@@ -229,9 +226,9 @@ as it is.
   src/agent/state_probe.rs; `start_refusal`, src/process.rs). Ours:
   `start` reads `machine status` first, leaves `running` as it is, refuses
   `frozen` before anything native and otherwise runs `machine start`, so
-  smolvm refuses a machine something else paused. `copyable` takes `running` and any state
-  without a live VMM, so an unreachable source is refused, and the RAM budget counts `unreachable` as
-  running. The ping's socket waits 3 s to read and 3 s to write, and a
+  smolvm refuses a machine something else paused. Only a stopped builder
+  can publish. The RAM budget counts `unreachable` as running.
+  The ping's socket waits 3 s to read and 3 s to write, and a
   connect the agent's full accept queue hangs up is tried 5 times in all,
   750 ms apart in sum (`connect_for_state_probe`,
   `STATE_PROBE_CONNECT_ATTEMPTS`, src/agent/client.rs), so `machine status`
@@ -317,24 +314,8 @@ as it is.
   what was left (`init_completed`). Ours: a step cut short ends its smolvm
   call with SIGTERM, so a start cut there reads `running`, its workload
   unlaunched, and a first boot's create is undone; re-check it.
-- `machine pause --name` saves the machine's RAM, processes and disks to a
-  `pause-*.smolcheckpoint` in its data dir and stops its VM; a paused machine
-  pauses again as a no-op, a pause cut short leaves `pausing` or a saved file
-  the record still holds, so the next pause fails "a previous pause needs
-  recovery; use resume", and a stopped machine fails "must be running"
-  (`PauseCmd`, src/cli/machine.rs; `pause_machine_inner`,
-  src/embedded/runtime.rs; `validated_capture_source`,
-  src/portable_checkpoint.rs). `machine resume --name` restores a paused
-  machine, recovers a `pausing` one in place, returns at once for a running
-  one and refuses any other ("machine is not paused; use start for a fresh
-  boot") (`ResumeCmd`; `resume_machine_inner`). `start`, `stop` and
-  `checkpoint` refuse a paused machine, and `delete -f` deletes it. A pause
-  hard-links each backing layer another owner holds (the prefix's templates, a
-  seed) into the machine's data dir and packs into its file one it can't link,
-  such as one on another filesystem, and the next layer still pins
-  (`LayerPins`, src/portable_checkpoint.rs). Ours: the host never runs
-  `machine pause` or `machine resume`, and reads a machine something else
-  paused by `stateOf` below.
+- Check how the host reads VMs paused outside clankerbox. smolvm refuses
+  to start or stop one, but `delete -f` deletes it (`PauseCmd`, src/cli/machine.rs).
 - `machine status --name X --json` states are `created`, `running`, `stopped`,
   `paused`, `pausing`, `failed`, `unreachable` and `frozen` (`RecordState`,
   src/config.rs); an unknown name is `Error: vm not found: <name>`, exit 1
@@ -347,9 +328,7 @@ as it is.
   `last_exit` is written only where smolvm is the VMM's parent and reaps it,
   `serve` or an embedder, never after a CLI start (src/vm_exit.rs;
   `register_vm_child`, src/process.rs).
-  It reports a port count (`ports`), the booted agent rootfs's
-  `agent_rootfs_digest`, and `branchable` true while a VM
-  started `--branchable` runs (`branchable_now`). For a machine whose state resolves `running` and that
+  For a machine whose state resolves `running` and that
   publishes a port, it also runs `cat /proc/net/tcp /proc/net/tcp6` in the VM
   for `published_ports` (`status_vm_json`, src/cli/vm_common.rs;
   `probe_guest_listeners`, src/cli/port_listen.rs): a second agent connection
@@ -376,12 +355,7 @@ as it is.
   control plane to start again, so the host never calls `machine resize`. `resize` sends the
   stopped machine one `machine update` with every size the request names. `sizes` and `decodeSizes` read the record back after every
   resize and at each host's start, which reads eight at once, reading
-  a null `storage_gb` as `defaultStorageGib`. A copy made from a RAM
-  checkpoint, the restore of a running machine's capture or a running
-  machine's fork, comes up
-  with its source's vCPUs and RAM, so `rebootedFrom` boots it, stops it,
-  gives it the sizes that differ from its source's with `machine update`
-  and boots it again. Its traits offer every size class
+  a null `storage_gb` as `defaultStorageGib`. Its traits offer every size class
   (`platform/smolvm/traits.ts`), as each is within smolvm's bounds: at
   least `MIN_MEMORY_MIB` of RAM; at most the RAM the CLI parses, which
   `krun_set_vm_config` takes as a `u32` too (src/libkrun/src/lib.rs in the
@@ -399,27 +373,22 @@ as it is.
   `xlarge`'s 16 vCPUs.
 - Concurrent CLI calls on different machines need no serializing: an inventory
   database in WAL mode with a 15 s busy timeout (`BUSY_TIMEOUT`, src/db.rs), a
-  per-VM `vm.lock`, the uid allocation lock, the store's shared/exclusive lock
-  (prune waits for captures), the image-seed cache lock, and `fork.rs`'s
+  per-VM `vm.lock`, the uid allocation lock, the image-seed cache lock, and `fork.rs`'s
   fork-source lock taken by `stop_vm_named` and `delete_vm`
   (src/cli/vm_common.rs). Only a prefix's first use races (the templates
   above). Within one machine, `machine exec` first takes that fork-source
   lock, blocking with no bound, and a start holds it through its workload's
-  launch, a capture through its RAM save, and a stop, a delete and a fork
-  throughout (`connect_after_startup`, src/cli/vm_common.rs;
-  `capture_with_completion`, src/portable_checkpoint.rs), so an exec waits for
-  each. Ours: `observeConcurrency` 8, no host-side lock around smolvm, and
+  launch, a stop and a delete throughout (`connect_after_startup`,
+  src/cli/vm_common.rs), so an exec waits for each. Ours:
+  `observeConcurrency` 8, no host-side lock around smolvm, and
   each machine's status bounded by `machineReadWait` (8 s from the read's
   start, its turn included, under the core's 9 s `stateReadWait`), so a status
-  held by the busy timeout reads `unknown`; an exec beside a capture of its
-  machine waits inside its `--timeout`, as README's `exec` bullet says.
+  held by the busy timeout reads `unknown`.
 - `machine exec` runs as `-u/--user`, which wins over the machine's recorded
   user, the image's `USER` resolved at first start (`ExecCmd`'s run,
   src/cli/machine.rs). An explicit `--user` is refused on a machine with no
-  image ("needs an image machine"), and `machine create --from` keeps the
-  checkpoint's image and user (`checkpoint_workload`,
-  src/portable_checkpoint.rs). Ours: every create passes `--image`, and
-  every exec passes `--user root`, for setup and preparation, forks and restores included.
+  image ("needs an image machine"). Ours: every machine runs an image and
+  every exec passes `--user root`, for setup and preparation too.
 - When a `machine exec` client is signalled, smolvm SIGKILLs the guest command
   and every descendant (`kill_child_on_disconnect`,
   crates/smolvm-agent/src/main.rs; `kill_child_tree`,
@@ -438,9 +407,9 @@ as it is.
   killed by TERM or KILL, a host timeout and a host stop each left none of a
   cut command's processes in the guest.
   Live on 1.31.1: a SIGTERM to the client ended it with 143 and the guest
-  command with it; a `machine stop` or `machine pause` while an exec ran
+  command with it; a `machine stop` while an exec ran
   returned at once and ended the exec with exit 1, "io operation failed:
-  connection closed", its command gone after a resume; an exec of a stopped
+  connection closed"; an exec of a stopped
   machine exits 1, "is not running". Ours: a guest script ended that way is
   `ScriptFailed`, with smolvm's message in its last output.
 - A `machine exec` sent while `machine start` is still making the guest's
@@ -457,7 +426,7 @@ as it is.
   (src/workload_log.rs), which exec output never reaches. Ours: setup scripts
   and the preparation seed go on stdin; preparation's text in that log
   carries no secret.
-- Every record change, checkpoint and restore appends a line to a usage
+- Every record change appends a line to a usage
   journal under `<data root>/.local/share/smolvm/usage/`, with an `install_id`
   beside it and a sharing path, which is off unless configured (src/usage.rs);
   `SMOLVM_USAGE=0` turns it off, checked before every write
@@ -483,7 +452,7 @@ as it is.
   admission stops below the cap; the VMs together share one CPU weight beside
   `system.slice`, the host's. A smolvm that sets these limits from the CLI,
   renames `VM_SLICE` or changes the reserve's formula changes this. The CLI
-  bounds only a branch's admission and a pack's helper RAM by host memory,
+  bounds a pack's helper RAM by host memory,
   which also reads `smolvm.slice`'s `memory.max` (`host_memory_stats`,
   src/process.rs), so with that unit a full slice gives `pack create`'s
   helper less, from 4 GiB down to 1 GiB (`helper_memory_for`,
@@ -495,7 +464,7 @@ as it is.
   the environment. Ours: never set, and the host never runs `machine run`.
 - As root each VM runs as its own uid from 2000000 up, with only the kvm group
   and no capabilities (`VM_UID_BASE`, `allocate_vm_uid`, `drop_privileges`,
-  src/process.rs), in a 0700 directory; a restore gets a fresh uid. The uid
+  src/process.rs), in a 0700 directory. The uid
   registry is the data root's own (`<data root>/.cache/smolvm/uids`,
   `vm_uid_registry_dir`, src/agent/manager.rs), and a uid is skipped only
   while some process runs as it when first claimed (`uid_has_processes`), so
@@ -511,40 +480,13 @@ as it is.
   the shared agent rootfs, and a smolvm host refuses to start while another
   process holds `boxLock`, an abstract socket (`one-per-box.ts`), so no two
   hosts on a box run VMs under the same uids.
-- As root every restore creates `/dev/shm/smolvm-restore` and leaves it; only
-  `machine pause`/`resume` stage RAM there; `SMOLVM_RESTORE_TMPFS=0` turns it
-  off at no cost (`restore_tmpfs_root`, src/portable_checkpoint.rs). Ours: set
-  on every call.
-- As root every `--store` capture makes `/dev/shm/smolvm-capture` (0711) and
-  leaves it, and stages the RAM image in a private directory there, removed
-  after, when `/dev/shm` has room for 1.25 × the machine's RAM plus 1 GiB and
-  `MemAvailable` is twice that (`capture_tmpfs_root`,
-  `runtime_capture_dir_preferring_tmpfs`, src/portable_checkpoint.rs), less
-  what the same CLI process reserved for its other captures (`TMPFS_RESERVED`,
-  in memory). Nothing turns it off, and only `serve` sweeps entries there
-  older than 6 hours, another inventory's included
-  (`sweep_abandoned_checkpoint_scratch`). The private directory is a `checkpoint-capture-` `TempDir`
-  of the CLI's, owned by the VM's uid, which the VMM writes the RAM image
-  into and the CLI removes as it drops it (`runtime_capture_dir_at`), so a
-  CLI killed mid-capture leaves it holding what was written (one was left
-  empty on 1.34.1 by a host's stop, measured). Ours: that RAM is outside the
-  RAM budget while a capture runs, and nothing removes a leftover: the path
-  is the box's whatever the data root, and each data root counts uids up
-  from the same base, so a host can't tell its own leftover from another
-  smolvm's capture that still runs. README tells the operator.
-- Each VMM sets its own `oom_score_adj`: −500 for a branchable machine
-  (`SMOLVM_FORKABLE`, which `start --branchable` passes), +500 for a clone or
-  a first boot from a restore (`SMOLVM_SNAPSHOT_DIR`, set while a restore is
-  pending), 0 otherwise; `SMOLVM_OOM_VICTIM_ORDER=0` keeps every score at 0
+- `SMOLVM_OOM_VICTIM_ORDER=0` keeps every VMM's `oom_score_adj` at 0
   (`oom_score_adj_for`, src/process.rs, applied in src/internal_boot.rs).
-  Ours: set, so every VM keeps 0; else a host OOM would kill the clankerbox
-  host before any created machine, and a fresh restore or fork before
-  anything.
 - The guest's `/dev/shm` is half its RAM (`shm_size`,
   crates/smolvm-agent/src/oci.rs), inside `--mem`. The workload's `/tmp` is
   part of its root filesystem, an opaque directory in the overlay's upper
   layer under `/storage`, on the storage disk, not a tmpfs (`tmp_on_root`,
-  crates/smolvm-agent/src/oci.rs). Each boot but a fork clone's moves the
+  crates/smolvm-agent/src/oci.rs). Each boot moves the
   previous one into the overlay's `.tmp-trash` in one rename and deletes it
   in the background (`reset_workload_tmp`, `TMP_TRASH_DIR`,
   crates/smolvm-agent/src/storage.rs). A boot that can't make the fresh one
@@ -574,8 +516,7 @@ as it is.
   `[::1]` beside an address other than `0.0.0.0`; only a loopback bind refused
   for its port falls back to the wildcard, filtered by peer (`publish_addr`,
   `bind_with`, crates/smolvm-network/src/publish_bind.rs). The VMM binds
-  them at every boot, a `resume` included, which launches as a start does
-  (`resume_vm`, `launch_from_record`, src/embedded/control.rs): the IPv4 one
+  them at every boot. The IPv4 one
   must bind, and a port another program holds there fails the boot "cannot
   publish host TCP …: Address already in use" with the guest's console
   (measured on 1.34.1 for a start), while the IPv6 one is skipped when it can't
@@ -611,173 +552,33 @@ as it is.
   the first IPv4 one (`effective_dns`, `select_dns`). Both are dialled from
   the host, where the egress floor doesn't apply. So guests resolve names through the host's own
   resolver, tailnet names included where it serves them, though the floor
-  still refuses connecting to the answers. smolvm refuses to capture a machine
-  with custom DNS (`validate_capture_profile`, src/portable_checkpoint.rs), so
-  `--dns` is no way out. Ours: no DNS setting.
-- A checkpoint with published ports refuses any backend but virtio-net
-  (`validate_compatibility`, src/portable_checkpoint.rs); a restore reuses the
-  checkpoint's host ports verbatim (`checkpoint_network`,
-  `validate_compatibility`); `create --from` a live checkpoint
-  refuses every option that differs from what the checkpoint holds, by name,
-  and takes `-p` only to move the host side of its captured guest ports, an
-  empty `-p` keeping them (`resolve`, `SpecSource::Checkpoint`,
-  src/machine_spec.rs, called in `run_from_smolmachine`, src/cli/machine.rs).
-  and refusing a `-p` for a checkpoint that holds no forward ("must keep the
-  same guest ports"). Ours: a restore or fork
-  passes `-p <port>:22`, every machine's one forward, in the create
-  (`createdFrom`, `unpacked`).
-- smolvm's own fork ports come from 20000–31999: `CLONE_PORT_FLOOR` (20000) up
-  to `CLONE_PORT_CEILING` (32000), which is excluded (`alloc_free_host_port`,
-  src/agent/fork.rs), and a branch takes one only when it pins no `-p` and
-  its source publishes ports, one per port (`clone_rec.ports`, src/agent/fork.rs).
-  The CLI allocates no other host port range: `--auto-ports`, off unless
-  given, publishes each guest port it sees, 1024 or above, on the same host
+  still refuses connecting to the answers. Ours: no DNS setting.
+- `--auto-ports`, off unless given, publishes each guest port it sees,
+  1024 or above, on the same host
   port (src/network/auto_ports.rs), and only the embedded library asks the
-  OS for one (`publish_atomic`). Ours: the host runs no `machine branch` and
-  no `--auto-ports`, so smolvm picks no port of its own, and a smolvm host's `machinePorts` (10000–19999 by default,
-  `defaultMachinePorts` in `settings.ts`) may lie in that range; only
-  its box's ephemeral ports are refused (`ephemeralPorts`, which
+  OS for one (`publish_atomic`). Ours: no `--auto-ports`, so smolvm picks no
+  port of its own; in `machinePorts` (10000–19999 by default),
+  only its box's ephemeral ports are refused (`ephemeralPorts`, which
   `platform/ephemeral-ports.ts` reads and `composition/config.ts` checks;
   `config.test.ts`). A bump
   that has smolvm pick a port another way brings the refusal back.
 
-**Checkpoints, forks and identity**
+**Publishing a stopped builder**
 
-- Capture refuses a machine that isn't running ("machine '…' must be running",
-  `validated_capture_source`, src/portable_checkpoint.rs), but a `frozen`
-  branch base, which it captures only standalone, refusing it with `--store`
-  (`capture_with_completion`). Started
-  `--branchable`, a machine's capture defers its RAM save and pauses it only
-  briefly, and a restore reads its RAM in place; without it a store capture
-  falls back to a synchronous save, pausing it for the whole RAM write
-  (`declined_deferred_save`). A branchable machine gets no idle balloon
-  reclaim. Every capture first trims the guest's writable disks (`fstrim`,
-  an exec of up to 300 s; `trim_guest_disks`, src/agent/fork.rs), then
-  compacts the guest's memory (another of up to 300 s) and hints its free
-  pages, all best-effort (`release_free_guest_memory`). `machine resume` takes no `--branchable`,
-  and resumes branchable only on x86_64 Linux (`resume_vm`,
-  src/embedded/control.rs). Ours: every start passes `--branchable`; a
-  capture or fork of a stopped machine packs its disk (`packed`) instead, and
-  one of a running machine takes a store capture (`captureRam`); no bound on
-  capture.
-- Capture is atomic (temp file, fsync, publish without clobbering,
-  `pack_artifact_inner`, crates/smolvm-pack/src/packer.rs). A restore
-  directory is built under a `-partial` name, marked pending, renamed into
-  place (`install_with`, src/portable_checkpoint.rs), and a failed create's
-  machine is removed by the reservation it made, unless another process owns
-  it (`CreationOwner`'s `drop`, src/db/launch_admission/creation.rs). A store checkpoint publishes with
-  `RENAME_NOREPLACE` and a parent fsync (`publish`,
-  crates/smolvm-checkpoint/src/store.rs). Ours: no checks of our own around
-  either.
-- smolvm records and enforces CPU, memory, disk sizes, platform, CPU contract,
-  guest CPU features, clock, state origin and network
-  (`validate_compatibility`, src/portable_checkpoint.rs), but not the engine
-  build, and its ABI string (`RUNTIME_ABI`) has stayed the same across libkrun
-  changes to restored device state, a vCPU's KVM nested state and its CPUID
-  among them. Only a branch compares engines: the build its source was
-  started by, on its record, with its own (`engine_build`; `ENGINE_BUILD`,
-  src/lib.rs), or the source VMM's binary for a record without one
-  (`source_runs_another_engine`, src/agent/fork.rs). The agent rootfs it does
-  follow: each boot records the content digest of the rootfs it booted
-  (`agent_rootfs_digest` in `VmRecord`, src/config.rs;
-  `cached_agent_rootfs_digest`, crates/smolvm-pack/src/assets.rs), a
-  checkpoint or pause carries it with a copy of the tree, and a restore or
-  resume boots the rootfs with that digest: the installed one when it
-  matches, else a copy the restore installs from the checkpoint into
-  `<data root>/.cache/smolvm/agent-rootfs-store/` (`pin_restore_rootfs`,
-  src/portable_checkpoint.rs; `resolve`, src/agent/rootfs_store.rs), which
-  nothing outside tests prunes. A checkpoint without a digest is unpacked
-  there to learn one (`install_tar`). A resume, which keeps its identity, runs
-  `/bin/true` in the guest before it returns (`probe_restored_guest`,
-  src/agent/fork.rs). Ours: `pin`, so a checkpoint of a running machine is
-  restored only under the release that saved it, and a running machine is captured or forked only
-  when its VM booted under the host's (the host contract's `restoreRefusal`
-  and `runningCopyRefusal`, which `apps/host/src/operations.ts` calls); under it a
-  restore's digest is the installed rootfs's, so the store stays empty. If
-  smolvm starts enforcing the engine build itself, the pin could go.
-- Store mode: `--store` with `--history 0` (the default keeps 32 generations, so
-  deleting older checkpoints frees nothing until the newest goes), then
-  `checkpoint-prune`; the store's `objects/` layout (`prune`,
-  crates/smolvm-checkpoint/src/store.rs, read in `smolvm.ts`). A restored
-  machine holds no reference into the store (no `.pack-shared`, no hard
-  links): each store restore materializes the checkpoint privately
-  (`machine_layers_cache_dir`, src/agent/manager.rs; `run_from_smolmachine`,
-  src/cli/machine.rs: a checkpoint directory is `stored`, which takes neither
-  the shared extractions, leases and `.pack-shared` of single-file artifacts
-  nor the delta import), so a fork's store is removed whole under its running
-  child, and two creates from one checkpoint only read its `objects/`. A CLI
-  capture into another store is whole, not a delta of the checkpoint it was
-  restored from (that is `serve`'s), and `prune` frees only objects with one
-  link. The restore cache `vms/_restore-checkpoints` survives every command;
-  `--restore-cache-entries 0` turns it off. The store's `lineage/<id>.json`
-  grows by a small file per capture, which prune never removes. Ours: one
-  store per host, fork stores removed whole, restore cache off.
-- Fork and restore re-mint the SSH host keys, `/etc/machine-id` and the hostname,
-  the restored container's UTS namespace included, and map the new hostname to
-  127.0.1.1 in `/etc/hosts`, never removing the source's line
-  (`build_rejuvenation_script`, `rejuvenation_hosts_script`,
-  src/agent/fork.rs; `finalize_live_restore`, src/portable_checkpoint.rs),
-  retrying three times, then deleting the clone (`rejuvenate_clone`,
-  `REJUVENATE_ATTEMPTS`), each try a `/bin/sh -c` of up to 120 s. `create
-  --from … --keep-identity` skips it. The re-mint only stirs the RNG pool (its
-  `/dev/urandom` write; `rejuvenate_clone`'s doc: no `RNDADDENTROPY` or
-  VMGENID), and the guest has no vmgenid, so restores of one RAM state got
-  duplicate host keys (4 distinct of 20). A running sshd is not touched, and
-  the kernel `boot_id` is not re-minted. Ours: preparation reseeds the RNG
-  (`/dev/random` plus `RNDRESEEDCRNG`), re-mints the keys and SIGHUPs sshd on
-  every runtime, whatever smolvm did.
-- `machine branch --from B --name C` needs `B` started `--branchable`, and the
-  host calls it nowhere. Its first branch asked to freeze the source pauses `B`'s VMM for good, holding its RAM, and keeps
-  the RAM state each later branch reuses; `B` then reads `frozen`
-  (`ForkSourcePolicy::Freeze`, `retained_fork_snapshot`, src/agent/fork.rs).
-  No command freezes a source without a child, and a frozen source with no
-  child deletes. `-p` gives the child exactly those TCP forwards
-  (`pinned_ports`, src/agent/fork.rs), where without it each of `B`'s is
-  remapped (`port_remaps`). The child keeps `B`'s sizes and network, and is
-  branchable only with `--branchable`. `status --json` and `ls --json` name
-  its source in `parent_machine` (src/cli/vm_common.rs). `delete --force`
-  refuses a source with any child, a stopped or dead one too ("is the fork
-  base for", `ensure_fork_base_delete_is_safe`, src/cli/vm_common.rs). Each
-  child's re-mint runs `ssh-keygen -A` only when `/etc/ssh/ssh_host_*_key`
-  exists, and sets the guest's clock, never the host's (`date -u -s`,
-  `build_rejuvenation_script`, src/agent/fork.rs). A child of a frozen source
-  whose disk chain is deeper than 8 layers is layered over a fold of it, or
-  else a copy the source owns and its later children share
-  (`shallow_clone_base`, `CLONE_BASE_COMPACT_AT_DEPTH`,
-  src/agent/fork/compact.rs). `create --from` a checkpoint with no `-p`
-  (`resolve`, src/machine_spec.rs) restores the forwards its `checkpoint.json` holds
-  (`manifest.checkpoint.network.ports`; `INDEX`,
-  crates/smolvm-checkpoint/src/store.rs; `CheckpointNetwork`,
-  crates/smolvm-pack/src/format.rs). `checkpoint.json` records the smolvm that
-  captured it in `manifest.smolvm_version` (`PackManifest::new`,
-  crates/smolvm-pack/src/format.rs; `capture_with_completion`,
-  src/portable_checkpoint.rs). `create --from` a stored checkpoint with
-  `--restore-cache-entries 0` only reads the checkpoint's directory
-  (`materialize_with_base`, crates/smolvm-checkpoint/src/store.rs). Branch
-  admission refuses a child the host's memory, less the growth promised to
-  running children and bounded by `smolvm.slice`, can't hold ("branch needs
-  at least"; `admit_branch_memory`, src/agent/fork.rs). Ours: the host
-  branches nothing. An older host parked a base of each template build's
-  copy, `base_<boot ID>_<copy>`, frozen by a child, `<base>_freeze`, and a
-  build's creates branched it; a host retires each such base at its start and
-  after it deletes a machine whose `parent_machine` is one, deleting the
-  freezer and then the base, which smolvm refuses while a child is left
-  (`pinnedRefusal`), so a base goes with its last child (`retire`,
-  `retireBases`, `orphaned`). The RAM budget counts each VM `machine ls`
-  names as a base or a seed build by its scope's `MemoryCurrent`
-  (`heldMib`).
+- `pack create --from-vm` uses a helper VM with a copy-on-write view
+  of the storage disk. Check that the builder never boots, that
+  `--include-workspace` adds `/workspace` to the flattened root filesystem,
+  and that the pack beside the executable stub still ends in `.smolmachine`
+  (src/cli/pack.rs, src/pack_export.rs). Volumes and the layer cache stay
+  behind. Check whether the export still drops xattrs, including
+  `security.capability` (guest `tar` without `--xattrs`,
+  crates/smolvm-agent/src/main.rs).
+- `machine create --from` takes the requested sizes, network and ports over
+  the pack's defaults (src/machine_spec.rs). A clone must boot with its
+  own SSH port and leave the pack usable for the next clone.
 
 **Why things are avoided** (re-check whether the reason still holds)
 
-- `machine branch` of a client's machine: branch children pin their source.
-  `stop` refuses a frozen source while any child's VMM runs, a stopped source
-  never starts again while it has a child, and `delete` and a disk resize
-  refuse one with any child (`has_frozen_fork_state`,
-  src/agent/state_probe.rs; "is the fork base for" in `stop_vm_named`,
-  `stop_blocking_dependent_clones`, src/agent/fork.rs;
-  `ensure_fork_base_delete_is_safe`, `expand_disks`, src/cli/vm_common.rs).
-  Ours: a fork is a checkpoint plus a restore, or a pack of a stopped
-  machine, and the host branches nothing.
 - Bare VMs: copied-up files gave `Stale file handle` after a cold boot, from
   the root overlay's `index=Y` over a virtiofs lower; the root overlay is now
   `index=off` (`setup_persistent_rootfs`, crates/smolvm-agent/src/main.rs),
@@ -785,9 +586,6 @@ as it is.
   an earlier boot's origin handle goes stale rather than naming another file
   (libkrun's src/devices/src/virtio/fs/inode_alloc.rs), untried. Ours:
   machines always run an image.
-- Packs: an image export's guest `tar` drops every xattr,
-  `security.capability` included (no `--xattrs`, crates/smolvm-agent/src/main.rs).
-  Ours: no `disk` checkpoints on smolvm.
 - `smolvm serve`: a process-global agent rootfs and HOME, forced virtio-net and
   its own egress floor (src/api/handlers/); its exec sessions now stream
   output and stdin and survive a dropped connection (src/api/exec_sessions.rs),
@@ -802,6 +600,9 @@ as it is.
   `tests/requirements.test.ts` checks README's floor), then
   `vp run --no-cache ready`. Update a fake only to match
   smolvm's real behaviour at the target.
+- On KVM, check that `apps/host/tests/live/smolvm.test.ts` builds and uses
+  a stopped builder's pack, and that `.github/smolvm-stop-start.sh` reads
+  the same disk marker after a cold start. See AGENTS.md for prerequisites.
 
 ## After
 

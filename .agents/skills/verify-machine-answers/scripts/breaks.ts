@@ -358,11 +358,11 @@ const breaks: readonly Break[] = [
       [
         `      ? ({
           target: "#machine.made.stepping.starting",
-          context: { pin },
+          context: { booting: true },
         } as const)`,
         `      ? ({
           target: "#machine.made.failed",
-          context: { pin, error: { _tag: "Internal", message: "drifted" } as never },
+          context: { error: { _tag: "Internal", message: "drifted" } as never },
         } as const)`,
       ],
     ],

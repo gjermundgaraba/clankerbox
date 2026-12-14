@@ -42,12 +42,10 @@ import type { Faults } from "./runtime-contract.ts";
 import { hostConfig } from "./support.ts";
 
 export const Fault = Schema.TaggedUnion({
-  "hold-capture": {},
   drift: { machine: Schema.String },
   "land-late": {},
   quota: { on: Schema.Boolean },
   "drop-answer": { call: Schema.Literals(["make", "delete"]) },
-  repin: { pin: Schema.String },
 });
 
 export type Fault = typeof Fault.Type;
@@ -68,7 +66,6 @@ const landsLateBy = Duration.seconds(5);
 export interface Faulted {
   readonly name: string;
   readonly faults: Faults;
-  readonly holdCapture: Effect.Effect<void> | undefined;
   readonly drift:
     | {
         readonly _tag: "by-name";
@@ -76,20 +73,12 @@ export interface Faulted {
       }
     | { readonly _tag: "never"; readonly because: string };
   readonly sweeps: boolean;
-  readonly repin?: (pin: string) => Effect.Effect<void>;
 }
 
 export const taking =
   (faulted: Faulted) =>
   (fault: Fault): Effect.Effect<Answer> =>
     Fault.match(fault, {
-      "hold-capture": () =>
-        faulted.holdCapture === undefined
-          ? Effect.succeed(refused(`${faulted.name} holds no capture`))
-          : Effect.as(faulted.holdCapture, {
-              took: true,
-              said: `${faulted.name} holds its next capture`,
-            }),
       drift: ({ machine }) => {
         if (faulted.drift._tag === "never") {
           return Effect.succeed(refused(faulted.drift.because));
@@ -132,13 +121,6 @@ export const taking =
           took: true,
           said: `${faulted.name} drops its answer to the next ${call}`,
         }),
-      repin: ({ pin }) =>
-        faulted.repin === undefined
-          ? Effect.succeed(refused(`${faulted.name} runs no runtime pin`))
-          : Effect.as(faulted.repin(pin), {
-              took: true,
-              said: `${faulted.name} now runs runtime pin ${pin}, keeping its machines`,
-            }),
     });
 
 const doorbell = Stream.callback<undefined>((queue) => {
@@ -254,7 +236,6 @@ const fakeApi = (run: string, keepsStoppedFor: Duration.Duration | undefined) =>
     const take = taking({
       name: "the fake boat API",
       faults: fake.faults,
-      holdCapture: undefined,
       drift: {
         _tag: "by-name",
         running: (machine) =>

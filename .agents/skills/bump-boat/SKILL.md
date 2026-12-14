@@ -24,7 +24,7 @@ report what is new and optional separately, and don't commit unless asked.
 
 Each line names where the code holds it and how to check it again.
 
-- Routes and bodies: `POST /sandboxes` and `POST /sandboxes/{id}/fork` with
+- Routes and bodies: `POST /sandboxes` with
   `Idempotency-Key`, `noEnv: true`, `monitoring: false`, `ttlSeconds: null`;
   `GET /sandboxes/{id}` answers `{sandbox}`; `GET /sandboxes?label=k=v`
   pages by `limit`, `cursor` and `pageInfo.nextCursor`, null or empty on the
@@ -33,7 +33,7 @@ Each line names where the code holds it and how to check it again.
   <id>`; `POST .../sshkey {key}` answers `hostKey`, `machineIp` and
   `sshEndpoint`; `POST /saved-snapshots {sandboxId, name}`,
   `GET /saved-snapshots?namePrefix=cbx-`, each with its `sourceSandboxId`,
-  by which a machine's start and delete find the snapshots it holds; that
+  by which the host finds a deleted builder's snapshots; that
   list takes only `name`, `namePrefix` and `org`, refuses `limit` and
   `cursor` with 400 `invalid_query`, and answers every snapshot at once,
   with no `pageInfo`;
@@ -52,11 +52,12 @@ Each line names where the code holds it and how to check it again.
   waits as long for the listing instead of sending it again; the key is
   `cbx-<host id>-<instance>`; the live suite's first finding, and the fake's
   `make`.)
-- A save of a sandbox that is deleted at once still ends, `ready` from a
-  stopped sandbox and `failed` from a running one, and stays listed with the
-  deleted sandbox's `sourceSandboxId`. (A remove prunes once its delete has
-  answered, through `boat.ts`'s `checkpointsOf`; the fake's
-  `landSaveDuringDelete`.)
+- A save of a stopped sandbox deleted at once still ends `ready` and
+  stays listed with the deleted sandbox's `sourceSandboxId`. Check
+  `landSaveDuringDelete` in the fake: only builder removal calls `copiesOf`,
+  after the delete answers. It preserves the exact handles in `keep`. An
+  empty list still triggers cleanup of late saves; no list means no pruning.
+  A start never prunes.
 - A resume within minutes of a stop answers 200 with the same machine, host
   key and address, and counts no start; past that, or with a `type`, it
   answers 202 and counts one. A resume of a sandbox that runs answers 200,
@@ -111,9 +112,8 @@ Each line names where the code holds it and how to check it again.
   `save_in_progress` and leaves the first saving until it ends `ready`, about
   5 seconds later; a save over a ready name answers 202 `saving` while the
   name reads `ready` throughout (measured on the operator's account on
-  2026-11-13 and 2026-11-14). (The fake's
-  `saveAs`, which takes how long its save lasts, and the capture test of a
-  name still saving.)
+  2026-11-13 and 2026-11-14). Check that `savedAs` waits for `ready` before
+  publishing: boat accepted a create from a snapshot still saving.
 - A resize sends its typed resume to an archived sandbox only: once boat
   takes it, the sandbox comes back at the new type or the resize fails
   naming both types, as each resume counts a start; a lost one is read back
@@ -122,17 +122,17 @@ Each line names where the code holds it and how to check it again.
   untaken sends in all, never provoked on the account. (`boat.ts`'s
   `retyped`; the fake's `loseRequest` and the resize tests.)
 - The states: `ready`, `idle` and `running` run; `archived` is stopped,
-  and `archiving` reads stopped, a capture or fork waiting for it to rest;
+  and `archiving` reads stopped, publication waiting for it to rest;
   `error`, a machine boat lost or failed to start, is unbilled, read as
   stopped, ends a stop at once, is resumed by a start, which the docs say
   recovers it and the fake models, a start that finds it still in error
-  failing `Internal`, and refuses a capture or fork `WrongState` with the
-  state `error`; `cancelled`, a create or fork boat
+  failing `Internal`, and refuses publication `WrongState` with the
+  state `error`; `cancelled`, a create boat
   found no machine for, is read once and then answers 404, so a make that
   meets it answers `Capacity` and a start `Missing`, as a 404 does; a set
   `dataExpiredAt`, data boat deleted 14 days into a stop, reads missing,
-  whatever the state, and a start, capture or fork of it is `Missing`, as
-  the YAML says a resume and a fork answer 409 `snapshot_data_expired`;
+  whatever the state, and a start or publication is `Missing`, as
+  the YAML says a resume answers 409 `snapshot_data_expired`;
   the rest are on their way. None of `error`, `cancelled` and an expiry was
   met on the operator's account: the YAML's `Sandbox.state` and
   `dataExpiredAt` and the docs' "A sandbox is in error" say so. (`boat.ts`'s
@@ -141,7 +141,6 @@ Each line names where the code holds it and how to check it again.
   each goal from each state.)
 - Each request is bounded by `answerWithin` in `platform/boat/http.ts`: 30
   seconds for a read, a minute for a change. A request unanswered by then is
-  one whose answer was lost. Each provider call of a step, a make, start,
-  stop, delete, resize or capture, is `bounded` there, 10 minutes for
-  all its requests and polls, and runs whole: a later request cuts the step
-  short only once it has ended.
+  one whose answer was lost. A provider call runs whole, `bounded` there
+  at 10 minutes. Distinguish the request to save a builder from the wait
+  for the snapshot to become ready, which can take up to two hours.

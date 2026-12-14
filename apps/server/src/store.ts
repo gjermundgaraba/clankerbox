@@ -11,12 +11,7 @@ import {
   Sizes,
   Unasked,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type {
-  Checkpoint,
-  Conflict,
-  Internal,
-  Phase,
-} from "@gjermundgaraba/clankerbox-sdk";
+import type { Conflict, Internal, Phase } from "@gjermundgaraba/clankerbox-sdk";
 import { Context, Effect, Schema, SchemaGetter } from "effect";
 import type {
   Array as Arr,
@@ -27,7 +22,7 @@ import type {
   Option,
 } from "effect";
 
-import type { CheckpointRow } from "./checkpoint-chart.ts";
+import type { CopyRow } from "./copy-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 
 export type { MachineState } from "@clankerbox/host-contract";
@@ -51,20 +46,19 @@ export const Source = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("base") }),
   Schema.Struct({ kind: Schema.Literal("build") }),
   Schema.Struct({
-    kind: Schema.Literal("checkpoint"),
+    kind: Schema.Literal("copy"),
     name: Schema.String,
-    template: Schema.optionalKey(Schema.String),
+    template: Schema.String,
   }),
-  Schema.Struct({ kind: Schema.Literal("machine"), name: Schema.String }),
 ]);
 
 export type Source = typeof Source.Type;
 
 export const templateOf = (source: Source): string | undefined =>
-  source.kind === "checkpoint" ? source.template : undefined;
+  source.kind === "copy" ? source.template : undefined;
 
 export const Lease = Schema.Struct({
-  resource: Schema.Literals(["machine", "checkpoint"]),
+  resource: Schema.Literals(["machine", "copy"]),
   name: Schema.String,
   mode: Schema.Literals(["own", "share"]),
 });
@@ -105,15 +99,10 @@ export const Operations = {
     ),
     Resize,
   ]),
-  checkpoint: Schema.Struct(
-    operationFields("checkpoint", ["capture", "deleteCheckpoint"])
-  ),
+  copy: Schema.Struct(operationFields("copy", ["publish", "deleteCopy"])),
 };
 
-export const Operation = Schema.Union([
-  Operations.machine,
-  Operations.checkpoint,
-]);
+export const Operation = Schema.Union([Operations.machine, Operations.copy]);
 
 export type Operation = typeof Operation.Type;
 
@@ -135,15 +124,14 @@ const made = {
   ramMib: Schema.Int,
   diskGib: Schema.Int,
   host: Schema.String,
-  pin: UndefinedFromNull(Schema.String),
   handle: UndefinedFromNull(Handle),
   error: UndefinedFromNull(Schema.fromJsonString(HostError)),
-  labels: UndefinedFromNull(Schema.fromJsonString(Labels)),
 };
 
 export const Facts = Schema.Struct({
   ...made,
   runtime: RuntimeName,
+  labels: UndefinedFromNull(Schema.fromJsonString(Labels)),
   endpoint: UndefinedFromNull(Schema.fromJsonString(SshEndpoint)),
   desired: Desired.pick(["running", "stopped"]),
   prepared: Schema.BooleanFromBit,
@@ -158,18 +146,17 @@ export const Facts = Schema.Struct({
 
 export type Facts = typeof Facts.Type;
 
-export type ShownPhase = Checkpoint["phase"];
+export type ShownPhase = "publishing" | "ready" | "failed" | "deleting";
 
-export const CheckpointFacts = Schema.Struct({
+export const CopyFacts = Schema.Struct({
   ...made,
-  runtime: RuntimeName,
   machine: Schema.String,
   failedAt: UndefinedFromNull(Schema.DateTimeUtcFromString),
-  expiresAt: UndefinedFromNull(Schema.DateTimeUtcFromString),
-  build: UndefinedFromNull(Schema.String),
+  builderInstance: Schema.String,
+  build: Schema.String,
 });
 
-export type CheckpointFacts = typeof CheckpointFacts.Type;
+export type CopyFacts = typeof CopyFacts.Type;
 
 export const BuildRow = Schema.Struct({
   number: Schema.Int,
@@ -198,7 +185,7 @@ export type TemplateRow = typeof TemplateFacts.Type & {
 
 export interface Rows {
   readonly machine: MachineRow;
-  readonly checkpoint: CheckpointRow;
+  readonly copy: CopyRow;
 }
 
 export type Advanced<R> =
@@ -246,12 +233,16 @@ export interface Interface {
     decide: Decide<Rows[K], K>
   ) => Effect.Effect<Advanced<Rows[K]>, Internal>;
   readonly expire: (before: DateTime.Utc) => Effect.Effect<void, Internal>;
-  readonly checkpoints: Effect.Effect<readonly CheckpointRow[], Internal>;
-  readonly findCheckpoint: (
+  readonly copies: Effect.Effect<readonly CopyRow[], Internal>;
+  readonly findCopy: (
     name: string
-  ) => Effect.Effect<Option.Option<CheckpointRow>, Internal>;
-  readonly insertCheckpoint: (
-    row: CheckpointRow
+  ) => Effect.Effect<Option.Option<CopyRow>, Internal>;
+  readonly findBuildCopy: (
+    build: string,
+    host: string
+  ) => Effect.Effect<Option.Option<CopyRow>, Internal>;
+  readonly insertCopy: (
+    row: CopyRow
   ) => Effect.Effect<void, Conflict | Internal>;
   readonly templates: Effect.Effect<readonly TemplateRow[], Internal>;
   readonly findTemplate: (
