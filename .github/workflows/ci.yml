@@ -31,8 +31,7 @@ jobs:
           run-install: false
       - &install
         run: vp install --frozen-lockfile
-      - &guest-shells
-        name: Install the guest shells the host's tests run the launcher under
+      - name: Install the guest shells the host's tests run the launcher under
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh busybox-static
       - run: vp run --filter ./apps/host --fail-if-no-match test
       - run: git diff --exit-code
@@ -51,7 +50,6 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before || 'HEAD^' }}
         run: node .github/stale-doc-names.ts "$BASE"
-      - *guest-shells
       - run: vp check
       - run: vp run --filter '!.' --filter '!./apps/host' --fail-if-no-match test
       - run: vp run -r build
@@ -114,7 +112,6 @@ jobs:
       - *checkout
       - *setup-vp
       - *install
-      - *guest-shells
       - name: Plant each weakening the auth guards must refuse, and check its test refuses it
         run: node tools/weakenings.ts .
 
