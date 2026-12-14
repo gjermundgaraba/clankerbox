@@ -48,7 +48,7 @@ export const hasEndpoint = (
   row.endpoint !== undefined;
 
 export const mayHoldVm = (row: MachineRow): boolean =>
-  hasEndpoint(row) && machineChart.stageOf(row.state) !== "undone";
+  machineChart.stageOf(row.state) !== "undone";
 
 export const keptOn = (store: Store, host: string) =>
   Effect.map(store.checkpoints, (rows) =>
@@ -70,13 +70,12 @@ const copyOf = (found: Option.Option<MachineRow>) =>
 const others = (store: Store, found: MachineRow) =>
   Effect.map(store.machines, (rows) => {
     const onHost = rows.filter(
-      (row): row is MachineRow & { readonly endpoint: SshEndpoint } =>
-        row.host === found.host && row.name !== found.name && hasEndpoint(row)
+      (row) => row.host === found.host && row.name !== found.name
     );
 
     return {
       machines: onHost.filter(mayHoldVm).map(refOf),
-      taken: onHost.map(({ endpoint }) => endpoint.port),
+      taken: onHost.filter(hasEndpoint).map(({ endpoint }) => endpoint.port),
     };
   });
 
