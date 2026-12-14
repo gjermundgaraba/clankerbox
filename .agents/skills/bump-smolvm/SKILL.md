@@ -111,7 +111,7 @@ as it is.
   install expands nothing. On 1.34.1, whose expansion went through one fixed
   `<dest>.partial`, six concurrent first starts destroyed both templates every
   time, and pre-expanding with `zstd -d --sparse` was byte-identical and
-  clean. On 1.37.7 they don't: CI's `smolvm` job runs
+  clean. On 1.37.7 they don't: CI runs
   `.github/smolvm-concurrent-first-starts.sh`, three rounds of six machines
   created from `ubuntu`, with neither plain template in the prefix, then
   started `--branchable` at once, and fails unless every start and an exec in
