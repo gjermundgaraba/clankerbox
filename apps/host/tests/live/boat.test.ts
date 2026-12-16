@@ -115,10 +115,7 @@ const leftovers = (boat: Api.Api) =>
   sweepRead(
     ledger.ledgers,
     Effect.map(
-      Effect.all([
-        boat.sandboxes({}),
-        boat.savedSnapshots("cbx-", () => false),
-      ]),
+      Effect.all([boat.sandboxes({}), boat.savedSnapshots("cbx-")]),
       ([machines, copies]) => ({ machines, copies })
     ),
     {

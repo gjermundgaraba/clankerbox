@@ -1,8 +1,8 @@
-import { Effect, Option, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import type { Redacted } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
-import { sender, Unanswered, Unreadable } from "./http.ts";
+import { sender, Unanswered } from "./http.ts";
 import type { ApiError, Repeats } from "./http.ts";
 
 export const BoatType = Schema.Literals([
@@ -84,12 +84,7 @@ const Listed = Schema.Struct({
   ),
 });
 
-const SavedList = Schema.Struct({ snapshots: Schema.Array(Schema.Unknown) });
-
-const Named = Schema.Struct({ name: Schema.String });
-
-const nameOf = (record: unknown): Option.Option<string> =>
-  Option.map(Schema.decodeUnknownOption(Named)(record), ({ name }) => name);
+const SavedList = Schema.Struct({ snapshots: Schema.Array(ListedSnapshot) });
 
 const SavedOne = Schema.Struct({ snapshot: SavedSnapshot });
 
@@ -118,43 +113,6 @@ const resumeOf = (id: string, type: BoatType | undefined) =>
       type === undefined ? { ttlSeconds: null } : { ttlSeconds: null, type }
     )
   );
-
-const readSnapshot = (ours: (name: string) => boolean) => {
-  const skipped = new Set<string>();
-
-  return (record: unknown): Effect.Effect<ListedSnapshot[], Unreadable> => {
-    const read = Schema.decodeUnknownOption(ListedSnapshot)(record);
-
-    if (Option.isSome(read)) {
-      return Effect.succeed([read.value]);
-    }
-
-    const name = nameOf(record);
-    const label = Option.getOrElse(name, () => "a record with no name");
-    const message = `GET /saved-snapshots answered saved snapshot ${label}`;
-
-    if (Option.exists(name, ours)) {
-      return Effect.fail(
-        new Unreadable({
-          message: `${message}, which is this host's and couldn't be read`,
-        })
-      );
-    }
-
-    if (skipped.has(label)) {
-      return Effect.succeed([]);
-    }
-
-    skipped.add(label);
-
-    return Effect.as(
-      Effect.logWarning(
-        `${message}, which couldn't be read and isn't this host's, so its lists skip it`
-      ),
-      []
-    );
-  };
-};
 
 export const make = (
   url: string,
@@ -290,18 +248,15 @@ export const make = (
           found(HttpClientRequest.get(`/saved-snapshots/${name}`), SavedOne),
           (answer) => answer?.snapshot
         ),
-      savedSnapshots: (namePrefix: string, ours: (name: string) => boolean) =>
-        Effect.flatMap(
+      savedSnapshots: (namePrefix: string) =>
+        Effect.map(
           done(
             HttpClientRequest.get("/saved-snapshots").pipe(
               HttpClientRequest.setUrlParam("namePrefix", namePrefix)
             ),
             SavedList
           ),
-          ({ snapshots }) =>
-            Effect.map(Effect.forEach(snapshots, readSnapshot(ours)), (kept) =>
-              kept.flat()
-            )
+          ({ snapshots }) => snapshots
         ),
       unsave: (name: string) =>
         Effect.asVoid(
