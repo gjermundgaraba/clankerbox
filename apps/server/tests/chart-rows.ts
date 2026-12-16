@@ -82,6 +82,5 @@ export const copyFacts = (fields?: Partial<CopyFacts>): CopyFacts => ({
   diskGiB: 10,
   error: undefined,
   build: "web",
-  builderInstance: "builder-1",
   ...fields,
 });

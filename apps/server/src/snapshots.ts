@@ -2,6 +2,7 @@ import { newId } from "@clankerbox/host-contract/traits";
 import { Internal, NotFound } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Answered,
+  HostError,
   SnapshotRequest,
   Snapshot,
   SnapshotOperation,
@@ -47,6 +48,31 @@ export const make = (settings: {
     const machines = yield* Machines;
     const copies = yield* Copies;
 
+    const finish = ({ name, id }: SnapshotOperation, error?: HostError) =>
+      store.advanceSnapshot(name, ({ current, writer, output }) => {
+        if (writer !== id) {
+          return;
+        }
+
+        if (
+          error === undefined &&
+          output?.state === "ready" &&
+          output.handle !== undefined
+        ) {
+          return { current: output.name };
+        }
+
+        return {
+          current,
+          error:
+            error ??
+            output?.error ??
+            new Internal({
+              message: "save returned no usable disk; build again",
+            }),
+        };
+      });
+
     const progress = Effect.fnUntraced(
       function* ({ operation, builder, output, retire }: Pending) {
         const { id, status } = operation;
@@ -77,18 +103,8 @@ export const make = (settings: {
         }
 
         if (output !== undefined) {
-          if (output.state === "ready" && output.handle !== undefined) {
-            return yield* store.finishSnapshot(id);
-          }
-
           if (copyChart.stageOf(output.state) !== "publishing") {
-            yield* store.finishSnapshot(
-              id,
-              output.error ??
-                new Internal({
-                  message: "save returned no usable disk; build again",
-                })
-            );
+            yield* finish(operation);
           }
 
           return;
@@ -100,8 +116,8 @@ export const make = (settings: {
           machineChart.phaseOf(builder.state) === "failed" ||
           (builder.error !== undefined && builder.error._tag !== "Capacity")
         ) {
-          return yield* store.finishSnapshot(
-            id,
+          return yield* finish(
+            operation,
             builder?.error ??
               new Internal({
                 message: "builder lost before saving; build again",
@@ -170,7 +186,16 @@ export const make = (settings: {
           cleanupPending: false,
         };
       }),
-      delete: (name) => Effect.as(store.deleteSnapshot(name), null),
+      delete: (name) =>
+        Effect.as(
+          store.advanceSnapshot(name, () => ({
+            current: null,
+            error: new Internal({
+              message: "snapshot deleted before publication",
+            }),
+          })),
+          null
+        ),
       operation: Effect.fn("Snapshots.operation")(function* (id, holdSeconds) {
         const read = store.findSnapshotOperation(id);
         yield* hold(

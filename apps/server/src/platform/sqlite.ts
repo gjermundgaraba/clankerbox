@@ -89,7 +89,6 @@ const schema = `CREATE TABLE machines (
     disk_gib INTEGER NOT NULL,
     state TEXT NOT NULL,
     error TEXT,
-    builder_instance TEXT NOT NULL,
     build TEXT NOT NULL UNIQUE REFERENCES snapshot_operations(id),
     handle TEXT
   ) STRICT;
@@ -101,12 +100,18 @@ const schema = `CREATE TABLE machines (
     error TEXT
   ) STRICT;
   CREATE INDEX building ON snapshot_operations(id) WHERE status='building';
+  CREATE UNIQUE INDEX writer ON snapshot_operations(name) WHERE status='building';
   CREATE TABLE snapshot_names(
     name TEXT PRIMARY KEY,
-    current TEXT UNIQUE REFERENCES copies(name),
-    writer TEXT UNIQUE REFERENCES snapshot_operations(id),
-    CHECK (current IS NOT NULL OR writer IS NOT NULL)
+    current TEXT NOT NULL UNIQUE REFERENCES copies(name)
   ) STRICT;
+  CREATE VIEW snapshots AS
+    SELECT name, current,
+      (SELECT id FROM snapshot_operations WHERE name=n.name AND status='building') AS writer
+    FROM snapshot_names n
+    UNION ALL
+    SELECT name, NULL, id FROM snapshot_operations o
+    WHERE status='building' AND NOT EXISTS (SELECT 1 FROM snapshot_names WHERE name=o.name);
   CREATE TABLE pins(
     machine TEXT PRIMARY KEY REFERENCES machines(name) ON DELETE CASCADE,
     copy TEXT NOT NULL REFERENCES copies(name)
@@ -437,14 +442,12 @@ export const open = (
       "UPDATE sequence SET last = last + 1 RETURNING last"
     );
 
-    const names = yield* prepare("SELECT * FROM snapshot_names ORDER BY name");
+    const names = yield* prepare("SELECT * FROM snapshots ORDER BY name");
 
-    const selectName = yield* prepare(
-      "SELECT * FROM snapshot_names WHERE name=?"
-    );
+    const selectName = yield* prepare("SELECT * FROM snapshots WHERE name=?");
 
-    const holdingName = yield* prepare(
-      "SELECT 1 FROM snapshot_names WHERE writer = ?"
+    const building = yield* prepare(
+      "SELECT 1 FROM snapshot_operations WHERE id=? AND status='building'"
     );
 
     const selectJob = yield* prepare(
@@ -459,20 +462,12 @@ export const open = (
       "UPDATE snapshot_operations SET status=?,error=? WHERE id=? AND status='building'"
     );
 
-    const claim = yield* prepare(
-      `INSERT INTO snapshot_names(name, writer) VALUES(?, ?)
-       ON CONFLICT(name) DO UPDATE SET writer = excluded.writer`
-    );
-
     const publish = yield* prepare(
-      "UPDATE snapshot_names SET current=?,writer=NULL WHERE writer=?"
+      `INSERT INTO snapshot_names(name, current) VALUES(?, ?)
+       ON CONFLICT(name) DO UPDATE SET current = excluded.current`
     );
 
     const dropName = yield* prepare("DELETE FROM snapshot_names WHERE name=?");
-
-    const release = yield* prepare(
-      "UPDATE snapshot_names SET writer=NULL WHERE writer=?"
-    );
 
     const pin = yield* prepare("INSERT INTO pins(machine,copy) VALUES(?,?)");
     const unpin = yield* prepare("DELETE FROM pins WHERE machine=?");
@@ -764,7 +759,6 @@ export const open = (
             }
 
             insertJob.run(row.owner, target, DateTime.formatIso(row.createdAt));
-            claim.run(target, row.owner);
           }
 
           insertMachine.run(machineColumns(next));
@@ -801,7 +795,7 @@ export const open = (
       ),
       insertCopy: Effect.fn("Store.insertCopy")((record) =>
         inserting("copy", record.name, () => {
-          if (holdingName.get(record.build) === undefined) {
+          if (building.get(record.build) === undefined) {
             return new Conflict({
               id: record.build,
               message: "publication revoked",
@@ -851,8 +845,8 @@ export const open = (
             .all(after, after, after)
             .map((raw) => work(selectJob.get(idOf(raw).id)))
         ),
-      deleteSnapshot: (name) =>
-        transaction(db, "delete snapshot", () => {
+      advanceSnapshot: (name, decide) =>
+        transaction(db, "advance snapshot", () => {
           const found = named(name);
 
           if (found === undefined) {
@@ -862,70 +856,44 @@ export const open = (
           }
 
           const { current, writer } = found;
-          dropName.run(name);
+          const raw = writer === null ? undefined : selectOutput.get(writer);
+          const output = raw === undefined ? undefined : copyOf(raw);
+          const next = decide({ current, writer, output });
 
-          if (current !== null) {
-            retire.run(current);
+          if (next === undefined) {
+            return Result.succeed(Effect.void);
+          }
+
+          if (next.current !== current) {
+            if (next.current === null) {
+              dropName.run(name);
+            } else {
+              publish.run(name, next.current);
+            }
+
+            if (current !== null) {
+              retire.run(current);
+            }
           }
 
           if (writer !== null) {
-            finishJob.run(
-              "failed",
-              encodeError(
-                new Internal({ message: "snapshot deleted before publication" })
-              ),
-              writer
-            );
-            const output = selectOutput.get(writer);
+            if (next.error === undefined) {
+              finishJob.run("published", null, writer);
+            } else {
+              finishJob.run("failed", encodeError(next.error), writer);
 
-            if (output !== undefined) {
-              retire.run(copyOf(output).name);
+              if (output !== undefined) {
+                retire.run(output.name);
+              }
             }
           }
 
-          return Result.succeed(writer);
+          return Result.succeed(
+            writer === null ? changed.open : told("snapshotOperation", writer)
+          );
         }).pipe(
           Effect.flatMap(Effect.fromResult),
-          Effect.flatMap((id) =>
-            id === null ? changed.open : told("snapshotOperation", id)
-          ),
-          Effect.uninterruptible
-        ),
-      finishSnapshot: (id, error) =>
-        transaction(db, "finish snapshot", () => {
-          const { operation, output } = work(selectJob.get(id));
-          const found = named(operation.name);
-
-          if (found?.writer !== id) {
-            return;
-          }
-
-          if (error === undefined) {
-            if (output?.state !== "ready" || output.handle === undefined) {
-              throw new Error("no confirmed snapshot");
-            }
-
-            publish.run(output.name, id);
-            finishJob.run("published", null, id);
-
-            if (found.current !== null) {
-              retire.run(found.current);
-            }
-          } else {
-            if (found.current === null) {
-              dropName.run(found.name);
-            } else {
-              release.run(id);
-            }
-
-            finishJob.run("failed", encodeError(error), id);
-
-            if (output !== undefined) {
-              retire.run(output.name);
-            }
-          }
-        }).pipe(
-          Effect.andThen(told("snapshotOperation", id)),
+          Effect.flatten,
           Effect.uninterruptible
         ),
       operationOn: (resource, name) =>

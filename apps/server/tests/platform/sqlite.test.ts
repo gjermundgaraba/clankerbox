@@ -96,7 +96,6 @@ const copy = (name: string, fields?: Partial<CopyRow>): CopyRow => ({
   state: "publishing.due",
   error: undefined,
   build: name,
-  builderInstance: "private-builder",
   ...fields,
 });
 

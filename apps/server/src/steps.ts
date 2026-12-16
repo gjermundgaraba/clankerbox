@@ -180,7 +180,6 @@ export const copyStep = (
           Option.isNone(job) ||
           job.value.status !== "building" ||
           Option.isNone(builder) ||
-          builder.value.instance !== record.builderInstance ||
           builder.value.owner !== record.build
         ) {
           return yield* new Unsendable({

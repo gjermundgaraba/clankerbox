@@ -138,7 +138,6 @@ export const make = (settings: {
           instance: newId(),
           createdAt: yield* DateTime.now,
           machine: machine.name,
-          builderInstance: machine.instance,
           host: machine.host,
           handle: undefined,
           origin: originOf(machine.source),

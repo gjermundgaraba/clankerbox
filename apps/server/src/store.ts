@@ -155,11 +155,16 @@ export const CopyFacts = Schema.Struct({
   ...made,
   origin: Schema.fromJsonString(Origin),
   machine: Schema.String,
-  builderInstance: Schema.String,
   build: Schema.String,
 });
 
 export type CopyFacts = typeof CopyFacts.Type;
+
+export interface Publication {
+  readonly current: string | null;
+  readonly writer: string | null;
+  readonly output: CopyRow | undefined;
+}
 
 export interface Pending {
   readonly operation: SnapshotOperation;
@@ -237,13 +242,14 @@ export interface Interface {
   readonly findSnapshotOperation: (
     id: string
   ) => Effect.Effect<Option.Option<SnapshotOperation>, Internal>;
-  readonly deleteSnapshot: (
-    name: string
+  readonly advanceSnapshot: (
+    name: string,
+    decide: (
+      publication: Publication
+    ) =>
+      | { readonly current: string | null; readonly error?: HostError }
+      | undefined
   ) => Effect.Effect<void, NotFound | Internal>;
-  readonly finishSnapshot: (
-    id: string,
-    error?: HostError
-  ) => Effect.Effect<void, Internal>;
   readonly pending: (
     after: string
   ) => Effect.Effect<readonly Pending[], Internal>;
