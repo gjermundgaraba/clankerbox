@@ -547,10 +547,10 @@ export const make = (
         });
       }
 
-      const refusal = sizeRefusal(info.traits, name, held, sizes);
-
-      if (refusal !== undefined) {
-        return yield* refusal;
+      if (sizes.memoryMiB < held.memoryMiB || sizes.diskGiB < held.diskGiB) {
+        return yield* new Unsizable({
+          message: `snapshot ${name} needs at least ${held.memoryMiB} MiB of RAM and ${held.diskGiB} GiB of disk`,
+        });
       }
 
       return {

@@ -220,7 +220,7 @@ clankerbox operation follow "$op"
 clankerbox snapshot delete web
 ```
 
-A create copies the snapshot current when accepted, even if a replacement finishes before the machine boots. Ask for at least the CPU, memory and disk shown by `snapshot get` for that snapshot. A first build has no usable snapshot until it publishes. A failed replacement leaves the name unchanged. Deleting the name prevents an outstanding build from publishing and frees the name for reuse. A copy already in progress can finish.
+A create copies the snapshot current when accepted, even if a replacement finishes before the machine boots. Ask for at least the memory and disk shown by `snapshot get` for that snapshot. A first build has no usable snapshot until it publishes. A failed replacement leaves the name unchanged. Deleting the name prevents an outstanding build from publishing and frees the name for reuse. A copy already in progress can finish.
 
 Publication is success. Cleanup can take longer and a builder can still cost money while `cleanupPending` is true. On smolvm the pack includes the stopped builder's root filesystem and `/workspace`, not its volumes or layer cache. The packing helper can use up to 4 GiB outside the host's RAM budget. The VM that seeds an image counts toward the budget but not the `capacity` report.
 

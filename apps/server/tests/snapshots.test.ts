@@ -87,9 +87,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect((yield* Effect.flip(client.createMachine(request)))._tag).toBe(
           "Unsizable"
         );
-        expect(
-          (yield* client.createMachine({ ...request, ...doubled })).phase
-        ).toBe("settled");
+
+        const smaller = yield* client.createMachine({
+          ...request,
+          memoryMiB: doubled.memoryMiB,
+        });
+
+        expect(smaller).toMatchObject({ phase: "settled", cpu: request.cpu });
       })
   );
 

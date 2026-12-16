@@ -63,7 +63,7 @@ JS
 done
 cat > "$dir/web.yaml" <<'YAML'
 source: {type: base, platform: linux, name: ubuntu}
-cpu: 2
+cpu: 3
 memoryMiB: 2048
 diskGiB: 20
 YAML
