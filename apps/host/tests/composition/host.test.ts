@@ -65,8 +65,8 @@ const machineNamed = (name: string, digit: string) => ({
   name,
   instance: digit.repeat(32),
   cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  memoryMiB: 1024,
+  diskGiB: 10,
   handle: Handle.make(`held-${name}`),
 });
 
@@ -124,8 +124,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           name: "dev",
           instance: "1".repeat(32),
           cpu: 1,
-          ramMib: 1024,
-          diskGib: 10,
+          memoryMiB: 1024,
+          diskGiB: 10,
           handle,
         };
 
@@ -191,8 +191,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             name,
             instance: digit.repeat(32),
             cpu: 1,
-            ramMib: 1024,
-            diskGib: 10,
+            memoryMiB: 1024,
+            diskGiB: 10,
             handle: Handle.make(`held-${name}`),
           };
 

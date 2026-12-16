@@ -48,7 +48,7 @@ export const stateIn = (
   machine: Pick<MachineRef, "name">
 ): MachineState => observed.get(machine.name) ?? "unknown";
 
-export type Sizes = Pick<MachineRef, "cpu" | "ramMib" | "diskGib">;
+export type Sizes = Pick<MachineRef, "cpu" | "memoryMiB" | "diskGiB">;
 
 export type Sizing = { readonly [K in keyof Sizes]?: Sizes[K] | undefined };
 
@@ -56,14 +56,14 @@ export type Identity = Pick<Ref, "name" | "instance">;
 
 export const changes = (from: Sizes, to: Sizes): Sizing => ({
   cpu: to.cpu === from.cpu ? undefined : to.cpu,
-  ramMib: to.ramMib === from.ramMib ? undefined : to.ramMib,
-  diskGib: to.diskGib === from.diskGib ? undefined : to.diskGib,
+  memoryMiB: to.memoryMiB === from.memoryMiB ? undefined : to.memoryMiB,
+  diskGiB: to.diskGiB === from.diskGiB ? undefined : to.diskGiB,
 });
 
 export const sizedBy = (from: Sizes, sizing: Sizing): Sizes => ({
   cpu: sizing.cpu ?? from.cpu,
-  ramMib: sizing.ramMib ?? from.ramMib,
-  diskGib: sizing.diskGib ?? from.diskGib,
+  memoryMiB: sizing.memoryMiB ?? from.memoryMiB,
+  diskGiB: sizing.diskGiB ?? from.diskGiB,
 });
 
 export const stateReadWait = Duration.subtract(
@@ -179,12 +179,12 @@ export interface Interface {
   readonly traits: RuntimeTraits;
   readonly version: string;
   readonly reach: Reach;
-  readonly baseImages: "haveLoginUser" | "lackLoginUser";
+  readonly checkSize: (sizes: Sizes) => Unsizable | undefined;
   readonly admission: Admission | undefined;
   readonly find: (
     machine: Identity
   ) => Effect.Effect<Handle | undefined, RuntimeError>;
-  readonly derivedCopyHandle: (copy: Identity) => Handle | undefined;
+  readonly derivedCopyHandle: (copy: Identity) => Handle;
   readonly observe: (
     machines: readonly Target[]
   ) => Effect.Effect<Observed, RuntimeError>;
@@ -203,9 +203,6 @@ export interface Interface {
   readonly delete: (
     machine: Identity & { readonly handle: Handle | undefined }
   ) => Effect.Effect<void, RuntimeError>;
-  readonly copiesOf: (
-    machine: Target
-  ) => Effect.Effect<readonly Target[], RuntimeError>;
   readonly publish: (
     machine: Target,
     copy: Identity

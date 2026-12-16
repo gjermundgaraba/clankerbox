@@ -7,10 +7,11 @@ dir=$RUNNER_TEMP/stop-start
 node=$(command -v node)
 
 sockets=$(sudo mktemp -d /run/cbx.XXXXXXXX)
+state=$(sudo mktemp -d /srv/cbx.XXXXXXXX)
 mkdir -p "$dir/home/.config/clankerbox"
 ssh-keygen -q -t ed25519 -N '' -f "$dir/key"
 cat > "$dir/host.json" <<JSON
-{ "id": "smolvm-1", "listen": { "socket":"$sockets/host" }, "publish": { "address":"127.0.0.1" }, "stateDir": "/srv/cbx/smolvm",
+{ "id": "smolvm-1", "listen": { "socket":"$sockets/host" }, "publish": { "address":"127.0.0.1" }, "stateDir": "$state",
   "bases": { "ubuntu": "$image" }, "runtime": { "smolvm": { "prefix": "$prefix" } } }
 JSON
 cat > "$dir/server.json" <<JSON
@@ -19,19 +20,36 @@ cat > "$dir/server.json" <<JSON
 JSON
 echo "{\"socket\":\"$sockets/server\"}" > "$dir/home/.config/clankerbox/config.json"
 
-sudo mkdir -p /srv/cbx
+start_server() {
+  sudo "$node" apps/server/dist/clankerbox-server.mjs --config "$dir/server.json" >> "$dir/server.log" 2>&1 &
+  server=$!
+}
+
+stop() {
+  sudo kill -TERM "$1" 2>/dev/null || true
+  wait "$1" || true
+}
+
+finish() {
+  stop "$server"
+  stop "$host"
+  echo "--- host log"; tail -60 "$dir/host.log"
+  echo "--- server log"; tail -30 "$dir/server.log"
+}
+
 sudo "$node" apps/host/dist/clankerbox-host.mjs --config "$dir/host.json" > "$dir/host.log" 2>&1 &
-sudo "$node" apps/server/dist/clankerbox-server.mjs --config "$dir/server.json" > "$dir/server.log" 2>&1 &
-trap 'echo "--- host log"; tail -60 "$dir/host.log"; echo "--- server log"; tail -30 "$dir/server.log"' EXIT
+host=$!
+start_server
+trap finish EXIT
 
 cb() { sudo env HOME="$dir/home" XDG_CONFIG_HOME="$dir/home/.config" CLANKERBOX_SSH_CONFIG=false "$node" apps/cli/dist/clankerbox.mjs "$@"; }
 
 wait_until_host_listed_up() {
   for _ in $(seq 60); do
-    if cb hosts 2>/dev/null | grep -qE '^smolvm-1 +up +smolvm '; then return; fi
+    if cb hosts --json 2>/dev/null | jq -e '.hosts[0].state == "up"' >/dev/null; then return; fi
     sleep 2
   done
-  cb hosts | grep -qE '^smolvm-1 +up +smolvm '
+  cb hosts --json | jq -e '.hosts[0].state == "up"'
 }
 wait_until_host_listed_up
 
@@ -43,12 +61,35 @@ connect(process.argv[2]).on("connect", () => process.exit(1)).on("error", error 
 });
 JS
 done
-cb create dev --base ubuntu --runtime smolvm --size small
-cb exec dev -- sh -c 'echo root-marker > /root/marker && mkdir -p /workspace && echo workspace-marker > /workspace/marker && sync'
-cb stop dev
-cb get dev | tee /dev/stderr | grep -qE '\bstopped\b'
-cb start dev
-test "$(cb exec dev -- cat /root/marker /workspace/marker)" = "$(printf 'root-marker\nworkspace-marker')"
+cat > "$dir/web.yaml" <<'YAML'
+source: {type: base, platform: linux, name: ubuntu}
+cpu: 2
+memoryMiB: 2048
+diskGiB: 20
+YAML
 
-cb delete dev
-echo "stop and start kept /root and /workspace"
+cb snapshot build "$dir/web.yaml"
+create() { cb create --snapshot web --cpu 2 --memory-mib 2048 --disk-gib 20 --json | jq -er .id; }
+first=$(create)
+cb exec "$first" -- sh -c 'echo root-marker > /root/marker && mkdir -p /workspace && echo workspace-marker > /workspace/marker && sync'
+cb stop "$first"
+cb get "$first" --json | jq -e '.state == "stopped"'
+
+second=$(create)
+test "$first" != "$second"
+cb exec "$second" -- sh -c 'test ! -e /root/marker && test ! -e /workspace/marker && echo private > /root/marker && sync'
+cb stop "$second"
+cb snapshot delete web
+
+stop "$server"
+start_server
+wait_until_host_listed_up
+
+cb start "$first"
+test "$(cb exec "$first" -- cat /root/marker /workspace/marker)" = "$(printf 'root-marker\nworkspace-marker')"
+cb delete "$first"
+
+cb start "$second"
+test "$(cb exec "$second" -- cat /root/marker)" = private
+cb delete "$second"
+echo "Two machines kept independent edits across snapshot deletion and restart"

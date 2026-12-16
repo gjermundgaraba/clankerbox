@@ -140,7 +140,7 @@ as it is.
   grown mounted at the next boot, and a disk that holds an ext4 filesystem is
   never formatted, whatever makes it unmountable (`Ext4Growth`,
   `grow_mounted_ext4`, `format_blank_ext4`, crates/smolvm-agent/src/main.rs).
-  Workload writes land on the storage disk (`/dev/vda`). Ours: `diskGib` is `--storage`, the overlay keeps its default,
+  Workload writes land on the storage disk (`/dev/vda`). Ours: `diskGiB` is `--storage`, the overlay keeps its default,
   `searchPath` keeps the sbin directories for smolvm's host tools.
 - The host-side image seed is built for every `--storage` but 0 on a fresh
   image machine (`seedable_image`, src/image_seed.rs): 20 or more, or none,
@@ -148,7 +148,7 @@ as it is.
   (`small_seed_gb`, `storage-gib:N` in `seed_key`). The seed key includes the
   template file's identity, so a new prefix builds new seeds. The seed
   builder's scope names are fixed (`build_seed`). Ours: a new prefix pulls
-  once per distinct `diskGib` below 20, and once for the rest.
+  once per distinct `diskGiB` below 20, and once for the rest.
 - The registry parser accepts a tag plus a digest and drops the tag
   (`Reference::parse`, src/registry.rs). A configured mirror for `docker.io`
   rewrites the reference before the pull, and the guest caches the
@@ -355,8 +355,8 @@ as it is.
   control plane to start again, so the host never calls `machine resize`. `resize` sends the
   stopped machine one `machine update` with every size the request names. `sizes` and `decodeSizes` read the record back after every
   resize and at each host's start, which reads eight at once, reading
-  a null `storage_gb` as `defaultStorageGib`. Its traits offer every size class
-  (`platform/smolvm/traits.ts`), as each is within smolvm's bounds: at
+  a null `storage_gb` as `defaultStorageGib`. Check explicit requests
+  against smolvm's bounds: at
   least `MIN_MEMORY_MIB` of RAM; at most the RAM the CLI parses, which
   `krun_set_vm_config` takes as a `u32` too (src/libkrun/src/lib.rs in the
   pinned `libkrun` submodule), and which a host's RAM budget refuses long
@@ -370,7 +370,7 @@ as it is.
   smolvm only warns, and libkrun's MP table would take 254 on x86_64
   (`MAX_SUPPORTED_CPUS`, src/arch/src/x86_64/mptable.rs). A bump re-reads
   `CONFIG_NR_CPUS` at the new `libkrunfw` commit, which must stay at least
-  `xlarge`'s 16 vCPUs.
+  16 vCPUs.
 - Concurrent CLI calls on different machines need no serializing: an inventory
   database in WAL mode with a 15 s busy timeout (`BUSY_TIMEOUT`, src/db.rs), a
   per-VM `vm.lock`, the uid allocation lock, the image-seed cache lock, and `fork.rs`'s
@@ -399,7 +399,7 @@ as it is.
   The container's PID 1 is smolvm's keep-alive
   `container-init`, which the image's command is exec'd under and which reaps
   such a child. Ours: a setup killed by its timeout or a host crash runs no
-  exit trap and may leave its file in `/var/tmp` (`setupRunner` in
+  exit trap and may leave its file in `/dev/shm` (`setupRunner` in
   `apps/host/src/guest.ts`); `start` scripts must redirect output when they daemonize with `setsid -f`. A
   guest script that passes its timeout, or a step cut short, has `exec.ts`
   end its command in the guest, as README's `exec` bullet says, and then ends
@@ -492,7 +492,7 @@ as it is.
   crates/smolvm-agent/src/storage.rs). A boot that can't make the fresh one
   opaque keeps a tmpfs `/tmp`, inside `--mem` (`TMP_KEEP_TMPFS_MARKER`).
   Ours: the RAM budget counts `--mem` alone, and `/tmp` counts against
-  `diskGib`.
+  `diskGiB`.
 - Every boot adds two live virtio-fs devices, rooted in empty directories in
   the VM's data dir (`ATTACH_TAG_RW`, `ATTACH_TAG_RO`,
   crates/smolvm-protocol/src/lib.rs; `launch_agent_vm`,

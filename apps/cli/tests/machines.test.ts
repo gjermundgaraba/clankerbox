@@ -1,12 +1,13 @@
+import path from "node:path";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, layer } from "@effect/vitest";
 import { outputLimit, ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
 import type { Executed } from "@gjermundgaraba/clankerbox-sdk";
-import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
-  build,
   machine,
-  template,
+  snapshot,
 } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import { DateTime, Effect, Schema, Sink, Stdio, Stream } from "effect";
@@ -18,6 +19,7 @@ import {
   decodeJsonError,
   serverIn,
   sizes,
+  create,
   writeConfig,
 } from "./support.ts";
 
@@ -149,17 +151,17 @@ describe("machines", () => {
           expect(rows[0]?.split(/\s+/u)).toStrictEqual([
             "ID",
             "STATE",
-            "BASE",
-            "TEMPLATE",
-            "SIZE",
+            "PLATFORM",
+            "ORIGIN",
             "CPU",
             "RAM",
             "DISK",
             "AGE",
             "ERROR",
           ]);
-          expect(rows[1]?.split(/\s+/u).slice(4, 8)).toStrictEqual([
-            "-",
+          expect(rows[1]?.split(/\s+/u).slice(2, 7)).toStrictEqual([
+            "linux",
+            "snapshot:web",
             "1",
             "1G",
             "10G",
@@ -262,164 +264,90 @@ describe("machines", () => {
     );
 
     it.effect(
-      "create NAME sends the name and sizes, waits for the machine, and prints its ID",
+      "create uses the named snapshot and exact sizes, and prints the server's ID",
       () =>
         Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-          const stub = server();
+          const config = yield* writeConfig(yield* scratch);
+          const stub = server({ snapshots: [snapshot("web")] });
 
-          const { code, stdout } = yield* cli(
-            ["create", "dev", ...sizes, "--config", config],
-            { server: stub }
-          );
-
-          expect(code).toBe(0);
-          expect(stdout).toBe("dev");
-          expect(
-            stub.creates.map(({ id, size }) => ({ id, size }))
-          ).toStrictEqual([{ id: "dev", size: "medium" }]);
-        })
-    );
-
-    it.effect(
-      "create --template sends the template, or the build named, and the sizes given, with no base or setup",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-
-          const stub = server({
-            templates: [
-              template("web", {
-                builds: [build("web@1"), build("web@2")],
-              }),
-            ],
+          const made = yield* cli([...create, "--config", config], {
+            server: stub,
           });
 
-          const runs = [
-            yield* cli(
-              ["create", "box", "--template", "web", "--config", config],
-              {
-                server: stub,
-              }
-            ),
-            yield* cli(
-              [
-                "create",
-                "old",
-                "--template",
-                "web@1",
-                "--size",
-                "large",
-                "--config",
-                config,
-              ],
-              { server: stub }
-            ),
-          ];
-
-          expect(runs.map(({ code, stdout }) => [code, stdout])).toStrictEqual([
-            [0, "box"],
-            [0, "old"],
-          ]);
+          expect(made).toMatchObject({ code: 0, stdout: "m-1" });
           expect(stub.creates).toStrictEqual([
-            { id: "box", template: "web" },
-            { id: "old", template: "web@1", size: "large" },
+            { snapshot: "web", cpu: 3, memoryMiB: 6144, diskGiB: 90 },
           ]);
         })
     );
 
     it.effect(
-      "a create from a template with no ready build fails NotBuilt, which a retry doesn't help",
+      "create refuses a versioned name, a host override, a machine name or missing sizes",
       () =>
         Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
+          const config = yield* writeConfig(yield* scratch);
+          const stub = server({ snapshots: [snapshot("web")] });
 
-          const { code, stdout } = yield* cli(
-            [
-              "create",
-              "box",
-              "--template",
-              "web",
-              "--json",
-              "--config",
-              config,
-            ],
-            { server: server() }
-          );
-
-          expect(code).toBe(1);
-          expect(decodeJsonError(stdout).error).toMatchObject({
-            tag: "NotBuilt",
-            template: "web",
-            retryable: false,
-          });
-        })
-    );
-
-    it.effect("create refuses an invalid name before sending anything", () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const config = yield* writeConfig(dir);
-        const stub = server();
-
-        const { code, stdout } = yield* cli(
-          ["create", "linux_dev", ...sizes, "--json", "--config", config],
-          { server: stub }
-        );
-
-        expect(code).toBe(1);
-        expect(decodeJsonError(stdout).error).toMatchObject({
-          tag: "Invalid",
-          retryable: false,
-        });
-        expect(stub.calls).toStrictEqual([]);
-      })
-    );
-
-    it.effect(
-      "create refuses a base with --template, and a spec missing its base or sizes",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-          const stub = server();
-
-          const run = (args: readonly string[]) =>
-            cli(["create", "box", ...args, "--json", "--config", config], {
+          for (const args of [
+            ["create", "--snapshot", "web@1", ...sizes],
+            [...create, "--host", "linux"],
+            [...create, "box"],
+            ["create", "--snapshot", "web"],
+          ]) {
+            const result = yield* cli([...args, "--config", config], {
               server: stub,
             });
 
-          const runs = [
-            yield* run(["--template", "web", "--base", "ubuntu"]),
-            yield* run(["--base", "ubuntu"]),
-            yield* run(["--size", "medium"]),
-            yield* run(["--template", "web@x"]),
-          ];
+            expect(result.code, args.join(" ")).toBe(1);
+          }
 
-          expect(
-            runs.map(({ code, stdout }) => {
-              const { tag, message } = decodeJsonError(stdout).error;
-
-              return [code, tag, message];
-            })
-          ).toStrictEqual([
-            [
-              1,
-              "Invalid",
-              "create: a template's build has its base, so --template takes no --base",
-            ],
-            [1, "Invalid", "create: --runtime: missing; --size: missing"],
-            [
-              1,
-              "Invalid",
-              "create: give --template, or --base with --runtime and --size",
-            ],
-            [1, "Invalid", expect.stringContaining("create: --template: ")],
-          ]);
           expect(stub.calls).toStrictEqual([]);
+        })
+    );
+
+    it.effect(
+      "a first build is followable but cannot serve a create before publication",
+      () =>
+        Effect.gen(function* () {
+          const dir = yield* scratch;
+          const config = yield* writeConfig(dir);
+          const file = path.join(dir, "web.yaml");
+          const stub = server();
+
+          const run = (...args: string[]) =>
+            cli([...args, "--config", config], { server: stub });
+
+          yield* write(
+            file,
+            "source: {type: base, name: ubuntu, platform: linux}\ncpu: 2\nmemoryMiB: 4096\ndiskGiB: 80\n"
+          );
+
+          const accepted = yield* run("snapshot", "build", file, "--no-wait");
+          const first = yield* run("snapshot", "get", "web", "--json");
+          const result = yield* run(...create, "--json");
+
+          const followed = yield* run(
+            "operation",
+            "follow",
+            accepted.stdout,
+            "--json"
+          );
+
+          expect(accepted.code).toBe(0);
+          expect(JSON.parse(first.stdout)).toStrictEqual({
+            name: "web",
+            building: accepted.stdout,
+          });
+          expect(JSON.parse(followed.stdout)).toMatchObject({
+            id: accepted.stdout,
+            status: "published",
+          });
+          expect(result.code).toBe(1);
+          expect(decodeJsonError(result.stdout).error).toMatchObject({
+            tag: "NotBuilt",
+            snapshot: "web",
+            retryable: false,
+          });
         })
     );
 
@@ -469,24 +397,22 @@ describe("machines", () => {
         })
     );
 
-    it.effect(
-      "resize sends the size class it is given and prints the sizes the machine then has",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
+    it.effect("resize prints the sizes the machine then has", () =>
+      Effect.gen(function* () {
+        const dir = yield* scratch;
+        const config = yield* writeConfig(dir);
 
-          const stub = server({ machines: [machine("dev")] });
+        const stub = server({ machines: [machine("dev")] });
 
-          const { code, stdout, stderr } = yield* cli(
-            ["resize", "dev", "--size", "large", "--config", config],
-            { server: stub }
-          );
+        const { code, stdout, stderr } = yield* cli(
+          ["resize", "dev", ...sizes, "--config", config],
+          { server: stub }
+        );
 
-          expect(stderr).toBe("");
-          expect(code).toBe(0);
-          expect(stdout).toBe("dev large: 8 vCPUs, 16G RAM, 149G disk");
-        })
+        expect(stderr).toBe("");
+        expect(code).toBe(0);
+        expect(stdout).toBe("dev: 3 vCPUs, 6G RAM, 90G disk");
+      })
     );
 
     it.effect(
@@ -700,14 +626,13 @@ describe("machines", () => {
           const config = yield* writeConfig(dir);
 
           const stub = server({
+            snapshots: [snapshot("web")],
             machines: [machine("other", { labels: { app: "api" } })],
           });
 
           const created = yield* cli(
             [
-              "create",
-              "dev",
-              ...sizes,
+              ...create,
               "--label",
               "app=web",
               "--label",
@@ -718,7 +643,7 @@ describe("machines", () => {
             { server: stub }
           );
 
-          const got = yield* cli(["get", "dev", "--config", config], {
+          const got = yield* cli(["get", "m-1", "--config", config], {
             server: stub,
           });
 
@@ -744,7 +669,7 @@ describe("machines", () => {
             server: stub,
           });
 
-          expect(created).toMatchObject({ code: 0, stdout: "dev" });
+          expect(created).toMatchObject({ code: 0, stdout: "m-1" });
           expect(stub.creates.map(({ labels }) => labels)).toStrictEqual([
             { app: "web", env: "ci" },
           ]);
@@ -753,9 +678,9 @@ describe("machines", () => {
           ).toStrictEqual(
             expect.arrayContaining([["LABELS", "app=web env=ci"]])
           );
-          expect(yield* listedIds(web.stdout)).toStrictEqual(["dev"]);
+          expect(yield* listedIds(web.stdout)).toStrictEqual(["m-1"]);
           expect(none.stderr).toBe("clankerbox: no machines to list");
-          expect(yield* listedIds(all.stdout)).toStrictEqual(["other", "dev"]);
+          expect(yield* listedIds(all.stdout)).toStrictEqual(["other", "m-1"]);
         })
     );
   });

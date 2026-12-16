@@ -452,7 +452,8 @@ const drained = <C extends Cut>(
   machine: Target,
   invocation: Invocation,
   output: ReturnType<typeof keptOutput>,
-  cut: Effect.Effect<C>
+  cut: Effect.Effect<C>,
+  privateOutput = false
 ): Effect.Effect<Drained<C>, RuntimeError> =>
   Effect.suspend(() => {
     let unended: Internal | undefined;
@@ -471,7 +472,7 @@ const drained = <C extends Cut>(
                 Effect.catch((error) =>
                   Effect.andThen(
                     Effect.logWarning(
-                      `couldn't end in ${machine.name} the command of an exec ${endedBy(exit, cutBy)}, which may still run there: ${error.message}`
+                      `couldn't end in ${machine.name} the command of an exec ${endedBy(exit, cutBy)}, which may still run there${privateOutput ? "" : `: ${error.message}`}`
                     ),
                     Effect.sync(() => {
                       unended = error;
@@ -528,11 +529,20 @@ export const runInGuest = (
       machine,
       invocation,
       output,
-      limited(timeout)
+      limited(timeout),
+      script === "setup"
+    ).pipe(
+      Effect.mapError((error) =>
+        script === "setup"
+          ? new Internal({ message: "setup could not finish in the guest" })
+          : error
+      )
     );
 
     const text = output.text();
-    const tail = `its last output:\n${lastLines(text)}`;
+
+    const tail =
+      script === "setup" ? "" : `; its last output:\n${lastLines(text)}`;
 
     switch (ending._tag) {
       case "exited": {
@@ -541,21 +551,21 @@ export const runInGuest = (
         }
 
         return yield* new ScriptFailed({
-          message: `${script} exited ${ending.code}; ${tail}`,
+          message: `${script} exited ${ending.code}${tail}`,
           script,
         });
       }
 
       case "cut": {
         return yield* new ScriptFailed({
-          message: `${script} ran past its ${Duration.format(ending.by.limit)} timeout; ${tail}`,
+          message: `${script} ran past its ${Duration.format(ending.by.limit)} timeout${tail}`,
           script,
         });
       }
 
       case "unended": {
         return yield* new ScriptFailed({
-          message: `${script} ran past its ${Duration.format(ending.by.limit)} timeout and couldn't then be ended, so it may still run in the guest: ${ending.why}; ${tail}`,
+          message: `${script} ran past its ${Duration.format(ending.by.limit)} timeout and couldn't then be ended, so it may still run in the guest${script === "setup" ? "" : `: ${ending.why}`}${tail}`,
           script,
         });
       }

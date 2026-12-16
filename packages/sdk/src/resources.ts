@@ -1,17 +1,9 @@
-import {
-  Effect,
-  Predicate,
-  Result,
-  Schema,
-  SchemaIssue,
-  SchemaParser,
-  SchemaTransformation,
-} from "effect";
+import { Result, Schema } from "effect";
 
 import { Desired, HostError } from "./errors.ts";
 import { HostId, Name, RuntimeName } from "./ids.ts";
 import { isBareIPAddress } from "./reach.ts";
-import { Size, SizeClass, Sizes } from "./sizes.ts";
+import { Size, Sizes } from "./sizes.ts";
 
 /**
  * The user a machine with an SSH login is logged in as: the user a host's preparation creates, or a
@@ -85,7 +77,7 @@ export const labelledWith = (
  * machine and it can only be deleted. `waiting` is no rest: the
  * control plane can't read the machine's host, so it tells nothing of a request, which stays saved
  * and acts when it can, and a wait reads on through it as through an outage. `creating` makes the machine
- * from a base or a ready build, and a machine whose create fails is deleted, its row kept `failed` to say
+ * from a snapshot, and a machine whose create fails is deleted, its row kept `failed` to say
  * why. `starting` starts the machine, also when it runs already, and prepares it.
  */
 export const Phase = Schema.Literals([
@@ -131,40 +123,18 @@ export const SshLogin = Schema.Struct({
 
 export type SshLogin = typeof SshLogin.Type;
 
-const buildNumber = /^[1-9][0-9]*$/u;
+export const Platform = Schema.Literals(["linux", "macos"]);
 
-const isName = Schema.is(Name);
+export type Platform = typeof Platform.Type;
 
-/** One build of a template: its name, `@` and its number, such as `web@4`, the template's fourth. */
-export const BuildId = Schema.String.check(
-  Schema.makeFilter((id: string) => {
-    const at = id.lastIndexOf("@");
+const base = { type: Schema.Literal("base"), name: Schema.String };
 
-    return (
-      (at > 0 &&
-        isName(id.slice(0, at)) &&
-        buildNumber.test(id.slice(at + 1))) ||
-      "a build ID is its template's name, @ and the build's number, such as web@4"
-    );
-  })
-);
+const parent = Schema.Struct({ type: Schema.Literal("snapshot"), name: Name });
 
-/** A template, which names its current build, or one build of it, by ID. */
-export const TemplateRef = Schema.Union([Name, BuildId]);
+/** The name used at creation, even if it has since moved or disappeared. */
+export const Origin = Schema.Union([Schema.Struct(base), parent]);
 
-export const buildId = (template: string, number: number): string =>
-  `${template}@${number}`;
-
-/** The template a `TemplateRef` names, and the number of the build it pins, if it pins one. */
-export const templateRef = (
-  ref: string
-): { readonly template: string; readonly number: number | undefined } => {
-  const at = ref.lastIndexOf("@");
-
-  return at === -1
-    ? { template: ref, number: undefined }
-    : { template: ref.slice(0, at), number: Number(ref.slice(at + 1)) };
-};
+export type Origin = typeof Origin.Type;
 
 /**
  * A change to a machine that no request asked for, as a read of its runtime found it. A stop is
@@ -188,10 +158,8 @@ export type Unasked = typeof Unasked.Type;
  * `state` is what the runtime reports: `missing` when it doesn't have the machine, and `unknown` when it couldn't be read. `desired` is
  * what the last request asked for, `phase` what the control plane is doing about it, and `error`
  * why the last step failed, until the next request. A request takes the row out of rest in the
- * write that records it, so a resting `phase` read after a request has seen it. `template` is the
- * build a create cloned. `runtime` names the runtime it was made on. `hostKey`,
- * `<type> <base64>`, is on a machine once preparation has read one from its sshd, which a machine
- * made from a base its host doesn't prepare may lack. `ssh` is the login sshd answers: it is only
+ * write that records it, so a resting `phase` read after a request has seen it. `runtime` names the runtime it was made on. `hostKey`,
+ * `<type> <base64>`, is on a machine once preparation has read one from its sshd. `ssh` is the login sshd answers: it is only
  * on a machine with a `hostKey` and an endpoint, while it runs, or while its host can't be read
  * (`state` `unknown`) and it was last read running and is asked to run still.
  * `boots` counts the cold boots the machine ran in that the
@@ -199,18 +167,16 @@ export type Unasked = typeof Unasked.Type;
  * found it running while asked to stay stopped. No runtime reports a reboot in place, or a stop and
  * start it made by itself between two reads, so an unchanged count doesn't prove the machine's
  * memory and processes survived.
- * `unasked` is the last change no request asked for, kept until another replaces it. `size` is the
- * class its sizes are, if they are one.
+ * `unasked` is the last change no request asked for, kept until another replaces it.
  */
 export const Machine = Schema.Struct({
   id: Name,
   runtime: RuntimeName,
   createdAt: Schema.DateTimeUtcFromString,
-  base: Schema.String,
-  template: Schema.optionalKey(BuildId),
+  platform: Platform,
+  origin: Origin,
   ...labelled,
   ...Sizes.fields,
-  size: Schema.optionalKey(SizeClass),
   state: Schema.Literals(["running", "stopped", "missing", "unknown"]),
   desired: Desired,
   phase: Phase,
@@ -223,7 +189,7 @@ export const Machine = Schema.Struct({
 
 export type Machine = typeof Machine.Type;
 
-/** A create that failed and was undone: its row stays until a delete, or a create of its name replaces it. */
+/** A create that failed and was undone: its row stays until a delete. */
 export const isUndone = ({
   phase,
   state,
@@ -245,77 +211,35 @@ export const stateLabel = ({ state, desired, phase }: Machine): string => {
     : `${state}, wants ${desired} (${phase})`;
 };
 
-const BuildPhase = Schema.Literals(["building", "ready", "failed"]);
-
-/**
- * One build of a template: a machine made from `base` on `host` in the size class given, its setup
- * run within `setupTimeoutSeconds`, then stopped and deleted after its disk is copied. The copy
- * stays on `host`, and every machine cloned from the build runs there.
- * A create clones a build only `ready`, at its sizes, or in a
- * class with at least its RAM and disk. A failed build, including one cut short by a control plane
- * restart, keeps its `error` until a later build ends. If a host loses the copy, the build still
- * reads `ready` with an `error` and can't be cloned until the template is built again.
- */
-export const Build = Schema.Struct({
-  id: BuildId,
+export const SnapshotInfo = Schema.Struct({
   createdAt: Schema.DateTimeUtcFromString,
-  phase: BuildPhase,
-  error: Schema.optionalKey(HostError),
-  host: Schema.String,
-  base: Schema.String,
+  platform: Platform,
+  origin: Origin,
   ...Sizes.fields,
-  size: Schema.optionalKey(SizeClass),
-  setupTimeoutSeconds: Schema.optionalKey(Size),
-}).annotate({ identifier: "Build" });
+}).annotate({ identifier: "SnapshotInfo" });
 
-export type Build = typeof Build.Type;
+export type SnapshotInfo = typeof SnapshotInfo.Type;
 
-/** Where a held read of a template answers, once each of its builds does, and a build's wait ends. */
-export const buildRests = ({ phase }: Pick<Build, "phase">): boolean =>
-  phase !== "building";
+/** Clones use `current` until the operation named by `building` publishes. */
+export const Snapshot = Schema.Struct({
+  name: Name,
+  current: Schema.optionalKey(SnapshotInfo),
+  building: Schema.optionalKey(Schema.String),
+}).annotate({ identifier: "Snapshot" });
 
-/** How many ready builds a template keeps: one more deletes the oldest. */
-export const keptBuilds = 2;
+export type Snapshot = typeof Snapshot.Type;
 
-/**
- * A setup the control plane builds, each time from the base and sizes its build asks, and that a
- * create clones with no setup run. Each build is sent its own setup, which is never kept. `current`
- * is the newest ready build, which a create clones unless it pins another. `state` is `building`
- * while a build runs, else `ready` while the current build holds no `error`, and `failed` while no
- * build is ready or the current one's host lost its copy, until a build ends ready.
- */
-export const Template = Schema.Struct({
-  id: Name,
+/** Follow by ID, independent of later changes to the name. Publication need not wait for cleanup. */
+export const SnapshotOperation = Schema.Struct({
+  id: Schema.String,
+  name: Name,
   createdAt: Schema.DateTimeUtcFromString,
-  current: Schema.optionalKey(BuildId),
-  state: BuildPhase,
-  builds: Schema.Array(Build),
-}).annotate({ identifier: "Template" });
+  status: Schema.Literals(["building", "published", "failed"]),
+  error: Schema.optionalKey(HostError),
+  cleanupPending: Schema.Boolean,
+}).annotate({ identifier: "SnapshotOperation" });
 
-export type Template = typeof Template.Type;
-
-/** A template's `current` build and its `state`, as its builds, oldest first, tell them. */
-export const builtFrom = (
-  builds: ReadonlyArray<Pick<Build, "id" | "phase" | "error">>
-): Pick<Template, "current" | "state"> => {
-  const built = builds.findLast(({ phase }) => phase === "ready");
-  const current = built?.id;
-
-  if (builds.some(({ phase }) => phase === "building")) {
-    return current === undefined
-      ? { state: "building" }
-      : { current, state: "building" };
-  }
-
-  if (built === undefined) {
-    return { state: "failed" };
-  }
-
-  return {
-    current: built.id,
-    state: built.error === undefined ? "ready" : "failed",
-  };
-};
+export type SnapshotOperation = typeof SnapshotOperation.Type;
 
 /**
  * An operator's view of a host: `up` with what it reported, `draining` when placement passes it
@@ -330,7 +254,7 @@ export const Host = Schema.Struct({
   version: Schema.optionalKey(Schema.String),
   runtimeVersion: Schema.optionalKey(Schema.String),
   bases: Schema.Array(Schema.String),
-  sizes: Schema.Array(SizeClass),
+  platform: Schema.optionalKey(Platform),
   problem: Schema.optionalKey(Schema.String),
 }).annotate({ identifier: "Host" });
 
@@ -374,7 +298,7 @@ export const callerNameRefusal = (name: string): string | undefined => {
     : `the name ${name} isn't ${callerNameRule}`;
 };
 
-/** A resource a host counts, named by its runtime, such as `cpu`, `ramMib` or `runningVms`. */
+/** A resource a host counts, named by its runtime, such as `cpu`, `memoryMiB` or `runningVms`. */
 export const ResourceName = Schema.String.check(
   Schema.isPattern(/^[a-z][A-Za-z0-9]{0,31}$/u)
 );
@@ -390,7 +314,7 @@ const usageFields = {
  * needn't match the host's own machines. When a machine the sum counts couldn't be read, the
  * sum would be a guess, so the row names those machines instead.
  *
- * `cpu` and `ramMib` are what the host's running machines were given; a runtime may count more,
+ * `cpu` and `memoryMiB` are what the host's running machines were given; a runtime may count more,
  * such as `runningVms`, Apple's two VMs per Mac.
  * `limit` is there only where the host refuses an action that would pass it.
  */
@@ -455,85 +379,27 @@ export const Setup = Schema.Struct({
 
 export type Setup = typeof Setup.Type;
 
-const placed = { host: Schema.optionalKey(HostId) };
+export const SnapshotSource = Schema.Union([
+  Schema.Struct({ ...base, platform: Platform }),
+  parent,
+]);
 
-const fromTemplate = {
-  template: TemplateRef,
-  size: Schema.optionalKey(SizeClass),
-  ...placed,
-};
+export type SnapshotSource = typeof SnapshotSource.Type;
 
-const fromBase = {
-  base: Schema.String,
-  runtime: RuntimeName,
-  size: SizeClass,
-  ...placed,
-};
-
-/** Clone a template build on its host, at its sizes or in the class given, without running setup. */
-export const TemplateSpec = Schema.Struct(fromTemplate);
-
-/**
- * A base on `runtime`, in the size class given, with no setup run: only a template's build runs one.
- * Only a host of that runtime takes it, a host a full one moves it on to included.
- */
-export const BaseSpec = Schema.Struct(fromBase);
-
-export const MachineSpec = Schema.Union([TemplateSpec, BaseSpec]);
-
-export type MachineSpec = typeof MachineSpec.Type;
-
-const TemplateCreate = Schema.Struct({
-  id: Name,
-  ...fromTemplate,
-  ...labelled,
+export const SnapshotRequest = Schema.Struct({
+  name: Name,
+  source: SnapshotSource,
+  ...Sizes.fields,
+  setup: Schema.optionalKey(Setup),
 });
 
-const BaseCreate = Schema.Struct({
-  id: Name,
-  ...fromBase,
+export type SnapshotRequest = typeof SnapshotRequest.Type;
+
+export const CreateRequest = Schema.Struct({
+  snapshot: Name,
+  ...Sizes.fields,
   ...labelled,
 });
-
-type Create = typeof TemplateCreate.Type | typeof BaseCreate.Type;
-
-const unnamed = "a create names a template or a base";
-
-const isCreate = (input: unknown): input is Create => Predicate.isObject(input);
-
-/**
- * A create from a template or from a base, read as the one it names: a template whatever else it
- * holds, else a base. A refusal is that one's alone.
- */
-export const CreateRequest = Schema.Record(Schema.String, Schema.Unknown).pipe(
-  Schema.decodeTo(
-    Schema.declare(isCreate),
-    SchemaTransformation.transformEffect({
-      decode: (request, options): Effect.Effect<Create, SchemaIssue.Issue> => {
-        if ("template" in request) {
-          return SchemaParser.decodeUnknownEffect(TemplateCreate)(
-            request,
-            options
-          );
-        }
-
-        return "base" in request
-          ? SchemaParser.decodeUnknownEffect(BaseCreate)(request, options)
-          : Effect.fail(
-              new SchemaIssue.InvalidValue(
-                { message: unnamed },
-                request,
-                options
-              )
-            );
-      },
-      encode: (create, options) =>
-        "template" in create
-          ? SchemaParser.encodeEffect(TemplateCreate)(create, options)
-          : SchemaParser.encodeEffect(BaseCreate)(create, options),
-    })
-  )
-);
 
 export type CreateRequest = typeof CreateRequest.Type;
 
@@ -595,19 +461,6 @@ export const Executed = Schema.Struct({
 
 export type Executed = typeof Executed.Type;
 
-export const ResizeRequest = Schema.Struct({ id: Name, size: SizeClass });
+export const ResizeRequest = Schema.Struct({ id: Name, ...Sizes.fields });
 
 export type ResizeRequest = typeof ResizeRequest.Type;
-
-/**
- * A build of `template` from `base` on `runtime` in its size class, with `setup`, on `host` if one is
- * named. Each build gives them all, and a setup without a timeout takes the host's. Each clone
- * runs on the host that built it.
- */
-export const BuildRequest = Schema.Struct({
-  template: Name,
-  setup: Setup,
-  ...fromBase,
-});
-
-export type BuildRequest = typeof BuildRequest.Type;

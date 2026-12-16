@@ -42,7 +42,6 @@ import {
   withClient,
 } from "../command.ts";
 import { parseSeconds } from "../units.ts";
-import { flagsSpec, sizeFlag, specArguments } from "./spec.ts";
 import { encodeMachine, machineFields, machineRows } from "./view.ts";
 
 export const machines = Command.make(
@@ -81,31 +80,38 @@ export const getMachine = Command.make(
   )
 );
 
-const createArguments = {
-  name: Argument.String("name").pipe(
-    Argument.withDescription(
-      "The new machine's name, unique across every host."
-    )
+const resources = {
+  cpu: Flag.Int("cpu").pipe(Flag.withDescription("Required vCPU count.")),
+  memoryMiB: Flag.Int("memory-mib").pipe(
+    Flag.withDescription("Required memory in MiB.")
   ),
-  ...specArguments,
-  label: labelFlag,
+  diskGiB: Flag.Int("disk-gib").pipe(
+    Flag.withDescription("Required disk size in GiB.")
+  ),
 };
 
 export const create = Command.make(
   "create",
-  { ...mutationFlags, ...createArguments },
+  {
+    ...mutationFlags,
+    snapshot: Flag.String("snapshot").pipe(
+      Flag.withDescription(
+        "Name of the published snapshot to clone (required)."
+      )
+    ),
+    resources,
+    label: labelFlag,
+  },
   (flags) =>
     printResource(flags, {
       call: (client) =>
-        Effect.gen(function* () {
-          const spec = yield* flagsSpec("create", flags);
-
-          return yield* client.createMachine({
-            ...spec,
-            id: flags.name,
-            ...(yield* labelled(flags.label)),
-          });
-        }),
+        Effect.flatMap(labelled(flags.label), (labels) =>
+          client.createMachine({
+            snapshot: flags.snapshot,
+            ...flags.resources,
+            ...labels,
+          })
+        ),
       encode: encodeMachine,
       text: newId,
     })
@@ -143,27 +149,25 @@ export const stop = Command.make(
 ).pipe(Command.withDescription(actionsByName.stopMachine.description));
 
 const sized = (machine: Machine) =>
-  `${machine.id} ${machine.size ?? "no size class"}: ${formatCpu(machine.cpu)}, ${formatMib(machine.ramMib)} RAM, ${formatGib(machine.diskGib)} disk`;
+  `${machine.id}: ${formatCpu(machine.cpu)}, ${formatMib(machine.memoryMiB)} RAM, ${formatGib(machine.diskGiB)} disk`;
 
 export const resize = Command.make(
   "resize",
   {
     ...mutationFlags,
-    size: sizeFlag(
-      "The size class to resize to, with at least the machine's RAM and disk."
-    ),
+    resources,
     machine: machineArgument,
   },
   (flags) =>
     printResource(flags, {
       call: (client) =>
-        client.resizeMachine({ id: flags.machine, size: flags.size }),
+        client.resizeMachine({ id: flags.machine, ...flags.resources }),
       encode: encodeMachine,
       text: sized,
     })
 ).pipe(
   Command.withDescription(
-    `${actionsByName.resizeMachine.description} Prints the size class and sizes it then has.`
+    `${actionsByName.resizeMachine.description} Prints the resulting sizes.`
   )
 );
 

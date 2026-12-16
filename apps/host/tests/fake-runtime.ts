@@ -75,7 +75,7 @@ export type Operation =
 export interface Preset {
   readonly traits: RuntimeTraits;
   readonly uname: "Linux" | "Darwin";
-  readonly baseImages: Interface["baseImages"];
+
   readonly admit:
     | ((
         activation: Activation,
@@ -96,14 +96,14 @@ export interface Preset {
 
 export const fixed: RuntimeTraits = {
   runtime: RuntimeName.make("fixed"),
-  sizes: ["small", "medium", "large"],
+  platform: "linux",
 };
 
 export const presets = {
   smolvm: {
     traits: smolvm,
     uname: "Linux",
-    baseImages: "haveLoginUser",
+
     admit: (activation, observe, ramBudgetMib) =>
       ramBudgetMib === undefined
         ? Effect.void
@@ -120,7 +120,7 @@ export const presets = {
   tart: {
     traits: tart,
     uname: "Darwin",
-    baseImages: "haveLoginUser",
+
     admit: () => Effect.void,
     capacity: allotted,
     owned: false,
@@ -131,7 +131,7 @@ export const presets = {
   fixed: {
     traits: fixed,
     uname: "Linux",
-    baseImages: "lackLoginUser",
+
     admit: undefined,
     capacity: allotted,
     owned: true,
@@ -295,10 +295,10 @@ const decodeKept = Schema.decodeUnknownSync(
 const minted = (prefix: string): Handle =>
   Handle.make(`${prefix}-${randomUUID().slice(0, 13)}`);
 
-const sizesOf = ({ cpu, ramMib, diskGib }: Sizes): Sizes => ({
+const sizesOf = ({ cpu, memoryMiB, diskGiB }: Sizes): Sizes => ({
   cpu,
-  ramMib,
-  diskGib,
+  memoryMiB,
+  diskGiB,
 });
 
 type Injection<O extends Operation> =
@@ -361,6 +361,9 @@ class ByName {
     this.#held.clear();
   }
 }
+
+const derivedCopyHandle = (copy: Identity) =>
+  Handle.make(`copy-${copy.instance}`);
 
 export const fakeRuntime = (options: FakeOptions) => {
   const machines = new Map<Handle, FakeMachine>();
@@ -503,16 +506,8 @@ export const fakeRuntime = (options: FakeOptions) => {
       .find((held) => held.name === ref.name && held.instance === ref.instance)
       ?.handle;
 
-  const derivedCopyHandle = (copy: Identity): Handle | undefined =>
-    owned
-      ? undefined
-      : Handle.make(`copy-${copy.name}-${copy.instance.slice(0, 8)}`);
-
   const copyRoot = ({ instance }: Identity) =>
     path.join(options.dir, "copies", instance);
-
-  const heldBy = (machine: Handle) =>
-    owned ? [...copies].filter(([, held]) => held.of === machine) : [];
 
   const heldCopy = (copy: Target) => {
     const held = copies.get(copy.handle);
@@ -523,7 +518,7 @@ export const fakeRuntime = (options: FakeOptions) => {
   };
 
   const keptCopy = (copy: Identity, of: Handle | undefined): Handle => {
-    const handle = derivedCopyHandle(copy) ?? minted("copy");
+    const handle = derivedCopyHandle(copy);
 
     copies.set(handle, {
       name: copy.name,
@@ -751,7 +746,7 @@ export const fakeRuntime = (options: FakeOptions) => {
 
       const runtime = Runtime.of({
         version: "fake",
-        baseImages: preset.baseImages,
+        checkSize: () => undefined,
         reach: relayed
           ? {
               _tag: "relayed",
@@ -874,7 +869,7 @@ export const fakeRuntime = (options: FakeOptions) => {
               const partial = partialResizes.shift();
 
               if (partial !== undefined) {
-                found.sizes = { ...had, ramMib: to.ramMib };
+                found.sizes = { ...had, memoryMiB: to.memoryMiB };
 
                 return Effect.fail(partial);
               }
@@ -943,16 +938,6 @@ export const fakeRuntime = (options: FakeOptions) => {
             () => {
               keptCopy(copy, machine.handle);
             }
-          ),
-        copiesOf: (machine) =>
-          Effect.sync(() =>
-            heldBy(machine.handle).map(
-              ([handle, { name, instance }]): Target => ({
-                name,
-                instance,
-                handle,
-              })
-            )
           ),
         deleteCopy: (copy) =>
           call(
@@ -1091,7 +1076,7 @@ export const fakeRuntime = (options: FakeOptions) => {
       machines.set(machine.handle, {
         ...machine,
         marked: true,
-        sizes: { cpu: 1, ramMib: 1024, diskGib: 10 },
+        sizes: { cpu: 1, memoryMiB: 1024, diskGiB: 10 },
       });
     },
     unmarked: Effect.sync(() => {
@@ -1100,7 +1085,7 @@ export const fakeRuntime = (options: FakeOptions) => {
 
       machines.set(handle, {
         state: "running",
-        sizes: { cpu: 1, ramMib: 1024, diskGib: 10 },
+        sizes: { cpu: 1, memoryMiB: 1024, diskGiB: 10 },
         name: instance,
         root: path.join(options.dir, "roots", instance),
         instance,

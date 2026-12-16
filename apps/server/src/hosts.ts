@@ -49,7 +49,7 @@ export type HostApi = Effect.Success<ReturnType<typeof hostApi>>;
 export type Reached =
   | {
       readonly member: Member;
-      readonly info: HostInfo;
+      readonly info: Fresh;
       readonly problem: undefined;
     }
   | {
@@ -85,7 +85,6 @@ export const listed = ({ member, info, problem }: Reached): Host =>
         id: member.id,
         state: unread(problem),
         bases: [],
-        sizes: [],
         problem: problem.message,
       }
     : {
@@ -95,13 +94,13 @@ export const listed = ({ member, info, problem }: Reached): Host =>
         version: info.version,
         runtimeVersion: info.runtimeVersion,
         bases: info.bases,
-        sizes: info.traits.sizes,
+        platform: info.traits.platform,
       };
 
 export const answering = (
   hosts: Interface,
   host: string
-): Effect.Effect<HostInfo, Action.Unavailable> =>
+): Effect.Effect<Fresh, Action.Unavailable> =>
   hosts
     .read(host)
     .pipe(

@@ -4,7 +4,6 @@ import path from "node:path";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
-import { sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
 import {
   read,
   scratch,
@@ -23,6 +22,7 @@ import * as Boat from "../../src/platform/boat/boat.ts";
 import { apiKey } from "../../src/platform/boat/http.ts";
 import { Runtime } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
+import { initialSizes, grownSizes } from "../sizes.ts";
 import { ended, endsACutCommand } from "./cut.ts";
 import { liveHostId } from "./marks.ts";
 import {
@@ -539,10 +539,7 @@ describe.runIf(live)("boat, against the real account", () => {
 
         const runtime = Context.get(context, Runtime);
 
-        yield* finding(
-          `the runtime's size classes: ${runtime.traits.sizes.join(", ")}`
-        );
-        expect(runtime.traits.sizes).toContain("small");
+        expect(runtime.checkSize(initialSizes)).toBeUndefined();
 
         const providerKey = (machine: Target) =>
           Effect.map(
@@ -559,12 +556,12 @@ describe.runIf(live)("boat, against the real account", () => {
         const source = {
           name: "ci",
           instance: liveInstance(),
-          ...sizeClasses.small,
+          ...initialSizes,
         };
 
         const made = yield* runtime.make(
           source,
-          { _tag: "image", image: Boat.image },
+          { _tag: "image", image: process.env["BOAT_BASE"] ?? "" },
           10_022
         );
 
@@ -594,10 +591,7 @@ describe.runIf(live)("boat, against the real account", () => {
 
         yield* runtime.stop(ci);
 
-        yield* runtime.resize(
-          { ...ci, ...sizeClasses.small },
-          sizeClasses.medium
-        );
+        yield* runtime.resize({ ...ci, ...initialSizes }, grownSizes);
 
         const resized = yield* runtime.sizes(ci);
 
@@ -606,7 +600,7 @@ describe.runIf(live)("boat, against the real account", () => {
         const cold = yield* prepare(runtime, ci);
 
         yield* finding(
-          `a stopped resize to default reads ${resized.cpu} vCPUs and ${resized.ramMib} MiB; the start after it gave ${cold === started ? "the same" : "a new"} host key, which ${cold === (yield* providerKey(ci)) ? "equals" : "differs from"} /sshkey's`
+          `a stopped resize to default reads ${resized.cpu} vCPUs and ${resized.memoryMiB} MiB; the start after it gave ${cold === started ? "the same" : "a new"} host key, which ${cold === (yield* providerKey(ci)) ? "equals" : "differs from"} /sshkey's`
         );
         expect(cold).toBe(yield* providerKey(ci));
 
@@ -626,14 +620,14 @@ describe.runIf(live)("boat, against the real account", () => {
         const twin = {
           name: "twin",
           instance: liveInstance(),
-          ...sizeClasses.medium,
+          ...grownSizes,
         };
 
         const created = yield* runtime.make(
           twin,
           {
             _tag: "copy",
-            copy: { ...build, handle: snapshot, ...sizeClasses.medium },
+            copy: { ...build, handle: snapshot, ...grownSizes },
           },
           10_022
         );
@@ -653,19 +647,14 @@ describe.runIf(live)("boat, against the real account", () => {
         yield* runtime.delete(copy);
 
         const gone = yield* runtime.find(ci);
-        const left = yield* runtime.copiesOf(ci);
-
-        yield* Effect.forEach(left, runtime.deleteCopy, {
-          discard: true,
-        });
-
+        yield* runtime.deleteCopy({ ...build, handle: snapshot });
         const snapshotGone = yield* boat.saved(snapshot);
 
         yield* finding(
-          `after two deletes the machine is ${gone === undefined ? "gone" : "still found"}, its copies list ${left.map(({ handle }) => handle).join(", ") || "nothing"}, and once each is deleted its snapshot is ${snapshotGone === undefined ? "gone" : "still found"}`
+          `after two deletes the machine is ${gone === undefined ? "gone" : "still found"}, and after exact deletion its snapshot is ${snapshotGone === undefined ? "gone" : "still found"}`
         );
         expect(gone).toBeUndefined();
-        expect(left.map(({ handle }) => handle)).toStrictEqual([snapshot]);
+
         expect(snapshotGone).toBeUndefined();
       }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 30 * 60 * 1000 }
@@ -702,12 +691,12 @@ describe.runIf(live)("boat, against the real account", () => {
         const source = {
           name: "cut",
           instance: liveInstance(),
-          ...sizeClasses.small,
+          ...initialSizes,
         };
 
         const made = yield* runtime.make(
           source,
-          { _tag: "image", image: Boat.image },
+          { _tag: "image", image: process.env["BOAT_BASE"] ?? "" },
           10_022
         );
 

@@ -1,7 +1,11 @@
 import { totalmem } from "node:os";
 import path from "node:path";
 
-import { Internal, WrongState } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  Internal,
+  Unsizable,
+  WrongState,
+} from "@gjermundgaraba/clankerbox-sdk";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Duration,
@@ -82,12 +86,23 @@ export const minimumVersion = "1.37.7";
 
 const supported = atLeast(minimumVersion);
 
+const checkSize: Interface["checkSize"] = ({ cpu, memoryMiB, diskGiB }) =>
+  cpu > 16 ||
+  memoryMiB < 64 ||
+  memoryMiB > 0xff_ff_ff_ff ||
+  diskGiB > 0xff_ff_ff_ff
+    ? new Unsizable({
+        message:
+          "smolvm supports at most 16 vCPUs, 64–4294967295 MiB of memory and up to 4294967295 GiB of disk",
+      })
+    : undefined;
+
 const instanceChars = 8;
 
 const named = (resource: Identity): string =>
   `${resource.name}-${resource.instance.slice(0, instanceChars)}`;
 
-export const copyName = (copy: Identity): Handle => Handle.make(named(copy));
+export const copyName = (copy: Identity): Handle => Handle.make(copy.instance);
 
 // smolvm takes a VM whose name begins image-seed- or init-bake- for a builder of its own, and deletes it:
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/image_seed.rs#L1607-L1627
@@ -650,14 +665,14 @@ export const make = (
             "--cpus",
             String(machine.cpu),
             "--mem",
-            String(machine.ramMib),
+            String(machine.memoryMiB),
             "--net",
             "--net-backend",
             "virtio-net",
             "-p",
             forwarded(port),
             "--storage",
-            String(machine.diskGib),
+            String(machine.diskGiB),
           ],
           `machine create ${native}`
         ),
@@ -667,8 +682,8 @@ export const make = (
     const updated = (native: string, to: Sizing) => {
       const flags = [
         ...given("--cpus", to.cpu),
-        ...given("--mem", to.ramMib),
-        ...given("--storage", to.diskGib),
+        ...given("--mem", to.memoryMiB),
+        ...given("--storage", to.diskGiB),
       ];
 
       return flags.length === 0
@@ -725,7 +740,7 @@ export const make = (
 
     return {
       version,
-      baseImages: "haveLoginUser",
+      checkSize,
       reach: { _tag: "published" },
       admission: {
         admit: Effect.fn("Smolvm.admit")((activation) =>
@@ -786,8 +801,8 @@ export const make = (
           handle: native,
           sizes: {
             cpu: machine.cpu,
-            ramMib: machine.ramMib,
-            diskGib: machine.diskGib,
+            memoryMiB: machine.memoryMiB,
+            diskGiB: machine.diskGiB,
           },
         };
       }),
@@ -839,8 +854,8 @@ export const make = (
             decodeSizes(ran.stdout).pipe(
               Effect.map(({ cpus, memory_mib, storage_gb }) => ({
                 cpu: cpus,
-                ramMib: memory_mib,
-                diskGib: storage_gb ?? defaultStorageGib,
+                memoryMiB: memory_mib,
+                diskGiB: storage_gb ?? defaultStorageGib,
               })),
               Effect.mapError(
                 (error) =>
@@ -854,7 +869,7 @@ export const make = (
       delete: Effect.fn("Smolvm.delete")(({ handle }) =>
         handle === undefined ? Effect.void : removeNative(handle)
       ),
-      copiesOf: () => Effect.succeed([]),
+
       exec: execIn,
     } satisfies Interface;
   });

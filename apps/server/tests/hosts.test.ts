@@ -34,6 +34,7 @@ import {
   firstHost,
   patched,
   request,
+  seed,
   restartedHost,
   running,
   stubHost,
@@ -108,8 +109,9 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             throw new Error("a plane without a host");
           }
 
-          yield* client.createMachine(request("one"));
-          yield* client.createMachine(request("two"));
+          yield* seed(client);
+          yield* client.createMachine(request);
+          yield* client.createMachine(request);
           yield* host.dispose;
           yield* eventually(
             client.listHosts(),
@@ -149,17 +151,16 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           const client = yield* clientOf(served.url);
 
-          yield* client.createMachine(request("dev", { host: "smolvm" }));
-          yield* patched(served.store, "dev", { host: "flaky" });
+          yield* seed(client);
+          const { id: dev } = yield* client.createMachine(request);
+          yield* patched(served.store, dev, { host: "flaky" });
 
           for (const _ of [1, 2]) {
-            yield* Effect.flip(
-              client.execMachine({ id: "dev", argv: ["true"] })
-            );
+            yield* Effect.flip(client.execMachine({ id: dev, argv: ["true"] }));
           }
 
           yield* client.getCapacity();
-          yield* Effect.flip(client.execMachine({ id: "dev", argv: ["true"] }));
+          yield* Effect.flip(client.execMachine({ id: dev, argv: ["true"] }));
 
           expect(
             lines.filter((line) => /^\w+ host flaky /u.test(line))
@@ -287,11 +288,11 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             message: `this host runs clankerbox 0.42.0 and the caller is ${version}; their major.minor must match`,
           });
 
-          const { sizes: _, ...unsized } = info.traits;
+          const { platform: _, ...oldTraits } = info.traits;
 
           const another = yield* stubHost(200, {
             ...info,
-            traits: unsized,
+            traits: oldTraits,
           });
 
           const seen = yield* Effect.forEach(
@@ -389,11 +390,12 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             const client = yield* clientOf(served.url);
             const report = yield* client.getCapacity();
 
-            yield* client.createMachine(request("dev", { host: "smolvm" }));
-            yield* patched(served.store, "dev", { host: "paged" });
+            yield* seed(client);
+            const { id: dev } = yield* client.createMachine(request);
+            yield* patched(served.store, dev, { host: "paged" });
 
             const exec = yield* Effect.flip(
-              client.execMachine({ id: "dev", argv: ["true"] })
+              client.execMachine({ id: dev, argv: ["true"] })
             );
 
             expect(
@@ -437,11 +439,12 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           const client = yield* clientOf(served.url);
 
-          yield* client.createMachine(request("dev", { host: "smolvm" }));
-          yield* patched(served.store, "dev", { host: "stopping" });
+          yield* seed(client);
+          const { id: dev } = yield* client.createMachine(request);
+          yield* patched(served.store, dev, { host: "stopping" });
 
           const exec = yield* Effect.flip(
-            client.execMachine({ id: "dev", argv: ["true"] })
+            client.execMachine({ id: dev, argv: ["true"] })
           );
 
           expect(exec).toMatchObject({
@@ -463,13 +466,14 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const began = path.join(host.dir, "began");
           const ran = path.join(host.dir, "ran");
 
-          yield* client.createMachine(request("dev"));
-          yield* client.createMachine(request("other"));
+          yield* seed(client);
+          const { id: dev } = yield* client.createMachine(request);
+          const { id: other } = yield* client.createMachine(request);
 
           const cut = yield* Effect.forkChild(
             Effect.flip(
               client.execMachine({
-                id: "dev",
+                id: dev,
                 argv: [
                   "/bin/sh",
                   "-c",
@@ -491,7 +495,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const [took, meanwhile] = yield* Effect.timed(
             Effect.flip(
               client.execMachine({
-                id: "other",
+                id: other,
                 argv: ["/bin/sh", "-c", `: >"${ran}"`],
               })
             )
@@ -518,7 +522,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           expect(
             host.fake.calls
               .slice(beforeStop)
-              .filter((call) => call.endsWith(" other"))
+              .filter((call) => call.endsWith(` ${other}`))
           ).toStrictEqual([]);
           expect(yield* Effect.flip(read(ran))).toBeDefined();
         }),
@@ -551,11 +555,12 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           const client = yield* clientOf(served.url);
 
-          yield* client.createMachine(request("dev", { host: "smolvm" }));
-          yield* patched(served.store, "dev", { host: "ending" });
+          yield* seed(client);
+          const { id: dev } = yield* client.createMachine(request);
+          yield* patched(served.store, dev, { host: "ending" });
 
           const executed = yield* client.execMachine({
-            id: "dev",
+            id: dev,
             argv: ["true"],
             timeoutSeconds,
           });
@@ -585,13 +590,14 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           const client = yield* clientOf(served.url);
 
-          yield* client.createMachine(request("dev", { host: "smolvm" }));
-          yield* patched(served.store, "dev", { host: "gone" });
+          yield* seed(client);
+          const { id: dev } = yield* client.createMachine(request);
+          yield* patched(served.store, dev, { host: "gone" });
 
           const report = yield* client.getCapacity();
 
           const exec = yield* Effect.flip(
-            client.execMachine({ id: "dev", argv: ["true"] })
+            client.execMachine({ id: dev, argv: ["true"] })
           );
 
           expect([report.unreported[0]?.problem, exec.message]).toStrictEqual([
@@ -669,13 +675,14 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           const client = yield* clientOf(served.url);
 
-          yield* client.createMachine(request("dev", { host: "smolvm" }));
-          yield* patched(served.store, "dev", { host: "old" });
+          yield* seed(client);
+          const { id: dev } = yield* client.createMachine(request);
+          yield* patched(served.store, dev, { host: "old" });
 
           const report = yield* client.getCapacity();
 
           const exec = yield* Effect.flip(
-            client.execMachine({ id: "dev", argv: ["true"] })
+            client.execMachine({ id: dev, argv: ["true"] })
           );
 
           expect(

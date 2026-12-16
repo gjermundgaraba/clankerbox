@@ -54,7 +54,7 @@ import * as Home from "./home.ts";
 import * as Launchd from "./launchd.ts";
 import * as Locks from "./locks.ts";
 import { names, tartRuns } from "./runs.ts";
-import { diskGibOf, traits } from "./traits.ts";
+import { diskGiBOf, traits } from "./traits.ts";
 
 export const TartSettings = Schema.Struct({
   binary: Schema.String,
@@ -140,7 +140,7 @@ export const machineName = (host: string, machine: Identity): Handle =>
   Handle.make(`cbx-${host}-m-${machine.name}-${machine.instance.slice(0, 8)}`);
 
 export const copyName = (host: string, copy: Identity): Handle =>
-  Handle.make(`cbx-${host}-c-${copy.name}-${copy.instance.slice(0, 8)}`);
+  Handle.make(`cbx-${host}-c-${copy.instance}`);
 
 export const jobsDir = (stateDir: string): string =>
   path.join(stateDir, "launchd");
@@ -154,8 +154,15 @@ const program = (binary: string, vm: string): readonly string[] => [
 ];
 
 // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L302
-export const diskGb = (diskGib: number): number =>
-  Math.ceil((diskGib * 1024 ** 3) / 1e9);
+export const diskGb = (diskGiB: number): number =>
+  Math.ceil((diskGiB * 1024 ** 3) / 1e9);
+
+const checkSize: Interface["checkSize"] = ({ cpu, memoryMiB, diskGiB }) =>
+  cpu > 0xff_ff_ff_ff || memoryMiB > 0xff_ff_ff_ff || diskGiB > 0xff_ff_ff_ff
+    ? new Unsizable({
+        message: "the requested allocation exceeds Tart's numeric limits",
+      })
+    : undefined;
 
 const xml = (text: string): string =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -209,10 +216,10 @@ const decodeInfo = Schema.decodeUnknownEffect(
   )
 );
 
-const sizeFlags = ({ cpu, ramMib, diskGib }: Sizing): readonly string[] => [
+const sizeFlags = ({ cpu, memoryMiB, diskGiB }: Sizing): readonly string[] => [
   ...(cpu === undefined ? [] : ["--cpu", String(cpu)]),
-  ...(ramMib === undefined ? [] : ["--memory", String(ramMib)]),
-  ...(diskGib === undefined ? [] : ["--disk-size", String(diskGb(diskGib))]),
+  ...(memoryMiB === undefined ? [] : ["--memory", String(memoryMiB)]),
+  ...(diskGiB === undefined ? [] : ["--disk-size", String(diskGb(diskGiB))]),
 ];
 
 export const minimumVersion = "2.42.0";
@@ -388,12 +395,13 @@ export const make = (
         })
     );
 
-    const onTheMac = Effect.map(
-      Effect.flatMap(
-        run("/bin/ps", ["-axo", "pid=,ucomm=,args="], "ps"),
-        (ran) => expect(ran, "ps")
-      ),
-      ({ stdout }) => tartRuns(stdout, settings.binary)
+    const processList = Effect.flatMap(
+      run("/bin/ps", ["-axo", "pid=,ucomm=,args="], "ps"),
+      (ran) => expect(ran, "ps")
+    );
+
+    const onTheMac = Effect.map(processList, ({ stdout }) =>
+      tartRuns(stdout, settings.binary)
     );
 
     const runsWith = (vm: string, holder: number) =>
@@ -672,10 +680,29 @@ export const make = (
         }
       });
 
+    const noPendingClone = (vm: string) =>
+      Effect.gen(function* () {
+        const { stdout } = yield* processList;
+
+        if (
+          stdout
+            .split("\n")
+            .some(
+              (line) =>
+                line.includes(" clone ") && line.trimEnd().endsWith(` ${vm}`)
+            )
+        ) {
+          return yield* new Internal({
+            message: `A Tart clone into ${vm} is still running`,
+          });
+        }
+      });
+
     const removed = (vm: string) =>
       Effect.gen(function* () {
         const { target, plist: file, log } = job(vm);
 
+        yield* noPendingClone(vm);
         yield* deleteVm(vm);
 
         yield* launchctl(["bootout", target], `bootout ${vm}`, [0, 3]);
@@ -713,7 +740,7 @@ export const make = (
           )
         );
 
-        return Disk !== null && diskGibOf(Disk) === sizes.diskGib
+        return Disk !== null && diskGiBOf(Disk) === sizes.diskGiB
           ? [...flags.slice(0, at), ...flags.slice(at + 2)]
           : flags;
       });
@@ -731,13 +758,13 @@ export const make = (
 
         if (ran.exitCode !== 0 && ran.stderr.includes(shrinkRefusal)) {
           return yield* new Unsizable({
-            message: `machine ${machine.name}'s disk of ${formatGib(sizes.diskGib)} is below the disk Tart holds for it, and Tart only grows a disk: ${lastLines(ran.stderr)}`,
+            message: `machine ${machine.name}'s disk of ${formatGib(sizes.diskGiB)} is below the disk Tart holds for it, and Tart only grows a disk: ${lastLines(ran.stderr)}`,
           });
         }
 
         if (ran.exitCode !== 0 && ran.stderr.includes(minimumRefusal)) {
           return yield* new Unsizable({
-            message: `machine ${machine.name}'s ${formatCpu(sizes.cpu)} and ${formatMib(sizes.ramMib)} are below what its guest takes: ${lastLines(ran.stderr)}`,
+            message: `machine ${machine.name}'s ${formatCpu(sizes.cpu)} and ${formatMib(sizes.memoryMiB)} are below what its guest takes: ${lastLines(ran.stderr)}`,
           });
         }
 
@@ -789,7 +816,7 @@ export const make = (
 
     return {
       version: reported,
-      baseImages: "haveLoginUser",
+      checkSize,
       reach: {
         _tag: "relayed",
         dial: (machine) =>
@@ -818,6 +845,8 @@ export const make = (
       traits,
       find: Effect.fn("Tart.find")(function* (machine) {
         const handle = vmOf(machine);
+
+        yield* noPendingClone(handle);
 
         if (yield* home.countsAsVm(handle)) {
           return handle;
@@ -854,8 +883,8 @@ export const make = (
           handle,
           sizes: {
             cpu: machine.cpu,
-            ramMib: machine.ramMib,
-            diskGib: machine.diskGib,
+            memoryMiB: machine.memoryMiB,
+            diskGiB: machine.diskGiB,
           },
         }))
       ),
@@ -880,7 +909,7 @@ export const make = (
       delete: Effect.fn("Tart.delete")((machine) =>
         machine.handle === undefined ? Effect.void : removed(machine.handle)
       ),
-      copiesOf: () => Effect.succeed([]),
+
       publish: Effect.fn("Tart.publish")(function* (machine, copy) {
         const observed = yield* state(machine.handle);
 
@@ -913,8 +942,8 @@ export const make = (
             decodeInfo(ran.stdout).pipe(
               Effect.map(({ CPU, Memory, Disk }) => ({
                 cpu: CPU,
-                ramMib: Memory,
-                diskGib: Disk === null ? undefined : diskGibOf(Disk),
+                memoryMiB: Memory,
+                diskGiB: Disk === null ? undefined : diskGiBOf(Disk),
               })),
               Effect.mapError(
                 (error) =>
@@ -926,8 +955,11 @@ export const make = (
         );
       }),
       deleteCopy: Effect.fn("Tart.deleteCopy")((copy) =>
-        Effect.asVoid(
-          call(["delete", copy.handle], `delete ${copy.handle}`, [0, 2])
+        Effect.andThen(
+          noPendingClone(copy.handle),
+          Effect.asVoid(
+            call(["delete", copy.handle], `delete ${copy.handle}`, [0, 2])
+          )
         )
       ),
       exec: Effect.fn("Tart.exec")((machine, { argv, stdin }) => {

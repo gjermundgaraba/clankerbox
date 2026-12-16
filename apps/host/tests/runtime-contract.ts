@@ -1,10 +1,5 @@
 import { describe, it } from "@effect/vitest";
-import {
-  Capacity,
-  classOf,
-  Missing,
-  sizeClasses,
-} from "@gjermundgaraba/clankerbox-sdk";
+import { Capacity, Missing } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Fiber, Schedule, Stream } from "effect";
 import type { Scope } from "effect";
 import { expect } from "vite-plus/test";
@@ -51,6 +46,7 @@ export interface Subject {
   readonly name: string;
   readonly image: string;
   readonly sizes: Sizes;
+  readonly larger?: Sizes;
   readonly lacks?: Readonly<Partial<Record<Fault, string>>>;
   readonly runsNoGuest?: string | undefined;
   readonly ownDisk?: string | undefined;
@@ -100,8 +96,6 @@ const third = "fedcba98".repeat(4);
 
 const fourth = "89abcdef".repeat(4);
 
-const fifth = "13579bdf".repeat(4);
-
 const outputOf = (execution: Execution) =>
   Stream.mkString(Stream.decodeText(execution.output));
 
@@ -128,25 +122,6 @@ const marks = (runtime: Runtime, machine: Sized) =>
     machine,
     `printf '%s,' "$(cat "$root/etc/clankerbox-mark" 2>/dev/null)" "$(cat "$root/dev/shm/clankerbox-mark" 2>/dev/null)"`
   );
-
-const offeredSizes = ({ traits }: Runtime): readonly Sizes[] =>
-  traits.sizes.map((size) => sizeClasses[size]);
-
-const largerCopy = (runtime: Runtime, from: Sizes): Sizes => {
-  const larger =
-    classOf(from) === undefined
-      ? { ...from, ramMib: from.ramMib * 2, diskGib: from.diskGib * 2 }
-      : offeredSizes(runtime).find(
-          (sizes) => sizes.ramMib > from.ramMib && sizes.diskGib > from.diskGib
-        );
-
-  expect(
-    larger,
-    `a size larger than ${JSON.stringify(from)} to copy into`
-  ).toBeDefined();
-
-  return larger ?? from;
-};
 
 export const runtimeContract = (subject: Subject): void => {
   const lacking = subject.lacks ?? {};
@@ -304,7 +279,12 @@ export const runtimeContract = (subject: Subject): void => {
             yield* runtime.stop(source);
             const build = { name: "build", instance: second };
             const handle = yield* runtime.publish(source, build);
-            const larger = largerCopy(runtime, subject.sizes);
+
+            const larger = subject.larger ?? {
+              ...subject.sizes,
+              memoryMiB: subject.sizes.memoryMiB * 2,
+              diskGiB: subject.sizes.diskGiB * 2,
+            };
 
             const create = Effect.fnUntraced(function* (
               name: string,
@@ -350,7 +330,7 @@ export const runtimeContract = (subject: Subject): void => {
     );
 
     it.live(
-      "answers publication with the handle it derives from the copy's identity, where it derives one, and a delete of a derived one it doesn't hold is done",
+      "answers publication with the handle it derives from the copy's identity, and a delete of a derived one it doesn't hold is done",
       () =>
         withFixture(({ runtime }) =>
           Effect.gen(function* () {
@@ -362,13 +342,10 @@ export const runtimeContract = (subject: Subject): void => {
             const handle = yield* runtime.publish(machine, build);
             const absent = runtime.derivedCopyHandle(unheld);
 
-            if (absent !== undefined) {
-              yield* runtime.deleteCopy({ ...unheld, handle: absent });
-            }
-
+            yield* runtime.deleteCopy({ ...unheld, handle: absent });
             yield* runtime.deleteCopy({ ...build, handle });
 
-            expect(runtime.derivedCopyHandle(build) ?? handle).toBe(handle);
+            expect(runtime.derivedCopyHandle(build)).toBe(handle);
           })
         )
     );
@@ -411,16 +388,10 @@ export const runtimeContract = (subject: Subject): void => {
         Effect.gen(function* () {
           const from = subject.sizes;
 
-          const to = offeredSizes(runtime).find(
-            (sizes) =>
-              (sizes.cpu !== from.cpu || sizes.ramMib !== from.ramMib) &&
-              sizes.ramMib >= from.ramMib &&
-              sizes.diskGib >= from.diskGib
-          );
-
-          if (to === undefined) {
-            return;
-          }
+          const to = subject.larger ?? {
+            ...from,
+            memoryMiB: from.memoryMiB * 2,
+          };
 
           const machine = yield* made(runtime, "dev");
 
@@ -431,8 +402,8 @@ export const runtimeContract = (subject: Subject): void => {
 
           expect({
             cpu: read.cpu ?? from.cpu,
-            ramMib: read.ramMib ?? from.ramMib,
-            diskGib: read.diskGib ?? from.diskGib,
+            memoryMiB: read.memoryMiB ?? from.memoryMiB,
+            diskGiB: read.diskGiB ?? from.diskGiB,
           }).toStrictEqual(to);
         })
       )
@@ -531,64 +502,6 @@ export const runtimeContract = (subject: Subject): void => {
           }).toStrictEqual({ output: "hello from the host\n", exitCode: 0 });
         })
       )
-    );
-
-    it.live(
-      "finds each copy published from a machine by its row's name or among the machine's copies, which list only its own, after its delete too, and deletes each it lists",
-      () =>
-        withFixture(({ runtime }) =>
-          Effect.gen(function* () {
-            const machine = yield* made(runtime, "dev");
-            const other = yield* made(runtime, "other", second);
-
-            yield* runtime.stop(machine);
-            yield* runtime.stop(other);
-
-            const published = yield* Effect.forEach(
-              [
-                { name: "kept", instance: third },
-                { name: "build", instance: fourth },
-              ],
-              (copy) =>
-                Effect.map(runtime.publish(machine, copy), (handle) => ({
-                  copy,
-                  handle,
-                }))
-            );
-
-            yield* runtime.publish(other, { name: "theirs", instance: fifth });
-
-            const listed = Effect.map(runtime.copiesOf(machine), (held) =>
-              held.map(({ handle }) => handle).toSorted()
-            );
-
-            const before = yield* listed;
-
-            yield* runtime.delete(machine);
-
-            const unfound = published.filter(
-              ({ copy, handle }) =>
-                runtime.derivedCopyHandle(copy) !== handle &&
-                !before.includes(handle)
-            );
-
-            expect(unfound).toStrictEqual([]);
-            expect(
-              before.filter(
-                (handle) => !published.some((each) => each.handle === handle)
-              )
-            ).toStrictEqual([]);
-            expect(yield* listed).toStrictEqual(before);
-
-            yield* Effect.forEach(
-              yield* runtime.copiesOf(machine),
-              runtime.deleteCopy,
-              { discard: true }
-            );
-
-            expect(yield* listed).toStrictEqual([]);
-          })
-        )
     );
 
     it.live.skipIf(!rented)(

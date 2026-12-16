@@ -18,7 +18,7 @@ export const hostRows = (hosts: readonly Host[]) => [
     "VERSION",
     "RUNTIME_VERSION",
     "BASES",
-    "SIZES",
+    "PLATFORM",
     "PROBLEM",
   ],
   ...hosts.map((host) => [
@@ -28,13 +28,13 @@ export const hostRows = (hosts: readonly Host[]) => [
     host.version ?? "-",
     host.runtimeVersion ?? "-",
     host.bases.join(",") || "-",
-    host.sizes.join(",") || "-",
+    host.platform ?? "-",
     host.problem ?? "-",
   ]),
 ];
 
 const resourceNames = new Map([
-  ["ramMib", "ram"],
+  ["memoryMiB", "ram"],
   ["runningVms", "running-vms"],
 ]);
 
@@ -44,7 +44,7 @@ const roughGib = (mib: number): string =>
 export const usageRows = (usage: readonly Usage[]) => [
   ["HOST", "RESOURCE", "USED", "LIMIT"],
   ...usage.map((row) => {
-    const amount = row.resource === "ramMib" ? roughGib : String;
+    const amount = row.resource === "memoryMiB" ? roughGib : String;
 
     return [
       row.host,
@@ -76,7 +76,7 @@ const encodeCapacity = Schema.encodeSync(CapacityReport);
 
 export const hosts = listCommand({
   name: "hosts",
-  description: `${actionsByName.listHosts.description} Prints whether each answers, with its runtime, versions, bases and the size classes it offers.`,
+  description: `${actionsByName.listHosts.description} Prints whether each answers, with its runtime, versions, bases and platform.`,
   key: "hosts",
   read: (client) => client.listHosts(),
   encode: encodeHost,

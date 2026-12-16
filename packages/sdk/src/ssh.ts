@@ -18,43 +18,19 @@ export interface SshTarget {
   readonly hostKey: string;
 }
 
-const noLoginBecause = ({
-  id,
-  hostKey,
-  template,
-  state,
-  desired,
-  phase,
-}: Machine) => {
-  if (hostKey === undefined && !isResting(phase)) {
-    return `its host has no SSH host key on record for it yet: a host reads one as it prepares a machine, and one made from a base only where its host prepares it; see clankerbox get ${id}`;
-  }
-
-  const unprepared =
-    "its host has no SSH host key on record for it, as for a machine made from a base the host didn't prepare";
-
+const noLoginBecause = ({ id, hostKey, state, desired, phase }: Machine) => {
   if (state === "stopped" && desired === "stopped") {
-    const start = `its VM doesn't run, so start it with clankerbox start ${id}`;
-
-    return hostKey === undefined && template === undefined
-      ? `${start}; ${unprepared}, so then reach it with clankerbox exec, or create it from a template`
-      : start;
+    return `its VM doesn't run, so start it with clankerbox start ${id}`;
   }
 
   if (hostKey === undefined) {
-    return template === undefined
-      ? `${unprepared}; reach it with clankerbox exec, or create it from a template`
-      : `its host has no SSH host key on record for it; see clankerbox get ${id}`;
+    return `its host has no SSH host key on record for it${isResting(phase) ? "" : " yet"}; see clankerbox get ${id}`;
   }
 
   return `see clankerbox get ${id}`;
 };
 
-/**
- * A machine with no `ssh` login is `WrongState`, saying why: no host key on record yet, on a
- * machine not yet prepared, or at all, as for one made from a base its host didn't prepare, or a
- * VM that doesn't run, which a start runs. So is one whose login's host is not an IP address.
- */
+/** A machine without a login, host key or valid IP address is `WrongState`. */
 export const sshTarget = (
   machine: Machine
 ): Effect.Effect<SshTarget, WrongState> => {

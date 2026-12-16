@@ -85,7 +85,7 @@ const clientFiles = (run: string, url: string) =>
       yield* write(path.join(run, "recipes", name, "setup.sh"), recipe);
       yield* write(
         path.join(run, "recipes", `${name}.yaml`),
-        `base: ${base}\nsize: small\nruntime: ${runtime}\nsetup: ${name}\n`
+        `source: {type: base, platform: ${runtime === "tart" ? "macos" : "linux"}, name: ${base}}\ncpu: 2\nmemoryMiB: 4096\ndiskGiB: 80\nsetup: ${name}\n`
       );
     }
 

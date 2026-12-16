@@ -43,10 +43,10 @@ export const inUse = <E>(
   });
 
 export const allotted = (
-  running: ReadonlyArray<Pick<MachineRef, "cpu" | "ramMib">>,
+  running: ReadonlyArray<Pick<MachineRef, "cpu" | "memoryMiB">>,
   unread: ReadonlyArray<Pick<MachineRef, "name">>
 ): readonly Reading[] =>
-  (["cpu", "ramMib"] as const).map((resource): Reading =>
+  (["cpu", "memoryMiB"] as const).map((resource): Reading =>
     unread.length > 0
       ? { resource, unread: unread.map(({ name }) => name) }
       : {

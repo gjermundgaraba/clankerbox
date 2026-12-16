@@ -2,8 +2,7 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { Deferred, Effect, Layer } from "effect";
 import { HttpClient } from "effect/http";
 
-import { image } from "../src/platform/boat/boat.ts";
-import { fakeBoat } from "./fake-boat.ts";
+import { fakeBoat, image } from "./fake-boat.ts";
 import { suitePorts } from "./port-slot.ts";
 import { startHostOver } from "./support.ts";
 

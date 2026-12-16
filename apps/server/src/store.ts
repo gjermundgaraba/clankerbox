@@ -1,7 +1,8 @@
 import { Handle } from "@clankerbox/host-contract";
 import type { Step } from "@clankerbox/host-contract";
 import {
-  Build,
+  Origin,
+  Platform,
   Desired,
   HostError,
   Labels,
@@ -11,19 +12,18 @@ import {
   Sizes,
   Unasked,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Conflict, Internal, Phase } from "@gjermundgaraba/clankerbox-sdk";
-import { Context, Effect, Schema, SchemaGetter } from "effect";
 import type {
-  Array as Arr,
-  DateTime,
-  Result,
-  Scope,
-  Duration,
-  Option,
-} from "effect";
+  Conflict,
+  Internal,
+  Phase,
+  Snapshot,
+  SnapshotOperation,
+} from "@gjermundgaraba/clankerbox-sdk";
+import { Context, Effect, Schema, SchemaGetter } from "effect";
+import type { DateTime, Latch, Scope, Option } from "effect";
 
 import type { CopyRow } from "./copy-chart.ts";
-import type { MachineRow } from "./machine-chart.ts";
+import type { Read, MachineRow } from "./machine-chart.ts";
 
 export type { MachineState } from "@clankerbox/host-contract";
 
@@ -43,19 +43,15 @@ const UndefinedFromNull = <S extends Schema.Top>(schema: S) =>
   );
 
 export const Source = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("base") }),
-  Schema.Struct({ kind: Schema.Literal("build") }),
+  Schema.Struct({ kind: Schema.Literal("base"), binding: Schema.String }),
+
   Schema.Struct({
     kind: Schema.Literal("copy"),
     name: Schema.String,
-    template: Schema.String,
   }),
 ]);
 
 export type Source = typeof Source.Type;
-
-export const templateOf = (source: Source): string | undefined =>
-  source.kind === "copy" ? source.template : undefined;
 
 export const Lease = Schema.Struct({
   resource: Schema.Literals(["machine", "copy"]),
@@ -65,7 +61,7 @@ export const Lease = Schema.Struct({
 
 export type Lease = typeof Lease.Type;
 
-export type Watched = Lease["resource"] | "template";
+export type Watched = Lease["resource"] | "snapshotOperation";
 
 export const notFound = (resource: Lease["resource"], name: string): NotFound =>
   new NotFound({ message: `no ${resource} ${name}`, id: name });
@@ -119,10 +115,11 @@ const made = {
   name: Schema.String,
   instance: Schema.String,
   createdAt: Schema.DateTimeUtcFromString,
-  base: Schema.String,
+  origin: Schema.fromJsonString(Origin),
+  platform: Platform,
   cpu: Schema.Int,
-  ramMib: Schema.Int,
-  diskGib: Schema.Int,
+  memoryMiB: Schema.Int,
+  diskGiB: Schema.Int,
   host: Schema.String,
   handle: UndefinedFromNull(Handle),
   error: UndefinedFromNull(Schema.fromJsonString(HostError)),
@@ -137,6 +134,7 @@ export const Facts = Schema.Struct({
   prepared: Schema.BooleanFromBit,
   resize: UndefinedFromNull(Schema.fromJsonString(Sizes)),
   source: Schema.fromJsonString(Source),
+  owner: UndefinedFromNull(Schema.String),
   hostKey: UndefinedFromNull(Schema.String),
   undoneAt: UndefinedFromNull(Schema.DateTimeUtcFromString),
   boots: Schema.Int,
@@ -151,37 +149,18 @@ export type ShownPhase = "publishing" | "ready" | "failed" | "deleting";
 export const CopyFacts = Schema.Struct({
   ...made,
   machine: Schema.String,
-  failedAt: UndefinedFromNull(Schema.DateTimeUtcFromString),
   builderInstance: Schema.String,
   build: Schema.String,
 });
 
 export type CopyFacts = typeof CopyFacts.Type;
 
-export const BuildRow = Schema.Struct({
-  number: Schema.Int,
-  createdAt: Schema.DateTimeUtcFromString,
-  phase: Build.fields.phase,
-  error: UndefinedFromNull(Schema.fromJsonString(HostError)),
-  host: Schema.String,
-  builder: UndefinedFromNull(Schema.String),
-  base: Schema.String,
-  cpu: Schema.Int,
-  ramMib: Schema.Int,
-  diskGib: Schema.Int,
-  setupTimeoutSeconds: UndefinedFromNull(Schema.Int),
-});
-
-export type BuildRow = typeof BuildRow.Type;
-
-export const TemplateFacts = Schema.Struct({
-  name: Schema.String,
-  createdAt: Schema.DateTimeUtcFromString,
-});
-
-export type TemplateRow = typeof TemplateFacts.Type & {
-  readonly builds: Arr.NonEmptyReadonlyArray<BuildRow>;
-};
+export interface Pending {
+  readonly operation: SnapshotOperation;
+  readonly builder: MachineRow | undefined;
+  readonly output: CopyRow | undefined;
+  readonly retire: boolean;
+}
 
 export interface Rows {
   readonly machine: MachineRow;
@@ -225,8 +204,10 @@ export interface Interface {
     name: string
   ) => Effect.Effect<Option.Option<MachineRow>, Internal>;
   readonly insertMachine: (
-    row: MachineRow
-  ) => Effect.Effect<void, Conflict | Internal>;
+    row: MachineRow,
+    read?: Read,
+    snapshot?: string
+  ) => Effect.Effect<MachineRow, Conflict | Internal>;
   readonly advance: <K extends Lease["resource"]>(
     resource: K,
     name: string,
@@ -234,30 +215,33 @@ export interface Interface {
   ) => Effect.Effect<Advanced<Rows[K]>, Internal>;
   readonly expire: (before: DateTime.Utc) => Effect.Effect<void, Internal>;
   readonly copies: Effect.Effect<readonly CopyRow[], Internal>;
-  readonly publishedBy: (
-    builderInstance: string
-  ) => Effect.Effect<readonly Handle[], Internal>;
   readonly findCopy: (
     name: string
-  ) => Effect.Effect<Option.Option<CopyRow>, Internal>;
-  readonly findBuildCopy: (
-    build: string,
-    host: string
   ) => Effect.Effect<Option.Option<CopyRow>, Internal>;
   readonly insertCopy: (
     row: CopyRow
   ) => Effect.Effect<void, Conflict | Internal>;
-  readonly templates: Effect.Effect<readonly TemplateRow[], Internal>;
-  readonly findTemplate: (
+  readonly snapshots: Effect.Effect<readonly Snapshot[], Internal>;
+  readonly findSnapshot: (
     name: string
-  ) => Effect.Effect<Option.Option<TemplateRow>, Internal>;
-  readonly advanceTemplate: <A extends TemplateRow | "removed", E>(
-    name: string,
-    decide: (
-      found: Option.Option<TemplateRow>,
-      lastBuild: number
-    ) => Result.Result<A, E>
-  ) => Effect.Effect<A, E | Internal>;
+  ) => Effect.Effect<Option.Option<Snapshot>, Internal>;
+  readonly current: (
+    name: string
+  ) => Effect.Effect<Option.Option<CopyRow>, Internal>;
+  readonly findSnapshotOperation: (
+    id: string
+  ) => Effect.Effect<Option.Option<SnapshotOperation>, Internal>;
+  readonly deleteSnapshot: (
+    name: string
+  ) => Effect.Effect<void, NotFound | Internal>;
+  readonly finishSnapshot: (
+    id: string,
+    error?: HostError
+  ) => Effect.Effect<void, Internal>;
+  readonly pending: (
+    after: string
+  ) => Effect.Effect<readonly Pending[], Internal>;
+  readonly changed: Latch.Latch;
   readonly operationOn: <K extends Lease["resource"]>(
     resource: K,
     name: string
@@ -275,27 +259,42 @@ export class Store extends Context.Service<Store, Interface>()(
   "@clankerbox/server/Store"
 ) {}
 
+export const forPending = (
+  store: Interface,
+  each: (pending: Pending) => Effect.Effect<void, Internal>
+) =>
+  Effect.gen(function* () {
+    let after = "";
+
+    for (;;) {
+      const batch = yield* store.pending(after);
+
+      if (batch.length === 0) {
+        return;
+      }
+
+      for (const work of batch) {
+        yield* each(work);
+        after = work.operation.id;
+      }
+    }
+  });
+
 export const readUntil = <A, E>(
   store: Pick<Interface, "watch">,
   resource: Watched,
   name: string,
   read: Effect.Effect<A, E>,
-  done: (found: A) => boolean,
-  orEvery?: Duration.Duration
+  done: (found: A) => boolean
 ): Effect.Effect<A, E> =>
   Effect.scoped(
     Effect.gen(function* () {
       const written = yield* store.watch(resource, name);
 
-      const wake =
-        orEvery === undefined
-          ? written
-          : Effect.timeoutOption(written, orEvery);
-
       const until = (found: A): Effect.Effect<A, E> =>
         done(found)
           ? Effect.succeed(found)
-          : Effect.flatMap(Effect.andThen(wake, read), until);
+          : Effect.flatMap(Effect.andThen(written, read), until);
 
       return yield* Effect.flatMap(read, until);
     })

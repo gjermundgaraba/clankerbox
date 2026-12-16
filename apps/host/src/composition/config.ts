@@ -97,6 +97,17 @@ const resolveConfig = (
     const path = yield* Path.Path;
     const relative = (given: string) => path.resolve(directory, given);
     const runtime = yield* chosenRuntime(decoded.runtime);
+
+    if (runtime.name !== "boat") {
+      for (const [name, image] of Object.entries(decoded.bases)) {
+        if (!/^\S+@sha256:[a-f0-9]{64}$/u.test(image)) {
+          return yield* new Invalid({
+            message: `bases.${name}: pin the image by its SHA-256 digest`,
+          });
+        }
+      }
+    }
+
     const machinePorts = decoded.machinePorts ?? defaultMachinePorts;
     const { listen, publish, ...rest } = decoded;
 

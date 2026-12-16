@@ -138,11 +138,11 @@ Each: what Tart does, where, and what of ours depends on it.
   by `diskutil image resize --size <n>G` (`performASIFResize`), with
   `diskutil` found on `PATH`, and its current size is read with `diskutil
   image info --plist` (`Diskutil.imageInfo`, Diskutil.swift). Ours: `diskGb`
-  rounds `diskGib` up, `shrinkRefusal` matches both texts and makes it
+  rounds `diskGiB` up, `shrinkRefusal` matches both texts and makes it
   `Unsizable`, and `searchPath` holds `/usr/sbin`, where `diskutil` is. The
   pinned base's disk is ASIF with a 140 GB capacity, which `diskutil` reports
   as 140000002048 bytes, so `--disk-size 140`, 130 GiB rounded up, is refused
-  as a shrink too, and a `diskGib` below 131 is `Unsizable`; the file holds
+  as a shrink too, and a `diskGiB` below 131 is `Unsizable`; the file holds
   about 90 GB of it. Growing it one GB took 12.5 s on a VM, and `tart`, in
   `tart.ts`, runs a command under no deadline, so a `set` waits it out.
 - `tart set` saves `--cpu` and `--memory` (MiB) to the VM's config before it
@@ -161,8 +161,7 @@ Each: what Tart does, where, and what of ours depends on it.
   once it refused a smaller disk, and the control plane starts it again; `resize` passes the vCPUs, memory and disk the
   request names, a create from a base sets all three, and a clone sets only
   those that differ from its build's (`sizeFlags`); `set`
-  makes `minimumRefusal` `Unsizable`, for a create too; the largest size
-  class, 16 vCPUs and a 251G disk, is far inside what a `UInt16` holds;
+  makes `minimumRefusal` `Unsizable`, for a create too;
   `sizes` and
   `decodeInfo` read the VM back after every resize, and after a resize its
   host lost, leaving out a null `Disk`, which `sizedBy` fills with the disk the
@@ -178,7 +177,7 @@ Each: what Tart does, where, and what of ours depends on it.
   from its next boot. Checked from source, not yet on a VM.
 - `tart get` opens local VMs only (`VMStorageLocal().open`,
   Commands/Get.swift), not an OCI reference, and `tart list` reports no
-  OS (`VMInfo`, Commands/List.swift). Ours: no check of `diskGib` against the
+  OS (`VMInfo`, Commands/List.swift). Ours: no check of `diskGiB` against the
   base before the create; Tart's refusal at `tart set` is the check.
 
 **State, stop and capacity**
@@ -428,7 +427,7 @@ times, and the disk's capacity and format)
   `config.test.ts`), then `vp run --no-cache ready`. Change the fake's answers
   only to match Tart's real output at the target.
 - On the base, in the private `TART_HOME`: `tart list`'s `Disk` of the cached
-  image, for README's capacity and `diskGib` floor; a clone, `tart set
+  image, for README's capacity and `diskGiB` floor; a clone, `tart set
   --random-serial`, and `tart run` with `program`'s flags (`--no-graphics
   --net-softnet-block=@host`), timing the first exec that
   answers; then over `tart exec -i <vm> sudo -n /bin/bash -c`, the guest
@@ -455,7 +454,7 @@ times, and the disk's capacity and format)
   target's tag and the line its code now sits on, edit a claim only where the
   target changed it, and add claims the new release introduced.
 - Set the new base in README (the reference, its macOS and
-  Xcode, its disk's format and capacity and the `diskGib` floor they give) and
+  Xcode, its disk's format and capacity and the `diskGiB` floor they give) and
   "The base" above, and move the claims the VM check changed.
 - Tell the operator how to move: first to the clankerbox release whose
   `testedVersion` is the target, which still starts under the old Tart, then
@@ -467,11 +466,8 @@ times, and the disk's capacity and format)
 - And how the base moves: `tart pull` the new reference as the host's user,
   into its Tart home, then set it as `bases.macos` in the host's config and
   restart the host.
-  Machines and builds made from the old base keep their disks. A template
-  keeps cloning its current build, made from the old base, until
-  `clankerbox template build NAME.yaml` runs again; `template get` shows each
-  build's `image`. A create from the base, with no template, takes the new
-  base at once. The old image stays in the Tart home's OCI cache until
+  Machines and snapshots made from the old base keep their disks. Rebuild
+  each name that should use the new base with `clankerbox snapshot build NAME.yaml`. The old image stays in the Tart home's OCI cache until
   `tart delete` or `tart prune` removes it.
 - Report the tag transition, exact executable provenance, the base transition
   (old and new digests, macOS, Xcode, disk format and capacity), the claims

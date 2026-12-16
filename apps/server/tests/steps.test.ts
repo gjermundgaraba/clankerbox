@@ -16,14 +16,18 @@ layer(NodeServices.layer)((it) => {
         const store = yield* open({ stateDir: yield* scratch });
 
         for (const machine of [
-          facts({ source: { kind: "build" }, instance: "replacement" }),
+          facts({ owner: "web", instance: "replacement" }),
           facts({ name: "working", instance: "original" }),
         ]) {
-          yield* store.insertMachine({
-            ...machine,
-            desired: "stopped",
-            state: "made.settled",
-          });
+          yield* store.insertMachine(
+            {
+              ...machine,
+              desired: "stopped",
+              state: "made.settled",
+            },
+            undefined,
+            machine.owner
+          );
 
           const refusal = yield* Effect.flip(
             copyStep(

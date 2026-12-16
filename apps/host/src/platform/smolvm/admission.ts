@@ -15,16 +15,16 @@ export const checkRamBudget = (
     const { running, unread } = yield* inUse(activation.machines, observe);
 
     const total = [...running, ...unread].reduce(
-      (sum, { ramMib }) => sum + ramMib,
+      (sum, { memoryMiB }) => sum + memoryMiB,
       heldMib
     );
 
     if (total > budgetMib) {
-      const { name, ramMib } = activation.machine;
-      const free = Math.max(0, budgetMib - (total - ramMib));
+      const { name, memoryMiB } = activation.machine;
+      const free = Math.max(0, budgetMib - (total - memoryMiB));
 
       return yield* new Capacity({
-        message: `${activation.action} ${name} needs ${formatMib(ramMib)} of RAM, and ${free === 0 ? "none" : formatMib(free)} of the host's ${formatMib(budgetMib)} budget is free`,
+        message: `${activation.action} ${name} needs ${formatMib(memoryMiB)} of RAM, and ${free === 0 ? "none" : formatMib(free)} of the host's ${formatMib(budgetMib)} budget is free`,
       });
     }
   });
@@ -35,5 +35,5 @@ export const budgeted = (
   ramBudgetMib: number
 ): readonly Reading[] =>
   allotted(running, unread).map((row) =>
-    row.resource === "ramMib" ? { ...row, limit: ramBudgetMib } : row
+    row.resource === "memoryMiB" ? { ...row, limit: ramBudgetMib } : row
   );

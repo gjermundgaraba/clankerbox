@@ -5,13 +5,13 @@ import { Effect } from "effect";
 
 import { Hosts, listed } from "../hosts.ts";
 import { Machines } from "../machines.ts";
-import { Templates } from "../templates.ts";
+import { Snapshots } from "../snapshots.ts";
 
 const app = Action.implement(
   Http.actions,
   Effect.gen(function* () {
     const machines = yield* Machines;
-    const templates = yield* Templates;
+    const snapshots = yield* Snapshots;
     const hosts = yield* Hosts;
 
     return {
@@ -22,10 +22,12 @@ const app = Action.implement(
       stopMachine: ({ id }) => machines.stop(id),
       resizeMachine: machines.resize,
       deleteMachine: ({ id }) => machines.delete(id),
-      buildTemplate: templates.build,
-      listTemplates: () => templates.list,
-      getTemplate: ({ id, holdSeconds }) => templates.get(id, holdSeconds),
-      deleteTemplate: ({ id }) => templates.delete(id),
+      createSnapshot: snapshots.create,
+      listSnapshots: () => snapshots.list,
+      getSnapshot: ({ id }) => snapshots.get(id),
+      getSnapshotOperation: ({ id, holdSeconds }) =>
+        snapshots.operation(id, holdSeconds),
+      deleteSnapshot: ({ id }) => snapshots.delete(id),
       listHosts: () =>
         Effect.map(hosts.reachAll, (reached) => reached.map(listed)),
       getCapacity: () => machines.capacity,

@@ -13,18 +13,20 @@ import type {
 } from "../../../src/runtime.ts";
 
 const Machine = Schema.Struct({
-  ramMib: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_536 })),
+  memoryMiB: Schema.Int.check(
+    Schema.isBetween({ minimum: 1, maximum: 65_536 })
+  ),
   held: Schema.Literals(["found", "unread", "booting"]),
   state: MachineResource.fields.state,
 });
 
-const ref = (index: number, ramMib: number): Sized => ({
+const ref = (index: number, memoryMiB: number): Sized => ({
   name: `m${index}`,
   instance: index.toString(16).padStart(32, "0"),
   handle: Handle.make(`m${index}-vm`),
   cpu: 1,
-  ramMib,
-  diskGib: 10,
+  memoryMiB,
+  diskGiB: 10,
 });
 
 type Placed = Held & { readonly state: MachineState };
@@ -47,7 +49,7 @@ const admits = (
     const machines: readonly Placed[] = [
       placed("booting", machine, "stopped"),
       ...others.map((other, index) =>
-        placed(other.held, ref(index + 1, other.ramMib), other.state)
+        placed(other.held, ref(index + 1, other.memoryMiB), other.state)
       ),
     ];
 
@@ -126,7 +128,7 @@ it.effect.prop(
       const after = yield* admits(
         target,
         [...others, extra],
-        budget + (counts ? extra.ramMib : 0)
+        budget + (counts ? extra.memoryMiB : 0)
       );
 
       expect(after).toBe(before);

@@ -60,7 +60,13 @@ const prepare = (
   Effect.map(
     outputOf(
       "/bin/sh",
-      ["-c", `${identityScript}\n${startScript}`, "prepare", instance, "dev"],
+      [
+        "-c",
+        `${identityScript}\nset -- machine\n${startScript}`,
+        "prepare",
+        instance,
+        "dev",
+      ],
       {
         env: { CLANKERBOX_ROOT: where.root, PATH: "/nowhere" },
         extendEnv: true,
@@ -156,17 +162,18 @@ const numbered = (count: number) =>
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "a setup that exits non-zero fails with its output's tail, never its text, and leaves no copy of it",
+    "a setup that exits non-zero reports just its exit code, and leaves no copy of it",
     () =>
       Effect.gen(function* () {
-        const { runtime, machine } = yield* preparedForSetup;
+        const { runtime, machine, fake } = yield* preparedForSetup;
         const secret = "token-4f1e9a";
 
         const script = [
           "#!/bin/sh",
           `export TOKEN=${secret}`,
           numbered(30),
-          'echo "kept at $0"',
+          'echo "$0" > "$CLANKERBOX_ROOT/held-at"',
+          'echo "$TOKEN"',
           "echo broke >&2",
           "exit 3",
         ].join("\n");
@@ -175,14 +182,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           runSetup(runtime, machine, { script, timeoutSeconds: 30 }, undefined)
         );
 
-        const copy =
-          /kept at (?<path>\S+)/u.exec(error.message)?.groups?.["path"] ?? "";
+        const copy = (yield* readFile(
+          path.join(fake.root(machine.name) ?? "", "held-at")
+        )).trim();
 
-        expect(error).toMatchObject({ _tag: "ScriptFailed", script: "setup" });
-        expect(error.message).toMatch(/^setup exited 3; its last output:\n/u);
-        expect(error.message).toMatch(/line 29\nkept at \S+\nbroke$/u);
-        expect(error.message).not.toContain("line 9\n");
-        expect(error.message).not.toContain(secret);
+        expect(error).toMatchObject({
+          _tag: "ScriptFailed",
+          script: "setup",
+          message: "setup exited 3",
+        });
+        expect(JSON.stringify(error)).not.toContain(secret);
         expect(copy).toContain("clankerbox-setup");
         expect(yield* isMissing(copy)).toBe(true);
 
@@ -299,11 +308,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
           const cutAt = (yield* waitFor(heldAt, "\n")).trim();
 
-          expect(cutAt.startsWith(root)).toBe(true);
+          expect(cutAt.startsWith(root)).toBe(kernel === "Linux");
 
           yield* Fiber.interrupt(cut);
 
-          const cutLeft = yield* isMissing(cutAt);
+          const cutLeft =
+            kernel === "Linux"
+              ? yield* isMissing(cutAt)
+              : cutAt === "/dev/fd/3";
 
           yield* remove(heldAt).pipe(Effect.ignore);
 
@@ -315,7 +327,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
           expect(cutLeft).toBe(true);
           expect(late.message).toContain("ran past its 1s timeout");
-          expect(yield* isMissing(lateAt)).toBe(true);
+          expect(
+            kernel === "Linux"
+              ? yield* isMissing(lateAt)
+              : lateAt === "/dev/fd/3"
+          ).toBe(true);
         })
     );
   }
@@ -352,11 +368,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(error._tag).toBe("ScriptFailed");
         expect(error.message).toContain(
-          "setup ran past its 1s timeout and couldn't then be ended, so it may still run in the guest: the guest went away"
+          "setup ran past its 1s timeout and couldn't then be ended, so it may still run in the guest"
         );
         expect(logged.flat()).toStrictEqual([
-          "couldn't end in dev the command of an exec past its 1s limit, which may still run there: the guest went away",
-          "couldn't remove dev's setup script after its setup ended early: the guest went away",
+          "couldn't end in dev the command of an exec past its 1s limit, which may still run there",
+          "couldn't remove dev's setup script after its setup ended early",
         ]);
       }).pipe(
         Effect.provide(
@@ -400,10 +416,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         expect([first, second, third]).toStrictEqual(["-e", "-u", "*"]);
-        expect(path.dirname(script ?? "")).toBe(path.join(root, "var", "tmp"));
+        expect(path.dirname(script ?? "")).toBe("/dev/fd");
         expect(
           path.dirname((yield* readFile(path.join(root, "ran"))).trim())
-        ).toBe(path.join(root, "var", "tmp"));
+        ).toBe("/dev/fd");
       })
   );
 
@@ -553,7 +569,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a setup that runs past its timeout is cut off, saying so with the output it had",
+    "a setup that runs past its timeout is cut off, without returning any output",
     () =>
       Effect.gen(function* () {
         const { runtime, machine } = yield* preparedForSetup;
@@ -571,9 +587,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         expect(error).toMatchObject({ _tag: "ScriptFailed", script: "setup" });
-        expect(error.message).toBe(
-          "setup ran past its 1s timeout; its last output:\nstarted"
-        );
+        expect(error.message).toBe("setup ran past its 1s timeout");
       })
   );
 

@@ -30,6 +30,7 @@ const copied = [
   "apps/server/src/chart.ts",
   chart,
   "apps/server/tests/chart-rows.ts",
+  "apps/server/tests/resources.ts",
   answers,
   `${skill}/model/MachineAnswers.cfg`,
   `${skill}/model/TwoClients.cfg`,

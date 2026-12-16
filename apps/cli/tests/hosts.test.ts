@@ -33,20 +33,20 @@ layer(NodeServices.layer)((it) => {
               version: "1.2.3",
               runtimeVersion: "0.5.0",
               bases: ["ubuntu", "ubuntu-dev"],
-              sizes: ["small", "medium"],
+              platform: "linux",
             },
             {
               id: "mac",
               state: "draining",
               runtime: RuntimeName.make("tart"),
               bases: ["macos"],
-              sizes: ["large"],
+              platform: "macos",
             },
             {
               id: "spare",
               state: "unreachable",
               bases: [],
-              sizes: [],
+
               problem: "connect refused",
             },
           ],
@@ -74,7 +74,7 @@ layer(NodeServices.layer)((it) => {
             "VERSION",
             "RUNTIME_VERSION",
             "BASES",
-            "SIZES",
+            "PLATFORM",
             "PROBLEM",
           ],
           [
@@ -84,10 +84,10 @@ layer(NodeServices.layer)((it) => {
             "1.2.3",
             "0.5.0",
             "ubuntu,ubuntu-dev",
-            "small,medium",
+            "linux",
             "-",
           ],
-          ["mac", "draining", "tart", "-", "-", "macos", "large", "-"],
+          ["mac", "draining", "tart", "-", "-", "macos", "macos", "-"],
           ["spare", "unreachable", "-", "-", "-", "-", "-", "connect refused"],
         ]);
         expect(JSON.parse(json.stdout)).toMatchObject({
@@ -113,13 +113,13 @@ layer(NodeServices.layer)((it) => {
               { host: "linux", resource: "cpu", used: 3 },
               {
                 host: "linux",
-                resource: "ramMib",
+                resource: "memoryMiB",
                 limit: 14_336,
                 used: 3072,
               },
               { host: "mac", resource: "runningVms", limit: 2, used: 1 },
               { host: "mac", resource: "cpu", unread: ["review", "ci"] },
-              { host: "mac", resource: "ramMib", unread: ["review", "ci"] },
+              { host: "mac", resource: "memoryMiB", unread: ["review", "ci"] },
             ],
             unreported: [
               {
@@ -168,10 +168,10 @@ layer(NodeServices.layer)((it) => {
         expect(JSON.parse(json.stdout)).toMatchObject({
           usage: [
             { host: "linux", resource: "cpu", used: 3 },
-            { host: "linux", resource: "ramMib", limit: 14_336, used: 3072 },
+            { host: "linux", resource: "memoryMiB", limit: 14_336, used: 3072 },
             { host: "mac", resource: "runningVms", limit: 2, used: 1 },
             { host: "mac", resource: "cpu", unread: ["review", "ci"] },
-            { host: "mac", resource: "ramMib", unread: ["review", "ci"] },
+            { host: "mac", resource: "memoryMiB", unread: ["review", "ci"] },
           ],
           unreported: [
             { host: "spare", state: "unreachable" },

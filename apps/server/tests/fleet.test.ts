@@ -2,9 +2,7 @@ import { cpSync, rmSync } from "node:fs";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { RuntimeName } from "@gjermundgaraba/clankerbox-sdk";
-import type { BuildRequest } from "@gjermundgaraba/clankerbox-sdk";
-import { Duration, Effect } from "effect";
+import { Duration, Effect, Option } from "effect";
 import { expect } from "vite-plus/test";
 
 import {
@@ -15,7 +13,7 @@ import {
   plane,
   request,
   running,
-  runtimes,
+  seed,
 } from "./support.ts";
 
 const fixed = { id: "fixed", as: "fixed" as const };
@@ -27,11 +25,11 @@ const onFixed = (options: { recheck?: Duration.Duration } = {}) =>
       ...(options.recheck === undefined ? {} : { recheck: options.recheck }),
     });
 
-    return {
-      ...served,
-      client: yield* clientOf(served.url),
-      host: firstHost(served),
-    };
+    const client = yield* clientOf(served.url);
+    yield* seed(client);
+    firstHost(served).fake.calls.length = 0;
+
+    return { ...served, client, host: firstHost(served) };
   });
 
 const onPlane = () =>
@@ -44,55 +42,20 @@ const onPlane = () =>
     return { ...planned, host: firstHost(planned) };
   });
 
-const web: BuildRequest = {
-  template: "web",
-  base: "ubuntu",
-  runtime: RuntimeName.make("fixed"),
-  size: "small",
-  setup: { script: "#!/bin/sh\n", timeoutSeconds: 30 },
-};
-
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-  it.effect("a build's copy outlives the delete of its builder", () =>
-    Effect.gen(function* () {
-      const served = yield* onFixed();
-      const built = yield* served.client.buildTemplate(web);
-
-      const builder = yield* eventually(
-        Effect.sync(() => served.host.fake.removals),
-        (removed) => removed.length > 0
-      );
-
-      const created = yield* served.client.createMachine({
-        id: "dev",
-        template: "web",
-      });
-
-      expect(built.phase).toBe("ready");
-      expect(builder).toHaveLength(1);
-      expect(created.phase).toBe("settled");
-    })
-  );
-
   it.effect(
-    "a make that lands after its row rested undone is swept, and the machine that replaced the row is kept",
+    "a make that lands after its row rested undone is swept, and the next machine is kept",
     () =>
       Effect.gen(function* () {
         const served = yield* onFixed({ recheck: Duration.millis(20) });
 
         const land = yield* served.host.fake.faults.landLate;
 
-        const failed = yield* Effect.exit(
-          served.client.createMachine(
-            request("dev", { runtime: runtimes.fixed })
-          )
-        );
+        const failed = yield* Effect.exit(served.client.createMachine(request));
 
         const [undone] = yield* served.store.machines;
 
-        const replaced = yield* served.client.createMachine(
-          request("dev", { runtime: runtimes.fixed })
-        );
+        const replaced = yield* served.client.createMachine(request);
 
         yield* land;
 
@@ -107,7 +70,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           [...served.host.fake.machines.values()].map(
             ({ instance }) => instance
           )
-        ).toStrictEqual([(yield* served.store.machines)[0]?.instance]);
+        ).toStrictEqual([
+          (yield* served.store.findMachine(replaced.id)).pipe(Option.getOrThrow)
+            .instance,
+        ]);
       })
   );
 
@@ -115,20 +81,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const served = yield* onFixed();
 
-      yield* served.client.createMachine(
-        request("old", { runtime: runtimes.fixed })
-      );
-      yield* served.client.deleteMachine({ id: "old" });
-      yield* served.client.createMachine(
-        request("dev", { runtime: runtimes.fixed })
-      );
+      const { id: old } = yield* served.client.createMachine(request);
+      yield* served.client.deleteMachine({ id: old });
+      const { id: dev } = yield* served.client.createMachine(request);
       yield* eventually(
         Effect.sync(() => callsTo(served.host, "marked")),
         (lists) => lists.length >= 2
       );
 
-      expect(callsTo(served.host, "delete")).toStrictEqual(["delete old"]);
-      expect(served.host.fake.machines.has("dev")).toBe(true);
+      expect(callsTo(served.host, "delete")).toStrictEqual([`delete ${old}`]);
+      expect(served.host.fake.machines.has(dev)).toBe(true);
     })
   );
 
@@ -139,12 +101,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const planned = yield* onPlane();
         const first = yield* planned.start();
         const client = yield* clientOf(first.url);
+        yield* seed(client);
 
-        yield* client.createMachine(
-          request("dev", { runtime: runtimes.fixed })
-        );
-        yield* client.stopMachine({ id: "dev" });
-        yield* client.buildTemplate(web);
+        const { id: dev } = yield* client.createMachine(request);
+        yield* client.stopMachine({ id: dev });
+
         yield* eventually(first.store.machines, (rows) => rows.length === 1);
         planned.host.fake.calls.length = 0;
         yield* first.crash;
@@ -155,17 +116,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const other = yield* clientOf(second.url);
 
         yield* Effect.addFinalizer(() => second.crash);
-        yield* other.createMachine(
-          request("its-own", { runtime: runtimes.fixed })
-        );
-        yield* other.deleteMachine({ id: "its-own" });
+        yield* seed(other);
+        planned.host.fake.calls.length = 0;
+        const { id: own } = yield* other.createMachine(request);
+        yield* other.deleteMachine({ id: own });
         yield* Effect.sleep(Duration.seconds(1));
 
         expect(callsTo(planned.host, "deleteCopy")).toStrictEqual([]);
         expect(callsTo(planned.host, "delete")).toStrictEqual([
-          "delete its-own",
+          `delete ${own}`,
         ]);
-        expect(planned.host.fake.machines.has("dev")).toBe(true);
+        expect(planned.host.fake.machines.has(dev)).toBe(true);
       })
   );
 
@@ -177,9 +138,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const aside = `${planned.dir}/first-store`;
         const first = yield* planned.start();
 
-        yield* (yield* clientOf(first.url)).createMachine(
-          request("dev", { runtime: runtimes.fixed })
-        );
+        const original = yield* clientOf(first.url);
+        yield* seed(original);
+        planned.host.fake.calls.length = 0;
+        const { id: dev } = yield* original.createMachine(request);
         yield* first.crash;
 
         cpSync(planned.stateDir, aside, { recursive: true });
@@ -188,10 +150,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const other = yield* planned.start();
         const otherClient = yield* clientOf(other.url);
 
-        yield* otherClient.createMachine(
-          request("its-own", { runtime: runtimes.fixed })
-        );
-        yield* otherClient.deleteMachine({ id: "its-own" });
+        yield* seed(otherClient);
+        planned.host.fake.calls.length = 0;
+        const { id: own } = yield* otherClient.createMachine(request);
+        yield* otherClient.deleteMachine({ id: own });
         yield* Effect.sleep(Duration.seconds(1));
         yield* other.crash;
 
@@ -205,11 +167,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const [row] = yield* back.store.machines;
 
-        expect(row?.name).toBe("dev");
+        expect(row?.name).toBe(dev);
         expect(callsTo(planned.host, "delete")).toStrictEqual([
-          "delete its-own",
+          `delete ${own}`,
         ]);
-        expect(planned.host.fake.machines.has("dev")).toBe(true);
+        expect(planned.host.fake.machines.has(dev)).toBe(true);
       })
   );
 
@@ -221,18 +183,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const backup = `${planned.dir}/backup`;
         const first = yield* planned.start();
 
-        yield* (yield* clientOf(first.url)).createMachine(
-          request("old", { runtime: runtimes.fixed })
-        );
+        const original = yield* clientOf(first.url);
+        yield* seed(original);
+        planned.host.fake.calls.length = 0;
+        const { id: old } = yield* original.createMachine(request);
         yield* first.crash;
 
         cpSync(planned.stateDir, backup, { recursive: true });
 
         const second = yield* planned.start();
 
-        yield* (yield* clientOf(second.url)).createMachine(
-          request("new", { runtime: runtimes.fixed })
-        );
+        const { id: newer } = yield* (yield* clientOf(
+          second.url
+        )).createMachine(request);
+
         yield* second.crash;
 
         rmSync(planned.stateDir, { recursive: true, force: true });
@@ -242,15 +206,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const client = yield* clientOf(restored.url);
 
         yield* Effect.addFinalizer(() => restored.crash);
-        yield* client.createMachine(
-          request("gone", { runtime: runtimes.fixed })
-        );
-        yield* client.deleteMachine({ id: "gone" });
+        const { id: gone } = yield* client.createMachine(request);
+        yield* client.deleteMachine({ id: gone });
         yield* Effect.sleep(Duration.seconds(1));
 
-        expect(callsTo(planned.host, "delete")).toStrictEqual(["delete gone"]);
+        expect(callsTo(planned.host, "delete")).toStrictEqual([
+          `delete ${gone}`,
+        ]);
         expect([...planned.host.fake.machines.keys()].toSorted()).toStrictEqual(
-          ["new", "old"]
+          [newer, old].toSorted()
         );
       })
   );

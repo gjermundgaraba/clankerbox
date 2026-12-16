@@ -28,7 +28,7 @@ export class Invalid extends Schema.TaggedError<
 ) {}
 
 /**
- * The machine doesn't exist, or is kept only to say why its create
+ * The resource doesn't exist, or the machine is kept only to say why its create
  * failed, which the message gives with that error, or is being deleted. A `delete` that meets it
  * is done.
  */
@@ -72,17 +72,13 @@ export class NotOffered extends Schema.TaggedError<
   { httpApiStatus: 412 }
 ) {}
 
-/**
- * `template` has no ready build to clone: no build of it has succeeded, or none is kept of the one
- * pinned, or its build's host no longer holds its copy, or the create names another host. A build
- * of the template, on the named host when one is, makes one.
- */
+/** No usable snapshot has been published under this name. */
 export class NotBuilt extends Schema.TaggedError<
   NotBuilt,
   { readonly brand: unique symbol }
 >()(
   "NotBuilt",
-  { message: Schema.String, ...where, template: Schema.String },
+  { message: Schema.String, ...where, snapshot: Schema.String },
   { httpApiStatus: 412 }
 ) {}
 
@@ -146,11 +142,7 @@ export class Unsizable extends Schema.TaggedError<
   { httpApiStatus: 422 }
 ) {}
 
-/**
- * A guest script exited non-zero or ran past its timeout; the message says which, with its
- * output's tail, and `script` names it: a failed `setup` deletes the machine, and a failed
- * `preparation` runs again on the next start.
- */
+/** A guest script failed. Setup failures never include the script or its output. */
 export class ScriptFailed extends Schema.TaggedError<
   ScriptFailed,
   { readonly brand: unique symbol }
@@ -233,11 +225,7 @@ export const clankerboxErrors = [...hostErrors, Superseded] as const;
  * What a client's call fails with: what the control plane answers, and `Superseded`, which the
  * client makes. Each carries, where known: `action`, which the client sets; `id`, the resource the
  * error is about, which the control plane sets on `NotFound` and `Conflict` and the client sets to
- * the call's subject otherwise; and `made`, the machine a create made
- * or may have made: set on a failure after the control plane recorded the request, and on an
- * `Unavailable` whose answer was lost, which may leave it behind, but never on a refusal, which
- * made nothing. A failed create deletes the machine, retrying at each recheck until it succeeds.
- * A machine made from a base is kept if only its preparation fails.
+ * the call's subject otherwise; and `made`, the generated machine ID on a failure while waiting for a recorded create.
  */
 export const ClankerboxError = Schema.Union(clankerboxErrors);
 

@@ -23,7 +23,7 @@ export type Asked = Wish | "deleted";
 
 type HostError = NonNullable<Facts["error"]>;
 
-type Sizes = Pick<Facts, "cpu" | "ramMib" | "diskGib">;
+type Sizes = Pick<Facts, "cpu" | "memoryMiB" | "diskGiB">;
 
 type Handle = NonNullable<Facts["handle"]>;
 
@@ -35,7 +35,7 @@ export interface Outcome {
   readonly handle?: Handle;
   readonly endpoint?: Endpoint;
   readonly hostKey?: string;
-  readonly sizes?: Pick<Facts, "cpu" | "ramMib" | "diskGib">;
+  readonly sizes?: Pick<Facts, "cpu" | "memoryMiB" | "diskGiB">;
   readonly prepared?: true;
 }
 

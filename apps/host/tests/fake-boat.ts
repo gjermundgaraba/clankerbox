@@ -14,12 +14,13 @@ import type { Scope } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Boat from "../src/platform/boat/boat.ts";
-import { traits as boatTraits } from "../src/platform/boat/traits.ts";
 import { furnish, writeStubs } from "./fake-runtime.ts";
 import { guestGroups } from "./guest-groups.ts";
 import { lateLandings } from "./late-landing.ts";
 import type { Dropped, Faults } from "./runtime-contract.ts";
 import { handle } from "./scripted.ts";
+
+export { traits } from "../src/platform/boat/traits.ts";
 
 export interface FakeBoatOptions {
   readonly dir: string;
@@ -63,6 +64,7 @@ export interface FakeSandbox {
 }
 
 export interface FakeSnapshot {
+  snapshotId: string;
   readonly name: string;
   readonly sourceSandboxId: string;
   readonly createdAt: string;
@@ -101,7 +103,7 @@ type Offered = typeof Offered.Type;
 
 const isOffered = Schema.is(Offered);
 
-export const traits = boatTraits(Offered.literals);
+export const image = "operator-base@frozen";
 
 const isText = Schema.is(Schema.String);
 
@@ -576,6 +578,7 @@ export const fakeBoat = (
 
     const snapshotJson = (snapshot: FakeSnapshot) => ({
       name: snapshot.name,
+      snapshotId: snapshot.snapshotId,
       status: snapshot.status,
       sourceSandboxId: snapshot.sourceSandboxId,
       createdAt: snapshot.createdAt,
@@ -724,6 +727,7 @@ export const fakeBoat = (
 
       if (
         body.from !== undefined &&
+        body.from !== "operator-base" &&
         (snapshot === undefined || settled(snapshot).status !== "ready")
       ) {
         return notFound(`ready saved snapshot ${body.from}`);
@@ -981,6 +985,7 @@ export const fakeBoat = (
       }
 
       const snapshot: FakeSnapshot = {
+        snapshotId: minted("frozen"),
         name,
         sourceSandboxId: source.id,
         createdAt: new Date().toISOString(),
@@ -1153,6 +1158,13 @@ export const fakeBoat = (
 
       if (method === "DELETE") {
         return await unsave(name);
+      }
+
+      if (name === "operator-base") {
+        return {
+          status: 200,
+          body: { snapshot: { name, snapshotId: "frozen", status: "ready" } },
+        };
       }
 
       const snapshot = snapshots.get(name);

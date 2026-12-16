@@ -59,6 +59,7 @@ export const SshKey = Schema.Struct({
 export type SshKey = typeof SshKey.Type;
 
 const SavedSnapshot = Schema.Struct({
+  snapshotId: Schema.optionalKey(Schema.NonEmptyString),
   name: Schema.String,
   status: Schema.String,
   sourceSandboxId: Schema.optionalKey(Schema.String),

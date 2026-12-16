@@ -1,11 +1,11 @@
 # clankerbox
 
-clankerbox runs machines (VMs) for coding agents and reports where each one is reachable over SSH.
+clankerbox gives people and coding agents persistent development machines. Build a named snapshot once and create as many independent machines from it as the hosts can run.
 
 - Lifecycle: create, start, stop, resize and delete. Stop and start keep the same machine and its disk, not its processes or memory.
 - A host runs one runtime: `smolvm` for Linux guests on Linux, `tart` for macOS guests on a Mac, or `boat` for Linux sandboxes in a [boat](https://boat.dev/) account.
-- A client talks to one control plane, `clankerbox-server`, by machine name. It never learns which host a machine is on. Adding a host is one line in the control plane's config.
-- A template build runs setup on a private builder, stops it and publishes its disk. Each create from that build boots a fresh machine without running setup again. Edits stay on that machine: you can't use it as the starting point for another.
+- Clients talk to one control plane, `clankerbox-server`. Ask for a snapshot by name and keep the machine ID it returns. You don't choose a host or track versions.
+- A [snapshot](#named-snapshots) starts from an operator base or another snapshot. A private builder runs any setup, then stops. Only a successful save changes what new machines get. Rebuilding or deleting a snapshot never changes existing machines or child snapshots.
 - Each machine exposes only SSH, reported as a `host:port` with the guest's host key. That key is Ed25519: each new machine replaces the image's host keys with one new Ed25519 key. A Linux guest serves only that key, and a macOS guest on Tart all three, since its sshd makes new RSA and ECDSA keys beside it at its first connection.
 - Management connections use HTTPS with an operator-issued token or a private local Unix socket. See [Management access](#management-access).
 
@@ -14,18 +14,18 @@ clankerbox runs machines (VMs) for coding agents and reports where each one is r
 | What fails | What you see |
 | --- | --- |
 | The control plane is down | Running machines keep running. Open SSH sessions stay up. A new `ssh` fails, since it asks the control plane where the machine is. Every other command fails `Unavailable`. A step a host already has runs to its end. |
-| The control plane comes back | It finds each step in flight on its host, and carries on. A template build that was running ends failed and its builder is deleted, since a setup is never stored. |
-| A host is unreachable | Its machines read `unknown`, phase `waiting`. A request on one stays saved, and its wait reads on as through an outage of the control plane, ending `Unavailable` once the host has been unreachable for two minutes; it acts when the host is back. A create goes to another host, and only fails if no host could take it. |
+| The control plane comes back | It checks outstanding work by ID. If the builder still needed a setup script that was lost in the restart, the build fails rather than guessing or running setup twice. |
+| A host is unreachable | Its machines read `unknown`, phase `waiting`. A request on one stays saved, and its wait reads on as through an outage of the control plane, ending `Unavailable` once the host has been unreachable for two minutes; it acts when the host is back. |
 | A host restarts | Its VMs stay up. A step it held ends, and the control plane decides afresh from the VM's state. An `exec` through it fails `Unavailable` once the host's stop has ended its command in the guest, as a cut exec's is ended, and a request that reaches the host while it stops fails `Unavailable` at once, with nothing sent to its runtime; no connection holds the stop, one whose request never finishes arriving included. A create it held is undone. A smolvm host that starts, or whose create's boot is cut short or fails, removes the VM smolvm runs to seed an image for a machine's first boot when the smolvm call that ran it has ended. |
-| A template build's host stops answering | The build rides out a fault shorter than a recheck, 30 s, and fails `Unavailable` past that, and the template's current build stays as it was. Its builder goes once the host is back. |
-| A create fails | The VM is deleted, again at each recheck while that fails, and the row stays `failed` to say why, for a day once the VM is gone. `delete` clears it. A create of the name replaces it once the VM is gone, and answers `Conflict` until then. |
-| A host has no room for a create | The create moves to the next host of its runtime, never to another runtime. |
+| A snapshot build fails | The last successful snapshot stays available. Follow the build by operation ID to distinguish its result from the current name. |
+| A create fails | The control plane removes the VM, retrying on each recheck. A failed machine record remains for a day after removal unless you delete it sooner. |
+| A host has no room | A build from a base may move only after a definite capacity refusal. A machine made from a snapshot needs room on the host holding that snapshot. |
 
-Machines stay on the host that made them. A template build and all its clones share one host.
+Machines stay on the host that made them.
 
 The control plane is one instance over one SQLite file. Back up its state directory: it is the only record of what exists.
 
-**Upgrading from a release with machine checkpoints?** Before switching, save any work you need and remove old resources with the old installation. Set the control plane's `stateDir` to a fresh directory. The new server refuses the old database without migrating or erasing it. It neither imports nor cleans up the old resources, so anything left at a provider can still cost money.
+**Fresh installations only.** The server refuses an incompatible database without migrating or erasing it. Before replacing an installation, save your work and remove its resources with the old installation. A new state directory does not import or clean up old resources. Anything left at a provider can still cost money.
 
 The npm packages are `@gjermundgaraba/clankerbox` (the CLI), `@gjermundgaraba/clankerbox-server`, `@gjermundgaraba/clankerbox-host`, and the TypeScript SDK `@gjermundgaraba/clankerbox-sdk`. All four share a version, and a control plane refuses a client or host of another `major.minor`, so install matching versions. `clankerbox hosts` shows such a host `incompatible`, with why under `PROBLEM`, as it does one that answers in another contract, and the control plane uses it for nothing: a create passes it over, saying why.
 
@@ -120,7 +120,7 @@ A host process runs one runtime from one JSON config file:
 - `id` is short and lowercase. The control plane's config names the host by it.
 - `listen` sets [management access](#management-access). Machines publish SSH on `publish.address`, defaulting to the listener IP. For a socket or wildcard listener, set `publish.address` to an IP clients can reach, not `0.0.0.0` or `::`.
 - `stateDir`, relative to the config, holds the runtime's files. On smolvm it is at most 52 bytes and outside every home directory, such as `/srv/clankerbox/smolvm`.
-- `bases` maps names clients ask for to images, pinned by digest. Hosts offering the same image should use the same name, as a create may land on any of them. The release was checked on smolvm's `ubuntu` above and on Tart's `macos`, `ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9`, Cirrus's Xcode 27.2 on macOS 27, whose 140 GB ASIF disk takes a `diskGib` of 130 or more: 130 GiB is the disk it already holds, which the host leaves as it is, as the 140 GB that GiB rounds up to falls below the bytes the ASIF disk holds, which Tart refuses as a shrink. A create names one of these bases, and a host refuses any other as `NotOffered`. A template build clones its own copy, so a build made from a tag keeps the image the tag named then.
+- `bases` maps names clients ask for to images, pinned by digest. Use the same digest on hosts offering the same base name. The reference images are smolvm's `ubuntu` above and Tart's `macos`, `ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9`, Cirrus's Xcode 27.2 on macOS 27, whose 140 GB ASIF disk takes a `diskGiB` of 130 or more: 130 GiB is the disk it already holds, which the host leaves as it is, as the 140 GB that GiB rounds up to falls below the bytes the ASIF disk holds, which Tart refuses as a shrink.
 - `runtime` names the host's one runtime, with its settings: `{ "smolvm": {prefix} }`, smolvm's install, `{ "tart": {binary} }`, the `tart` executable of a versioned install, or `{ "boat": {apiKeyFile, api?, environment?} }`, a boat account (see below).
 - A smolvm host admits machines up to its RAM budget: physical RAM less smolvm's own reserve for the host, 6% of it, but at least 8 GiB and at most a quarter. That is at most 94% of it, below `smolvm.slice`'s cap of 97% (see Install), which leaves room for each VM's own memory beside its guest's.
 - `machinePorts: {first, last}`, optional, is the range machines' SSH ports come from, 10000–19999 by default; `listen.port` lies outside it. A host refuses to start with machine ports in its box's ephemeral ports: on Linux the box's own `net.ipv4.ip_local_port_range`, read as the host starts, or the default 32768–60999 where it can't be read, and 49152–65535 on macOS. A Linux box set to hand out every port from 1024 up, as `1024 65535`, leaves machines only the privileged ports below 1024: narrow its range first, as with `sysctl -w net.ipv4.ip_local_port_range="32768 60999"`, and keep it across a boot with the line `net.ipv4.ip_local_port_range = 32768 60999` in a file under `/etc/sysctl.d/`. A smolvm machine's VM publishes its own port at each boot, so its host can't hold the port while the machine is stopped: a `start` whose port another program has taken since answers `Capacity`, naming the port, and records nothing on the VM: free the port and ask again. A program that takes it in the moment between the host's check and the boot fails the boot `Internal` with smolvm's own words instead.
@@ -129,15 +129,15 @@ A boat host drives one boat account:
 
 - `apiKeyFile` names the file holding the account's API key, and `api`, optional, is boat's API, `https://boat.dev/api/v1` by default, and is `https`, or `http` only to a loopback address, as the key rides on every request. `environment`, optional, names the boat environment each create is made in, the account's default unless set. Set it when the key is limited to environments that don't include the default, which boat refuses at each create, `api_key_sandbox_forbidden`. The host still makes every sandbox with no account secrets, whatever the environment passes. The host waits at most 30 seconds for boat's answer to a read and a minute to a change, and takes a request unanswered by then as one whose answer was lost. A 429 whose code doesn't say the account has no room, one with no code included, is waited as its `Retry-After` asks, in seconds or until an HTTP date, at least a second and at most 30, and the request sent again, six sends in all.
 - The host labels each sandbox it makes with its `id`, and lists only those, so give each host of an account its own ID. It sends each create under the Idempotency-Key `cbx-<host id>-<instance>`, so no two hosts and no two creates share one. When a create's answer is lost, the host looks for the sandbox by its labels before it sends the create again, under the same key, three sends in all; boat counts a start for a create it refuses because one under its key is still in progress, so on that refusal the host waits for the sandbox to be listed instead of sending the create again. At each check it deletes only the sandboxes the control plane retired there. Its room is the account's limit on active sandboxes and the starts boat counts per minute, hour and day, which `capacity` reads for the whole account, so two hosts of one account each count the other's machines too.
-- Its one base image is `ubuntu-24.04`, Ubuntu 24.04 on x86_64, so `"bases": { "ubuntu": "ubuntu-24.04" }`. Any other image a base names is a saved snapshot of the account, by its name.
-- The host offers the size class of each machine type the account's plan offers, as `GET /limits` lists them when the host starts: `small` is boat's `small`, `medium` its `default`, `large` its `large`, and `xlarge` its `xlarge` on the plans that offer it. A type the plan stops offering is refused `Capacity` at each create, which moves the create to the next host, until the host restarts and reads `/limits` again, as it must to offer a type the plan starts offering.
+- Set `"bases": { "ubuntu": "my-base@<snapshotId>" }` using the name and `snapshotId` of a ready saved snapshot from `GET /saved-snapshots/{name}`. The provider's default Ubuntu image has no pinned revision. Use a dedicated account. Never replace a saved base in place or reuse a provider name: another writer could replace an image without changing its name.
+- The host maps a request to an exact machine type available on the plan. For example, 2 CPUs, 4096 MiB and 80 GiB correspond to boat's `small`. Restart the host to refresh the types reported by `GET /limits`.
 - A stopped machine changes type on boat's next start of it, which the resize spends and stops again; one boat starts at its old type is stopped again, and the resize fails `Internal`. boat counts every start, and a start within minutes of a stop gives back the same machine and counts none. A start whose answer was lost reads the sandbox until it rests and sends its resume again only while boat holds it stopped, three sends in all; a resume of a sandbox that already runs counts no start.
 - A make, and a start that boat gives a new machine, wait for boat to copy every file of its snapshot onto the disk (`hydrated`) before the host prepares the guest. boat runs a sandbox before then, and programs started meanwhile have been seen to lose the sockets they made. A clone of a large build, or a start of a machine with a large home, waits for all of it, inside the step's 10 minutes (see below): a make that runs past them fails and its machine is deleted, and a start that does fails with the sandbox left running at boat until the next `start`, which finds it restored, or a `delete`, which waits for the restore to end.
-- A build saves the stopped builder's disk as a boat snapshot, `cbx-<instance>`. Check [what boat saves](https://docs.boat.dev/snapshots/whats-saved) before choosing where setup writes files. The host waits up to two hours for `ready` before using the snapshot. A save can continue at boat after that timeout and cost money until deleted. boat keeps snapshots after their sandbox is gone and won't delete one still saving. After deleting a builder, the host checks for snapshots of that sandbox, including any that appeared during deletion. It keeps the build's exact snapshot and removes other snapshots named `cbx-` followed by 32 hex digits, retrying failed deletes. Reserve those names. Starting or deleting a working machine never prunes snapshots.
+- A build saves the stopped builder's disk as a boat snapshot, `cbx-<instance>`. Check [what boat saves](https://docs.boat.dev/snapshots/whats-saved) before choosing where setup writes files. The host waits up to two hours for `ready` before using the snapshot. A save can continue at boat after that timeout and cost money until deleted. boat keeps snapshots after their sandbox is gone and won't delete one still saving. Reserve the `cbx-` prefix for the host. If a save goes unanswered, the host keeps its reservation even when boat reports no such snapshot: the save may still arrive. Keep the host's state directory. Cleanup targets only that reservation.
 - Every sandbox is made with no account secrets, no command history, no idle stop and no expiry, though boat may still stop a sandbox that fails, which then reads stopped. Setups and commands reach the guest over SSH from the host, never through boat's API. The host keeps its own SSH key in `stateDir`, in a folder and a file its user alone can read, and refuses to start, saying how to mend it, when it finds either open to its group or others, as OpenSSH refuses such a key at every command.
 - A boat guest's sshd also answers on boat's public address, with key-only login. clankerbox never hands that address to a client, which reaches the machine through its host, and can't close it, since boat resets a guest's firewall rules on every start.
 
-boat bills each provider call a step makes there, a make, start, stop, delete, resize or publication, so each provider call runs whole, its requests and its polls together. A later request for the machine, and the host's stop (see Deploy), cuts the step short as on any runtime, but only once the provider call in flight has ended. A provider call still running after 10 minutes fails the step `Internal`.
+boat bills each provider call a step makes there, a make, start, stop, delete, resize or publication, so each provider call runs whole, its requests and its polls together. A later request for the machine, and the host's stop (see Deploy), cuts the step short as on any runtime, but only once the provider call in flight has ended. The time limit is 10 minutes except for the two-hour save.
 
 ```sh
 clankerbox-host --config /etc/clankerbox/smolvm-1.json
@@ -171,10 +171,10 @@ One process runs from one JSON config file:
 ```
 
 - For `listen` and each host connection see [Management access](#management-access). For HTTPS, `token` is the path to that host's credential relative to this config.
-- `hosts` is in placement order: a create goes to the first that offers its base and has room, and a create from a template to the host that built it. A create or a template build that names a host goes to that host alone.
-- `draining: true` on a host passes it over when placing a new machine, and leaves what it runs alone. A clone of a template build still goes to the host that holds its source, draining or not.
+- `hosts` is in placement order. A base build needs a host offering that base and platform. A build or create from an existing snapshot needs the host that holds it.
+- `draining: true` leaves existing machines on the host and excludes it from new base builds.
 - `stateDir`, relative to the config, holds `server.db`. Use a fresh directory for a new installation and reuse it on restart. One process holds it at a time.
-- `authorizedKeys`, relative to the config, is a public-key file, such as an `id_ed25519.pub`, or several concatenated: each line that isn't blank is `<type> <base64> [comment]`, so a private key or any other file is refused. The control plane reads the file as it starts and sends the keys with every template build's setup and every create that clones a template's build, and the host installs those it lacks for the login user once the setup exits 0 or the clone is made. A template's build holds the keys its setup was sent, and a clone of it adds any key it lacks, so a key added since the build reaches it, and one removed since stays. A create from a base gets none. The keys are never stored or logged. To change them, edit the file and restart the control plane: machines made after it take the new set, and those made before keep theirs.
+- `authorizedKeys`, relative to the config, is a public-key file, such as an `id_ed25519.pub`, or several concatenated: each line that isn't blank is `<type> <base64> [comment]`, so a private key or any other file is refused. The control plane reads the file on startup. Each new machine gets missing keys; removing a key from this file does not revoke it from existing disks or snapshots. To rotate keys, update the file, restart the server and remove obsolete keys in the guests and images too.
 - `hookTimeout`, a whole number of seconds above 0, is how long a machine's guest hook may run before its stop or delete (see Writing a setup), 120 unless set.
 - To add a host, add its line and restart the control plane. Machines keep running through the restart, and clients need nothing.
 
@@ -197,34 +197,58 @@ The client config is `$XDG_CONFIG_HOME/clankerbox/config.json` (`~/.config` when
 
 For HTTPS, `token` names the client credential file relative to the config. For a local connection, use a socket instead. See [Management access](#management-access).
 
-A machine made from a template's build is logged in to as `admin`, with the keys of the server config's `authorizedKeys`. A create from a base gets no keys, and only boat prepares it, creating `admin` and installing sshd as a build's setup does: on smolvm, whose images lack both, it has no `admin` and no sshd, and on a Mac it has the base's own `admin`. A machine shows an `SSH` login only once its host has read it an SSH host key, so one without sshd shows none, and `exec` reaches it.
+### Named snapshots
+
+Save this as `web.yaml`. The filename gives the snapshot its name. For a child, use a different filename and replace the first line with `source: {type: snapshot, name: web}`. The parent supplies the platform.
+
+```yaml
+source: { type: base, platform: linux, name: ubuntu }
+cpu: 2
+memoryMiB: 4096
+diskGiB: 80
+```
+
+To customize either build, add `setup: ./setup.sh` or point `setup` at a directory containing `setup.sh`. Paths are relative to the YAML file. Set `setupTimeout: 15m` to override the host's default. The client reads the script and sends it with each build. The control plane doesn't keep a recipe.
 
 ```sh
-clankerbox create dev --template web --label app=web
-clankerbox create review --base macos --runtime tart --size large
-clankerbox machines
-clankerbox get dev
-clankerbox ssh dev -- uptime
-ssh dev.cbx                                # plain OpenSSH, scp and rsync work too
-clankerbox exec dev --user admin -- uptime # through the host, no SSH; --env, --stdin and --timeout
-clankerbox stop dev
-clankerbox resize dev --size large
-clankerbox start dev
+clankerbox snapshot build web.yaml
+clankerbox snapshot list
+clankerbox snapshot get web
+id=$(clankerbox create --snapshot web --cpu 2 --memory-mib 4096 --disk-gib 80 --label app=web)
+op=$(clankerbox snapshot build web.yaml --no-wait)
+clankerbox operation follow "$op"
+clankerbox snapshot delete web
+```
+
+A create copies the snapshot current when accepted, even if a replacement finishes before the machine boots. Ask for at least the CPU, memory and disk shown by `snapshot get` for that snapshot. A first build has no usable snapshot until it publishes. A failed replacement leaves the name unchanged. Deleting the name prevents an outstanding build from publishing and frees the name for reuse. A copy already in progress can finish.
+
+Publication is success. Cleanup can take longer and a builder can still cost money while `cleanupPending` is true. On smolvm the pack includes the stopped builder's root filesystem and `/workspace`, not its volumes or layer cache. The packing helper can use up to 4 GiB outside the host's RAM budget. The VM that seeds an image counts toward the budget but not the `capacity` report.
+
+### Work on a machine
+
+The machine above keeps its own disk. Log in as `admin` with a key in the server's `authorizedKeys` file, or run commands through the host with `exec`.
+
+```sh
 clankerbox machines --label app=web
-clankerbox delete dev
-clankerbox hosts                           # for an operator: each host, its state, runtime and versions
-clankerbox capacity                        # for an operator: each host's resources and limits
+clankerbox get "$id"
+clankerbox ssh "$id" -- uptime
+ssh "$id.cbx"
+clankerbox exec "$id" --user admin -- uptime
+clankerbox stop "$id"
+clankerbox resize "$id" --cpu 4 --memory-mib 8192 --disk-gib 80
+clankerbox start "$id"
+clankerbox delete "$id"
+clankerbox hosts
+clankerbox capacity
 ```
 
 `clankerbox COMMAND --help` gives each command's rules, from the same text as the SDK's actions. What follows is only what the help doesn't say:
 
-- A name is unique across every host, per resource type.
-- `create` makes a machine from a template's build (see Templates), or from `--base` with `--runtime` and `--size`. A draining host refuses a create from a base `NotOffered`, and a host that doesn't answer gives `Unavailable` when it could have taken the create.
+- Supply all three resources explicitly. A resize can grow CPU, memory or disk but cannot shrink any of them.
 - A command waits until the machine rests, and goes on waiting through a short restart of the control plane. A request whose reply hadn't come by its `--timeout` may have run.
-- `hosts` lists the size classes each host offers under `SIZES`. smolvm and Tart offer all classes. A boat host offers the classes its account's plan allows.
 - A `start` or `stop` fails `Superseded` when a later request for the same machine asked for something else before it got there. `delete` waits until the machine is gone, and nothing supersedes it. The control plane checks every machine every 30 s: one its runtime stopped while asked to run rests `failed` until a `start` boots it cold (see SDK), and one that runs while asked to stay stopped is stopped again.
 - A `resize` of a boat machine changes its type, which spends a start (see Run a host). A running machine's stop for a resize ends its execs and runs its stop hook, its start counts in `boots`, and one that finds no room rests `failed` with `Capacity`. smolvm grows the guest's filesystem at the next boot, boat gives the disk of the type, and on a Mac the base's Tart guest agent grows APFS at the next boot. A resize keeps what the runtime gave when its host stops during it, which the machine's sizes then show, and answers at the machine's next rest under any later wish but a delete, as each runs after it.
-- A create that fails keeps its row for a day. A machine's delete that fails runs again at the next check. A create that a host had no room for moves to the next host only when the control plane hasn't restarted since it took the create.
+- A machine's delete that fails runs again at the next check.
 - A request on a machine whose host can't be reached stays saved, and its wait reads on, failing `Unavailable` once the host has been unreachable for two minutes; it acts once the host answers.
 - `exec`, beyond its help and the SDK's `ExecRequest` and `Executed`:
   - `--user` runs the command through the guest's `sudo`, with that user's groups and home as a login would have them, on every runtime, so the guest needs `sudo` for it.
@@ -233,57 +257,25 @@ clankerbox capacity                        # for an operator: each host's resour
   - The guest needs `/bin/sh` and `env` for every exec, and `awk` and `date` to end one, with `grep` and `xargs` on Linux and `ps` on macOS. A command whose name holds `=`, or is a lone `-`, answers 127, as `env` reads the first as a variable and the second as `-i`.
 - `--label` tags a machine on `create`. A machine takes at most 16 labels; a key is a name like a resource's, and a value up to 63 characters. A key that isn't a name is refused `Invalid`, naming it, before anything is sent.
 - `ssh` pins the machine's host key and logs in as `admin`. `get` shows the login under `SSH` while the machine runs, and while its host can't be read (`STATE` `unknown`), if it was last read running and is asked to run still, as its VM may run then; a machine with no host key on record has none, and `ssh` answers `WrongState` saying so. The control plane can't tell whether a client reaches a host it can't, so it shows the login; where the runtime's endpoint is the host's relay, as on Tart and boat, a host that doesn't answer leaves that login dead too, as the relay runs in the host. So `ssh` and `ssh-proxy` give up on an endpoint that hasn't connected and sent its banner within 15 s of the dial, which follows a read of the machine, itself up to 10 s on a host that doesn't answer: `ssh` with ssh's own `Connection timed out during banner exchange`, naming the address, and `ssh-proxy`, and so an ssh through the SSH config clankerbox keeps, with `Unavailable`, naming the machine and the address. That config sets no `ConnectTimeout`, as one would end ssh while the proxy still reads the machine, naming none. Once the endpoint has sent its banner, both `ssh` and that config have ssh ask a quiet endpoint whether it is there every 30 s and end the session, saying `Timeout, server not responding`, after 4 asks go unanswered, so a relay that holds a dead host's connection open ends the session within two and a half minutes, and a network that drops for less than two minutes doesn't end one. `ssh` sets them ahead of your arguments, so a later `-o ServerAliveInterval` doesn't change them; in the config, a `ServerAliveInterval` or `ServerAliveCountMax` of your own for the machine comes first and wins.
-- Plain OpenSSH reaches machines as `<name>.cbx`, so `ssh dev.cbx`, scp, rsync and tools that run ssh work. A command on the default client config keeps `~/.ssh/clankerbox` with one `Host *.cbx` block, as `admin`, and ends `~/.ssh/config` with `Match all` and `Include clankerbox`, so your own entries come first and win. Each connection runs `clankerbox ssh-proxy` and `clankerbox ssh-known-hosts` for the machine's current endpoint and host key, so nothing goes stale when a port changes or a machine is recreated, and the connection goes straight to the machine's host. Both run through your login shell, `$SHELL` as of the command that wrote the file (`/bin/sh` without one), so `clankerbox` must be on the `PATH` that shell sets up, even for an app started outside a terminal. `CLANKERBOX_SSH_CONFIG=false` removes both.
-
-### Templates
-
-A template is a base, sizes and builds, kept by the control plane, so every client sees the same ones. A template file says how to build one, and its name is the file's: `gg-linux-dev.yaml` builds the template `gg-linux-dev`.
-
-```yaml
-base: ubuntu
-runtime: smolvm
-size: large
-setupTimeout: 15m
-setup: gg-linux-dev
-```
-
-```sh
-clankerbox template build gg-linux-dev.yaml     # prints gg-linux-dev@1
-clankerbox template build gg-linux-dev.yaml     # prints gg-linux-dev@2, from the file as it is now
-clankerbox template list                        # each template's current build, its base, and state
-clankerbox template get gg-linux-dev            # each build kept, with its base and sizes
-clankerbox create box --template gg-linux-dev   # clones its current build
-clankerbox create old --template gg-linux-dev@1 --size xlarge # clones that build, at a larger class
-clankerbox template delete gg-linux-dev
-```
-
-- The file holds `base`, `runtime`, the runtime to build it on, which each clone of the build runs on too, `size`, a size class, and `setup`, and optionally `setupTimeout`, the host's 10 minutes by default; any other key fails the file. `setupTimeout` is a duration, such as `15m`.
-- `setup` is a setup script, or a recipe directory with a `setup.sh`, found from the file's directory. The client reads it and sends it with the build. The control plane holds it in memory for that build only, and never stores or logs it, so each build sends it again.
-- Each build takes everything from its file and nothing from the build before it, so a file without `setupTimeout` gets the host's default even when the last build had one. Each build keeps its own base, sizes and setup timeout, which `template get` shows per build, and a template has none of its own.
-- A build's ID is the template's name, `@` and its number, such as `web@2`, and `template get` follows a build that `--no-wait` left running. A build number never names two builds: after `template delete`, the next build of the name goes on from the highest number it has had, so a machine whose `TEMPLATE` reads `web@1` was cloned from that build alone, and `--template web@1` answers `NotBuilt` once it is gone.
-- The current build is the newest whose copy is made, so a build that fails leaves the one before it current. When a template is deleted or a build ages out, the control plane waits for any creates using its disk to finish before deleting that copy. A template's state is `building` while a build runs, `ready` while its current build's copy is, and `failed` while no build is ready or the current build's host no longer holds its copy, which the build's `error` then says: a create from it then fails `NotBuilt`, and a build that ends ready makes it `ready` again.
-- A control plane that restarts during a build ends it failed and deletes its builder.
-- A draining host still takes clones of its builds. If it has no room, the clone fails `Capacity`.
-- A build fails `Capacity` only when no host of its runtime that offers the base has room for it.
-- The smolvm host's RAM budget counts the VM that seeds an image, but `capacity` doesn't, so it can show more free RAM than the host admits.
-- smolvm packs the stopped builder's root filesystem and `/workspace`, not its volumes or layer cache. The helper VM can use up to 4 GiB outside the RAM budget.
-- `get` shows the build a machine was cloned from as `TEMPLATE`.
+- Plain OpenSSH reaches machines as `<id>.cbx`, so `ssh "$id.cbx"`, scp, rsync and tools that run ssh work. A command on the default client config keeps `~/.ssh/clankerbox` with one `Host *.cbx` block, as `admin`, and ends `~/.ssh/config` with `Match all` and `Include clankerbox`, so your own entries come first and win. Each connection runs `clankerbox ssh-proxy` and `clankerbox ssh-known-hosts` for the machine's current endpoint and host key, so nothing goes stale when a port changes, and the connection goes straight to the machine's host. Both run through your login shell, `$SHELL` as of the command that wrote the file (`/bin/sh` without one), so `clankerbox` must be on the `PATH` that shell sets up, even for an app started outside a terminal. `CLANKERBOX_SSH_CONFIG=false` removes both.
 
 ### Writing a setup
 
-A setup runs once, in a template build's machine, as the login user `admin` in its home, on a base clankerbox has prepared; the build and its clones carry its results. The guest holds its script only while it runs, in `/dev/shm`, in memory, on Linux and in `/var/tmp`, on disk, on macOS, which has no memory-backed directory but one root mounts, and the host removes it when the setup fails, runs past its timeout or is cut short; one a host was killed holding goes with the builder, which the failed build deletes. Before the setup starts, clankerbox makes the base ready as root:
+Setup runs once as `admin` in its home on a private builder. Linux holds the script in memory in `/dev/shm`. On macOS the interpreter reads a pipe at `/dev/fd/3`, so it must accept a non-seekable script. Neither platform saves the script in the snapshot. Anything the script writes to disk can reach every clone.
+
+Before setup, clankerbox prepares the guest as root:
 
 - on smolvm and boat, it installs `openssh-server`, `sudo`, `perl` and `libnss-myhostname` with `apt-get`, creates `admin` where the image lacks it, and sets `PermitRootLogin no`. An image without `apt-get` is refused: build on a Debian or Ubuntu image;
 - on Tart, whose bases ship `admin`, it adds nothing of its own: each boot sets the clock and the resolvers (see Run a host);
-- it gives `admin` passwordless `sudo`, and installs each key of the server config's `authorizedKeys` that its `~/.ssh/authorized_keys` lacks, so a template's build holds them.
+- it gives `admin` passwordless `sudo`, and installs each key of the server config's `authorizedKeys` that its `~/.ssh/authorized_keys` lacks, so the snapshot holds them.
 
 A setup that needs root uses `sudo`. It may:
 
 - write `/etc/clankerbox/start`, run as root after each boot: idempotent, daemonizing what it launches, and exiting 0 once it's up. clankerbox relaunches sshd itself, before the hook runs;
 - write `/etc/clankerbox/new-identity`, run when a clone gets its new identity, to reset per-machine state of its own;
-- write `/etc/clankerbox/stop` and `/etc/clankerbox/delete`, each run as root before its step and only while the machine runs, to finish the guest's work, such as flushing what it ships. Each runs under the control plane's `hookTimeout`, 120 seconds unless the server config sets it, so a hook bounds its own work below that. A stop keeps no memory, so nothing a hook leaves in memory survives it. A hook runs only in a guest that has taken its own identity, so a clone whose make ends before then runs none, while one whose `start` hook fails, later in the make, runs its `delete` as it is undone. A stop or delete of a machine that isn't running runs none, so work needed before every delete belongs in `stop` too. A hook may run more than once, and a later request may cut it short, so it must be idempotent. One that runs past its time, or that a later request cuts short, is ended as a cut `exec` is, with what it started. One that fails or runs past its time is logged on the host, and the step goes on. A template's builder runs none: a build stops its builder before the copy, so a stop hook's effects would land in every clone, and a builder's delete has no user work to finish.
+- write `/etc/clankerbox/stop` and `/etc/clankerbox/delete`, each run as root before its step and only while the machine runs, to finish the guest's work, such as flushing what it ships. Each runs under the control plane's `hookTimeout`, 120 seconds unless the server config sets it, so a hook bounds its own work below that. A stop keeps no memory, so nothing a hook leaves in memory survives it. A hook runs only in a guest that has taken its own identity, so a clone whose make ends before then runs none, while one whose `start` hook fails, later in the make, runs its `delete` as it is undone. A stop or delete of a machine that isn't running runs none, so work needed before every delete belongs in `stop` too. A hook may run more than once, and a later request may cut it short, so it must be idempotent. One that runs past its time, or that a later request cuts short, is ended as a cut `exec` is, with what it started. One that fails or runs past its time is logged on the host, and the step goes on. Builders skip working-machine hooks, so a parent snapshot's startup and shutdown scripts don't change the disk of a child snapshot.
 
-A create from a template's build adds each key of `authorizedKeys` that the build lacks, the same way. Put no key in root's: nothing logs in as root. Keep credentials out of the build disk: each clone gets a copy.
+Keep credentials out of the disk: every machine and child snapshot gets a copy.
 
 ## Deploy
 
@@ -320,7 +312,7 @@ VMs run in their own scopes, so restarting the unit leaves them running. `KillMo
 
 A boat host reads its account's limits before it serves anything. While its provider doesn't answer, it serves nothing and logs nothing: it sends the read six times, each bounded at 30 seconds, and exits 1 after about 3 minutes, saying it couldn't read the account's limits; one the provider refuses outright exits at once. `Restart=on-failure` starts it again 5 s later, until the provider answers. Its machines run on at the provider meanwhile, and read `unknown` on the control plane, as a host that is down leaves them.
 
-A host's log holds one info line for each step it ends, done, cancelled or failed with its error's first line, annotated with its `operation`, its `step` and its machine or build copy, as the operation's report carries a setup's output; an error for a step that died, with its cause; a warning for what a host went on past, such as a leftover it couldn't remove; and no line for a request it answered: the control plane reads and polls each host every few seconds. A request that answers `Internal`, or fails as no declared error does, logs an error with its cause; any other answer, `Unavailable` and a 404 for a path that names no action included, logs at debug; one cut short, by its caller or by the host's stop, logs nothing. `--log-level debug` on `ExecStart` logs every response too, with its method, path and status.
+A host's log holds one info line for each step it ends, done, cancelled or failed with its error's first line, annotated with its `operation`, its `step` and its machine or snapshot; an error for a step that died, with its cause; a warning for what a host went on past, such as a leftover it couldn't remove; and no line for a request it answered: the control plane reads and polls each host every few seconds. A request that answers `Internal`, or fails as no declared error does, logs an error with its cause; any other answer, `Unavailable` and a 404 for a path that names no action included, logs at debug; one cut short, by its caller or by the host's stop, logs nothing. `--log-level debug` on `ExecStart` logs every response too, with its method, path and status.
 
 **The control plane** runs in the same kind of unit, as any user that owns its `stateDir`, with `ExecStart=/opt/clankerbox/<version>/bin/clankerbox-server --config /etc/clankerbox/server.json`. It runs no VMs and can share a box with a host, or run on a separate machine. Keep a backup of its `stateDir`: with the file gone, the VMs run on with nothing that knows them.
 
@@ -332,7 +324,7 @@ sqlite3 -readonly <stateDir>/server.db 'SELECT instance FROM machines UNION SELE
 
 Start the control plane again, and delete each leftover in the provider's console or API. Don't delete a marked resource the query lists.
 
-**tart**, as the operator's user, in a LaunchAgent in its GUI session, with `KeepAlive` set to `{SuccessfulExit: false}` and `ExitTimeOut` to `60`; stop it with `launchctl bootout gui/<uid>/<label>`. A stop's SIGTERM ends the host once each `tart stop` it has begun has finished, a guest's shutdown taking about 6 s on a Mac, which the host bounds at 70 s. `ExitTimeOut` gives it that time, up to 60 s, the most launchd gives a LaunchAgent on macOS 27.2, which shows a larger value as 60: past it, or past launchd's default of 5 s, launchd kills the host mid-step, so the step's report is lost and the control plane decides it afresh once the host is back. A stop first ends the command of each `exec` in flight in its guest, as a cut does, all at once and beside the `tart` commands it waits for, within 20 s, or 50 s for a setup's with the removal of its script, inside `ExitTimeOut`. launchd's SIGTERM reaches the host alone, and once it exits, what is left of its process group, its `tart exec`s among them, measured on macOS 27.2 with a job of that shape. Each boot of a machine, as the host makes or starts it, ends with the host setting the guest's clock to its own with `sudo date`, and naming the public resolvers `1.1.1.1` and `9.9.9.9` on each of the guest's network services that names none, as Softnet blocks the gateway's resolver the guest gets by DHCP; a start of a machine that runs does both again, so a start retried after that step failed does them. A machine from the base boots about two weeks behind. A service whose resolvers a setup or a user set keeps them; a template's clones keep the guest's. The clock keeps macOS's own time server, `time.apple.com`. Pull each base with `tart pull` as that user before its first create. Apple allows two running macOS VMs on a Mac, whoever runs them, so a Tart host counts toward them each of its machines that runs and every other `tart run` process `ps` shows on the Mac, in any Tart home: one of the host's own `tart`, whatever its file is named, or of an executable named `tart`, run through a link of any name too. `capacity` and each boot count the operator's own VMs too, and a Linux VM a Tart runs as well. `ps` shows the arguments of every user's processes, root's and the system's among them on macOS 27.2. A run it can't tell from `ps` isn't counted: one of another Tart home through a copy of Tart's executable under another name, or through some paths that hold a space, as `ps` joins a process's arguments with spaces. Nor is a macOS VM another program runs, and a boot the Mac refuses for it fails `Capacity`. The host reads each machine as Tart does, from its VM's directory in the Tart home and the lock a `tart run` holds on the VM's `config.json`, which it reads with macOS's `/usr/bin/perl`, so a host refuses to start, naming it, where that Perl doesn't run, and from the VM's launchd job, never with `tart list`, so a read takes as long however many VMs and template copies the home holds. A machine runs while its job starts or runs it or any process holds that lock, so one you stop and then `tart run` yourself, under any name, say to see its screen, reads running: the control plane's next check, which finds a machine asked to be stopped running, shuts it down, as a stop does.
+**tart**, as the operator's user, in a LaunchAgent in its GUI session, with `KeepAlive` set to `{SuccessfulExit: false}` and `ExitTimeOut` to `60`; stop it with `launchctl bootout gui/<uid>/<label>`. A stop's SIGTERM ends the host once each `tart stop` it has begun has finished, a guest's shutdown taking about 6 s on a Mac, which the host bounds at 70 s. `ExitTimeOut` gives it that time, up to 60 s, the most launchd gives a LaunchAgent on macOS 27.2, which shows a larger value as 60: past it, or past launchd's default of 5 s, launchd kills the host mid-step, so the step's report is lost and the control plane decides it afresh once the host is back. A stop first ends the command of each `exec` in flight in its guest, as a cut does, all at once and beside the `tart` commands it waits for, within 20 s, or 50 s for setup including the cleanup call, inside `ExitTimeOut`. launchd's SIGTERM reaches the host alone, and once it exits, what is left of its process group, its `tart exec`s among them, measured on macOS 27.2 with a job of that shape. Each boot of a machine, as the host makes or starts it, ends with the host setting the guest's clock to its own with `sudo date`, and naming the public resolvers `1.1.1.1` and `9.9.9.9` on each of the guest's network services that names none, as Softnet blocks the gateway's resolver the guest gets by DHCP; a start of a machine that runs does both again, so a start retried after that step failed does them. A machine from the base boots about two weeks behind. A service whose resolvers a setup or a user set keeps them; machines from a snapshot keep the guest's. The clock keeps macOS's own time server, `time.apple.com`. Pull each base with `tart pull` as that user before its first build. Apple allows two running macOS VMs on a Mac, whoever runs them, so a Tart host counts toward them each of its machines that runs and every other `tart run` process `ps` shows on the Mac, in any Tart home: one of the host's own `tart`, whatever its file is named, or of an executable named `tart`, run through a link of any name too. `capacity` and each boot count the operator's own VMs too, and a Linux VM a Tart runs as well. `ps` shows the arguments of every user's processes, root's and the system's among them on macOS 27.2. A run it can't tell from `ps` isn't counted: one of another Tart home through a copy of Tart's executable under another name, or through some paths that hold a space, as `ps` joins a process's arguments with spaces. Nor is a macOS VM another program runs, and a boot the Mac refuses for it fails `Capacity`. The host reads each machine as Tart does, from its VM's directory in the Tart home and the lock a `tart run` holds on the VM's `config.json`, which it reads with macOS's `/usr/bin/perl`, so a host refuses to start, naming it, where that Perl doesn't run, and from the VM's launchd job, never with `tart list`, so a read takes as long however many VMs and snapshots the home holds. A machine runs while its job starts or runs it or any process holds that lock, so one you stop and then `tart run` yourself, under any name, say to see its screen, reads running: the control plane's next check, which finds a machine asked to be stopped running, shuts it down, as a stop does.
 
 **Network:** For [management access](#management-access) over HTTPS, allow the following connections. A local socket needs no network port.
 
@@ -357,17 +349,18 @@ import { Console, Effect } from "effect";
 const program = Effect.gen(function* () {
   const client = yield* Client.Client;
 
-  // Runs the setup once, on a machine it copies and then deletes.
-  yield* client.buildTemplate({
-    template: "dev",
-    base: "ubuntu",
-    runtime: "smolvm",
-    size: "small",
+  const resources = { cpu: 2, memoryMiB: 4096, diskGiB: 80 };
+  yield* client.createSnapshot({
+    name: "dev",
+    source: { type: "base", platform: "linux", name: "ubuntu" },
+    ...resources,
     setup: { script: yield* readSetup("recipes/dev"), timeoutSeconds: 900 },
   });
 
-  // Waits until it runs; the control plane chooses the host.
-  const machine = yield* client.createMachine({ id: "dev", template: "dev" });
+  const machine = yield* client.createMachine({
+    snapshot: "dev",
+    ...resources,
+  });
 
   yield* Console.log(machine.id, machine.ssh, machine.hostKey);
 }).pipe(
@@ -385,9 +378,9 @@ program.pipe(
 
 - Every action is a method named and typed as in the contract (`api.ts`), such as `client.stopMachine({ id })` or `client.listHosts()`, its input optional where each of its fields is, and fails with tagged errors (`errors.ts`); `retryable(error)` says whether to try again.
 - Over the wire, a control plane with no usable answer from a host answers 503 in one of two ways. effect-actions' built-in `Unavailable`, a `message` and `Retry-After: 1`, means nothing was recorded or sent, so trying again is safe. `Unconfirmed`, a `message` and no `Retry-After`, which only `execMachine` answers, means the command was sent to its host and may have run. The client reads both as `Unavailable`, `readOnly` true for the first and false for the second, so an SDK caller sees one error; a raw HTTP caller sees the two tags.
-- A mutation answers once recorded, and the client waits until the resource rests: a machine with what was asked, its `phase` and `error` saying how it got there. `Client.make({ url, token }, { noWait: true })` skips the wait, and `timeout` bounds a mutation's reply and its wait together. One whose reply is lost fails `Unavailable`: it may have run, so read the resource.
+- By default the client waits for a machine to rest or a snapshot operation to finish. `Client.make({ url, token }, { noWait: true })` skips the wait. A lost reply does not prove a mutation failed. Check the result before requesting more work.
 - `machine.boots` counts the cold boots a machine ran in that the control plane knows of, so a program that kept the count it last read knows its memory and processes are gone when the count has risen. No runtime reports a reboot in place, or a stop and start it makes by itself between two reads, so an unchanged count doesn't prove the machine's memory and processes survived. `machine.unasked` is the last change no request asked for, with when a read found it: a machine its runtime `stopped` while it was asked to run, one that `started` while asked to stay stopped, which the control plane stops again, or one `lost`. A stop is asked for, so it is never one. A machine its runtime stopped is never started again by the control plane: it rests `failed`, its `error` a `WrongState` saying nothing will start it, until a request starts it. Such a machine is intact, its disk kept, and not broken: answer `failed` with an `unasked` stop with `start`, never a delete and a create again, which loses its disk.
-- `client.buildTemplate({ template, setup, base, runtime, size })` does what `clankerbox template build` does, and answers the `Build` once it ends; `client.listTemplates()`, `getTemplate` and `deleteTemplate` do the rest. `client.createMachine({ id, template: "web" })` clones a template's current build, or the one `web@N` names, at its sizes or the `size` given, and `machine.template` names the build.
+- Track a build with `client.getSnapshotOperation({ id })`. Inspect the current name with `client.getSnapshot({ id: "web" })`. The operation tells you whether your build published, even if a different build has since replaced it.
 - `client.execMachine({ id, argv, user, env, stdin, timeoutSeconds })` runs a command and answers `{ exitCode, output, truncated }`, with `mayStillRun` when a timeout's end couldn't be confirmed; `stdin` is a string. The client waits as long as the command runs, or `timeoutSeconds`, the host's 15 s for the end, the 10 s the control plane waits for a step under way on the machine, and the reply timeout. `client.listMachines()` lists every machine and takes `{ labels }` to filter by labels.
 
 ## Release

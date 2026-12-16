@@ -5,7 +5,7 @@ import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-ser
 import { Effect, Schema } from "effect";
 import { afterEach, expect } from "vite-plus/test";
 
-import { formatSeconds, parseSeconds } from "../src/units.ts";
+import { parseSeconds } from "../src/units.ts";
 import { cleanup, cli, serverIn, writeConfig } from "./support.ts";
 
 const stubs: StubServer[] = [];
@@ -56,28 +56,14 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect.prop(
-    "a duration is written largest unit first, each below the next, and parses back to its seconds",
-    [upTo(10_000 * 86_400)],
-    ([seconds]) =>
+    "parses combined durations in seconds",
+    [upTo(10_000), upTo(23), upTo(59), upTo(59)],
+    ([d, h, m, s]) =>
       Effect.gen(function* () {
-        const text = formatSeconds(seconds);
-
-        const {
-          d = "0",
-          h = "0",
-          m = "0",
-          s = "0",
-        } = /^(?:(?<d>\d+)d)?(?:(?<h>\d+)h)?(?:(?<m>\d+)m)?(?:(?<s>\d+)s)?$/u.exec(
-          text
-        )?.groups ?? {};
-
-        expect(Number(h)).toBeLessThan(24);
-        expect(Number(m)).toBeLessThan(60);
-        expect(Number(s)).toBeLessThan(60);
-        expect(
-          Number(d) * 86_400 + Number(h) * 3600 + Number(m) * 60 + Number(s)
-        ).toBe(seconds);
-        expect(yield* parseSeconds("--timeout", text)).toBe(seconds);
+        const text = `${d}d${h}h${m}m${s}s`;
+        expect(yield* parseSeconds("--timeout", text)).toBe(
+          d * 86_400 + h * 3600 + m * 60 + s
+        );
       })
   );
 });

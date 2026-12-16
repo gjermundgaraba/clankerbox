@@ -25,6 +25,7 @@ const app = (config: Served) =>
             version,
             runtimeVersion: runtime.version,
             bases: [...config.bases.keys()],
+            baseSources: operations.baseSources,
             boot: operations.boot,
           }),
         readMachines: ({ machines }) =>

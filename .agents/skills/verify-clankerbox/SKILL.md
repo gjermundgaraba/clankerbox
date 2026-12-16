@@ -25,8 +25,10 @@ Linux or macOS, with `vp install` done.
 ```sh
 S=.agents/skills/verify-clankerbox/scripts
 RUN=$($S/launch.sh)                  # or: $S/launch.sh tart, $S/launch.sh smolvm 8192 2, $S/launch.sh fixed:1,smolvm:1
-$S/cb.sh "$RUN" create dev --base ubuntu --runtime smolvm --size small
-$S/cb.sh "$RUN" get dev --json
+cb() { "$S/cb.sh" "$RUN" "$@"; }
+cb snapshot build "$RUN/recipes/web.yaml"
+id=$(cb create --snapshot web --cpu 2 --memory-mib 4096 --disk-gib 80)
+cb get "$id" --json
 $S/cleanup.sh "$RUN"
 ```
 
@@ -51,11 +53,9 @@ with no `hosts` argument: `launch.sh fixed:1,smolvm:1`. Hosts start in the
 fleet's order and are named `<runtime>-<n>`, numbered per runtime: `fixed-1`,
 `smolvm-1`. Each fakes its runtime with that runtime's traits:
 
-- `smolvm` and `tart`, as the real runtimes are, so each offers every size
-  class, and a start of a smolvm machine whose port another program on
-  this machine listens on fails `Capacity`, as a smolvm host's does;
-- `fixed`, which stands for no provider: the size classes `small`, `medium`
-  and `large`, machines that stop unasked, and machines that carry the host's
+- `smolvm` and `tart`; a start of a smolvm machine whose port another
+  program on this machine listens on fails `Capacity`, as a smolvm host's does;
+- `fixed`, which stands for no provider: machines that stop unasked and carry the host's
   mark, so that at each recheck the host deletes what it marked whose instance
   the control plane retired and no step it holds names. Its base is `ubuntu`;
 - `boat` runs the real adapter over a fake API,
@@ -63,9 +63,8 @@ fleet's order and are named `<runtime>-<n>`, numbered per runtime: `fixed-1`,
   `fault.sh` kills, shared by every host of that runtime in the run. Its base
   is `ubuntu`, and it takes no budget. Each
   sandbox's SSH is a relay the fake opens, and the host's `ssh` runs the command
-  on this machine once the fake admits its key, host key alias and `--`; it offers
-  the size classes of boat's types `small`, `default` and `large`, which are
-  `small`, `medium` and `large`;
+  on this machine once the fake admits its key, host key alias and `--`. The
+  fake offers boat's `small`, `default` and `large` machine types;
   `CLANKERBOX_FAKE_BOAT_WARM_SECONDS` sets how long a stopped sandbox stays warm,
   so a start within it spends no start, which the fake keeps for minutes
   otherwise.
@@ -78,7 +77,7 @@ Each serve program reads its settings from the environment `launch.sh` and
 
 The budget applies to each `smolvm` host, and other runtimes ignore it. The
 control plane lists its hosts as it finds them in `hosts/`, not in the fleet's
-order, so name a host with `--host` where placement matters. A host
+order. A host
 is draining while `hosts/<id>.draining` exists. The control plane checks for
 the file at each placement and each `hosts` read.
 
@@ -96,7 +95,7 @@ outlives its host as a real runtime's does) and `evidence/`.
 | `build.log`         | the build's output                                                    |
 | `server.log`        | the control plane's log, warnings included                            |
 | `host-<id>.log`     | that host's log                                                       |
-| `runtime-calls.txt` | one line per runtime call as it happens, such as `stop dev`; `find <name>` each time the host searches its runtime for a machine whose handle it wasn't given; and on `tart`, whose fake is relayed as Tart is, `relay <name>` each time a relay opens |
+| `runtime-calls.txt` | one line per runtime call as it happens, such as `stop <id>`; `find <name>` each time the host searches its runtime for a machine whose handle it wasn't given; and on `tart`, whose fake is relayed as Tart is, `relay <name>` each time a relay opens |
 | `transcript.txt`    | each `cb.sh` command as a JSON argv, its output and `[exit N]`, and each fault |
 | `boat-calls.txt` | on `boat`, one line per call the fake API answers, `METHOD /path STATUS` with no body, and `dropped` where `drop-answer` lost the answer |
 | `boat-requests.jsonl` | on `boat`, the same calls, each with its JSON body, so a proof can show what reached the provider and what didn't |
@@ -107,16 +106,16 @@ It holds the test operator key and is kept across restarts: append a key, then
 `fault.sh <run> kill-server` and `start-server`, to rotate them. The HOME's
 config names no keys.
 
-IDs are bare names. The base is `macos` on tart and `ubuntu` on every other
-runtime. A create names a size class. The recheck
-runs every 2 seconds. The optional budget is the RAM, in MiB, that a smolvm
-host refuses to pass. The run has two recipes, each a directory with a `setup.sh`, and
-beside each a template file naming it with the run's first runtime, its base and the `small` size
-class: `$S/cb.sh "$RUN" template build "$RUN/recipes/web.yaml"`
-builds the template `web`, and a copy beside it under another name builds
-another. A create runs no setup. `$RUN/recipes/web` writes `$RUN/recipe-ran`.
+Use the ID printed by `create`. The base is `macos` on tart and `ubuntu` on
+every other runtime. The recheck runs every 2 seconds. The optional budget is
+the RAM in MiB that a smolvm host refuses to pass.
+
+The server writes two snapshot recipes for the first runtime's base.
+`cb snapshot build "$RUN/recipes/web.yaml"` runs the setup in
+`$RUN/recipes/web`, which writes `$RUN/recipe-ran`.
 `$RUN/recipes/slow` touches `$RUN/setup-began` and waits for
-`fault.sh <run> setup-go`, so a template build can be caught mid-setup.
+`fault.sh <run> setup-go`, so a build can be caught mid-setup. Creating a
+machine from either snapshot runs no setup.
 
 ## Doctor
 
@@ -193,10 +192,12 @@ What a kill catches decides the outcome:
 | When the control plane dies                 | Where it must end                                       |
 | ------------------------------------------- | ------------------------------------------------------- |
 | A create's make, before or after it reached the host | The restart sends it, or finds it by ID, and the machine is `settled` |
-| A template build, during its setup          | The setup died with the process: the build is `failed`, the template's current build is as it was, and the builder is gone from the host |
+| A snapshot build, during setup | The host can finish a step it accepted. Never run setup twice. A failed replacement leaves the previous snapshot usable. |
 
-Run the second with `template build "$RUN/recipes/slow.yaml" --no-wait`,
-waiting for `$RUN/setup-began` before the kill.
+For the second, capture the operation ID with
+`op=$(cb snapshot build "$RUN/recipes/slow.yaml" --no-wait)`. Wait for
+`$RUN/setup-began`, kill the server, release setup with `fault.sh "$RUN" setup-go`
+and restart the server. Check `cb operation follow "$op" --json` and the runtime calls.
 `apps/server/tests/crash.test.ts` covers the first, which a user can't time
 from the CLI.
 
@@ -205,7 +206,7 @@ from the CLI.
 A proof is the transcript of your commands, plus:
 
 - **a second read through the CLI**: `get --json` after a mutation,
-  `template get web --json` after a build;
+  `snapshot get web --json` after a build;
 - **the runtime's side**: `evidence/runtime-calls.txt`;
 - **errors by tag** in `--json`.
 
@@ -234,8 +235,8 @@ The fake stands in for the VM, so this proves none of:
 - `ssh` and `ssh-proxy` (see the index);
 - what a restarted host keeps of its VMs: on `smolvm`, `tart` and `fixed`,
   `start-host` starts a new fake with no machines, so each of its machines reads
-  `missing`, where a real runtime keeps its VMs. Build copies survive in
-  `runtimes/<id>`, so a create from a template build still works after a restart.
+  `missing`, where a real runtime keeps its VMs. Snapshots survive in
+  `runtimes/<id>`, so a new machine can still use a published snapshot.
   On `boat` the fake API
   is its own process and outlives the host, so the restarted host finds its
   machines there and each reads as it was, such as `running`.

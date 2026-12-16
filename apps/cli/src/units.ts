@@ -1,7 +1,7 @@
 import { Invalid } from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime, Duration, Effect } from "effect";
 
-export const spans: ReadonlyArray<readonly [unit: string, seconds: number]> = [
+const spans: ReadonlyArray<readonly [unit: string, seconds: number]> = [
   ["d", 86_400],
   ["h", 3600],
   ["m", 60],
@@ -42,22 +42,6 @@ export const parseSeconds = (
           message: `${flag} ${JSON.stringify(text)} is out of range: write at least 1s`,
         })
       );
-};
-
-export const formatSeconds = (seconds: number): string => {
-  let left = seconds;
-  let text = "";
-
-  for (const [unit, size] of spans) {
-    const amount = Math.floor(left / size);
-
-    if (amount > 0) {
-      text += `${amount}${unit}`;
-      left -= amount * size;
-    }
-  }
-
-  return text;
 };
 
 export const age = (createdAt: DateTime.Utc, now: DateTime.Utc): string => {

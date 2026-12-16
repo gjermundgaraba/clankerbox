@@ -5,11 +5,7 @@ import { hashToken } from "@clankerbox/serving/callers";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import {
-  sizeClasses,
-  version,
-  versionHeader,
-} from "@gjermundgaraba/clankerbox-sdk";
+import { version, versionHeader } from "@gjermundgaraba/clankerbox-sdk";
 import {
   chmod,
   read,
@@ -30,9 +26,9 @@ import {
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
-import { image } from "../src/platform/boat/boat.ts";
 import { Runtime } from "../src/runtime.ts";
-import { fakeBoat } from "./fake-boat.ts";
+import { image, fakeBoat } from "./fake-boat.ts";
+import { initialSizes } from "./sizes.ts";
 
 const installed = process.env["CLANKERBOX_HOST_PROGRAM"];
 
@@ -89,7 +85,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const machine = {
           name: "dev",
           instance: "1".repeat(32),
-          ...sizeClasses.small,
+          ...initialSizes,
         };
 
         const { handle } = yield* Effect.flatMap(Runtime, (runtime) =>

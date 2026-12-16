@@ -13,7 +13,6 @@ import {
   copyFlight,
   failure as error,
   freshBoot,
-  when as at,
 } from "./chart-rows.ts";
 
 const earlier = new Internal({ message: "an earlier failure" });
@@ -59,16 +58,14 @@ const read: CopyEvent = {
   type: "read",
   boot: freshBoot("fresh"),
   id: "new",
-  at,
 };
 
-const done: CopyEvent = { type: "reported", status: "done", at };
+const done: CopyEvent = { type: "reported", status: "done" };
 
 const failed: CopyEvent = {
   type: "reported",
   status: "failed",
   error,
-  at,
   cleared: false,
 };
 
@@ -76,13 +73,12 @@ const cancelled: CopyEvent = {
   type: "reported",
   status: "cancelled",
   error,
-  at,
   cleared: false,
 };
 
 const gone: CopyEvent = { type: "lost", error };
 
-const refused: CopyEvent = { type: "refused", error, at };
+const refused: CopyEvent = { type: "refused", error };
 
 const vanished: CopyEvent = {
   type: "missing",
@@ -91,7 +87,6 @@ const vanished: CopyEvent = {
     message: "copy snap is missing from the smolvm runtime of this host",
     copy: "snap",
   }),
-  at,
 };
 
 const events = {
@@ -365,7 +360,6 @@ describe("the chart", () => {
     expect(after(ready, vanished)).toMatchObject({
       state: "failed",
       error: { _tag: "Missing", copy: "snap" },
-      failedAt: at,
     });
     expect(go(ready, { ...vanished, host: "other" }).next).toBe(ready);
   });
@@ -517,20 +511,20 @@ describe("a publication", () => {
         applied(
           copyChart,
           rowAt("publishing.sent"),
-          { type: "reported", status, error, at, cleared: true },
+          { type: "reported", status, error, cleared: true },
           copyFlight("publish")
         )
       ).toStrictEqual({
-        next: rowAt("failed", { error, failedAt: at }),
+        next: rowAt("failed", { error }),
         finish: true,
       });
     }
   );
 
-  it("rests failed once what it left has gone, with its own error and when", () => {
+  it("rests failed once what it left has gone, with its own error", () => {
     expect(
       after(rowAt("discarding.sent", { error: earlier }), done)
-    ).toStrictEqual(rowAt("failed", { error: earlier, failedAt: at }));
+    ).toStrictEqual(rowAt("failed", { error: earlier }));
   });
 
   it("keeps its own error when clearing fails, and holds for the recheck", () => {

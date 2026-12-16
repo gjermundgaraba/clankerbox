@@ -6,11 +6,7 @@ import { it } from "@effect/vitest";
 import { Effect, FileSystem, Schema } from "effect";
 import { expect } from "vite-plus/test";
 
-import {
-  CreateRequest,
-  describeFileError,
-  describeIssues,
-} from "../src/index.ts";
+import { describeFileError, describeIssues } from "../src/index.ts";
 
 const Config = Schema.Struct({
   hosts: Schema.Array(Schema.Struct({ id: Schema.String, url: Schema.String })),
@@ -68,91 +64,4 @@ it.effect(
         "EISDIR: illegal operation on a directory"
       );
     }).pipe(Effect.provide(NodeServices.layer))
-);
-
-it.effect(
-  "a create's failures are those of the template or the base it names, once, in either decode mode",
-  () =>
-    Effect.gen(function* () {
-      const said = yield* Effect.forEach(
-        [
-          {
-            id: "dev",
-            base: "ubuntu",
-            runtime: "smolvm",
-            size: "tiny",
-          },
-          { id: "dev", template: "web", size: "tiny" },
-          {
-            id: "2dev",
-            base: "ubuntu",
-            runtime: "smolvm",
-            size: "small",
-          },
-          { id: "dev" },
-        ],
-        (input) =>
-          Effect.forEach(["all", "first"] as const, (errors) =>
-            Schema.decodeEffect(CreateRequest)(input, { errors }).pipe(
-              Effect.flip,
-              Effect.map((error) => describeIssues(error))
-            )
-          )
-      );
-
-      const sizeExpected =
-        'size: Expected "small" | "medium" | "large" | "xlarge"';
-
-      const name =
-        "id: a name is 1 to 62 characters: it starts with a letter, then letters, digits and '-', with no '--' and no '-' at the end";
-
-      expect(said).toStrictEqual([
-        Array.from({ length: 2 }, () => sizeExpected),
-        Array.from({ length: 2 }, () => sizeExpected),
-        [name, name],
-        Array.from({ length: 2 }, () => "a create names a template or a base"),
-      ]);
-    })
-);
-
-it.effect(
-  "a create read as the server reads it, refusing unknown fields, says what is wrong with the one it names, once, in either decode mode",
-  () =>
-    Effect.gen(function* () {
-      const sizes = { size: "small" };
-
-      const said = yield* Effect.forEach(
-        [
-          { id: "dev", template: "web", base: "ubuntu", ...sizes },
-          { id: "dev", base: "ubuntu", runtime: "smolvm", ...sizes, extra: 1 },
-          { id: 5, base: "ubuntu", runtime: "smolvm", ...sizes },
-          {
-            id: "dev",
-            base: "ubuntu",
-            runtime: "smolvm",
-          },
-          { id: 5 },
-        ],
-        (input) =>
-          Effect.forEach(["all", "first"] as const, (errors) =>
-            Schema.decodeEffect(CreateRequest)(input, {
-              errors,
-              onExcessProperty: "error",
-            }).pipe(
-              Effect.flip,
-              Effect.map((error) => describeIssues(error))
-            )
-          )
-      );
-
-      expect(said).toStrictEqual(
-        [
-          "base: not a known field",
-          "extra: not a known field",
-          "id: Expected string",
-          "size: missing",
-          "a create names a template or a base",
-        ].map((one) => [one, one])
-      );
-    })
 );

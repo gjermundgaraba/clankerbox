@@ -362,8 +362,8 @@ const dev = {
   name: "dev",
   instance: "0f3a9c1e",
   cpu: 1,
-  ramMib: 512,
-  diskGib: 10,
+  memoryMiB: 512,
+  diskGiB: 10,
 };
 
 export const madeOn = (as: FakeRuntimeName) =>

@@ -8,9 +8,7 @@ import {
   Invalid,
   version,
   versionHeader,
-  RuntimeName,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { MachineSpec } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
@@ -18,13 +16,15 @@ import { Effect, Exit, Fiber, Layer, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { expect } from "vite-plus/test";
 
-import { clientOf, eventually, plane, running } from "../support.ts";
-
-const spec: MachineSpec = {
-  base: "ubuntu",
-  runtime: RuntimeName.make("smolvm"),
-  size: "small",
-};
+import { doubled } from "../resources.ts";
+import {
+  clientOf,
+  eventually,
+  plane,
+  running,
+  seed,
+  request as spec,
+} from "../support.ts";
 
 const authorized = { authorization: `Bearer ${Redacted.value(callerToken)}` };
 
@@ -55,8 +55,8 @@ const post = (
     return { status: response.status, body: await response.text() };
   });
 
-const createRaw = (url: string, id: string, headers?: Record<string, string>) =>
-  post(url, "createMachine", { id, ...spec }, headers);
+const createRaw = (url: string, headers?: Record<string, string>) =>
+  post(url, "createMachine", spec, headers);
 
 const decodeInvalid = Schema.decodeUnknownSync(Schema.fromJsonString(Invalid));
 
@@ -87,20 +87,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const client = yield* clientOf(url);
 
         const hosts = yield* client.listHosts();
-        const made = yield* client.createMachine({ ...spec, id: "dev" });
-        const stopped = yield* client.stopMachine({ id: "dev" });
+        yield* seed(client);
+        const made = yield* client.createMachine(spec);
+        const stopped = yield* client.stopMachine({ id: made.id });
 
         const resized = yield* client.resizeMachine({
-          id: "dev",
-          size: "medium",
+          id: made.id,
+          ...doubled,
         });
 
-        const started = yield* client.startMachine({ id: "dev" });
+        const started = yield* client.startMachine({ id: made.id });
         const listed = yield* client.listMachines();
 
-        yield* client.deleteMachine({ id: "dev" });
+        yield* client.deleteMachine({ id: made.id });
 
-        const gone = yield* Effect.flip(client.getMachine({ id: "dev" }));
+        const gone = yield* Effect.flip(client.getMachine({ id: made.id }));
 
         expect(hosts).toStrictEqual([
           {
@@ -110,16 +111,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             version,
             runtimeVersion: "fake",
             bases: ["ubuntu"],
-            sizes: ["small", "medium", "large", "xlarge"],
+            platform: "linux",
           },
         ]);
-        expect(made).toMatchObject({ id: "dev", state: "running" });
+        expect(made).toMatchObject({ state: "running" });
         expect(stopped.state).toBe("stopped");
-        expect([resized.cpu, resized.ramMib, resized.diskGib]).toStrictEqual([
-          4, 8192, 80,
-        ]);
+        expect([resized.cpu, resized.memoryMiB, resized.diskGiB]).toStrictEqual(
+          [4, 8192, 80]
+        );
         expect(started.state).toBe("running");
-        expect(listed.map(({ id }) => id)).toStrictEqual(["dev"]);
+        expect(listed.map(({ id }) => id)).toStrictEqual([made.id]);
         expect(gone._tag).toBe("NotFound");
       })
   );
@@ -188,14 +189,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "host mac refused the control plane's token"
         );
 
-        yield* client.createMachine({ ...spec, id: "dev", host: "linux" });
-
-        const [machine] = yield* client.listMachines();
-
-        expect(machine?.state).toBe("running");
-        expect(
-          served.hosts[0]!.fake.calls.filter((call) => call.includes("dev"))
-        ).not.toStrictEqual([]);
+        yield* seed(client);
+        const made = yield* client.createMachine(spec);
+        expect(made.state).toBe("running");
+        expect(served.hosts[0]!.fake.machines.has(made.id)).toBe(true);
       })
   );
 
@@ -211,7 +208,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const client = yield* clientOf(served.url);
         const before = yield* client.getCapacity();
 
-        yield* client.createMachine({ ...spec, id: "dev" });
+        yield* seed(client);
+        const made = yield* client.createMachine(spec);
 
         const after = yield* client.getCapacity();
 
@@ -222,18 +220,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const unread = yield* client.getCapacity();
         const hosts = yield* client.listHosts();
-        const placed = yield* client.createMachine({ ...spec, id: "other" });
+        const placed = yield* client.createMachine(spec);
 
         expect(before).toStrictEqual({
           usage: [
             { host: "smolvm", resource: "cpu", used: 0 },
-            { host: "smolvm", resource: "ramMib", limit: 16_384, used: 0 },
+            { host: "smolvm", resource: "memoryMiB", limit: 16_384, used: 0 },
           ],
           unreported: [],
         });
         expect(after.usage).toStrictEqual([
           { host: "smolvm", resource: "cpu", used: 2 },
-          { host: "smolvm", resource: "ramMib", limit: 16_384, used: 4096 },
+          { host: "smolvm", resource: "memoryMiB", limit: 16_384, used: 4096 },
         ]);
         expect(unread).toStrictEqual({
           usage: [],
@@ -246,17 +244,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ],
         });
         expect(hosts.map(({ id }) => id)).toStrictEqual(["smolvm"]);
-        expect(placed.id).toBe("other");
+        expect(placed.id).not.toBe(made.id);
       })
   );
 
   it.effect(
-    "a raw create whose ID is too long is InvalidInput, and makes nothing",
+    "a raw create whose snapshot name is too long is InvalidInput, and makes nothing",
     () =>
       Effect.gen(function* () {
         const { url, hosts, store } = yield* running();
         const calls = [...hosts[0]!.fake.calls];
-        const tooLong = yield* createRaw(url, "a".repeat(64));
+
+        const tooLong = yield* post(url, "createMachine", {
+          ...spec,
+          snapshot: "a".repeat(64),
+        });
 
         expect(tooLong.status).toBe(400);
         expect(tooLong.body).toContain('"_tag":"InvalidInput"');
@@ -269,22 +271,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a raw exec whose argument, user or environment value holds a NUL byte is InvalidInput, and reaches no host",
     () =>
       Effect.gen(function* () {
-        const { url, hosts, store } = yield* running();
+        const { url, hosts } = yield* running();
 
-        expect((yield* createRaw(url, "dev")).status).toBe(200);
-
-        yield* eventually(
-          store.machines,
-          ([machine]) => machine?.state === "made.settled"
-        );
-
+        const client = yield* clientOf(url);
+        yield* seed(client);
+        const { id } = yield* client.createMachine(spec);
         const calls = [...hosts[0]!.fake.calls];
 
         const answers = yield* Effect.forEach(
           [
-            { id: "dev", argv: ["echo", "a\0b"] },
-            { id: "dev", argv: ["true"], user: "ad\0min" },
-            { id: "dev", argv: ["true"], env: { TOKEN: "sekret-value\0" } },
+            { id, argv: ["echo", "a\0b"] },
+            { id, argv: ["true"], user: "ad\0min" },
+            { id, argv: ["true"], env: { TOKEN: "sekret-value\0" } },
           ],
           (body) => post(url, "execMachine", body)
         );
@@ -306,7 +304,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { url, hosts, store } = yield* running();
 
-        expect((yield* createRaw(url, "dev")).status).toBe(200);
+        yield* seed(yield* clientOf(url));
+        expect((yield* createRaw(url)).status).toBe(200);
 
         const row = yield* eventually(
           store.machines,
@@ -324,7 +323,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               /takes no request that carries Origin/u,
             ],
           ] as const) {
-            const answer = yield* post(url, name, { id: "dev" }, headers);
+            const answer = yield* post(
+              url,
+              name,
+              { id: row[0]!.name },
+              headers
+            );
 
             expect(answer.status, name).toBe(400);
             expect(decodeInvalid(answer.body).message, name).toMatch(says);
@@ -341,12 +345,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { url, store } = yield* running();
-        const created = yield* createRaw(url, "dev", versioned(bump(2)));
-
+        yield* seed(yield* clientOf(url));
+        const created = yield* createRaw(url, versioned(bump(2)));
         expect(created.status).toBe(200);
-        expect((yield* store.machines).map(({ name }) => name)).toStrictEqual([
-          "dev",
-        ]);
+        expect(yield* store.machines).toHaveLength(1);
       })
   );
 
@@ -376,7 +378,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               Effect.flip(client.listHosts()),
               Effect.flip(client.listMachines()),
               Effect.flip(client.getMachine({ id: "dev" })),
-              Effect.flip(client.createMachine({ ...spec, id: "dev" })),
+              Effect.flip(client.createMachine(spec)),
             ])
         ).pipe(Effect.provide(older));
 
@@ -390,41 +392,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect(
-    "the SDK's client builds, lists, reads and deletes a template over the routes",
-    () =>
-      Effect.gen(function* () {
-        const { url } = yield* running();
-        const client = yield* clientOf(url);
-
-        const built = yield* client.buildTemplate({
-          template: "web",
-          ...spec,
-          setup: { script: "#!/bin/sh\n" },
-        });
-
-        const listed = yield* client.listTemplates();
-        const read = yield* client.getTemplate({ id: "web" });
-        const deleted = yield* client.deleteTemplate({ id: "web" });
-
-        expect([built.id, built.phase]).toStrictEqual(["web@1", "ready"]);
-        expect(listed.map(({ id, current }) => [id, current])).toStrictEqual([
-          ["web", "web@1"],
-        ]);
-        expect(read).toMatchObject({
-          state: "ready",
-          builds: [{ id: "web@1", base: "ubuntu" }],
-        });
-        expect(deleted).toBe("deleted");
-        expect(yield* client.listTemplates()).toStrictEqual([]);
-      })
-  );
-
-  it.effect("a read of a template that doesn't exist is NotFound", () =>
+  it.effect("a read of a snapshot that doesn't exist is NotFound", () =>
     Effect.gen(function* () {
       const { url } = yield* running();
 
-      const answer = yield* post(url, "getTemplate", { id: "nope" });
+      const answer = yield* post(url, "getSnapshot", { id: "nope" });
 
       expect(answer.status).toBe(404);
       expect(answer.body).toContain('"_tag":"NotFound"');
@@ -437,12 +409,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { url, hosts, store } = yield* running();
         const [host] = hosts;
-        const { release, entered } = host!.fake.holdNext("create");
         const client = yield* clientOf(url);
+        yield* seed(client);
+        const { release, entered } = host!.fake.holdNext("create");
 
-        const sent = yield* Effect.forkChild(
-          client.createMachine({ ...spec, id: "dev" })
-        );
+        const sent = yield* Effect.forkChild(client.createMachine(spec));
 
         yield* entered;
         yield* Fiber.interrupt(sent);
@@ -457,7 +428,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         expect(row?.state).toBe("made.settled");
-        expect(host!.fake.calls).toContain("exec dev");
+        expect(host!.fake.calls).toContain(`exec ${row?.name}`);
       })
   );
   it.effect(
@@ -473,9 +444,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const stranger = mintToken("caller", "laptop").token;
 
-        expect((yield* createRaw(url, "dev", bearing(laptop))).status).toBe(
-          200
-        );
+        yield* seed(yield* clientOf(url, { token: laptop }));
+        expect((yield* createRaw(url, bearing(laptop))).status).toBe(200);
 
         const row = yield* eventually(
           store.machines,
@@ -497,7 +467,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               /carries none/u,
             ],
           ] as const) {
-            const answer = yield* post(url, name, { id: "dev" }, headers);
+            const answer = yield* post(
+              url,
+              name,
+              { id: row[0]!.name },
+              headers
+            );
 
             expect(answer.status, name).toBe(401);
             expect(decodeUnauthenticated(answer.body).message, name).toMatch(

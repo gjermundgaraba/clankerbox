@@ -1,27 +1,27 @@
 import type { Report } from "@clankerbox/host-contract";
 import { newId } from "@clankerbox/host-contract/traits";
-import { Unavailable } from "@gjermundgaraba/clankerbox-sdk";
-import type { HostError, Internal } from "@gjermundgaraba/clankerbox-sdk";
-import { Context, DateTime, Effect, Layer, Option } from "effect";
+import { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import type { Conflict } from "@gjermundgaraba/clankerbox-sdk";
+import { Context, DateTime, Effect, Layer } from "effect";
 import type { Scope, Duration } from "effect";
 
 import { advancing } from "./chart.ts";
 import { copyChart } from "./copy-chart.ts";
 import type { CopyEvent, CopyRow } from "./copy-chart.ts";
-import { driver, recording, untilRest } from "./driver.ts";
+import { driver, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
-import { answering, Hosts } from "./hosts.ts";
+import { Hosts } from "./hosts.ts";
 import type { MachineRow } from "./machine-chart.ts";
-import { collect, cutShort, poll, unreported } from "./operations.ts";
+import { Unsendable, collect, poll } from "./operations.ts";
 import { copyStep } from "./steps.ts";
-import { notFound, Store } from "./store.ts";
+import { forPending, Store } from "./store.ts";
 import type { OperationOn } from "./store.ts";
 
 export interface Interface {
   readonly publish: (
     machine: MachineRow,
     build: string
-  ) => Effect.Effect<void, HostError>;
+  ) => Effect.Effect<void, Internal | Conflict>;
   readonly discard: (name: string) => Effect.Effect<void, Internal>;
 }
 
@@ -31,8 +31,7 @@ export class Copies extends Context.Service<Copies, Interface>()(
 
 const reportedBy = (
   op: OperationOn<"copy">,
-  { status, outcome, error }: Report,
-  at: DateTime.Utc
+  { status, outcome, error }: Report
 ): CopyEvent => {
   const made = outcome.handle === undefined ? {} : { handle: outcome.handle };
 
@@ -40,15 +39,15 @@ const reportedBy = (
     ? {
         type: "reported",
         status,
-        error: error ?? cutShort(op),
-        at,
+        error: new Internal({
+          message: `snapshot ${op.kind} failed (${error?._tag ?? status}); check the host`,
+        }),
         cleared: outcome.cleared === true,
         ...made,
       }
     : {
         type: "reported",
         status: "done",
-        at,
         ...made,
       };
 };
@@ -60,15 +59,18 @@ export const make = (settings: {
     const store = yield* Store;
     const hosts = yield* Hosts;
 
+    const unsent = new Set<string>();
+
     const applying = advancing(
       store,
       copyChart,
-      (_found, gone, event): CopyEvent =>
+      (_found, _gone, event): CopyEvent =>
         event.type === "read"
           ? {
               type: "refused",
-              error: notFound(gone.resource, gone.name),
-              at: event.at,
+              error: new Internal({
+                message: "builder unavailable before save; build again",
+              }),
             }
           : event
     );
@@ -83,11 +85,17 @@ export const make = (settings: {
           return;
         }
 
+        unsent.delete(op.id);
         yield* applying(
           record.name,
           heard.at === "ended"
-            ? reportedBy(op, heard.report, yield* DateTime.now)
-            : { type: "lost", error: unreported(op, heard.why) }
+            ? reportedBy(op, heard.report)
+            : {
+                type: "lost",
+                error: new Internal({
+                  message: `snapshot ${op.kind} could not be confirmed`,
+                }),
+              }
         );
         yield* collect(hosts, op);
       });
@@ -100,54 +108,45 @@ export const make = (settings: {
         Effect.gen(function* () {
           const { boot } = yield* hosts.read(record.host);
 
-          return yield* applying(record.name, {
+          const id = newId();
+
+          const written = yield* applying(record.name, {
             type: "read",
             boot,
-            id: newId(),
-            at: yield* DateTime.now,
+            id,
           });
+
+          if (
+            written.at === "written" &&
+            written.next !== "removed" &&
+            written.next.state === "publishing.sent"
+          ) {
+            unsent.add(id);
+          }
+
+          return written;
         }),
       polling: (record, op) =>
         poll(hosts, op, {
           cut: false,
-          step: copyStep(store, record, op),
+          step: Effect.suspend(() =>
+            op.kind === "publish" && !unsent.delete(op.id)
+              ? Effect.fail(
+                  new Unsendable({
+                    why: "cannot repeat a save after a lost report",
+                  })
+                )
+              : copyStep(store, record, op)
+          ),
         }),
       following,
     });
 
-    const rests = (name: string) =>
-      Effect.gen(function* () {
-        const found = yield* store.findCopy(name);
-
-        if (Option.isNone(found)) {
-          return true;
-        }
-
-        const { error, host, state } = found.value;
-
-        if (error !== undefined) {
-          return yield* error;
-        }
-
-        if (copyChart.activityOf(state) === "none") {
-          return true;
-        }
-
-        yield* answering(hosts, host).pipe(
-          Effect.mapError(
-            ({ message }) => new Unavailable({ message, readOnly: true })
-          )
-        );
-
-        return false;
-      });
-
-    const rested = (name: string) =>
-      untilRest(store, "copy", name, settings.recheck, rests(name));
-
-    for (const record of yield* store.copies) {
-      yield* drive(record.name);
-    }
+    yield* forPending(store, ({ output }) =>
+      output !== undefined && copyChart.activityOf(output.state) !== "none"
+        ? drive(output.name)
+        : Effect.void
+    );
 
     const remove = recording("copy", applying, drive);
 
@@ -156,7 +155,7 @@ export const make = (settings: {
         machine: MachineRow,
         build: string
       ) {
-        const name = `built-${newId().slice(0, 16)}`;
+        const name = `copy-${newId()}`;
         yield* store.insertCopy({
           name,
           instance: newId(),
@@ -165,17 +164,16 @@ export const make = (settings: {
           builderInstance: machine.instance,
           host: machine.host,
           handle: undefined,
-          base: machine.base,
+          origin: machine.origin,
+          platform: machine.platform,
           cpu: machine.cpu,
-          ramMib: machine.ramMib,
-          diskGib: machine.diskGib,
+          memoryMiB: machine.memoryMiB,
+          diskGiB: machine.diskGiB,
           state: "publishing.due",
           error: undefined,
-          failedAt: undefined,
           build,
         });
         yield* drive(name);
-        yield* rested(name);
       }),
       discard: Effect.fn("Copies.discard")((name) =>
         remove(name, { type: "delete" }).pipe(

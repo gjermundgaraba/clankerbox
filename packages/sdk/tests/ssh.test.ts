@@ -4,7 +4,6 @@ import { Effect, Exit, FileSystem, Schema } from "effect";
 import { expect } from "vite-plus/test";
 
 import {
-  buildId,
   pinnedSsh,
   ScriptFailed,
   SshEndpoint,
@@ -100,14 +99,6 @@ layer(NodeServices.layer)((it) => {
             }),
           ],
           [
-            machine("dev", { state: "stopped", desired: "stopped" }),
-            new WrongState({
-              message: `dev has no SSH login (stopped): its VM doesn't run, so start it with clankerbox start dev; its host has no SSH host key on record for it, as for a machine made from a base the host didn't prepare, so then reach it with clankerbox exec, or create it from a template`,
-              machine: "dev",
-              state: "stopped",
-            }),
-          ],
-          [
             machine("dev", { state: "unknown", hostKey }),
             new WrongState({
               message: "dev has no SSH login (unknown): see clankerbox get dev",
@@ -117,20 +108,13 @@ layer(NodeServices.layer)((it) => {
           ],
           [
             machine("dev", {
-              template: buildId("web", 1),
-              state: "stopped",
-              desired: "running",
-              phase: "starting",
+              phase: "failed",
+              ssh: login,
+              error: new ScriptFailed({
+                message: "preparation exited 1",
+                script: "preparation",
+              }),
             }),
-            new WrongState({
-              message:
-                "dev has no SSH login (stopped, wants running (starting)): its host has no SSH host key on record for it yet: a host reads one as it prepares a machine, and one made from a base only where its host prepares it; see clankerbox get dev",
-              machine: "dev",
-              state: "stopped, wants running (starting)",
-            }),
-          ],
-          [
-            machine("dev", { template: buildId("web", 1), phase: "failed" }),
             new WrongState({
               message:
                 "dev has no SSH login (running (failed)): its host has no SSH host key on record for it; see clankerbox get dev",
@@ -140,29 +124,13 @@ layer(NodeServices.layer)((it) => {
           ],
           [
             machine("dev", {
-              phase: "failed",
-              ssh: login,
-              error: new ScriptFailed({
-                message: "setup exited 1",
-                script: "setup",
-              }),
-            }),
-            new WrongState({
-              message:
-                "dev has no SSH login (running (failed)): its host has no SSH host key on record for it, as for a machine made from a base the host didn't prepare; reach it with clankerbox exec, or create it from a template",
-              machine: "dev",
-              state: "running (failed)",
-            }),
-          ],
-          [
-            machine("dev", {
               state: "stopped",
               desired: "running",
               phase: "starting",
             }),
             new WrongState({
               message:
-                "dev has no SSH login (stopped, wants running (starting)): its host has no SSH host key on record for it yet: a host reads one as it prepares a machine, and one made from a base only where its host prepares it; see clankerbox get dev",
+                "dev has no SSH login (stopped, wants running (starting)): its host has no SSH host key on record for it yet; see clankerbox get dev",
               machine: "dev",
               state: "stopped, wants running (starting)",
             }),

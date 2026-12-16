@@ -1,12 +1,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { accepts } from "@gjermundgaraba/clankerbox-host/testing";
-import { Internal, sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
+import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime, Duration, Effect, Logger, Option, Schedule } from "effect";
 import { expect } from "vite-plus/test";
 
 import { machineChart } from "../src/machine-chart.ts";
-import { freshBoot } from "./chart-rows.ts";
+import { open } from "../src/platform/sqlite.ts";
+import { freshBoot, facts } from "./chart-rows.ts";
+import { doubled, expanded } from "./resources.ts";
 import {
   applying,
   at,
@@ -17,6 +19,7 @@ import {
   pause,
   plane,
   request,
+  seed,
   restartedHost,
   running,
 } from "./support.ts";
@@ -29,6 +32,8 @@ const killedPlane = (options?: Parameters<typeof plane>[0]) =>
     const client = yield* clientOf(first.url);
     const asking = yield* clientOf(first.url, { noWait: true });
     const { fake } = planned.hosts[0]!;
+    yield* seed(client);
+    fake.calls.length = 0;
 
     const restart = Effect.gen(function* () {
       yield* first.crash;
@@ -89,11 +94,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const planned = yield* plane();
         const [host] = planned.hosts;
-        const copying = host!.fake.holdNext("create");
+
         const first = yield* planned.start();
         const client = yield* clientOf(first.url, { noWait: true });
 
-        yield* client.createMachine(request("dev"));
+        yield* seed(yield* clientOf(first.url));
+        const copying = host!.fake.holdNext("create");
+        const { id: dev } = yield* client.createMachine(request);
         yield* copying.entered;
         yield* first.crash;
         yield* copying.release;
@@ -102,13 +109,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* Effect.addFinalizer(() => second.crash);
 
-        const row = yield* eventually(
-          second.store.findMachine("dev"),
-          (found) =>
-            Option.exists(
-              found,
-              (rest) => machineChart.phaseOf(rest.state) === "settled"
-            )
+        const row = yield* eventually(second.store.findMachine(dev), (found) =>
+          Option.exists(
+            found,
+            (rest) => machineChart.phaseOf(rest.state) === "settled"
+          )
         );
 
         expect(machineChart.stageOf(Option.getOrThrow(row).state)).toBe("made");
@@ -121,14 +126,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, asking, fake, restart, first } = yield* killedPlane();
 
-        yield* createWithLogin(client, "dev");
+        yield* createWithLogin(client);
 
         const preparing = fake.holdNext("exec");
 
-        yield* asking.createMachine({ id: "copy", template: "keyed" });
+        const { id: copy } = yield* asking.createMachine({
+          ...request,
+          snapshot: "keyed",
+        });
+
         yield* preparing.entered;
 
-        const told = yield* first.store.findMachine("copy").pipe(
+        const told = yield* first.store.findMachine(copy).pipe(
           Effect.repeat({
             until: Option.exists(({ handle }) => handle !== undefined),
             schedule: Schedule.spaced(Duration.millis(100)).pipe(
@@ -138,19 +147,19 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         const second = yield* restart;
-        const held = yield* second.store.findMachine("copy");
+        const held = yield* second.store.findMachine(copy);
 
         yield* preparing.release;
 
-        const rested = yield* second.rests("copy");
+        const rested = yield* second.rests(copy);
 
         expect(Option.map(held, ({ handle }) => handle)).toStrictEqual(
-          Option.some(fake.machines.get("copy")?.handle)
+          Option.some(fake.machines.get(copy)?.handle)
         );
         expect(Option.map(rested, ({ handle }) => handle)).toStrictEqual(
           Option.map(told, ({ handle }) => handle)
         );
-        expect(counted(fake.calls, "create copy")).toBe(1);
+        expect(counted(fake.calls, `create ${copy}`)).toBe(1);
       })
   );
 
@@ -160,20 +169,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, asking, fake, restart } = yield* killedPlane();
 
-        yield* client.createMachine(request("dev"));
+        const { id: dev } = yield* client.createMachine(request);
         fake.calls.length = 0;
 
         const deleting = fake.holdNext("delete");
 
-        yield* asking.deleteMachine({ id: "dev" });
+        yield* asking.deleteMachine({ id: dev });
         yield* deleting.entered;
 
         const second = yield* restart;
 
         yield* deleting.release;
-        yield* second.gone("dev");
+        yield* second.gone(dev);
 
-        expect(fake.calls).toStrictEqual(["exec dev", "delete dev"]);
+        expect(fake.calls).toStrictEqual([`exec ${dev}`, `delete ${dev}`]);
         expect(fake.machines.size).toBe(0);
       })
   );
@@ -182,20 +191,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const { client, asking, fake, restart } = yield* killedPlane();
 
-      yield* client.createMachine(request("dev"));
-      yield* client.stopMachine({ id: "dev" });
+      const { id: dev } = yield* client.createMachine(request);
+      yield* client.stopMachine({ id: dev });
 
       const booting = fake.holdNext("admit");
 
-      yield* asking.startMachine({ id: "dev" });
+      yield* asking.startMachine({ id: dev });
       yield* booting.entered;
 
       const second = yield* restart;
 
       yield* booting.release;
-      yield* second.rests("dev");
+      yield* second.rests(dev);
 
-      expect(at(yield* second.client.getMachine({ id: "dev" }))).toStrictEqual([
+      expect(at(yield* second.client.getMachine({ id: dev }))).toStrictEqual([
         "running",
         "running",
         "settled",
@@ -210,14 +219,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { asking, fake, restart } = yield* killedPlane();
         const preparing = fake.holdNext("exec");
 
-        yield* asking.createMachine(request("dev"));
+        const { id: dev } = yield* asking.createMachine(request);
         yield* preparing.entered;
 
         const second = yield* restart;
 
         yield* preparing.release;
 
-        const found = Option.getOrThrow(yield* second.rests("dev"));
+        const found = Option.getOrThrow(yield* second.rests(dev));
 
         expect([
           machineChart.stageOf(found.state),
@@ -232,15 +241,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, restart } = yield* killedPlane();
 
-        yield* client.createMachine(request("dev"));
-        yield* client.createMachine(request("other"));
-        yield* client.stopMachine({ id: "other" });
+        const { id: dev } = yield* client.createMachine(request);
+        const { id: other } = yield* client.createMachine(request);
+        yield* client.stopMachine({ id: other });
         fake.calls.length = 0;
 
         const second = yield* restart;
 
-        yield* second.rests("dev");
-        yield* second.rests("other");
+        yield* second.rests(dev);
+        yield* second.rests(other);
         yield* pause;
 
         expect(fake.calls).toStrictEqual([]);
@@ -250,8 +259,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             state,
           ])
         ).toStrictEqual([
-          ["dev", "running"],
-          ["other", "stopped"],
+          [dev, "running"],
+          [other, "stopped"],
         ]);
       })
   );
@@ -263,21 +272,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, first, fake, planned, restart } = yield* killedPlane();
         const [host] = planned.hosts;
 
-        yield* client.createMachine(request("dev"));
+        const { id: dev } = yield* client.createMachine(request);
         fake.calls.length = 0;
 
-        yield* applying(first.store, "dev", {
+        yield* applying(first.store, dev, {
           type: "ask",
           desired: "stopped",
         });
-        yield* unsent(first.store, host!.operations.boot, "dev", "running");
+        yield* unsent(first.store, host!.operations.boot, dev, "running");
 
         const second = yield* restart;
 
-        yield* second.rests("dev");
+        yield* second.rests(dev);
 
-        expect(fake.calls).toStrictEqual(["exec dev", "stop dev"]);
-        expect(fake.machines.get("dev")?.state).toBe("stopped");
+        expect(fake.calls).toStrictEqual([`exec ${dev}`, `stop ${dev}`]);
+        expect(fake.machines.get(dev)?.state).toBe("stopped");
       })
   );
 
@@ -288,31 +297,31 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, first, fake, planned, restart } = yield* killedPlane();
         const [host] = planned.hosts;
 
-        yield* client.createMachine(request("dev"));
-        yield* client.stopMachine({ id: "dev" });
+        const { id: dev } = yield* client.createMachine(request);
+        yield* client.stopMachine({ id: dev });
         fake.calls.length = 0;
 
-        yield* applying(first.store, "dev", {
+        yield* applying(first.store, dev, {
           type: "resize",
-          sizes: sizeClasses.medium,
+          sizes: doubled,
         });
-        yield* unsent(first.store, host!.operations.boot, "dev", "running");
-        yield* applying(first.store, "dev", {
+        yield* unsent(first.store, host!.operations.boot, dev, "running");
+        yield* applying(first.store, dev, {
           type: "resize",
-          sizes: sizeClasses.large,
+          sizes: expanded,
         });
 
         const second = yield* restart;
-        const rest = Option.getOrThrow(yield* second.rests("dev"));
+        const rest = Option.getOrThrow(yield* second.rests(dev));
 
-        expect([rest.cpu, rest.diskGib, rest.resize]).toStrictEqual([
+        expect([rest.cpu, rest.diskGiB, rest.resize]).toStrictEqual([
           8,
           149,
           undefined,
         ]);
-        expect(fake.calls.filter((call) => call === "resize dev")).toHaveLength(
-          2
-        );
+        expect(
+          fake.calls.filter((call) => call === `resize ${dev}`)
+        ).toHaveLength(2);
       })
   );
 
@@ -324,114 +333,91 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const asking = yield* clientOf(served.url, { noWait: true });
         const client = yield* clientOf(served.url);
         const [host] = served.hosts;
+        yield* seed(client);
 
-        yield* client.createMachine(request("dev"));
-        yield* client.stopMachine({ id: "dev" });
+        const { id: dev } = yield* client.createMachine(request);
+        yield* client.stopMachine({ id: dev });
 
         const resizing = host!.fake.holdNext("resize");
 
-        yield* asking.resizeMachine({ id: "dev", size: "medium" });
+        yield* asking.resizeMachine({ id: dev, ...doubled });
         yield* resizing.entered;
-        yield* asking.resizeMachine({ id: "dev", size: "large" });
+        yield* asking.resizeMachine({ id: dev, ...expanded });
         yield* restartedHost(host!);
 
         const rest = yield* eventually(
-          client.getMachine({ id: "dev" }),
+          client.getMachine({ id: dev }),
           ({ cpu, phase }) => cpu === 8 && phase === "settled"
         );
 
-        expect([rest.cpu, rest.ramMib]).toStrictEqual([8, 16_384]);
+        expect([rest.cpu, rest.memoryMiB]).toStrictEqual([8, 16_384]);
       })
   );
 
   it.effect(
-    "a builder's make never sent is never sent, as its setup left with the process that held it, and its row goes",
+    "a builder recorded but never sent cannot be made after restart without its setup",
+    () =>
+      Effect.gen(function* () {
+        const planned = yield* plane();
+        const host = planned.hosts[0]!;
+        const owner = "interrupted";
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const store = yield* open({ stateDir: planned.stateDir });
+
+            const builder = facts({
+              host: host.id,
+              owner,
+              name: "builder",
+              source: {
+                kind: "base",
+                binding: host.operations.baseSources["ubuntu"]!,
+              },
+            });
+
+            yield* store.insertMachine(
+              { ...builder, state: "making.due" },
+              {
+                id: "unsent",
+                boot: freshBoot(host.operations.boot),
+                seen: "unknown",
+                at: builder.createdAt,
+                stoppedUnasked: new Internal({ message: "stopped unasked" }),
+              },
+              "web"
+            );
+          })
+        );
+        const started = yield* planned.start();
+        yield* Effect.addFinalizer(() => started.crash);
+        const client = yield* clientOf(started.url);
+
+        const operation = yield* eventually(
+          client.getSnapshotOperation({ id: owner }),
+          (op) => op.status !== "building" && !op.cleanupPending
+        );
+
+        expect(operation.status).toBe("failed");
+        expect(host.fake.calls).not.toContain("create builder");
+        expect(yield* started.store.machines).toStrictEqual([]);
+        expect(yield* client.listSnapshots()).toStrictEqual([]);
+      })
+  );
+
+  it.effect(
+    "a create leased before snapshot deletion can still clone its disk after a restart",
     () =>
       Effect.gen(function* () {
         const { client, first, fake, planned, restart } = yield* killedPlane();
         const [host] = planned.hosts;
 
-        yield* client.createMachine(request("template"));
+        const { id: dev } = yield* createWithLogin(client);
         fake.calls.length = 0;
 
-        const template = Option.getOrThrow(
-          yield* first.store.findMachine("template")
-        );
+        const source = Option.getOrThrow(yield* first.store.findMachine(dev));
 
         yield* first.store.insertMachine({
-          ...template,
-          name: "building",
-          instance: "unsent",
-          handle: undefined,
-          endpoint: undefined,
-          state: "making.due",
-          prepared: false,
-          source: { kind: "build" },
-        });
-        yield* unsent(
-          first.store,
-          host!.operations.boot,
-          "building",
-          "unknown"
-        );
-
-        const second = yield* restart;
-
-        yield* second.gone("building");
-
-        expect(fake.calls).not.toContain("create building");
-      })
-  );
-
-  it.effect(
-    "a create from a base never sent is made after a restart, as it holds no setup to lose",
-    () =>
-      Effect.gen(function* () {
-        const { client, first, fake, planned, restart } = yield* killedPlane();
-        const [host] = planned.hosts;
-
-        yield* client.createMachine(request("template"));
-        fake.calls.length = 0;
-
-        const template = Option.getOrThrow(
-          yield* first.store.findMachine("template")
-        );
-
-        yield* first.store.insertMachine({
-          ...template,
-          name: "dev",
-          instance: "unsent",
-          handle: undefined,
-          endpoint: undefined,
-          state: "making.due",
-          prepared: false,
-        });
-        yield* unsent(first.store, host!.operations.boot, "dev", "unknown");
-
-        const second = yield* restart;
-
-        yield* second.rests("dev");
-
-        expect(fake.calls).toContain("create dev");
-      })
-  );
-
-  it.effect(
-    "a create leased before template deletion can still clone its build after a restart",
-    () =>
-      Effect.gen(function* () {
-        const { client, first, fake, planned, restart } = yield* killedPlane();
-        const [host] = planned.hosts;
-
-        yield* createWithLogin(client, "dev");
-        fake.calls.length = 0;
-
-        const template = Option.getOrThrow(
-          yield* first.store.findMachine("dev")
-        );
-
-        yield* first.store.insertMachine({
-          ...template,
+          ...source,
           name: "copy",
           instance: "unsent",
           handle: undefined,
@@ -441,7 +427,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           hostKey: undefined,
         });
         yield* unsent(first.store, host!.operations.boot, "copy", "unknown");
-        yield* client.deleteTemplate({ id: "keyed" });
+        yield* client.deleteSnapshot({ id: "keyed" });
 
         const second = yield* restart;
 
@@ -450,7 +436,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ({ phase }) => ["settled", "failed"].includes(phase)
         );
 
-        yield* eventually(second.store.copies, (copies) => copies.length === 0);
+        yield* eventually(second.store.copies, (copies) => copies.length === 1);
 
         expect([...at(copy), copy.error]).toStrictEqual([
           "running",
@@ -477,14 +463,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const asking = yield* clientOf(served.url, { noWait: true });
         const client = yield* clientOf(served.url);
         const [host] = served.hosts;
+        yield* seed(client);
         const creating = host!.fake.holdNext("create");
 
-        yield* asking.createMachine(request("dev"));
+        const { id: dev } = yield* asking.createMachine(request);
         yield* creating.entered;
         yield* restartedHost(host!);
 
         const failed = yield* eventually(
-          client.getMachine({ id: "dev" }),
+          client.getMachine({ id: dev }),
           ({ phase }) => phase === "failed"
         );
 
@@ -493,8 +480,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "Internal",
         ]);
         expect([
-          host!.fake.calls.includes("delete dev"),
-          host!.fake.machines.has("dev"),
+          host!.fake.calls.includes(`delete ${dev}`),
+          host!.fake.machines.has(dev),
         ]).toStrictEqual([false, false]);
       })
   );
@@ -505,23 +492,24 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const asking = yield* clientOf(served.url, { noWait: true });
       const client = yield* clientOf(served.url);
       const [host] = served.hosts;
+      yield* seed(client);
 
-      yield* client.createMachine(request("dev"));
+      const { id: dev } = yield* client.createMachine(request);
 
       const stopping = host!.fake.holdNext("stop");
 
-      yield* asking.stopMachine({ id: "dev" });
+      yield* asking.stopMachine({ id: dev });
       yield* stopping.entered;
       yield* restartedHost(host!);
 
       const stopped = yield* eventually(
-        client.getMachine({ id: "dev" }),
+        client.getMachine({ id: dev }),
         ({ state, phase }) => state === "stopped" && phase === "settled"
       );
 
       expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
       expect(
-        host!.fake.calls.filter((call) => call === "stop dev")
+        host!.fake.calls.filter((call) => call === `stop ${dev}`)
       ).toHaveLength(2);
     })
   );
@@ -538,21 +526,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const client = yield* clientOf(served.url);
         const [host] = served.hosts;
 
-        const made = yield* createWithLogin(client, "dev");
+        const made = yield* createWithLogin(client);
 
         host!.fake.calls.length = 0;
         yield* restartedHost(host!);
         yield* eventually(
           Effect.sync(() => [...host!.fake.calls]),
-          (calls) => calls.includes("relay dev")
+          (calls) => calls.includes(`relay ${made.id}`)
         );
         yield* Effect.sleep(Duration.millis(200));
 
-        const read = yield* client.getMachine({ id: "dev" });
+        const read = yield* client.getMachine({ id: made.id });
 
         expect(
           host!.fake.calls.filter((call) => call.startsWith("relay"))
-        ).toStrictEqual(["relay dev"]);
+        ).toStrictEqual([`relay ${made.id}`]);
         expect(read.ssh).toStrictEqual(made.ssh);
         expect(yield* accepts(made.ssh?.port ?? 0)).toBe(true);
       })
@@ -565,17 +553,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const served = yield* running({ recheck: Duration.millis(50) });
         const client = yield* clientOf(served.url);
         const [host] = served.hosts;
+        yield* seed(client);
         const lines: string[] = [];
 
-        yield* client.createMachine(request("dev"));
+        const { id: dev } = yield* client.createMachine(request);
         yield* restartedHost(host!, { logger: heard(lines) });
         yield* eventually(
-          Effect.sync(() => adoptsOf(lines, "dev")),
+          Effect.sync(() => adoptsOf(lines, dev)),
           (adopts) => adopts > 0
         );
         yield* Effect.sleep(Duration.millis(300));
 
-        expect(adoptsOf(lines, "dev")).toBe(1);
+        expect(adoptsOf(lines, dev)).toBe(1);
       })
   );
 
@@ -586,6 +575,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const served = yield* running({ recheck: Duration.millis(50) });
         const client = yield* clientOf(served.url);
         const [host] = served.hosts;
+        yield* seed(client);
         const lines: string[] = [];
 
         const handleOf = (name: string) =>
@@ -593,50 +583,50 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             Option.getOrUndefined(Option.map(found, ({ handle }) => handle))
           );
 
-        yield* client.createMachine(request("ok"));
-        yield* client.createMachine(request("broken"));
+        const { id: ok } = yield* client.createMachine(request);
+        const { id: broken } = yield* client.createMachine(request);
 
-        const before = [yield* handleOf("ok"), yield* handleOf("broken")];
+        const before = [yield* handleOf(ok), yield* handleOf(broken)];
 
-        for (const name of ["ok", "broken"]) {
+        for (const name of [ok, broken]) {
           yield* patched(served.store, name, { handle: undefined });
         }
 
         host!.fake.failFind(
-          "broken",
+          broken,
           new Internal({ message: "database is locked" })
         );
         yield* restartedHost(host!, { logger: heard(lines) });
 
-        const ok = yield* eventually(
-          handleOf("ok"),
+        const okHandle = yield* eventually(
+          handleOf(ok),
           (handle) => handle !== undefined
         );
 
         yield* eventually(
-          Effect.sync(() => adoptsOf(lines, "broken")),
+          Effect.sync(() => adoptsOf(lines, broken)),
           (adopts) => adopts > 2
         );
 
-        const unfound = yield* handleOf("broken");
+        const unfound = yield* handleOf(broken);
 
-        host!.fake.mendFind("broken");
+        host!.fake.mendFind(broken);
 
-        const broken = yield* eventually(
-          handleOf("broken"),
+        const recovered = yield* eventually(
+          handleOf(broken),
           (handle) => handle !== undefined
         );
 
-        const adopted = adoptsOf(lines, "broken");
+        const adopted = adoptsOf(lines, broken);
 
         yield* Effect.sleep(Duration.millis(300));
 
-        expect([ok, unfound, broken]).toStrictEqual([
+        expect([okHandle, unfound, recovered]).toStrictEqual([
           before[0],
           undefined,
           before[1],
         ]);
-        expect(adoptsOf(lines, "broken")).toBe(adopted);
+        expect(adoptsOf(lines, broken)).toBe(adopted);
       })
   );
 
@@ -650,20 +640,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const [host] = planned.hosts;
 
-        yield* client.createMachine(request("dev"));
+        const { id: dev } = yield* client.createMachine(request);
         yield* host!.dispose;
 
         const second = yield* restart;
 
         const waiting = yield* eventually(
-          second.client.getMachine({ id: "dev" }),
+          second.client.getMachine({ id: dev }),
           ({ phase }) => phase === "waiting"
         );
 
         yield* restartedHost(host!);
 
         const back = yield* eventually(
-          second.client.getMachine({ id: "dev" }),
+          second.client.getMachine({ id: dev }),
           ({ phase, state }) => phase === "settled" && state === "running"
         );
 

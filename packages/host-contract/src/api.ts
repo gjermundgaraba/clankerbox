@@ -60,7 +60,7 @@ export type MachineState = typeof MachineState.Type;
 export const Source = Schema.Union([
   Schema.TaggedStruct("base", {
     base: Schema.String,
-    setup: Schema.optionalKey(Setup),
+    binding: Schema.NonEmptyString,
   }),
   Schema.TaggedStruct("copy", {
     copy: CopyRef,
@@ -79,6 +79,9 @@ export const Step = Schema.Union([
   Schema.TaggedStruct("make", {
     machine: MachineRef,
     source: Source,
+    builder: Schema.optionalKey(
+      Schema.Struct({ setup: Schema.optionalKey(Setup) })
+    ),
     authorizedKeys: Schema.optionalKey(PublicKeys),
     taken: Schema.Array(Port),
     ...otherMachinesOnHost,
@@ -90,7 +93,6 @@ export const Step = Schema.Union([
   Schema.TaggedStruct("stop", { machine: MachineRef, ...hooked }),
   Schema.TaggedStruct("remove", {
     machine: Ref,
-    keep: Schema.optionalKey(Schema.Array(Handle)),
     ...hooked,
   }),
   Schema.TaggedStruct("resize", {
@@ -151,6 +153,7 @@ export const HostInfo = Schema.Struct({
   version: Schema.String,
   runtimeVersion: Schema.String,
   bases: Schema.Array(Schema.String),
+  baseSources: Schema.Record(Schema.String, Schema.NonEmptyString),
   boot: Schema.String,
 }).annotate({ identifier: "HostInfo" });
 
