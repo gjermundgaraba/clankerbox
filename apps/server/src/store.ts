@@ -43,15 +43,21 @@ const UndefinedFromNull = <S extends Schema.Top>(schema: S) =>
   );
 
 export const Source = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("base"), binding: Schema.String }),
-
   Schema.Struct({
-    kind: Schema.Literal("copy"),
+    type: Schema.Literal("base"),
     name: Schema.String,
+    binding: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("snapshot"),
+    name: Schema.String,
+    copy: Schema.String,
   }),
 ]);
 
 export type Source = typeof Source.Type;
+
+export const originOf = ({ type, name }: Source): Origin => ({ type, name });
 
 export const Lease = Schema.Struct({
   resource: Schema.Literals(["machine", "copy"]),
@@ -115,7 +121,6 @@ const made = {
   name: Schema.String,
   instance: Schema.String,
   createdAt: Schema.DateTimeUtcFromString,
-  origin: Schema.fromJsonString(Origin),
   platform: Platform,
   cpu: Schema.Int,
   memoryMiB: Schema.Int,
@@ -148,6 +153,7 @@ export type ShownPhase = "publishing" | "ready" | "failed" | "deleting";
 
 export const CopyFacts = Schema.Struct({
   ...made,
+  origin: Schema.fromJsonString(Origin),
   machine: Schema.String,
   builderInstance: Schema.String,
   build: Schema.String,

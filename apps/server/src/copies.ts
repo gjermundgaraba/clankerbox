@@ -14,7 +14,7 @@ import { Hosts } from "./hosts.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { collect, poll } from "./operations.ts";
 import { copyStep } from "./steps.ts";
-import { forPending, Store } from "./store.ts";
+import { forPending, originOf, Store } from "./store.ts";
 import type { OperationOn } from "./store.ts";
 
 export interface Interface {
@@ -141,7 +141,7 @@ export const make = (settings: {
           builderInstance: machine.instance,
           host: machine.host,
           handle: undefined,
-          origin: machine.origin,
+          origin: originOf(machine.source),
           platform: machine.platform,
           cpu: machine.cpu,
           memoryMiB: machine.memoryMiB,

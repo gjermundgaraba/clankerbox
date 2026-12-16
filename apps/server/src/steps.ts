@@ -81,18 +81,14 @@ const fromSource = (
       ...(build === undefined ? {} : { builder: build }),
     };
 
-    if (source.kind === "base") {
+    if (source.type === "base") {
       return {
         ...access,
-        source: {
-          _tag: "base",
-          base: found.origin.name,
-          binding: source.binding,
-        },
+        source: { _tag: "base", base: source.name, binding: source.binding },
       } as const;
     }
 
-    const from = yield* store.findCopy(source.name);
+    const from = yield* store.findCopy(source.copy);
 
     if (Option.isNone(from) || from.value.state !== "ready") {
       return yield* new Unsendable({

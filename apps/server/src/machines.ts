@@ -188,8 +188,8 @@ const failure = (
 ) => {
   if (error?._tag === "Missing" && error.copy !== undefined) {
     return new NotBuilt({
-      snapshot: found.origin.name,
-      message: `snapshot ${found.origin.name} is missing from its host; rebuild it`,
+      snapshot: found.source.name,
+      message: `snapshot ${found.source.name} is missing from its host; rebuild it`,
     });
   }
 
@@ -250,21 +250,7 @@ export const make = (
           : Effect.fail(notFound("machine", id))
       );
 
-    const applying = advancing(
-      store,
-      machineChart,
-      (found, gone): MachineEvent => ({
-        type: "refused",
-        error:
-          gone.resource === "copy"
-            ? new NotBuilt({
-                snapshot: found.origin.name,
-                message:
-                  "the source snapshot is no longer available; rebuild it",
-              })
-            : notFound(gone.resource, gone.name),
-      })
-    );
+    const applying = advancing(store, machineChart);
 
     const movedOn = (found: MachineRow): Move | undefined => {
       const [next] = creates.get(found.name)?.untried ?? [];
@@ -381,11 +367,11 @@ export const make = (
             if (
               written &&
               op.kind === "make" &&
-              found.source.kind === "copy" &&
+              found.source.type === "snapshot" &&
               report.error?._tag === "Missing" &&
-              report.error.copy === found.source.name
+              report.error.copy === found.source.copy
             ) {
-              yield* advancing(store, copyChart)(found.source.name, {
+              yield* advancing(store, copyChart)(found.source.copy, {
                 type: "missing",
                 host: found.host,
                 error: failure(found, op, report.error),
@@ -543,7 +529,7 @@ export const make = (
 
       return {
         info,
-        source: { kind: "copy", name: held.name } as const,
+        source: { type: "snapshot", name, copy: held.name } as const,
         untried: [],
       };
     });
@@ -566,7 +552,6 @@ export const make = (
         name,
         owner: builder?.owner,
         source,
-        origin: { type: origin.type, name: origin.name },
         instance: newId(),
         createdAt: yield* DateTime.now,
         runtime: info.traits.runtime,

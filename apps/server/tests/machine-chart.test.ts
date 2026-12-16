@@ -600,20 +600,6 @@ describe("what a write begins and finishes", () => {
     });
   });
 
-  it("a make of a copy shares what it copies", () => {
-    expect(
-      go(
-        rowAt("making.due", {
-          source: { kind: "copy", name: "snap" },
-        }),
-        read("unknown")
-      ).begin?.leases
-    ).toStrictEqual([
-      { resource: "machine", name: "dev", mode: "own" },
-      { resource: "copy", name: "snap", mode: "share" },
-    ]);
-  });
-
   it("a report finishes the operation, and a delete during a step keeps it in flight", () => {
     expect([
       go(rowAt("made.stepping.stopping"), done).finish,
@@ -744,7 +730,6 @@ const edgesEvents = [
   ["ask", ask("stopped")],
   ["resize", resizing],
   ["delete", removal],
-  ["refused", { type: "refused", error }],
   ["ran", { type: "ran", ...reach }],
   ["done", done],
   ["failed", failed],
@@ -777,7 +762,6 @@ const edges: Readonly<Record<Leaf, Edges>> = {
   "making.due": {
     ask: "making.due",
     delete: "deleting.due",
-    refused: "undoing.due",
   },
   "making.sent": {
     ask: "making.sent",
@@ -1109,12 +1093,6 @@ const factsWritten: readonly Write[] = [
     { state: "deleting.draining", error: undefined },
   ],
   [
-    "a make the source's sizes refuse says why",
-    rowAt("making.due"),
-    { type: "refused", error },
-    { state: "undoing.due", error },
-  ],
-  [
     "a stopped machine starts without recording an unasked change",
     rowAt("made.observing"),
     read("stopped"),
@@ -1134,7 +1112,6 @@ const representatives: readonly MachineEvent[] = [
   removal,
   resizing,
   ...seens.map((seen) => read(seen)),
-  { type: "refused", error },
   { type: "ran", ...reach },
   ...["1", "other"].map((instance): MachineEvent => ({
     type: "adopted",
@@ -1253,7 +1230,7 @@ describe("the chart", () => {
       });
     });
 
-    expect(table).toHaveLength(machineChart.leaves.length * 9);
+    expect(table).toHaveLength(machineChart.leaves.length * 8);
     expect(table.filter(({ chart, named }) => chart !== named)).toStrictEqual(
       []
     );
@@ -1324,7 +1301,7 @@ describe("the chart", () => {
       host: "other",
       instance: "moved-instance",
       runtime: presets.tart.traits.runtime,
-      source: { kind: "copy", name: "built" },
+      source: { type: "snapshot", name: "web", copy: "built" },
     } as const;
 
     expect(

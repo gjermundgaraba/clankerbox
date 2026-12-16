@@ -7,6 +7,7 @@ import type { Interface as Hosts } from "./hosts.ts";
 import { desiredOf, machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { identityOf } from "./steps.ts";
+import { originOf } from "./store.ts";
 
 const readBatch = 100;
 
@@ -84,7 +85,7 @@ export const machineOf = (found: MachineRow, seen?: MachineState): Machine => {
     runtime: found.runtime,
     createdAt: found.createdAt,
     platform: found.platform,
-    origin: found.origin,
+    origin: originOf(found.source),
     cpu: found.cpu,
     memoryMiB: found.memoryMiB,
     diskGiB: found.diskGiB,

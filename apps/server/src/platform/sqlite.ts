@@ -54,7 +54,6 @@ const schema = `CREATE TABLE machines (
     name TEXT PRIMARY KEY,
     instance TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    origin TEXT NOT NULL,
     platform TEXT NOT NULL,
     cpu INTEGER NOT NULL,
     memory_mib INTEGER NOT NULL,
@@ -525,7 +524,7 @@ export const open = (
           updateMachine.run(machineColumns(row));
 
           if (
-            row.source.kind === "copy" &&
+            row.source.type === "snapshot" &&
             (row.state === "undone" ||
               machineChart.stageOf(row.state) === "made")
           ) {
@@ -724,12 +723,14 @@ export const open = (
             return taken("machine", row.name);
           }
 
-          if (row.source.kind === "copy") {
-            const { name } = row.origin;
+          const { source } = row;
+
+          if (source.type === "snapshot") {
+            const { name, copy } = source;
 
             if (
-              named(name)?.current !== row.source.name ||
-              copyOf(selectCopy.get(row.source.name)).state !== "ready"
+              named(name)?.current !== copy ||
+              copyOf(selectCopy.get(copy)).state !== "ready"
             ) {
               return new Conflict({
                 id: name,
@@ -752,13 +753,6 @@ export const open = (
             throw new Error("create removed its machine");
           }
 
-          if (first !== undefined && holderOf(first.leases) !== undefined) {
-            return new Conflict({
-              id: row.origin.name,
-              message: "source is busy; try again",
-            });
-          }
-
           if (target !== undefined && row.owner !== undefined) {
             const writer = named(target)?.writer;
 
@@ -775,8 +769,8 @@ export const open = (
 
           insertMachine.run(machineColumns(next));
 
-          if (row.source.kind === "copy") {
-            pin.run(row.name, row.source.name);
+          if (source.type === "snapshot") {
+            pin.run(row.name, source.copy);
           }
 
           if (first !== undefined) {

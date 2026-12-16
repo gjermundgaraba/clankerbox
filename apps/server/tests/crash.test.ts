@@ -413,7 +413,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               owner,
               name: "builder",
               source: {
-                kind: "base",
+                type: "base",
+                name: "ubuntu",
                 binding: host.operations.baseSources["ubuntu"]!,
               },
             });
@@ -448,7 +449,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a create leased before snapshot deletion can still clone its disk after a restart",
+    "a create pinned before snapshot deletion can still clone its disk after a restart",
     () =>
       Effect.gen(function* () {
         const { client, first, fake, planned, restart } = yield* killedPlane();

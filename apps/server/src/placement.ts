@@ -43,7 +43,7 @@ export const placing = (
   if (first !== undefined) {
     return Result.succeed({
       info: first.info,
-      source: { kind: "base", binding: first.binding } as const,
+      source: { type: "base", name: base, binding: first.binding } as const,
       untried: others
         .filter((other) => other.binding === first.binding)
         .map((other) => other.info.id),

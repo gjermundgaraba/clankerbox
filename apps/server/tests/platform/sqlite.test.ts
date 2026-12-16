@@ -58,7 +58,6 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   instance: "0123456789abcdef0123456789abcdef",
   createdAt: DateTime.makeUnsafe("2026-10-04T12:00:00Z"),
   runtime: presets.smolvm.traits.runtime,
-  origin: { type: "base", name: "ubuntu" },
   platform: "linux",
   cpu: 1,
   memoryMiB: 1024,
@@ -71,7 +70,7 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   prepared: false,
   error: undefined,
   resize: undefined,
-  source: { kind: "base", binding: "digest" },
+  source: { type: "base", name: "ubuntu", binding: "digest" },
   owner: undefined,
   hostKey: undefined,
   undoneAt: undefined,
@@ -448,7 +447,9 @@ layer(NodeServices.layer)((it) => {
           return [
             yield* Effect.flip(
               store.insertMachine(
-                row("dev", { origin: { type: "base", name: "other" } })
+                row("dev", {
+                  source: { type: "base", name: "other", binding: "digest" },
+                })
               )
             ),
             yield* store.machines,
@@ -569,7 +570,6 @@ layer(NodeServices.layer)((it) => {
         instance: "abcd",
         createdAt: DateTime.makeUnsafe("2026-10-04T12:01:00Z"),
         runtime: presets.tart.traits.runtime,
-        origin: { type: "snapshot", name: "web" },
         owner: undefined,
         platform: "macos",
         cpu: 8,
@@ -583,7 +583,7 @@ layer(NodeServices.layer)((it) => {
         prepared: true,
         error: new NotFound({ message: "no copy snap", id: "snap" }),
         resize: expanded,
-        source: { kind: "copy", name: "snap" },
+        source: { type: "snapshot", name: "web", copy: "snap" },
         hostKey: "key",
         undoneAt: DateTime.makeUnsafe("2026-10-04T12:02:00Z"),
       } as const;

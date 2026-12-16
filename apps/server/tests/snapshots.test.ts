@@ -232,6 +232,38 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
+  it.effect("a failed create keeps its source pinned until its undo ends", () =>
+    Effect.gen(function* () {
+      const { client, host, store } = yield* withClient({
+        recheck: Duration.millis(100),
+      });
+
+      yield* seed(client);
+      const [disk] = yield* store.copies;
+      host.fake.failNext("exec", new Internal({ message: "agent gone" }));
+      const undoing = host.fake.holdNext("delete");
+
+      const failed = yield* Effect.forkChild(
+        Effect.flip(client.createMachine(request))
+      );
+
+      yield* undoing.entered;
+      yield* client.deleteSnapshot(named);
+      expect(
+        (yield* store.pending("")).map(({ output, retire }) => [
+          output?.name,
+          retire,
+        ])
+      ).toStrictEqual([[disk?.name, false]]);
+      yield* undoing.release;
+      yield* Fiber.join(failed);
+      yield* eventually(store.copies, (rows) => rows.length === 0);
+      expect(callsTo(host, "deleteCopy")).toStrictEqual([
+        `deleteCopy ${disk?.name}`,
+      ]);
+    })
+  );
+
   it.effect(
     "a lost disk refuses clones by public name, never by internal output ID, until the name is rebuilt",
     () =>
