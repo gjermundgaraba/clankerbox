@@ -1782,13 +1782,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         fake.observed.length = 0;
-        yield* Effect.sleep(Duration.millis(500));
-
-        const reads = fake.observed.map((names) => names.toSorted().join(","));
-
-        expect(reads.length).toBeGreaterThan(1);
-        expect(new Set(reads)).toStrictEqual(
-          new Set([ids.toSorted().join(",")])
+        const batch = ids.toSorted().join(",");
+        yield* eventually(
+          Effect.sync(() =>
+            fake.observed.slice(-3).map((names) => names.toSorted().join(","))
+          ),
+          (reads) =>
+            reads.length === 3 && reads.every((names) => names === batch)
         );
       })
   );
