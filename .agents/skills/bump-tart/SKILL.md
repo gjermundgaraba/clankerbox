@@ -166,7 +166,7 @@ Each: what Tart does, where, and what of ours depends on it.
   `decodeInfo` read the VM back after every resize, and after a resize its
   host lost, leaving out a null `Disk`, which `sizedBy` fills with the disk the
   row holds; and
-  `diskGibOf` floors the GB to the GiB `diskGb` rounded up from.
+  `diskGiBOf` floors the GB to the GiB `diskGb` rounded up from.
 - The base's `tart-guest-agent --run-daemon`, a launch daemon run at load
   (`data/tart-guest-daemon.plist`, installed by `templates/base.pkr.hcl` in
   cirruslabs/macos-image-templates), implies `--resize-disk` and grows the

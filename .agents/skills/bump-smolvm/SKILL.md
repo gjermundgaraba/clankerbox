@@ -159,7 +159,7 @@ as it is.
   start, cached only under `--seed-digest-ttl` (`resolved_digest`,
   `seed_key`, src/image_seed.rs), so a moved tag gets a new seed. Seeds no disk
   backs onto are evicted least recently used once the cache passes 20 GiB,
-  checked after each new seed (`prune`, `DEFAULT_MAX_BYTES`,
+  checked after each new seed (smolvm’s `prune`, `DEFAULT_MAX_BYTES`,
   `SMOLVM_IMAGE_SEED_MAX_BYTES`). Bases go through `mirror.gcr.io`, a
   pull-through cache of Docker Hub, to avoid Docker Hub's anonymous pull
   limit. Ours: bases name `mirror.gcr.io` directly, by digest
@@ -180,7 +180,7 @@ as it is.
   init bake (`gc_stale_bake_machines`, src/cli/machine.rs). It names a seed
   build `image-seed-<16 hex of its key>-<pid>` (`builder_name`), and a SIGINT
   or SIGTERM to a CLI start during its seed build deletes the builder before
-  the CLI exits (`interruptible`). Ours: `machineName` in `smolvm.ts` begins every
+  the CLI exits (smolvm’s `interruptible`). Ours: `machineName` in `smolvm.ts` begins every
   machine's VM `cbx-`, which no builder's name begins, and `seedBuilder`,
   which `heldMib` counts until smolvm deletes it; a host removes none itself,
   as it ends its calls with SIGTERM.

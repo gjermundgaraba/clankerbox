@@ -39,7 +39,7 @@ Write `.agents/skills/verify-<app>/SKILL.md` with YAML frontmatter (`name: verif
 - **Cleanup:** how to tear down instances the run created. Never kill by process name; kill what you started. Cleanup removes instances and scratch state, never the evidence: proof artifacts survive the teardown, in the evidence directory.
 - **Helpers:** any script the skill ships is executable and its invocation is shown in the skill body. A helper the reader has to reverse-engineer is not a helper.
 
-Any agent may read the skill and its feature map, on any host, so neither names anything specific to the host or sandbox you generate them in, such as its paths, commands, tools or settings. Where a step needs something a host provides, such as a secret or a reachable URL, the text says what it needs, for example "`API_TOKEN` is set" or "the app answers on `$BASE_URL`", and how a host provides it goes where that host keeps its own configuration, never in a file every agent reads, such as AGENTS.md.
+Any agent may read the skill and its feature map, on any host, so neither names anything specific to the host or sandbox you generate them in, such as its paths, commands, tools or settings. Where a step needs something a host provides, such as a secret or a reachable URL, the text says what it needs, for example "the API credential is set" or "the app answers on `$BASE_URL`", and how a host provides it goes where that host keeps its own configuration, never in a file every agent reads, such as AGENTS.md.
 
 ## 3. Seed the feature map
 
