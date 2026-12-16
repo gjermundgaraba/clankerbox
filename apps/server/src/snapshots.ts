@@ -1,5 +1,8 @@
+import { newId } from "@clankerbox/host-contract/traits";
 import { Internal, NotFound } from "@gjermundgaraba/clankerbox-sdk";
 import type {
+  Answered,
+  SnapshotRequest,
   Snapshot,
   SnapshotOperation,
   Declared,
@@ -24,7 +27,9 @@ export interface Interface {
     id: string,
     holdSeconds?: number
   ) => Effect.Effect<SnapshotOperation, Declared<"getSnapshotOperation">>;
-  readonly create: Machines["Service"]["build"];
+  readonly create: (
+    request: SnapshotRequest
+  ) => Effect.Effect<SnapshotOperation, Answered<"createSnapshot">>;
   readonly delete: (
     name: string
   ) => Effect.Effect<null, Declared<"deleteSnapshot">>;
@@ -143,7 +148,28 @@ export const make = (settings: {
           () => new NotFound({ message: `no snapshot ${id}`, id })
         );
       }),
-      create: machines.build,
+      create: Effect.fn("Snapshots.create")(function* ({
+        name,
+        source,
+        setup,
+        ...sizes
+      }) {
+        const id = newId();
+
+        const createdAt = yield* machines.makeBuilder(source, sizes, {
+          owner: id,
+          target: name,
+          build: setup === undefined ? {} : { setup },
+        });
+
+        return {
+          id,
+          name,
+          createdAt,
+          status: "building" as const,
+          cleanupPending: false,
+        };
+      }),
       delete: (name) => Effect.as(store.deleteSnapshot(name), null),
       operation: Effect.fn("Snapshots.operation")(function* (id, holdSeconds) {
         const read = store.findSnapshotOperation(id);

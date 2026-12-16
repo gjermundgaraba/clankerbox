@@ -24,8 +24,6 @@ import type {
   ListFilter,
   Machine,
   ResizeRequest,
-  SnapshotRequest,
-  SnapshotOperation,
   SnapshotSource,
   Sizes,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -62,6 +60,12 @@ export interface Settings {
   readonly hookTimeoutSeconds: number;
 }
 
+interface Builder {
+  readonly owner: string;
+  readonly target: string;
+  readonly build: Build;
+}
+
 export interface Interface {
   readonly list: (
     filter: ListFilter
@@ -73,9 +77,11 @@ export interface Interface {
   readonly create: (
     request: CreateRequest
   ) => Effect.Effect<Machine, Answered<"createMachine">>;
-  readonly build: (
-    request: SnapshotRequest
-  ) => Effect.Effect<SnapshotOperation, Answered<"createSnapshot">>;
+  readonly makeBuilder: (
+    origin: SnapshotSource,
+    sizes: Sizes,
+    builder: Builder
+  ) => Effect.Effect<DateTime.Utc, Answered<"createSnapshot">>;
   readonly stopBuilder: (
     id: string
   ) => Effect.Effect<void, NotFound | Internal>;
@@ -543,33 +549,32 @@ export const make = (
     });
 
     const born = Effect.fnUntraced(function* (
-      input:
-        | { readonly request: CreateRequest; readonly owner?: never }
-        | { readonly request: SnapshotRequest; readonly owner: string }
+      origin: SnapshotSource,
+      sizes: Sizes,
+      {
+        labels,
+        builder,
+      }: {
+        readonly labels?: CreateRequest["labels"];
+        readonly builder?: Builder;
+      }
     ) {
-      const { request, owner } = input;
-      const builder = owner !== undefined;
-
-      const origin: SnapshotSource = builder
-        ? request.source
-        : { type: "snapshot", name: request.snapshot };
-
-      const { info, source, untried } = yield* resolve(origin, request);
-      const name = `${builder ? "builder" : "machine"}-${newId()}`;
+      const { info, source, untried } = yield* resolve(origin, sizes);
+      const name = `${builder === undefined ? "machine" : "builder"}-${newId()}`;
 
       const created: MachineRow = {
         name,
-        owner,
+        owner: builder?.owner,
         source,
         origin: { type: origin.type, name: origin.name },
         instance: newId(),
         createdAt: yield* DateTime.now,
         runtime: info.traits.runtime,
         platform: info.traits.platform,
-        cpu: request.cpu,
-        memoryMiB: request.memoryMiB,
-        diskGiB: request.diskGiB,
-        labels: builder ? undefined : request.labels,
+        cpu: sizes.cpu,
+        memoryMiB: sizes.memoryMiB,
+        diskGiB: sizes.diskGiB,
+        labels,
         host: info.id,
         handle: undefined,
         endpoint: undefined,
@@ -593,18 +598,15 @@ export const make = (
         stoppedUnasked: stoppedUnasked(name),
       } as const;
 
-      const setup = builder ? request.setup : undefined;
-      const held = setup === undefined ? {} : { setup };
-
       return yield* Effect.uninterruptible(
         Effect.gen(function* () {
           const started = yield* store.insertMachine(
             created,
             first,
-            builder ? request.name : undefined
+            builder?.target
           );
 
-          creates.set(name, { build: builder ? held : undefined, untried });
+          creates.set(name, { build: builder?.build, untried });
           yield* drive(name);
 
           return started;
@@ -624,20 +626,11 @@ export const make = (
           : yield* absent(next);
       });
 
-    const create: Interface["create"] = (request) =>
-      Effect.map(born({ request }), (created) => machineOf(created));
-
-    const build: Interface["build"] = (request) => {
-      const id = newId();
-
-      return Effect.map(born({ request, owner: id }), (created) => ({
-        id,
-        name: request.name,
-        createdAt: created.createdAt,
-        status: "building",
-        cleanupPending: false,
-      }));
-    };
+    const create: Interface["create"] = ({ snapshot, labels, ...sizes }) =>
+      Effect.map(
+        born({ type: "snapshot", name: snapshot }, sizes, { labels }),
+        (created) => machineOf(created)
+      );
 
     const stepless = (name: string) =>
       readUntil(
@@ -784,7 +777,12 @@ export const make = (
         )
       ),
       create: Effect.fn("Machines.create")(create),
-      build: Effect.fn("Machines.build")(build),
+      makeBuilder: Effect.fn("Machines.makeBuilder")((origin, sizes, builder) =>
+        Effect.map(
+          born(origin, sizes, { builder }),
+          ({ createdAt }) => createdAt
+        )
+      ),
       start: Effect.fn("Machines.start")((id) =>
         Effect.andThen(visible(id), asked(id, "running"))
       ),
