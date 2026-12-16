@@ -1,10 +1,18 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { outputLimit } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect, Stdio, Stream } from "effect";
+import { Machine, outputLimit } from "@gjermundgaraba/clankerbox-sdk";
+import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { Effect, Schema, Stdio, Stream } from "effect";
 import { expect } from "vite-plus/test";
 
-import { capture, cli, decodeJsonError, setUp, sizes } from "./support.ts";
+import {
+  capture,
+  cli,
+  decodeJsonError,
+  setUp,
+  sizes,
+  writeConfig,
+} from "./support.ts";
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
@@ -34,9 +42,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ]);
 
         expect(got.stdout).toMatch(/^LABELS\s+app=web env=ci$/mu);
-        expect(JSON.parse(web.stdout)).toMatchObject({
-          machines: [{ id: "dev" }],
-        });
+
+        const { machines } = yield* Schema.decodeEffect(
+          Schema.fromJsonString(
+            Schema.Struct({ machines: Schema.Array(Machine) })
+          )
+        )(web.stdout, { onExcessProperty: "error" });
+
+        expect(machines.map(({ id }) => id)).toStrictEqual(["dev"]);
         expect(none.stderr).toBe("clankerbox: no machines to list");
         expect(
           JSON.parse((yield* run(["machines", "--json"])).stdout)
@@ -48,7 +61,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "create reports invalid names, conflicting inputs and missing flags",
     () =>
       Effect.gen(function* () {
-        const { run } = yield* setUp();
+        const config = yield* writeConfig(yield* scratch);
 
         for (const [args, why] of [
           [["linux_dev", ...sizes], "linux_dev"],
@@ -63,7 +76,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ],
           [["box", "--template", "web@x"], "--template:"],
         ] as const) {
-          const result = yield* run(["create", ...args, "--json"]);
+          const result = yield* cli([
+            "create",
+            ...args,
+            "--json",
+            "--config",
+            config,
+          ]);
+
           expect(result.code).toBe(1);
           const { error } = decodeJsonError(result.stdout);
           expect(error).toMatchObject({
@@ -79,7 +99,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "exec rejects malformed stdin and missing or invalid environment names",
     () =>
       Effect.gen(function* () {
-        const { config } = yield* setUp();
+        const config = yield* writeConfig(yield* scratch);
 
         const stdio = Stdio.layerTest({
           stdin: Stream.make(Uint8Array.of(0xff)),

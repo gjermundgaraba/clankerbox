@@ -83,7 +83,11 @@ export const stubServer = (options: StubServerOptions = {}) => {
       const steps = scripts.get(id);
       const step = steps && steps.length > 1 ? steps.shift() : steps?.[0];
 
-      if (step === undefined || step === "gone") {
+      if (step === undefined) {
+        return Effect.die(`unscripted getMachine for ${id}`);
+      }
+
+      if (step === "gone") {
         return Effect.fail(new NotFound({ id, message: `no machine ${id}` }));
       }
 

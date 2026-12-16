@@ -309,7 +309,10 @@ describe("client", () => {
       "the server's error comes back naming the action and the ID",
       () =>
         Effect.gen(function* () {
-          const error = yield* withClient(server(), (client) =>
+          const stub = server();
+          stub.script("gone", ["gone"]);
+
+          const error = yield* withClient(stub, (client) =>
             Effect.flip(client.getMachine({ id: "gone" }))
           );
 

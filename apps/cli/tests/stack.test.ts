@@ -61,12 +61,6 @@ const MachineJson = Schema.Struct({
   error: Schema.optionalKey(Schema.Struct({ _tag: Schema.String })),
 });
 
-const HostsJson = Schema.Struct({
-  hosts: Schema.Array(
-    Schema.Struct({ id: Schema.String, runtimeVersion: Schema.String })
-  ),
-});
-
 const CapacityJson = Schema.Struct({
   usage: Schema.Array(
     Schema.Struct({
@@ -219,6 +213,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const listed = yield* run(["hosts"]);
         const json = yield* run(["hosts", "--json"]);
         const capacity = yield* run(["capacity"]);
+        const dev = hosts[0]?.fake.machines.get("dev");
+
+        if (dev === undefined) {
+          return yield* Effect.die("alpha did not create dev");
+        }
+
+        dev.state = "unknown";
+        const unread = yield* run(["capacity"]);
 
         yield* hosts[1]?.dispose ?? Effect.void;
 
@@ -237,6 +239,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               id: "alpha",
               state: "up",
               runtime: "smolvm",
+              runtimeVersion: "fake",
               bases: ["ubuntu"],
               sizes: ["small", "medium", "large", "xlarge"],
             },
@@ -244,17 +247,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               id: "beta",
               state: "up",
               runtime: "smolvm",
+              runtimeVersion: "fake",
               bases: ["ubuntu"],
               sizes: ["small", "medium", "large", "xlarge"],
             },
           ],
         });
-        expect(
-          (yield* decodeJson(HostsJson, json.stdout)).hosts.map(({ id }) => id)
-        ).toStrictEqual(["alpha", "beta"]);
-
         expect(capacity.code).toBe(0);
         expect(capacity.stdout).toMatch(/^alpha\s+ram\s+4G\s+-$/mu);
+        expect(unread.stdout).toMatch(/^alpha\s+ram\s+\?\s+-$/mu);
+        expect(unread.stderr).toBe(
+          "clankerbox: alpha couldn't read the state of dev, so it shows ? for what they use"
+        );
         expect(JSON.parse(parted.stdout)).toMatchObject({
           hosts: [
             { id: "alpha", state: "up" },
