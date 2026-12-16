@@ -70,7 +70,10 @@ export interface Interface {
     run: (api: HostApi) => Effect.Effect<A, E>,
     within?: Duration.Duration
   ) => Effect.Effect<A, Extract<E, HostError> | Unreachable>;
-  readonly read: (host: string) => Effect.Effect<Fresh, Unreachable>;
+  readonly read: (
+    host: string,
+    sizes?: Sizes
+  ) => Effect.Effect<Fresh, Unreachable>;
   readonly known: (host: string) => HostInfo | undefined;
   readonly checkSizes: (sizes: Sizes) => Effect.Effect<readonly Reached[]>;
   readonly reachAll: Effect.Effect<readonly Reached[]>;
@@ -100,10 +103,11 @@ export const listed = ({ member, info, problem }: Reached): Host =>
 
 export const answering = (
   hosts: Interface,
-  host: string
+  host: string,
+  sizes: Sizes
 ): Effect.Effect<Fresh, Action.Unavailable> =>
   hosts
-    .read(host)
+    .read(host, sizes)
     .pipe(
       Effect.mapError(({ message }) => new Action.Unavailable({ message }))
     );
@@ -368,8 +372,7 @@ export const make = (
       read,
       known: (host) => infos.get(host),
       reachAll: reachAll(),
-      checkSizes: ({ cpu, memoryMiB, diskGiB }) =>
-        reachAll({ cpu, memoryMiB, diskGiB }),
+      checkSizes: reachAll,
     } satisfies Interface;
   });
 

@@ -509,16 +509,17 @@ export const make = (
         });
       }
 
-      const info = yield* answering(hosts, held.host);
+      const info = yield* answering(hosts, held.host, sizes);
 
-      if (
-        info.traits.platform !== held.platform ||
-        hosts.members.some((member) => member.id === info.id && member.draining)
-      ) {
+      if (info.traits.platform !== held.platform) {
         return yield* new NotBuilt({
           snapshot: name,
-          message: `snapshot ${name}'s host is not accepting clones; rebuild on an available host`,
+          message: `snapshot ${name} requires ${held.platform}; check host ${held.host}'s configuration`,
         });
+      }
+
+      if (info.unsizable !== undefined) {
+        return yield* info.unsizable;
       }
 
       if (sizes.memoryMiB < held.memoryMiB || sizes.diskGiB < held.diskGiB) {

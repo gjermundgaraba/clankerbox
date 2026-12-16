@@ -9,6 +9,7 @@ import {
   request,
   restartedHost,
   seed,
+  started,
   web,
   withClient,
 } from "./support.ts";
@@ -27,7 +28,7 @@ const limited = (id: string, limit: number) => ({
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "a base needs a matching host and binding; a silent host may offer it, but a draining one takes no work",
+    "a base needs a matching host and binding; a silent host may offer it, but a draining one takes no base builds",
     () =>
       Effect.gen(function* () {
         const { client, hosts, store } = yield* withClient({
@@ -68,18 +69,36 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a build skips a down host, but neither a child nor a machine can move when the host with the disk fills",
+    "a draining host still serves its snapshots; neither a child nor a machine can move when it fills",
     () =>
       Effect.gen(function* () {
-        const { client, hosts } = yield* withClient({
+        const initial = yield* withClient({
           hosts: [{ id: "a" }, { id: "b" }],
         });
 
+        const { hosts, settings } = initial;
         const first = hosts[0]!;
         const second = hosts[1]!;
         yield* first.dispose;
-        yield* seed(client);
+        yield* seed(initial.client);
+        yield* initial.crash;
         yield* restartedHost(first);
+
+        const drained = yield* started(
+          {
+            ...settings,
+            hosts: settings.hosts.map((member) => ({
+              ...member,
+              draining: member.id === "b",
+            })),
+            callers: undefined,
+          },
+          0,
+          undefined
+        );
+
+        yield* Effect.addFinalizer(() => drained.crash);
+        const client = yield* clientOf(drained.url);
         const made = yield* client.createMachine(request);
         expect(second.fake.machines.has(made.id)).toBe(true);
         second.fake.failNext("admit", new Capacity({ message: "no room" }));
@@ -114,6 +133,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(
           (yield* Effect.flip(asking.createSnapshot({ ...web, cpu: 3 })))._tag
+        ).toBe("Unsizable");
+        expect(
+          (yield* Effect.flip(asking.createMachine({ ...request, cpu: 3 })))
+            ._tag
         ).toBe("Unsizable");
       })
   );

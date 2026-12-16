@@ -155,7 +155,7 @@ export interface Plane {
   ) => Effect.Effect<Started, CannotStart | Internal | Invalid>;
 }
 
-const started = (
+export const started = (
   settings: ServerSettings & { readonly callers: string | undefined },
   port: number,
   logger: Logger.Logger<unknown, unknown> | undefined

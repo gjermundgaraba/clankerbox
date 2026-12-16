@@ -172,7 +172,7 @@ One process runs from one JSON config file:
 
 - For `listen` and each host connection see [Management access](#management-access). For HTTPS, `token` is the path to that host's credential relative to this config.
 - `hosts` is in placement order. A base build needs a host offering that base and platform. A build or create from an existing snapshot needs the host that holds it.
-- `draining: true` leaves existing machines on the host and excludes it from new base builds.
+- `draining: true` excludes the host from new base builds. It still runs existing machines and accepts clones and child builds from its snapshots.
 - `stateDir`, relative to the config, holds `server.db`. Use a fresh directory for a new installation and reuse it on restart. One process holds it at a time.
 - `authorizedKeys`, relative to the config, is a public-key file, such as an `id_ed25519.pub`, or several concatenated: each line that isn't blank is `<type> <base64> [comment]`, so a private key or any other file is refused. The control plane reads the file on startup. Each new machine gets missing keys; removing a key from this file does not revoke it from existing disks or snapshots. To rotate keys, update the file, restart the server and remove obsolete keys in the guests and images too.
 - `hookTimeout`, a whole number of seconds above 0, is how long a machine's guest hook may run before its stop or delete (see Writing a setup), 120 unless set.
