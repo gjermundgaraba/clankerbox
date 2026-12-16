@@ -263,7 +263,7 @@ change.
 | `tomb-in-memory`: a host restart forgets its tombstones                        | model | `Drifting.cfg`       | `Tombstoned`         |
 | `drift-ignored`: the recheck of a settled row reads the row, not the VM        | model | `Drifting.cfg`       | `RunsWhenWanted`     |
 | `repeated-ask-rests`: a request for what a row already wants keeps its rest    | chart | `Drifting.cfg`       | `AnswerTrue`         |
-| `drift-fails`: a read of a stopped VM that should run rests the row `failed`   | chart | `Drifting.cfg`       | `RunsWhenWanted`     |
+| `drift-rests`: a VM seen stopped without a request still reads `settled`        | chart | `Drifting.cfg`       | `RestTrue`           |
 
 `skip-undo` fails `Tombstoned` before `NoOrphan`: the remove an undo sends is
 what buries the instance, so a row that rests undone without one holds a
