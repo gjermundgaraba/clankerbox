@@ -246,7 +246,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(
           JSON.stringify([first, refused, yield* client.listMachines()])
         ).not.toContain(disk!.name);
+        expect((yield* client.getSnapshot(named)).current).toBeUndefined();
         yield* seed(client);
+        yield* eventually(store.copies, (rows) => rows.length === 1);
+        expect(callsTo(host, "deleteCopy")).toStrictEqual([
+          `deleteCopy ${disk!.name}`,
+        ]);
         expect((yield* client.createMachine(request)).phase).toBe("settled");
       })
   );

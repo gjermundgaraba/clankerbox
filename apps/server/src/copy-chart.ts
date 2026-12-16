@@ -102,11 +102,15 @@ export const copy = setup({
         missing: ({ context, event }) =>
           event.host === context.host
             ? {
-                target: "#copy.failed",
+                target: "#copy.unavailable",
                 context: { error: event.error },
               }
             : undefined,
       },
+    },
+    unavailable: {
+      meta: { phase: "failed", activity: "none" },
+      on: { delete: { target: "#copy.deleting.due" } },
     },
     discarding: undoingRegion(
       "copy",

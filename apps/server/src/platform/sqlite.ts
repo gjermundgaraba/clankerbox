@@ -654,13 +654,14 @@ export const open = (
       const { name, current, writer } = snapshotNameOf(raw);
       const result = { name, ...(writer === null ? {} : { building: writer }) };
 
-      if (current === null) {
+      const disk =
+        current === null ? undefined : copyOf(selectCopy.get(current));
+
+      if (disk?.state !== "ready") {
         return result;
       }
 
-      const { createdAt, origin, platform, cpu, memoryMiB, diskGiB } = copyOf(
-        selectCopy.get(current)
-      );
+      const { createdAt, origin, platform, cpu, memoryMiB, diskGiB } = disk;
 
       return {
         ...result,

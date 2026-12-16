@@ -130,7 +130,7 @@ const edges: Readonly<
   },
   ready: {
     removal: "deleting.due",
-    vanished: "failed",
+    vanished: "unavailable",
   },
   "discarding.due": {
     removal: "deleting.due",
@@ -169,6 +169,7 @@ const edges: Readonly<
     removal: "deleting.due",
     read: "deleting.sent",
   },
+  unavailable: { removal: "deleting.due" },
   failed: { removal: "removed" },
 };
 
@@ -176,6 +177,7 @@ const phases: Readonly<Record<Leaf, ShownPhase>> = {
   "publishing.due": "publishing",
   "publishing.sent": "publishing",
   ready: "ready",
+  unavailable: "failed",
   "discarding.due": "failed",
   "discarding.sent": "failed",
   "discarding.held": "failed",
@@ -331,7 +333,7 @@ describe("the chart", () => {
     ).toStrictEqual([]);
   });
 
-  it("a leaf is followed exactly when it has a step, and a rest moves to another leaf only by a request, or a ready one to failed by its host saying it holds it no more", () => {
+  it("a leaf is followed exactly when it has a step, and a rest moves to another leaf only by a request, or when a host reports a disk unavailable", () => {
     expect(
       copyChart.leaves.filter(
         (state) =>
@@ -341,11 +343,13 @@ describe("the chart", () => {
     ).toStrictEqual([]);
     expect(
       copyChart.leaves.filter((state) => copyChart.activityOf(state) === "none")
-    ).toStrictEqual(["ready", "failed"]);
+    ).toStrictEqual(["ready", "unavailable", "failed"]);
     expect(
       Object.entries(edges).filter(
         ([state, taken]) =>
-          (state === "ready" || state === "failed") &&
+          (state === "ready" ||
+            state === "unavailable" ||
+            state === "failed") &&
           Object.entries(taken).some(
             ([edge, to]) =>
               edge !== "removal" && edge !== "vanished" && to !== state
@@ -358,7 +362,7 @@ describe("the chart", () => {
     const ready = rowAt("ready", { handle: Handle.make("ckpt-1") });
 
     expect(after(ready, vanished)).toMatchObject({
-      state: "failed",
+      state: "unavailable",
       error: { _tag: "Missing", copy: "snap" },
     });
     expect(go(ready, { ...vanished, host: "other" }).next).toBe(ready);

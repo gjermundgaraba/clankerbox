@@ -48,16 +48,13 @@ export const make = (settings: {
 
         if (status !== "building") {
           if (output !== undefined) {
-            const stage = copyChart.stageOf(output.state);
-
             if (output.state === "publishing.sent") {
               return;
             }
 
             if (
               retire &&
-              (stage === "ready" ||
-                stage === "failed" ||
+              (copyChart.activityOf(output.state) === "none" ||
                 output.state === "publishing.due")
             ) {
               yield* copies.discard(output.name);
