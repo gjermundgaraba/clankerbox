@@ -12,7 +12,7 @@ import { driver, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { Hosts } from "./hosts.ts";
 import type { MachineRow } from "./machine-chart.ts";
-import { Unsendable, collect, poll } from "./operations.ts";
+import { collect, poll } from "./operations.ts";
 import { copyStep } from "./steps.ts";
 import { forPending, Store } from "./store.ts";
 import type { OperationOn } from "./store.ts";
@@ -59,8 +59,6 @@ export const make = (settings: {
     const store = yield* Store;
     const hosts = yield* Hosts;
 
-    const unsent = new Set<string>();
-
     const applying = advancing(
       store,
       copyChart,
@@ -85,7 +83,6 @@ export const make = (settings: {
           return;
         }
 
-        unsent.delete(op.id);
         yield* applying(
           record.name,
           heard.at === "ended"
@@ -108,36 +105,16 @@ export const make = (settings: {
         Effect.gen(function* () {
           const { boot } = yield* hosts.read(record.host);
 
-          const id = newId();
-
-          const written = yield* applying(record.name, {
+          return yield* applying(record.name, {
             type: "read",
             boot,
-            id,
+            id: newId(),
           });
-
-          if (
-            written.at === "written" &&
-            written.next !== "removed" &&
-            written.next.state === "publishing.sent"
-          ) {
-            unsent.add(id);
-          }
-
-          return written;
         }),
       polling: (record, op) =>
         poll(hosts, op, {
           cut: false,
-          step: Effect.suspend(() =>
-            op.kind === "publish" && !unsent.delete(op.id)
-              ? Effect.fail(
-                  new Unsendable({
-                    why: "cannot repeat a save after a lost report",
-                  })
-                )
-              : copyStep(store, record, op)
-          ),
+          step: copyStep(store, record, op),
         }),
       following,
     });

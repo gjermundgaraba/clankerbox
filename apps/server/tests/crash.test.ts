@@ -3,7 +3,7 @@ import { layer } from "@effect/vitest";
 import { accepts } from "@gjermundgaraba/clankerbox-host/testing";
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime, Duration, Effect, Logger, Option, Schedule } from "effect";
-import { expect } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 
 import { machineChart } from "../src/machine-chart.ts";
 import { open } from "../src/platform/sqlite.ts";
@@ -12,6 +12,7 @@ import { doubled, expanded } from "./resources.ts";
 import {
   applying,
   at,
+  callsTo,
   clientOf,
   createWithLogin,
   eventually,
@@ -22,6 +23,7 @@ import {
   seed,
   restartedHost,
   running,
+  web,
 } from "./support.ts";
 import type { Started } from "./support.ts";
 
@@ -351,6 +353,47 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         expect([rest.cpu, rest.memoryMiB]).toStrictEqual([8, 16_384]);
+      })
+  );
+
+  it.effect(
+    "a save reserved before a control plane crash reaches the same host boot exactly once",
+    () =>
+      Effect.gen(function* () {
+        const planned = yield* plane();
+        const host = planned.hosts[0]!;
+        const first = yield* planned.start();
+        const asking = yield* clientOf(first.url, { noWait: true });
+        const { wait } = host.operations;
+
+        const reserved = Effect.map(first.store.copies, (rows) =>
+          rows.some(({ state }) => state === "publishing.sent")
+        );
+
+        const pending = vi
+          .spyOn(host.operations, "wait")
+          .mockImplementation((id) =>
+            Effect.flatMap(Effect.orDie(reserved), (saving) =>
+              saving ? Effect.never : wait(id)
+            )
+          );
+
+        const { id } = yield* asking.createSnapshot(web);
+        yield* eventually(reserved, Boolean);
+        expect(callsTo(host, "publish")).toStrictEqual([]);
+        yield* first.crash;
+        pending.mockRestore();
+        const second = yield* planned.start();
+        yield* Effect.addFinalizer(() => second.crash);
+        const client = yield* clientOf(second.url);
+
+        const operation = yield* eventually(
+          client.getSnapshotOperation({ id }),
+          (op) => op.status !== "building" && !op.cleanupPending
+        );
+
+        expect(operation.status).toBe("published");
+        expect(callsTo(host, "publish")).toHaveLength(1);
       })
   );
 
