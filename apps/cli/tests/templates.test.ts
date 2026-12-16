@@ -1,6 +1,5 @@
 import path from "node:path";
 
-import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { mkdir, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
@@ -11,16 +10,9 @@ import {
 import { Effect, Schema } from "effect";
 import { expect, vi } from "vite-plus/test";
 
-import { ErrorDocument } from "../src/command.ts";
-import { writeConfig, cli } from "./support.ts";
+import { writeConfig, cli, decodeJsonError } from "./support.ts";
 
 vi.setConfig({ testTimeout: 30_000 });
-
-const http = NodeHttpClient.layerNodeHttp;
-
-const decodeFailure = Schema.decodeSync(
-  Schema.fromJsonString(Schema.Struct({ error: ErrorDocument }))
-);
 
 const TemplateJson = Schema.fromJsonString(
   Schema.Struct({
@@ -48,8 +40,7 @@ const home = (dir: string, name: string, url: string) =>
     yield* mkdir(path.join(root, ".config", "clankerbox"));
     yield* writeConfig(path.join(root, ".config", "clankerbox"), url);
 
-    return (args: readonly string[]) =>
-      cli(args, { http, env: { HOME: root } });
+    return (args: readonly string[]) => cli(args, { env: { HOME: root } });
   });
 
 const webFile = (size: string) =>
@@ -147,7 +138,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const listed = yield* run(["template", "list"]);
 
         expect(missing.code).toBe(1);
-        expect(decodeFailure(missing.stdout).error).toMatchObject({
+        expect(decodeJsonError(missing.stdout).error).toMatchObject({
           tag: "Invalid",
           file,
           message: `template file ${file}: size: missing`,

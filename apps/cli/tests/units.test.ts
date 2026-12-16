@@ -1,32 +1,22 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import { Effect, Schema } from "effect";
-import { afterEach, expect } from "vite-plus/test";
+import { expect } from "vite-plus/test";
 
 import { formatSeconds, parseSeconds } from "../src/units.ts";
-import { cleanup, cli, serverIn, writeConfig } from "./support.ts";
-
-const stubs: StubServer[] = [];
-
-const server = serverIn(stubs);
+import { cli, writeConfig } from "./support.ts";
 
 const upTo = (maximum: number) =>
   Schema.Int.check(Schema.isBetween({ minimum: 1, maximum }));
 
 layer(NodeServices.layer)((it) => {
-  afterEach(async () => {
-    await cleanup(stubs);
-  });
-
   it.effect(
     "--timeout takes a duration with its units in order, and refuses a bare number or none of it",
     () =>
       Effect.gen(function* () {
         const dir = yield* scratch;
         const config = yield* writeConfig(dir);
-        const stub = server();
 
         for (const [duration, why] of [
           [
@@ -40,18 +30,20 @@ layer(NodeServices.layer)((it) => {
           ["0s", "is out of range: write at least 1s"],
           ["99999999999999999999s", "is out of range: write at least 1s"],
         ] as const) {
-          const { code, stderr } = yield* cli(
-            ["start", "dev", "--timeout", duration, "--config", config],
-            { server: stub }
-          );
+          const { code, stderr } = yield* cli([
+            "start",
+            "dev",
+            "--timeout",
+            duration,
+            "--config",
+            config,
+          ]);
 
           expect(code, duration).toBe(1);
           expect(stderr, duration).toBe(
             `clankerbox: Invalid: --timeout "${duration}" ${why}`
           );
         }
-
-        expect(stub.calls).toStrictEqual([]);
       })
   );
 

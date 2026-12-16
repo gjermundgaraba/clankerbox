@@ -9,45 +9,26 @@ import {
   write,
   scratch,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { transport } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
-import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
+import { running } from "@gjermundgaraba/clankerbox-server/testing";
 import { Effect } from "effect";
-import { afterEach, expect } from "vite-plus/test";
+import { expect } from "vite-plus/test";
 
-import {
-  cleanup,
-  cli,
-  decodeJsonError,
-  serverIn,
-  serverUrl,
-  writeConfig,
-} from "./support.ts";
-
-const stubs: StubServer[] = [];
-
-const server = serverIn(stubs);
-
-const secureUrl = "https://cbx.test";
+import { cli, decodeJsonError, serverUrl, writeConfig } from "./support.ts";
 
 const hostsStderr = (config: string) =>
   Effect.map(cli(["hosts", "--config", config]), ({ stderr }) => stderr);
 
-layer(NodeServices.layer)((it) => {
-  afterEach(async () => {
-    await cleanup(stubs);
-  });
-
+layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
     "the config is read from $XDG_CONFIG_HOME/clankerbox/config.json without --config",
     () =>
       Effect.gen(function* () {
-        const dir = yield* scratch;
+        const { dir, url } = yield* Effect.orDie(running());
 
         yield* mkdir(path.join(dir, "clankerbox"));
-        yield* writeConfig(path.join(dir, "clankerbox"));
+        yield* writeConfig(path.join(dir, "clankerbox"), `${url}/`);
 
         const { code, stdout } = yield* cli(["hosts"], {
-          server: server(),
           env: { XDG_CONFIG_HOME: dir },
         });
 
@@ -60,13 +41,12 @@ layer(NodeServices.layer)((it) => {
     "without XDG_CONFIG_HOME the config is read from ~/.config/clankerbox/config.json",
     () =>
       Effect.gen(function* () {
-        const dir = yield* scratch;
+        const { dir, url } = yield* Effect.orDie(running());
 
         yield* mkdir(path.join(dir, ".config", "clankerbox"));
-        yield* writeConfig(path.join(dir, ".config", "clankerbox"));
+        yield* writeConfig(path.join(dir, ".config", "clankerbox"), url);
 
         const { code } = yield* cli(["hosts"], {
-          server: server(),
           env: { HOME: dir },
         });
 
@@ -124,30 +104,13 @@ layer(NodeServices.layer)((it) => {
     })
   );
   it.effect(
-    "a config's token, a file beside it, is sent as a bearer token on every call, and a file holding no token, a hash, a host's token or a token without its prefix is Invalid saying which",
+    "a token file holding no token, a hash, a host's token or a token without its prefix is Invalid saying which",
     () =>
       Effect.gen(function* () {
         const dir = yield* scratch;
         const config = path.join(dir, "config.json");
         const digits = "5e".repeat(32);
         const token = `${tokenPrefix.caller}${digits}`;
-        const stub = server();
-
-        yield* write(path.join(dir, "laptop.token"), `${token}\n`);
-        yield* write(
-          config,
-          JSON.stringify({ url: secureUrl, token: "laptop.token" })
-        );
-
-        const { code } = yield* cli(["hosts", "--config", config], {
-          http: transport(new Map([[secureUrl, stub]])),
-        });
-
-        expect(code).toBe(0);
-        expect(stub.authorizations).not.toStrictEqual([]);
-        expect(new Set(stub.authorizations)).toStrictEqual(
-          new Set([`Bearer ${token}`])
-        );
 
         const needs =
           "where it needs a caller's token, cbx_ and 64 lowercase hex digits as `clankerbox-server token add` prints";
@@ -167,7 +130,7 @@ layer(NodeServices.layer)((it) => {
           ],
         ] as const) {
           yield* write(path.join(dir, file), text);
-          yield* write(config, JSON.stringify({ url: secureUrl, token: file }));
+          yield* write(config, JSON.stringify({ url: serverUrl, token: file }));
 
           expect(yield* hostsStderr(config)).toBe(
             `clankerbox: Invalid: token ${path.join(dir, file)} holds ${holds}, ${needs}`

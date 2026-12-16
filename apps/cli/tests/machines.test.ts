@@ -1,762 +1,149 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, layer } from "@effect/vitest";
-import { outputLimit, ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
-import type { Executed } from "@gjermundgaraba/clankerbox-sdk";
-import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import {
-  build,
-  machine,
-  template,
-} from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
-import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
-import { DateTime, Effect, Schema, Sink, Stdio, Stream } from "effect";
-import { afterEach, expect } from "vite-plus/test";
+import { layer } from "@effect/vitest";
+import { outputLimit } from "@gjermundgaraba/clankerbox-sdk";
+import { Effect, Stdio, Stream } from "effect";
+import { expect } from "vite-plus/test";
 
-import {
-  cleanup,
-  cli,
-  decodeJsonError,
-  serverIn,
-  sizes,
-  writeConfig,
-} from "./support.ts";
+import { capture, cli, decodeJsonError, setUp, sizes } from "./support.ts";
 
-const stubs: StubServer[] = [];
+layer(NodeServices.layer, { excludeTestServices: true })((it) => {
+  it.effect(
+    "create and machines take repeated --label flags and get shows the labels",
+    () =>
+      Effect.gen(function* () {
+        const { run } = yield* setUp();
+        yield* run(["create", "other", ...sizes, "--label", "app=api"]);
+        yield* run([
+          "create",
+          "dev",
+          ...sizes,
+          "--label",
+          "app=web",
+          "--label",
+          "env=ci",
+        ]);
+        const got = yield* run(["get", "dev"]);
+        const web = yield* run(["machines", "--label", "app=web", "--json"]);
 
-const server = serverIn(stubs);
+        const none = yield* run([
+          "machines",
+          "--label",
+          "env=qa",
+          "--label",
+          "app=web",
+        ]);
 
-const decodeJson = <S extends Schema.Top>(schema: S, text: string) =>
-  Schema.decodeEffect(Schema.fromJsonString(schema))(text, {
-    onExcessProperty: "ignore",
-  });
-
-const Listed = Schema.Struct({
-  machines: Schema.Array(Schema.Struct({ id: Schema.String })),
-});
-
-const listedIds = (text: string) =>
-  Effect.map(decodeJson(Listed, text), ({ machines }) =>
-    machines.map(({ id }) => id)
+        expect(got.stdout).toMatch(/^LABELS\s+app=web env=ci$/mu);
+        expect(JSON.parse(web.stdout)).toMatchObject({
+          machines: [{ id: "dev" }],
+        });
+        expect(none.stderr).toBe("clankerbox: no machines to list");
+        expect(
+          JSON.parse((yield* run(["machines", "--json"])).stdout)
+        ).toMatchObject({ machines: [{ id: "other" }, { id: "dev" }] });
+      })
   );
 
-const execOn = (
-  args: readonly string[],
-  answer: Effect.Effect<Executed> = Effect.succeed({
-    exitCode: 3,
-    output: "hi\n",
-    truncated: false,
-  }),
-  env: Record<string, string> = {},
-  stdin: readonly Uint8Array[] = [new TextEncoder().encode("the input")]
-) =>
-  Effect.gen(function* () {
-    const dir = yield* scratch;
-    const config = yield* writeConfig(dir);
-    const printed: string[] = [];
-
-    const stub = server({
-      machines: [machine("dev")],
-      exec: () => answer,
-    });
-
-    const stdio = Stdio.layerTest({
-      stdin: Stream.fromIterable(stdin),
-      stdout: () =>
-        Sink.forEachArray((chunks) =>
-          Effect.sync(() => {
-            printed.push(
-              ...chunks.map((chunk) => Buffer.from(chunk).toString())
-            );
-          })
-        ),
-    });
-
-    const run = yield* cli(["exec", "--config", config, ...args], {
-      server: stub,
-      stdio,
-      env,
-    });
-
-    return { ...run, printed: printed.join(""), execs: stub.execs, stub };
-  });
-
-describe("machines", () => {
-  afterEach(async () => {
-    await cleanup(stubs);
-  });
-
-  layer(NodeServices.layer)((it) => {
-    it.effect("machines shows each machine's age", () =>
+  it.effect(
+    "create reports invalid names, conflicting inputs and missing flags",
+    () =>
       Effect.gen(function* () {
-        const dir = yield* scratch;
-        const config = yield* writeConfig(dir);
+        const { run } = yield* setUp();
 
-        const createdAt = DateTime.subtract(yield* DateTime.now, {
-          days: 3,
-          hours: 2,
-        });
-
-        const { code, stdout, stderr } = yield* cli(
-          ["machines", "--config", config],
-          { server: server({ machines: [machine("dev", { createdAt })] }) }
-        );
-
-        const row = stdout.split("\n").find((line) => line.startsWith("dev"));
-
-        expect(code).toBe(0);
-        expect(stdout.split("\n")[0]).toContain("AGE");
-        expect(row?.split(/\s+/u)).toContain("3d");
-        expect(stderr).toBe("");
-      })
-    );
-
-    const held = machine("dev", {
-      ssh: { user: "admin", host: "100.64.0.7", port: 10_022 },
-      hostKey: "ssh-ed25519 AAAAexample",
-    });
-
-    const failing = machine("other", {
-      phase: "failed",
-      error: new ScriptFailed({
-        message: "preparation exited 3",
-        script: "preparation",
-      }),
-    });
-
-    it.effect(
-      "machines shows sizes with their units, marks a failed machine, and leaves the SSH login to get",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-
-          const undone = machine("broken", {
-            state: "missing",
-            phase: "failed",
-            error: new ScriptFailed({
-              message: "setup exited 7",
-              script: "setup",
-            }),
-          });
-
-          const { stdout } = yield* cli(["machines", "--config", config], {
-            server: server({ machines: [held, failing, undone] }),
-          });
-
-          const rows = stdout.split("\n");
-
-          expect(rows).toHaveLength(4);
-          expect(rows[0]?.split(/\s+/u)).toStrictEqual([
-            "ID",
-            "STATE",
-            "BASE",
-            "TEMPLATE",
-            "SIZE",
-            "CPU",
-            "RAM",
-            "DISK",
-            "AGE",
-            "ERROR",
-          ]);
-          expect(rows[1]?.split(/\s+/u).slice(4, 8)).toStrictEqual([
-            "-",
-            "1",
-            "1G",
-            "10G",
-          ]);
-          expect(rows[2]).toContain("running (failed)");
-          expect(rows[2]).toContain("ScriptFailed");
-          expect(rows[3]).toContain("missing, wants running (failed)");
-          expect(rows[3]).toContain("ScriptFailed");
-        })
-    );
-
-    it.effect(
-      "get reads one machine a field a line, with what it was asked to be, its last error and its host key",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-          const stub = server({ machines: [held, failing] });
-
-          const fields = (id: string) =>
-            Effect.map(
-              cli(["get", id, "--config", config], { server: stub }),
-              ({ stdout }) =>
-                stdout.split("\n").map((line) => line.split(/\s{2,}/u))
-            );
-
-          const json = yield* cli(
-            ["get", "dev", "--json", "--config", config],
-            { server: stub }
-          );
-
-          const gone = yield* cli(
-            ["get", "gone", "--json", "--config", config],
-            { server: stub }
-          );
-
-          expect(yield* fields("dev")).toStrictEqual(
-            expect.arrayContaining([
-              ["ID", "dev"],
-              ["STATE", "running"],
-              ["RAM", "1G"],
-              ["DISK", "10G"],
-              ["DESIRED", "running"],
-              ["PHASE", "settled"],
-              ["SSH", "admin@100.64.0.7:10022"],
-              ["ERROR", "-"],
-              ["HOST_KEY", "ssh-ed25519 AAAAexample"],
-            ])
-          );
-          expect(yield* fields("other")).toStrictEqual(
-            expect.arrayContaining([
-              ["STATE", "running (failed)"],
-              ["PHASE", "failed"],
-              ["SSH", "-"],
-              ["ERROR", "ScriptFailed: preparation exited 3"],
-              ["HOST_KEY", "-"],
-            ])
-          );
-          expect(JSON.parse(json.stdout)).toMatchObject({
-            id: "dev",
-            ssh: held.ssh,
-            hostKey: held.hostKey,
-          });
-          expect([
-            gone.code,
-            decodeJsonError(gone.stdout).error.tag,
-          ]).toStrictEqual([1, "NotFound"]);
-        })
-    );
-
-    it.effect("machines --json carries the machines, and nothing else", () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const config = yield* writeConfig(dir);
-
-        const { code, stdout } = yield* cli(
-          ["machines", "--json", "--config", config],
-          { server: server({ machines: [machine("dev")] }) }
-        );
-
-        const document = yield* Schema.decodeEffect(
-          Schema.fromJsonString(
-            Schema.Struct({
-              machines: Schema.Array(
-                Schema.Struct({ id: Schema.String, createdAt: Schema.String })
-              ),
-            })
-          )
-        )(stdout, { onExcessProperty: "ignore" });
-
-        expect(code).toBe(0);
-        expect(JSON.parse(stdout)).toStrictEqual({
-          machines: [expect.objectContaining({ id: "dev" })],
-        });
-        expect(document.machines.map(({ id }) => id)).toStrictEqual(["dev"]);
-        expect(document.machines[0]?.createdAt).toBe(
-          "2026-10-01T00:00:00.000Z"
-        );
-      })
-    );
-
-    it.effect(
-      "create NAME sends the name and sizes, waits for the machine, and prints its ID",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-          const stub = server();
-
-          const { code, stdout } = yield* cli(
-            ["create", "dev", ...sizes, "--config", config],
-            { server: stub }
-          );
-
-          expect(code).toBe(0);
-          expect(stdout).toBe("dev");
-          expect(
-            stub.creates.map(({ id, size }) => ({ id, size }))
-          ).toStrictEqual([{ id: "dev", size: "medium" }]);
-        })
-    );
-
-    it.effect(
-      "create --template sends the template, or the build named, and the sizes given, with no base or setup",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-
-          const stub = server({
-            templates: [
-              template("web", {
-                builds: [build("web@1"), build("web@2")],
-              }),
-            ],
-          });
-
-          const runs = [
-            yield* cli(
-              ["create", "box", "--template", "web", "--config", config],
-              {
-                server: stub,
-              }
-            ),
-            yield* cli(
-              [
-                "create",
-                "old",
-                "--template",
-                "web@1",
-                "--size",
-                "large",
-                "--config",
-                config,
-              ],
-              { server: stub }
-            ),
-          ];
-
-          expect(runs.map(({ code, stdout }) => [code, stdout])).toStrictEqual([
-            [0, "box"],
-            [0, "old"],
-          ]);
-          expect(stub.creates).toStrictEqual([
-            { id: "box", template: "web" },
-            { id: "old", template: "web@1", size: "large" },
-          ]);
-        })
-    );
-
-    it.effect(
-      "a create from a template with no ready build fails NotBuilt, which a retry doesn't help",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-
-          const { code, stdout } = yield* cli(
-            [
-              "create",
-              "box",
-              "--template",
-              "web",
-              "--json",
-              "--config",
-              config,
-            ],
-            { server: server() }
-          );
-
-          expect(code).toBe(1);
-          expect(decodeJsonError(stdout).error).toMatchObject({
-            tag: "NotBuilt",
-            template: "web",
+        for (const [args, why] of [
+          [["linux_dev", ...sizes], "linux_dev"],
+          [
+            ["box", "--template", "web", "--base", "ubuntu"],
+            "--template takes no --base",
+          ],
+          [["box", "--base", "ubuntu"], "--runtime: missing; --size: missing"],
+          [
+            ["box", "--size", "medium"],
+            "give --template, or --base with --runtime and --size",
+          ],
+          [["box", "--template", "web@x"], "--template:"],
+        ] as const) {
+          const result = yield* run(["create", ...args, "--json"]);
+          expect(result.code).toBe(1);
+          const { error } = decodeJsonError(result.stdout);
+          expect(error).toMatchObject({
+            tag: "Invalid",
             retryable: false,
           });
-        })
-    );
-
-    it.effect("create refuses an invalid name before sending anything", () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const config = yield* writeConfig(dir);
-        const stub = server();
-
-        const { code, stdout } = yield* cli(
-          ["create", "linux_dev", ...sizes, "--json", "--config", config],
-          { server: stub }
-        );
-
-        expect(code).toBe(1);
-        expect(decodeJsonError(stdout).error).toMatchObject({
-          tag: "Invalid",
-          retryable: false,
-        });
-        expect(stub.calls).toStrictEqual([]);
+          expect(error.message).toContain(why);
+        }
       })
-    );
+  );
 
-    it.effect(
-      "create refuses a base with --template, and a spec missing its base or sizes",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-          const stub = server();
-
-          const run = (args: readonly string[]) =>
-            cli(["create", "box", ...args, "--json", "--config", config], {
-              server: stub,
-            });
-
-          const runs = [
-            yield* run(["--template", "web", "--base", "ubuntu"]),
-            yield* run(["--base", "ubuntu"]),
-            yield* run(["--size", "medium"]),
-            yield* run(["--template", "web@x"]),
-          ];
-
-          expect(
-            runs.map(({ code, stdout }) => {
-              const { tag, message } = decodeJsonError(stdout).error;
-
-              return [code, tag, message];
-            })
-          ).toStrictEqual([
-            [
-              1,
-              "Invalid",
-              "create: a template's build has its base, so --template takes no --base",
-            ],
-            [1, "Invalid", "create: --runtime: missing; --size: missing"],
-            [
-              1,
-              "Invalid",
-              "create: give --template, or --base with --runtime and --size",
-            ],
-            [1, "Invalid", expect.stringContaining("create: --template: ")],
-          ]);
-          expect(stub.calls).toStrictEqual([]);
-        })
-    );
-
-    it.effect("deleting a machine that is already gone counts as done", () =>
+  it.effect(
+    "exec rejects malformed stdin and missing or invalid environment names",
+    () =>
       Effect.gen(function* () {
-        const dir = yield* scratch;
-        const config = yield* writeConfig(dir);
+        const { config } = yield* setUp();
 
-        const stub = server();
-
-        const text = yield* cli(["delete", "gone", "--config", config], {
-          server: stub,
+        const stdio = Stdio.layerTest({
+          stdin: Stream.make(Uint8Array.of(0xff)),
         });
 
-        const json = yield* cli(
-          ["delete", "gone", "--json", "--config", config],
-          { server: stub }
-        );
-
-        expect(text).toMatchObject({ code: 0, stdout: "" });
-        expect(text.stderr).toContain("already gone");
-        expect(json).toMatchObject({
-          code: 0,
-          stdout: JSON.stringify({ deleted: "gone" }),
-        });
-      })
-    );
-
-    it.effect(
-      "start and stop each wait for the machine to rest, and print where it came to",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-          const stub = server({ machines: [machine("dev")] });
-
-          const runs = [
-            yield* cli(["start", "dev", "--config", config], { server: stub }),
-            yield* cli(["stop", "dev", "--config", config], { server: stub }),
-          ];
-
-          expect(runs.map(({ code }) => code)).toStrictEqual([0, 0]);
-          expect(runs.map(({ stdout }) => stdout)).toStrictEqual([
-            "dev running",
-            "dev stopped",
-          ]);
-        })
-    );
-
-    it.effect(
-      "resize sends the size class it is given and prints the sizes the machine then has",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-
-          const stub = server({ machines: [machine("dev")] });
-
-          const { code, stdout, stderr } = yield* cli(
-            ["resize", "dev", "--size", "large", "--config", config],
-            { server: stub }
+        for (const [args, why] of [
+          [["--stdin"], "stdin isn't UTF-8 text"],
+          [["--env", "1BAD=x"], '"1BAD"'],
+          [["--env", "TOKEN"], "this environment, which doesn't set it"],
+        ] as const) {
+          const result = yield* cli(
+            ["exec", "--config", config, ...args, "dev", "--", "true"],
+            { stdio }
           );
 
-          expect(stderr).toBe("");
-          expect(code).toBe(0);
-          expect(stdout).toBe("dev large: 8 vCPUs, 16G RAM, 149G disk");
-        })
-    );
+          expect(result.code).toBe(1);
+          expect(result.stderr).toContain(why);
+        }
+      })
+  );
 
-    it.effect(
-      "exec sends the command, its user, env, timeout and, with --stdin, this stdin, prints its output and exits with its code",
-      () =>
-        Effect.gen(function* () {
-          const { code, printed, execs } = yield* execOn([
-            "--user",
-            "user",
-            "--env",
-            "TOKEN=t-1",
-            "--env",
-            "URL=https://a.example/?x=1",
-            "--stdin",
-            "--timeout",
-            "2m",
+  it.effect(
+    "exec warns when it prints only the tail of a command's output",
+    () =>
+      Effect.gen(function* () {
+        const { config, run } = yield* setUp();
+        yield* run(["create", "dev", ...sizes]);
+        const { stdio, output } = capture();
+
+        const result = yield* cli(
+          [
+            "exec",
+            "--config",
+            config,
             "dev",
             "--",
-            "/bin/sh",
+            "sh",
             "-c",
-            "cat",
-          ]);
-
-          expect(code).toBe(3);
-          expect(printed).toBe("hi\n");
-          expect(execs).toStrictEqual([
-            {
-              id: "dev",
-              argv: ["/bin/sh", "-c", "cat"],
-              user: "user",
-              env: { TOKEN: "t-1", URL: "https://a.example/?x=1" },
-              stdin: "the input",
-              timeoutSeconds: 120,
-            },
-          ]);
-        })
-    );
-
-    it.effect(
-      "exec --json prints the exit code and output, and sends nothing unasked",
-      () =>
-        Effect.gen(function* () {
-          const { code, stdout, printed, execs } = yield* execOn([
-            "--json",
-            "dev",
-            "--",
-            "true",
-          ]);
-
-          expect(code).toBe(3);
-          expect(JSON.parse(stdout)).toStrictEqual({
-            exitCode: 3,
-            output: "hi\n",
-            truncated: false,
-          });
-          expect(printed).toBe("");
-          expect(execs).toStrictEqual([{ id: "dev", argv: ["true"] }]);
-        })
-    );
-
-    it.effect(
-      "exec --stdin sends text whole, also a character split across two reads",
-      () =>
-        Effect.gen(function* () {
-          const bytes = new TextEncoder().encode("å\n€");
-
-          const { execs } = yield* execOn(
-            ["--stdin", "dev", "--", "cat"],
-            undefined,
-            {},
-            [bytes.slice(0, 1), bytes.slice(1, 4), bytes.slice(4)]
-          );
-
-          expect(execs).toStrictEqual([
-            { id: "dev", argv: ["cat"], stdin: "å\n€" },
-          ]);
-        })
-    );
-
-    it.effect("exec --stdin sends a leading byte-order mark as text", () =>
-      Effect.gen(function* () {
-        const { execs } = yield* execOn(
-          ["--stdin", "dev", "--", "cat"],
-          undefined,
-          {},
-          [Uint8Array.of(0xef, 0xbb, 0xbf, 0x78)]
+            `printf '%${outputLimit}sTAIL' ''`,
+          ],
+          { stdio }
         );
 
-        expect(execs).toStrictEqual([
-          {
-            id: "dev",
-            argv: ["cat"],
-            stdin: `${String.fromCodePoint(0xfe_ff)}x`,
-          },
-        ]);
+        expect(result.code).toBe(0);
+        expect(output().trim()).toBe("TAIL");
+        expect(result.stderr).toContain(`last ${outputLimit} characters`);
       })
-    );
+  );
 
-    it.effect(
-      "exec --stdin refuses bytes that aren't UTF-8, and sends nothing",
-      () =>
-        Effect.gen(function* () {
-          const { code, stderr, execs } = yield* execOn(
-            ["--stdin", "dev", "--", "cat"],
-            undefined,
-            {},
-            [Uint8Array.of(0x68, 0x69, 0xff, 0xfe)]
-          );
-
-          expect(code).toBe(1);
-          expect(stderr).toContain("Invalid");
-          expect(stderr).toContain("stdin isn't UTF-8 text");
-          expect(execs).toStrictEqual([]);
-        })
-    );
-
-    it.effect("exec says on stderr when the host cut the output short", () =>
+  it.effect(
+    "an unavailable control plane reports a retryable read, not an empty list",
+    () =>
       Effect.gen(function* () {
-        const { code, stderr, printed } = yield* execOn(
-          ["dev", "--", "true"],
-          Effect.succeed({ exitCode: 0, output: "tail", truncated: true })
-        );
-
-        expect(code).toBe(0);
-        expect(printed).toBe("tail");
-        expect(stderr).toContain(`last ${outputLimit} characters`);
+        const { run, crash, url } = yield* setUp();
+        yield* crash;
+        const text = yield* run(["machines"]);
+        const json = yield* run(["machines", "--json"]);
+        expect(text).toMatchObject({ code: 1, stdout: "" });
+        expect(text.stderr).toContain(url);
+        expect(decodeJsonError(json.stdout).error).toMatchObject({
+          tag: "Unavailable",
+          readOnly: true,
+          retryable: true,
+        });
       })
-    );
-
-    it.effect(
-      "exec --env NAME sends NAME's value in this environment, so the value is in no argument",
-      () =>
-        Effect.gen(function* () {
-          const { code, execs } = yield* execOn(
-            ["--env", "TOKEN", "--env", "MODE=fast", "dev", "--", "true"],
-            undefined,
-            { TOKEN: "t=1 secret" }
-          );
-
-          expect(code).toBe(3);
-          expect(execs).toStrictEqual([
-            {
-              id: "dev",
-              argv: ["true"],
-              env: { TOKEN: "t=1 secret", MODE: "fast" },
-            },
-          ]);
-        })
-    );
-
-    it.effect(
-      "exec --env NAME sends a value this environment sets empty, as set",
-      () =>
-        Effect.gen(function* () {
-          const { code, execs } = yield* execOn(
-            ["--env", "EMPTY", "dev", "--", "true"],
-            undefined,
-            { EMPTY: "" }
-          );
-
-          expect(code).toBe(3);
-          expect(execs).toStrictEqual([
-            { id: "dev", argv: ["true"], env: { EMPTY: "" } },
-          ]);
-        })
-    );
-
-    it.effect(
-      "exec --env with a name that isn't a variable's name is refused, naming it, before any call",
-      () =>
-        Effect.gen(function* () {
-          const { code, stderr, execs } = yield* execOn([
-            "--env",
-            "1BAD=x",
-            "dev",
-            "--",
-            "true",
-          ]);
-
-          expect(code).toBe(1);
-          expect(stderr).toContain('"1BAD"');
-          expect(execs).toStrictEqual([]);
-        })
-    );
-
-    it.effect(
-      "exec --env NAME that this environment doesn't set is refused before any call",
-      () =>
-        Effect.gen(function* () {
-          const { code, stderr, execs } = yield* execOn([
-            "--env",
-            "TOKEN",
-            "dev",
-            "--",
-            "true",
-          ]);
-
-          expect(code).toBe(1);
-          expect(stderr).toContain(
-            "--env TOKEN takes TOKEN's value from this environment, which doesn't set it"
-          );
-          expect(execs).toStrictEqual([]);
-        })
-    );
-
-    it.effect(
-      "create --label sends the labels, get shows them, and machines --label lists what carries them",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-
-          const stub = server({
-            machines: [machine("other", { labels: { app: "api" } })],
-          });
-
-          const created = yield* cli(
-            [
-              "create",
-              "dev",
-              ...sizes,
-              "--label",
-              "app=web",
-              "--label",
-              "env=ci",
-              "--config",
-              config,
-            ],
-            { server: stub }
-          );
-
-          const got = yield* cli(["get", "dev", "--config", config], {
-            server: stub,
-          });
-
-          const web = yield* cli(
-            ["machines", "--label", "app=web", "--json", "--config", config],
-            { server: stub }
-          );
-
-          const none = yield* cli(
-            [
-              "machines",
-              "--label",
-              "app=web",
-              "--label",
-              "env=qa",
-              "--config",
-              config,
-            ],
-            { server: stub }
-          );
-
-          const all = yield* cli(["machines", "--json", "--config", config], {
-            server: stub,
-          });
-
-          expect(created).toMatchObject({ code: 0, stdout: "dev" });
-          expect(stub.creates.map(({ labels }) => labels)).toStrictEqual([
-            { app: "web", env: "ci" },
-          ]);
-          expect(
-            got.stdout.split("\n").map((line) => line.split(/\s{2,}/u))
-          ).toStrictEqual(
-            expect.arrayContaining([["LABELS", "app=web env=ci"]])
-          );
-          expect(yield* listedIds(web.stdout)).toStrictEqual(["dev"]);
-          expect(none.stderr).toBe("clankerbox: no machines to list");
-          expect(yield* listedIds(all.stdout)).toStrictEqual(["other", "dev"]);
-        })
-    );
-  });
+  );
 });

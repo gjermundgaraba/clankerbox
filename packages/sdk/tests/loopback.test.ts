@@ -10,14 +10,11 @@ import {
   HttpApiEndpoint,
   HttpApiGroup,
 } from "effect/http-api";
-import { afterEach, describe, expect } from "vite-plus/test";
+import { describe, expect } from "vite-plus/test";
 
 import { Client, retryable } from "../src/index.ts";
 import * as NodeClient from "../src/node.ts";
-import type { StubServer } from "./stub-server.ts";
 import { testTls, callerToken } from "./tls.ts";
-
-const stubs: StubServer[] = [];
 
 const answering = (reply: (response: ServerResponse) => void) =>
   Effect.gen(function* () {
@@ -69,14 +66,6 @@ const calling = <A, E>(
   );
 
 describe("loopback", () => {
-  afterEach(async () => {
-    await Promise.all(
-      stubs.splice(0).map(async (stub) => {
-        await stub.dispose();
-      })
-    );
-  });
-
   it.effect(
     "a refused connection is Unavailable through the Node transport",
     () =>

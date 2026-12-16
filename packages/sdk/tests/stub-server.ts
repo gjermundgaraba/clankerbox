@@ -1,5 +1,3 @@
-import { setTimeout as sleep } from "node:timers/promises";
-
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import {
@@ -14,67 +12,17 @@ import {
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
 import type { HttpClient } from "effect/http";
 
-import {
-  buildId,
-  builtFrom,
-  Conflict,
-  Http,
-  buildRests,
-  isResting,
-  isUndone,
-  labelledWith,
-  NotBuilt,
-  NotFound,
-  NotOffered,
-  RuntimeName,
-  templateRef,
-  version,
-  versionHeader,
-  SizeClass,
-  sizeClasses,
-  WrongState,
-} from "../src/index.ts";
+import { Http, NotFound, RuntimeName, versionHeader } from "../src/index.ts";
 import type {
-  Build,
-  BuildRequest,
-  CapacityReport,
-  Client,
-  CreateRequest,
+  actionsByName,
   Answered,
-  Executed,
-  ExecRequest,
-  Host,
-  Labels,
+  Client,
   Machine,
+  Build,
+  ExecRequest,
+  CreateRequest,
   Phase,
-  Template,
 } from "../src/index.ts";
-
-export type Step<Row, Stage> = Stage | Partial<Row> | "gone" | "down" | "cut";
-
-type MachineStep = Step<Machine, Phase>;
-
-export type BuildStep = Step<Build, Build["phase"]>;
-
-export type Refusals = {
-  readonly [N in Client.ServerAction]?: Answered<N>;
-};
-
-export interface StubServerOptions {
-  readonly bases?: readonly string[];
-  readonly runtimeVersion?: string;
-  readonly hosts?: readonly Host[];
-  readonly capacity?: CapacityReport;
-  readonly machines?: readonly Machine[];
-  readonly templates?: readonly Template[];
-  readonly refuse?: Refusals;
-  readonly answerAfter?: {
-    readonly [N in Client.ServerAction]?: Duration.Duration;
-  };
-  readonly exec?: (
-    request: ExecRequest
-  ) => Effect.Effect<Executed, Answered<"execMachine">>;
-}
 
 const stubRuntime = RuntimeName.make("stub");
 
@@ -105,491 +53,100 @@ export const build = (id: string, fields?: Partial<Build>): Build => ({
   ...fields,
 });
 
-export const template = (
-  id: string,
-  fields?: Partial<Omit<Template, "current" | "state">>
-): Template => {
-  const builds = fields?.builds ?? [build(buildId(id, 1))];
+type Step = Phase | Partial<Machine> | "gone" | "down" | "cut";
 
-  return {
-    id,
-    createdAt: DateTime.makeUnsafe("2026-10-01T00:00:00Z"),
-    ...fields,
-    builds,
-    ...builtFrom(builds),
-  };
+type Replies = {
+  readonly [N in Client.ServerAction]?: Effect.Effect<
+    (typeof actionsByName)[N]["success"]["Type"],
+    Answered<N>
+  >;
 };
 
-const nodeAnswerToARequestItsStopCut = 503;
-
-const labelled = (made: Machine, labels?: Labels): Machine => ({
-  ...made,
-  ...(labels === undefined ? {} : { labels }),
-});
-
-const sized = (
-  { cpu, ramMib, diskGib }: Pick<Machine, "cpu" | "ramMib" | "diskGib">,
-  size: SizeClass | undefined
-) =>
-  size === undefined
-    ? { cpu, ramMib, diskGib }
-    : { ...sizeClasses[size], size };
-
-const atRest = (row: Machine): Machine => {
-  if (row.desired === "deleted") {
-    return { ...row, phase: "settled" };
-  }
-
-  return {
-    ...row,
-    state: row.desired,
-    phase: "settled",
-  };
-};
-
-const nextStep = <S>(
-  scripts: Map<string, readonly S[]>,
-  id: string
-): S | undefined => {
-  const [step, ...rest] = scripts.get(id) ?? [];
-
-  if (rest.length > 0) {
-    scripts.set(id, rest);
-  } else if (step !== "down" && step !== "waiting") {
-    scripts.delete(id);
-  }
-
-  return step;
-};
-
-const noMachine = (id: string) =>
-  new NotFound({ message: `no machine ${id}`, id });
-
-const noTemplate = (id: string) =>
-  new NotFound({ message: `no template ${id}`, id });
+export interface StubServerOptions {
+  readonly replies?: Replies;
+  readonly answerAfter?: Partial<
+    Record<Client.ServerAction, Duration.Duration>
+  >;
+}
 
 export const stubServer = (options: StubServerOptions = {}) => {
-  const bases = options.bases ?? ["ubuntu"];
-  const machines = new Map<string, Machine>();
-  const templates = new Map<string, Template>();
-  const machineScripts = new Map<string, readonly MachineStep[]>();
-  const buildScripts = new Map<string, readonly BuildStep[]>();
   const creates: CreateRequest[] = [];
   const execs: ExecRequest[] = [];
-  const calls: string[] = [];
+  const calls: Client.ServerAction[] = [];
   const versions: Array<string | null> = [];
-  const authorizations: Array<string | null> = [];
   const holds: Array<number | undefined> = [];
+  const scripts = new Map<string, Step[]>();
   let replyLost: "down" | "cut" | undefined;
 
-  for (const held of options.machines ?? []) {
-    machines.set(held.id, held);
-  }
+  const read = (id: string): Effect.Effect<Machine, NotFound> =>
+    Effect.suspend(() => {
+      const steps = scripts.get(id);
+      const step = steps && steps.length > 1 ? steps.shift() : steps?.[0];
 
-  for (const held of options.templates ?? []) {
-    templates.set(held.id, held);
-  }
-
-  const recording = <N extends Client.ServerAction, A, E>(
-    action: N,
-    call: string,
-    work: Effect.Effect<A, E>
-  ): Effect.Effect<A, E | Answered<N>> =>
-    Effect.suspend((): Effect.Effect<A, E | Answered<N>> => {
-      const refusal: Answered<N> | undefined = options.refuse?.[action];
-
-      calls.push(call);
-
-      const answer: Effect.Effect<A, E | Answered<N>> =
-        refusal === undefined ? work : Effect.fail(refusal);
-
-      return Effect.andThen(
-        Effect.sleep(options.answerAfter?.[action] ?? Duration.zero),
-        answer
-      );
-    });
-
-  const find = (id: string) => {
-    const found = machines.get(id);
-
-    return found === undefined
-      ? Effect.fail(noMachine(id))
-      : Effect.succeed(found);
-  };
-
-  const findMade = (id: string) =>
-    Effect.filterOrFail(
-      find(id),
-      (found) => !isUndone(found),
-      () => noMachine(id)
-    );
-
-  const writeMachine = (row: Machine) => {
-    machines.set(row.id, row);
-
-    return row;
-  };
-
-  const restingMachine = (row: Machine): Effect.Effect<Machine, NotFound> => {
-    if (row.phase !== "observing") {
-      return Effect.succeed(row);
-    }
-
-    if (row.desired === "deleted") {
-      machines.delete(row.id);
-
-      return Effect.fail(noMachine(row.id));
-    }
-
-    return Effect.succeed(writeMachine(atRest(row)));
-  };
-
-  const readMachine = (id: string): Effect.Effect<Machine, NotFound> => {
-    const step = nextStep(machineScripts, id);
-
-    return Effect.flatMap(find(id), (found) => {
-      if (step === undefined) {
-        return restingMachine(found);
+      if (step === undefined || step === "gone") {
+        return Effect.fail(new NotFound({ id, message: `no machine ${id}` }));
       }
 
       if (step === "down" || step === "cut") {
         replyLost = step;
 
-        return Effect.succeed(found);
-      }
-
-      if (step === "gone") {
-        machines.delete(id);
-
-        return Effect.fail(noMachine(id));
-      }
-
-      if (step === "settled") {
-        return Effect.succeed(writeMachine(atRest(found)));
+        return Effect.succeed(machine(id));
       }
 
       return Effect.succeed(
-        writeMachine(
-          Predicate.isString(step)
-            ? { ...found, phase: step }
-            : { ...found, ...step }
-        )
-      );
-    });
-  };
-
-  const writeTemplate = (row: Template, written: readonly Build[]) => {
-    const { current: _current, ...rest } = row;
-    const next: Template = { ...rest, builds: written, ...builtFrom(written) };
-
-    templates.set(row.id, next);
-
-    return next;
-  };
-
-  const readBuild = (found: Build): Build | "gone" => {
-    if (found.phase !== "building") {
-      return found;
-    }
-
-    const step = nextStep(buildScripts, found.id);
-
-    if (step === undefined) {
-      return { ...found, phase: "ready" };
-    }
-
-    if (step === "down" || step === "cut") {
-      replyLost = step;
-
-      return found;
-    }
-
-    if (step === "gone") {
-      return step;
-    }
-
-    return Predicate.isString(step)
-      ? { ...found, phase: step }
-      : { ...found, ...step };
-  };
-
-  const readTemplate = (id: string): Effect.Effect<Template, NotFound> => {
-    const found = templates.get(id);
-
-    if (found === undefined) {
-      return Effect.fail(noTemplate(id));
-    }
-
-    const read = found.builds.map(readBuild);
-    const kept = read.filter((each): each is Build => each !== "gone");
-
-    if (kept.length < read.length) {
-      templates.delete(id);
-
-      return Effect.fail(noTemplate(id));
-    }
-
-    return Effect.succeed(writeTemplate(found, kept));
-  };
-
-  const add = (made: Machine) => {
-    const taken = machines.get(made.id);
-
-    return taken === undefined || isUndone(taken)
-      ? Effect.sync(() => writeMachine(made))
-      : Effect.fail(
-          new Conflict({ message: `${made.id} exists`, id: made.id })
-        );
-  };
-
-  const asked = (id: string, desired: Machine["desired"]) =>
-    Effect.map(findMade(id), (found) =>
-      found.desired === "deleted"
-        ? found
-        : writeMachine({ ...found, desired, phase: "observing" })
-    );
-
-  const deleted = (id: string) =>
-    Effect.flatMap(find(id), (found) =>
-      isUndone(found)
-        ? Effect.sync(() => {
-            machines.delete(id);
-
-            return null;
-          })
-        : asked(id, "deleted")
-    );
-
-  const notOffered = (base: string) =>
-    new NotOffered({
-      message: `no host offers ${base}: the host offers ${bases.length > 0 ? bases.join(", ") : "no bases"}`,
-      base,
-    });
-
-  const cloned = (ref: string) => {
-    const { template: name, number } = templateRef(ref);
-    const found = templates.get(name);
-    const id = number === undefined ? found?.current : ref;
-
-    const ready = found?.builds.find(
-      (each) => each.id === id && each.phase === "ready"
-    );
-
-    return ready === undefined
-      ? Effect.fail(
-          new NotBuilt({
-            message: `template ${name} has no ready build${id === undefined ? "" : ` ${id}`}: run clankerbox template build on ${name}'s template file to make one`,
-            template: name,
-          })
-        )
-      : Effect.succeed(ready);
-  };
-
-  const recordCreate = (request: CreateRequest) =>
-    Effect.gen(function* () {
-      if ("template" in request) {
-        const ready = yield* cloned(request.template);
-
-        return yield* add(
-          labelled(
-            machine(request.id, {
-              runtime: stubRuntime,
-              base: ready.base,
-              ...sized(ready, request.size),
-              template: ready.id,
-              state: "unknown",
-              phase: "observing",
-            }),
-            request.labels
-          )
-        );
-      }
-
-      if (!bases.includes(request.base)) {
-        return yield* notOffered(request.base);
-      }
-
-      return yield* add(
-        labelled(
-          machine(request.id, {
-            runtime: stubRuntime,
-            base: request.base,
-            ...sizeClasses[request.size],
-            state: "unknown",
-            phase: "observing",
-          }),
-          request.labels
-        )
+        machine(id, Predicate.isString(step) ? { phase: step } : step)
       );
     });
 
-  const recordExec = (request: ExecRequest) =>
-    Effect.gen(function* () {
-      execs.push(request);
+  const reply = <N extends Client.ServerAction>(
+    name: N,
+    fallback?: Replies[N]
+  ): Effect.Effect<
+    (typeof actionsByName)[N]["success"]["Type"],
+    Answered<N>
+  > => {
+    calls.push(name);
 
-      const found = yield* findMade(request.id);
+    const answer =
+      options.replies?.[name] ?? fallback ?? Effect.die(`unscripted ${name}`);
 
-      if (found.state !== "running") {
-        return yield* new WrongState({
-          message: `machine ${request.id} is ${found.state}, and a command runs only in a running machine: start it first`,
-          machine: request.id,
-          state: found.state,
-        });
-      }
-
-      return options.exec === undefined
-        ? { exitCode: 0, output: "", truncated: false }
-        : yield* options.exec(request);
-    });
-
-  const recordBuild = (
-    request: BuildRequest
-  ): Effect.Effect<Build, Answered<"buildTemplate">> =>
-    Effect.sync(() => {
-      const { template: name, base, size, setup } = request;
-      const found = templates.get(name);
-
-      const earlier = found?.builds ?? [];
-
-      const made = build(buildId(name, earlier.length + 1), {
-        phase: "building",
-        base,
-        ...sizeClasses[size],
-        ...(setup.timeoutSeconds === undefined
-          ? {}
-          : { setupTimeoutSeconds: setup.timeoutSeconds }),
-      });
-
-      writeTemplate(template(name, found), [...earlier, made]);
-
-      return made;
-    });
-
-  const holding = <A>(
-    holdSeconds: number | undefined,
-    before: A | undefined,
-    read: Effect.Effect<A, NotFound>,
-    rests: (row: A) => boolean,
-    phase: (row: A) => string
-  ): Effect.Effect<A, NotFound> =>
-    Effect.suspend(() => {
-      holds.push(holdSeconds);
-
-      return Effect.tap(read, (after) =>
-        holdSeconds === undefined ||
-        rests(after) ||
-        before === undefined ||
-        phase(before) !== phase(after)
-          ? Effect.void
-          : Effect.sleep(Duration.seconds(holdSeconds))
-      );
-    });
-
-  const host: Host = {
-    id: "stub",
-    state: "up",
-    runtime: stubRuntime,
-    version,
-    runtimeVersion: options.runtimeVersion ?? "0.0.0-test",
-    bases,
-    sizes: SizeClass.literals,
+    return Effect.andThen(
+      Effect.sleep(options.answerAfter?.[name] ?? Duration.zero),
+      answer
+    );
   };
 
   const app = Action.implement(Http.actions, {
-    listMachines: ({ labels }) =>
-      recording(
-        "listMachines",
-        "machine.list",
-        Effect.sync(() =>
-          [...machines.values()].filter((row) =>
-            labelledWith(row.labels, labels)
-          )
-        )
-      ),
-    getMachine: ({ id, holdSeconds }) =>
-      recording(
-        "getMachine",
-        "machine.get",
-        holding(
-          holdSeconds,
-          machines.get(id),
-          readMachine(id),
-          ({ phase }) => isResting(phase),
-          ({ phase }) => phase
-        )
-      ),
-    createMachine: (request) =>
-      recording(
-        "createMachine",
-        "machine.create",
-        Effect.andThen(
-          Effect.sync(() => creates.push(request)),
-          recordCreate(request)
-        )
-      ),
-    startMachine: ({ id }) =>
-      recording("startMachine", "machine.start", asked(id, "running")),
-    stopMachine: ({ id }) =>
-      recording("stopMachine", "machine.stop", asked(id, "stopped")),
-    resizeMachine: ({ id, size }) =>
-      recording(
-        "resizeMachine",
-        "machine.resize",
-        Effect.map(findMade(id), (found) =>
-          writeMachine({
-            ...found,
-            ...sized(found, size),
-            phase: "observing",
-          })
-        )
-      ),
-    deleteMachine: ({ id }) =>
-      recording("deleteMachine", "machine.delete", deleted(id)),
-    execMachine: (request) =>
-      recording("execMachine", "machine.exec", recordExec(request)),
+    listMachines: () => reply("listMachines"),
+    getMachine: ({ id, holdSeconds }) => {
+      holds.push(holdSeconds);
 
-    buildTemplate: (request) =>
-      recording("buildTemplate", "template.build", recordBuild(request)),
-    listTemplates: () =>
-      recording(
-        "listTemplates",
-        "template.list",
-        Effect.sync(() => [...templates.values()])
-      ),
-    getTemplate: ({ id, holdSeconds }) =>
-      recording(
-        "getTemplate",
-        "template.get",
-        holding(
-          holdSeconds,
-          templates.get(id),
-          readTemplate(id),
-          ({ builds }) => builds.every(buildRests),
-          ({ state }) => state
-        )
-      ),
-    deleteTemplate: ({ id }) =>
-      recording(
-        "deleteTemplate",
-        "template.delete",
-        Effect.suspend(() =>
-          templates.delete(id)
-            ? Effect.succeed(null)
-            : Effect.fail(noTemplate(id))
-        )
-      ),
-    listHosts: () =>
-      recording(
-        "listHosts",
-        "host.list",
-        Effect.succeed(options.hosts ?? [host])
-      ),
-    getCapacity: () =>
-      recording(
-        "getCapacity",
-        "host.capacity",
-        Effect.succeed(options.capacity ?? { usage: [], unreported: [] })
-      ),
+      return reply("getMachine", read(id));
+    },
+    createMachine: (request) => {
+      creates.push(request);
+
+      return reply("createMachine");
+    },
+    startMachine: () => reply("startMachine"),
+    stopMachine: () => reply("stopMachine"),
+    resizeMachine: () => reply("resizeMachine"),
+    deleteMachine: () => reply("deleteMachine"),
+    execMachine: (request) => {
+      execs.push(request);
+
+      return reply("execMachine");
+    },
+    buildTemplate: () => reply("buildTemplate"),
+    listTemplates: () => reply("listTemplates"),
+    getTemplate: ({ holdSeconds }) => {
+      holds.push(holdSeconds);
+
+      return reply("getTemplate");
+    },
+    deleteTemplate: () => reply("deleteTemplate"),
+    listHosts: () => reply("listHosts"),
+    getCapacity: () => reply("getCapacity"),
   });
 
   const routes = ActionHttp.layer(Http, [app]);
@@ -606,23 +163,15 @@ export const stubServer = (options: StubServerOptions = {}) => {
     execs,
     calls,
     versions,
-    authorizations,
     holds,
-    script: (id: string, steps: readonly MachineStep[]) => {
-      machineScripts.set(id, steps);
+    script: (id: string, steps: readonly Step[]) => {
+      scripts.set(id, [...steps]);
     },
-    scriptBuild: (id: string, steps: readonly BuildStep[]) => {
-      buildScripts.set(id, steps);
-    },
-    held: () => [...machines.keys()],
-    row: (id: string) => machines.get(id),
-    routes,
     handler: async (
       request: Request,
       context?: Context.Context<never>
     ): Promise<Response> => {
       versions.push(request.headers.get(versionHeader));
-      authorizations.push(request.headers.get("authorization"));
 
       const response = await web.handler(request, context);
 
@@ -631,7 +180,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
       replyLost = undefined;
 
       if (lost === "cut") {
-        return new Response(null, { status: nodeAnswerToARequestItsStopCut });
+        return new Response(null, { status: 503 });
       }
 
       if (lost === "down") {
@@ -671,7 +220,6 @@ export type Endpoint =
   | "down"
   | Silent
   | Gateway
-  | { readonly slow: StubServer }
   | { readonly lost: StubServer };
 
 const requestUrl = (input: string | URL | Request): URL =>
@@ -715,12 +263,6 @@ const fetching = (
         status: endpoint.gateway,
         headers: { "content-type": "text/html" },
       });
-    }
-
-    if ("slow" in endpoint) {
-      await sleep(100);
-
-      return await endpoint.slow.handler(new Request(input, init), context);
     }
 
     if ("lost" in endpoint) {
