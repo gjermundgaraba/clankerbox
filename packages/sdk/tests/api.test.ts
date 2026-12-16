@@ -1,5 +1,5 @@
 import * as Action from "@gjermundgaraba/effect-actions/Action";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
@@ -80,8 +80,10 @@ describe("api", () => {
 
   it("a refusal that recorded and sent nothing is the built-in Unavailable: 503, Retry-After and a message alone", async () => {
     server = stubServer({
-      refuse: {
-        createMachine: new Action.Unavailable({ message: "no host answered" }),
+      replies: {
+        createMachine: Effect.fail(
+          new Action.Unavailable({ message: "no host answered" })
+        ),
       },
     });
 
@@ -99,8 +101,10 @@ describe("api", () => {
 
   it("a call a host was sent and gave no answer to is Unconfirmed: 503 with no Retry-After", async () => {
     server = stubServer({
-      refuse: {
-        execMachine: new Unconfirmed({ message: "host h didn't answer" }),
+      replies: {
+        execMachine: Effect.fail(
+          new Unconfirmed({ message: "host h didn't answer" })
+        ),
       },
     });
 

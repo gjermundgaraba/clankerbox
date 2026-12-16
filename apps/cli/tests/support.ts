@@ -1,18 +1,11 @@
 import path from "node:path";
 
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import { write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import {
-  stubServer,
-  transport,
-} from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
-import type {
-  Endpoint,
-  StubServer,
-  StubServerOptions,
-} from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import { running } from "@gjermundgaraba/clankerbox-server/testing";
 import {
   ConfigProvider,
   Duration,
@@ -22,11 +15,10 @@ import {
   Redacted,
   Schema,
   Sink,
+  Stdio,
   Stream,
 } from "effect";
-import type { Stdio } from "effect";
 import { CliOutput } from "effect/cli";
-import type { HttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { TestConsole } from "effect/testing";
 
@@ -78,14 +70,6 @@ export const fakeSpawner = <A, E>(
   return { spawned, layer };
 };
 
-export const cleanup = async (stubs: StubServer[]) => {
-  await Promise.all(
-    stubs.splice(0).map(async (stub) => {
-      await stub.dispose();
-    })
-  );
-};
-
 export const writeConfig = (dir: string, url = serverUrl) =>
   Effect.gen(function* () {
     const file = path.join(dir, "config.json");
@@ -96,21 +80,35 @@ export const writeConfig = (dir: string, url = serverUrl) =>
     return file;
   });
 
-export interface CliRun {
+interface CliRun {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
 }
 
-export interface CliOptions {
-  readonly server?: Endpoint;
+interface CliOptions {
   readonly spawner?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
   readonly env?: Readonly<Record<string, string>>;
-  readonly http?: Layer.Layer<HttpClient.HttpClient>;
   readonly stdio?: Layer.Layer<Stdio.Stdio>;
 }
 
 export const testFirstBytesWithin = Duration.seconds(1);
+
+export const capture = (stdin: Stream.Stream<Uint8Array> = Stream.empty) => {
+  const printed: Uint8Array[] = [];
+
+  const stdio = Stdio.layerTest({
+    stdin,
+    stdout: () =>
+      Sink.forEachArray((chunks) =>
+        Effect.sync(() => {
+          printed.push(...chunks.map((chunk) => Buffer.from(chunk)));
+        })
+      ),
+  });
+
+  return { stdio, output: () => Buffer.concat(printed).toString() };
+};
 
 const dial = Layer.succeed(Dial, {
   open: (host, port) => NodeSocket.makeNet({ host, port }),
@@ -121,10 +119,6 @@ export const cli = (
   args: readonly string[],
   options?: CliOptions
 ): Effect.Effect<CliRun> => {
-  const network = new Map([
-    [new URL(serverUrl).origin, options?.server ?? "down"],
-  ]);
-
   const program = Effect.gen(function* () {
     const exit = yield* Effect.exit(dispatch(args));
     const stdout = yield* TestConsole.logLines;
@@ -151,7 +145,7 @@ export const cli = (
             Layer.fresh(TestConsole.layer),
             CliOutput.layer(CliOutput.defaultFormatter({ colors: false })),
             dial,
-            options?.http ?? transport(network),
+            NodeHttpClient.layerNodeHttp,
             ConfigProvider.layer(
               ConfigProvider.fromEnv({ env: { ...options?.env } })
             ),
@@ -162,15 +156,6 @@ export const cli = (
     )
   );
 };
-
-export const serverIn =
-  (stubs: StubServer[]) => (options?: StubServerOptions) => {
-    const stub = stubServer(options);
-
-    stubs.push(stub);
-
-    return stub;
-  };
 
 const JsonError = Schema.fromJsonString(
   Schema.Struct({ error: ErrorDocument })
@@ -187,5 +172,14 @@ export const sizes = [
   "--runtime",
   "smolvm",
   "--size",
-  "medium",
+  "small",
 ];
+
+export const setUp = (options?: Parameters<typeof running>[0]) =>
+  Effect.gen(function* () {
+    const served = yield* Effect.orDie(running(options));
+    const config = yield* writeConfig(served.dir, served.url);
+    const run = (args: readonly string[]) => cli([...args, "--config", config]);
+
+    return { ...served, config, run };
+  });

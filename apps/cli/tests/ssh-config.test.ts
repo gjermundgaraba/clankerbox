@@ -7,34 +7,28 @@ import {
   exists,
   mkdir,
   read,
-  scratch,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { stubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
-import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
+import { running } from "@gjermundgaraba/clankerbox-server/testing";
 import { Effect } from "effect";
-import { afterEach, expect } from "vite-plus/test";
+import { expect } from "vite-plus/test";
 
 import {
   renderSshConfig,
   withInclude,
   withoutInclude,
 } from "../src/ssh-config.ts";
-import { cleanup, cli, writeConfig } from "./support.ts";
-
-const stubs: StubServer[] = [];
+import { cli, writeConfig } from "./support.ts";
 
 const mine = "Host dev.cbx\n  User developer\n";
 
 const home = () =>
   Effect.gen(function* () {
-    const dir = yield* scratch;
+    const { dir, url } = yield* Effect.orDie(running());
     const file = path.join(dir, ".config", "clankerbox", "config.json");
-    const server = stubServer();
 
-    stubs.push(server);
     yield* mkdir(path.join(dir, ".config", "clankerbox"));
-    yield* writeConfig(path.dirname(file));
+    yield* writeConfig(path.dirname(file), url);
 
     return {
       dir,
@@ -42,15 +36,10 @@ const home = () =>
       env: { HOME: dir },
       managed: path.join(dir, ".ssh", "clankerbox"),
       sshConfig: path.join(dir, ".ssh", "config"),
-      server,
     };
   });
 
-layer(NodeServices.layer)((it) => {
-  afterEach(async () => {
-    await cleanup(stubs);
-  });
-
+layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it("renders one block for every machine, as the login user, running the clankerbox the login shell finds, since ssh runs a KnownHostsCommand only by absolute path", () => {
     const text = renderSshConfig("/bin/zsh");
 
@@ -84,12 +73,12 @@ layer(NodeServices.layer)((it) => {
     "a command on the default config writes ~/.ssh/clankerbox and includes it after the user's own entries, so theirs win",
     () =>
       Effect.gen(function* () {
-        const { dir, env, managed, sshConfig, server } = yield* home();
+        const { dir, env, managed, sshConfig } = yield* home();
 
         yield* mkdir(path.join(dir, ".ssh"));
         yield* write(sshConfig, mine);
 
-        const { code, stderr } = yield* cli(["machines"], { server, env });
+        const { code, stderr } = yield* cli(["machines"], { env });
 
         expect(code).toBe(0);
         expect(stderr).not.toContain("SSH config");
@@ -104,10 +93,9 @@ layer(NodeServices.layer)((it) => {
     "the KnownHostsCommand runs through SHELL, as ssh runs the ProxyCommand",
     () =>
       Effect.gen(function* () {
-        const { env, managed, server } = yield* home();
+        const { env, managed } = yield* home();
 
         yield* cli(["machines"], {
-          server,
           env: { ...env, SHELL: "/opt/homebrew/bin/fish" },
         });
 
@@ -121,10 +109,9 @@ layer(NodeServices.layer)((it) => {
     "a SHELL that isn't an absolute path ssh_config can take writes nothing and says so",
     () =>
       Effect.gen(function* () {
-        const { env, managed, sshConfig, server } = yield* home();
+        const { env, managed, sshConfig } = yield* home();
 
         const { code, stderr } = yield* cli(["machines"], {
-          server,
           env: { ...env, SHELL: "zsh -i" },
         });
 
@@ -141,13 +128,13 @@ layer(NodeServices.layer)((it) => {
     "a later command with nothing to change writes nothing, so a read-only file is fine",
     () =>
       Effect.gen(function* () {
-        const { env, managed, sshConfig, server } = yield* home();
+        const { env, managed, sshConfig } = yield* home();
 
-        yield* cli(["machines"], { server, env });
+        yield* cli(["machines"], { env });
         yield* chmod(sshConfig, 0o400);
         yield* chmod(managed, 0o400);
 
-        const { code, stderr } = yield* cli(["machines"], { server, env });
+        const { code, stderr } = yield* cli(["machines"], { env });
 
         expect(code).toBe(0);
         expect(stderr).not.toContain("SSH config");
@@ -156,9 +143,9 @@ layer(NodeServices.layer)((it) => {
 
   it.effect("a command given --config leaves the SSH config alone", () =>
     Effect.gen(function* () {
-      const { file, env, managed, sshConfig, server } = yield* home();
+      const { file, env, managed, sshConfig } = yield* home();
 
-      yield* cli(["machines", "--config", file], { server, env });
+      yield* cli(["machines", "--config", file], { env });
 
       expect(yield* exists(managed)).toBe(false);
       expect(yield* exists(sshConfig)).toBe(false);
@@ -169,14 +156,13 @@ layer(NodeServices.layer)((it) => {
     "CLANKERBOX_SSH_CONFIG=false removes the managed file and its include",
     () =>
       Effect.gen(function* () {
-        const { dir, env, managed, sshConfig, server } = yield* home();
+        const { dir, env, managed, sshConfig } = yield* home();
 
         yield* mkdir(path.join(dir, ".ssh"));
         yield* write(sshConfig, mine);
-        yield* cli(["machines"], { server, env });
+        yield* cli(["machines"], { env });
 
         const { code } = yield* cli(["machines"], {
-          server,
           env: { ...env, CLANKERBOX_SSH_CONFIG: "false" },
         });
 

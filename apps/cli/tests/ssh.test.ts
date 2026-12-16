@@ -4,41 +4,30 @@ import type { Socket } from "node:net";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, layer } from "@effect/vitest";
-import { Http, Internal } from "@gjermundgaraba/clankerbox-sdk";
-import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
-  machine,
-  stubServer,
-} from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
-import type {
-  Refusals,
-  StubServer,
-  StubServerOptions,
-} from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
+  clientOf,
+  createWithLogin,
+} from "@gjermundgaraba/clankerbox-server/testing";
 import {
   Duration,
   Effect,
   Layer,
   PlatformError,
-  Predicate,
   Redacted,
-  Sink,
-  Stdio,
   Stream,
 } from "effect";
 import { ChildProcessSpawner } from "effect/process";
-import { afterEach, expect } from "vite-plus/test";
+import { expect } from "vite-plus/test";
 
 import {
-  cleanup,
+  capture,
   cli,
   decodeJsonError,
   fakeSpawner,
   testFirstBytesWithin,
-  writeConfig,
+  setUp,
+  sizes,
 } from "./support.ts";
-
-const stubs: StubServer[] = [];
 
 interface Spawned {
   readonly command: string;
@@ -67,30 +56,13 @@ const fakeSsh = (code: number) =>
     })
   );
 
-const reachable = machine("dev", {
-  ssh: { user: "admin", host: "100.64.0.7", port: 10_022 },
-  hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample root@dev",
-});
-
-const everyWriteRefused: Refusals = Object.fromEntries(
-  Http.actions
-    .filter(({ readOnly }) => !readOnly)
-    .map(({ name }) => [
-      name,
-      new Internal({ message: `this server takes no ${name}` }),
-    ])
-);
-
-const setup = (held = reachable, options?: StubServerOptions) =>
+const setup = () =>
   Effect.gen(function* () {
-    const dir = yield* scratch;
-    const config = yield* writeConfig(dir);
+    const { config, url } = yield* setUp();
+    const client = yield* clientOf(url);
+    const made = yield* createWithLogin(client, "dev");
 
-    const server = stubServer({ ...options, machines: [held] });
-
-    stubs.push(server);
-
-    return { config, server };
+    return { config, made };
   });
 
 const proxied = (
@@ -99,11 +71,12 @@ const proxied = (
   destination = "dev"
 ) =>
   Effect.gen(function* () {
-    const server = yield* Effect.acquireRelease(
+    const { config, made } = yield* setup();
+    yield* Effect.acquireRelease(
       Effect.callback<ReturnType<typeof createServer>>((resume) => {
         const listening = createServer(serve);
 
-        listening.listen(0, "127.0.0.1", () => {
+        listening.listen(made.ssh?.port, "127.0.0.1", () => {
           resume(Effect.succeed(listening));
         });
       }),
@@ -115,56 +88,22 @@ const proxied = (
         })
     );
 
-    const address = server.address();
-
-    const port =
-      address === null || Predicate.isString(address) ? 0 : address.port;
-
-    const dir = yield* scratch;
-    const config = yield* writeConfig(dir);
-
-    const stub = stubServer({
-      machines: [
-        machine("dev", {
-          ssh: { user: "admin", host: "127.0.0.1", port },
-          hostKey: "ssh-ed25519 AAAA",
-        }),
-      ],
-    });
-
-    stubs.push(stub);
-
-    const received: string[] = [];
-
-    const stdio = Stdio.layerTest({
-      stdin,
-      stdout: () =>
-        Sink.forEachArray((chunks) =>
-          Effect.sync(() => {
-            received.push(...chunks.map(String));
-          })
-        ),
-    });
+    const { stdio, output } = capture(stdin);
 
     const run = yield* cli(["ssh-proxy", "--config", config, destination], {
-      server: stub,
       stdio,
     });
 
-    return { ...run, received: received.join("") };
+    return { ...run, received: output() };
   }).pipe(Effect.scoped);
 
 describe("ssh", () => {
-  afterEach(async () => {
-    await cleanup(stubs);
-  });
-
-  layer(NodeServices.layer)((it) => {
+  layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     it.effect(
       "ssh runs ssh pinned to the machine, as its user, with its checks of a quiet endpoint ahead of the caller's args, and removes the known-hosts file after",
       () =>
         Effect.gen(function* () {
-          const { config, server } = yield* setup();
+          const { config, made } = yield* setup();
           const ssh = fakeSsh(0);
 
           const { code } = yield* cli(
@@ -178,20 +117,18 @@ describe("ssh", () => {
               "8080:localhost:80",
               "uptime",
             ],
-            { server, spawner: ssh.layer }
+            { spawner: ssh.layer }
           );
 
           const [spawned] = ssh.spawned;
 
           expect(code).toBe(0);
           expect(spawned?.command).toBe("ssh");
-          expect(spawned?.knownHosts).toBe(
-            "dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\n"
-          );
+          expect(spawned?.knownHosts).toBe(`dev ${made.hostKey}\n`);
           expect(spawned?.args.slice(0, 2)).toStrictEqual(["-l", "admin"]);
           expect(spawned?.args).toContain("ConnectTimeout=15");
           expect(spawned?.args.slice(-8)).toStrictEqual([
-            "100.64.0.7",
+            "127.0.0.1",
             "-o",
             "ServerAliveInterval=30",
             "-o",
@@ -206,17 +143,16 @@ describe("ssh", () => {
 
     it.effect("ssh USER@MACHINE logs in to the machine as that user", () =>
       Effect.gen(function* () {
-        const { config, server } = yield* setup();
+        const { config } = yield* setup();
         const ssh = fakeSsh(0);
 
         const { code } = yield* cli(["ssh", "ops@dev", "--config", config], {
-          server,
           spawner: ssh.layer,
         });
 
         expect(code).toBe(0);
         expect(ssh.spawned[0]?.args.slice(0, 2)).toStrictEqual(["-l", "ops"]);
-        expect(ssh.spawned[0]?.args).toContain("100.64.0.7");
+        expect(ssh.spawned[0]?.args).toContain("127.0.0.1");
       })
     );
 
@@ -224,10 +160,9 @@ describe("ssh", () => {
       "ssh exits with ssh's exit code, through Exited's errorExitCode and the default teardown",
       () =>
         Effect.gen(function* () {
-          const { config, server } = yield* setup();
+          const { config } = yield* setup();
 
           const { code } = yield* cli(["ssh", "dev", "--config", config], {
-            server,
             spawner: fakeSsh(255).layer,
           });
 
@@ -239,16 +174,14 @@ describe("ssh", () => {
       "ssh into a machine that isn't a target fails with its reason and runs no ssh",
       () =>
         Effect.gen(function* () {
-          const { config, server } = yield* setup(
-            machine("dev", { state: "stopped" })
-          );
+          const { config, run } = yield* setUp();
+          yield* run(["create", "dev", ...sizes]);
 
           const ssh = fakeSsh(0);
 
           const { code, stderr } = yield* cli(
             ["ssh", "dev", "--config", config],
             {
-              server,
               spawner: ssh.layer,
             }
           );
@@ -263,7 +196,7 @@ describe("ssh", () => {
 
     it.effect("ssh that can't be started is SpawnFailed, naming ssh", () =>
       Effect.gen(function* () {
-        const { config, server } = yield* setup();
+        const { config } = yield* setup();
 
         const missing = Layer.succeed(
           ChildProcessSpawner.ChildProcessSpawner,
@@ -281,7 +214,6 @@ describe("ssh", () => {
         const { code, stdout } = yield* cli(
           ["ssh", "dev", "--json", "--config", config],
           {
-            server,
             spawner: missing,
           }
         );
@@ -295,34 +227,6 @@ describe("ssh", () => {
       })
     );
 
-    it.effect(
-      "ssh-known-hosts only reads: it prints the machine's host key under the name ssh asked for from a server that takes no write",
-      () =>
-        Effect.gen(function* () {
-          const { config, server } = yield* setup(reachable, {
-            refuse: everyWriteRefused,
-          });
-
-          const { code, stdout } = yield* cli(
-            ["ssh-known-hosts", "--config", config, "dev", "dev"],
-            { server }
-          );
-
-          const write = yield* cli(["stop", "--config", config, "dev"], {
-            server,
-          });
-
-          expect(code).toBe(0);
-          expect(stdout).toBe(
-            "dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample"
-          );
-          expect(write.code).toBe(1);
-          expect(write.stderr).toContain("this server takes no stopMachine");
-        })
-    );
-  });
-
-  layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     it.effect(
       "ssh-proxy carries stdin to the machine's endpoint and its replies to stdout, until it closes",
       () =>

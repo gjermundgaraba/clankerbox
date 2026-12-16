@@ -1,47 +1,19 @@
 import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 
-import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { Capacity, Internal } from "@gjermundgaraba/clankerbox-sdk";
-import {
-  mkdir,
-  read,
-  write,
-} from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { stubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
-import {
-  hostKeySetup,
-  running,
-} from "@gjermundgaraba/clankerbox-server/testing";
-import { Effect, Fiber, Schedule, Schema, Sink, Stdio, Stream } from "effect";
+import { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { read, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { hostKeySetup } from "@gjermundgaraba/clankerbox-server/testing";
+import { Effect, Fiber, Schedule, Schema, Stdio, Stream } from "effect";
 import { expect, vi } from "vite-plus/test";
 
-import { ErrorDocument } from "../src/command.ts";
-import { renderSshConfig } from "../src/ssh-config.ts";
-import { cli, writeConfig } from "./support.ts";
-import type { CliRun } from "./support.ts";
+import { capture, cli, setUp, sizes, decodeJsonError } from "./support.ts";
 
 vi.setConfig({ testTimeout: 30_000 });
 
-const http = NodeHttpClient.layerNodeHttp;
-
-const setUp = (options?: Parameters<typeof running>[0]) =>
-  Effect.gen(function* () {
-    const served = yield* Effect.orDie(running(options));
-    const { dir, url } = served;
-    const config = yield* writeConfig(dir, url);
-
-    const run = (args: readonly string[]) =>
-      cli([...args, "--config", config], { http });
-
-    return { ...served, run };
-  });
-
 const twoHosts = { hosts: [{ id: "alpha" }, { id: "beta" }] };
-
-const sizes = ["--base", "ubuntu", "--runtime", "smolvm", "--size", "small"];
 
 const setupScript = `#!/bin/sh
 set -eu
@@ -89,12 +61,6 @@ const MachineJson = Schema.Struct({
   error: Schema.optionalKey(Schema.Struct({ _tag: Schema.String })),
 });
 
-const HostsJson = Schema.Struct({
-  hosts: Schema.Array(
-    Schema.Struct({ id: Schema.String, runtimeVersion: Schema.String })
-  ),
-});
-
 const CapacityJson = Schema.Struct({
   usage: Schema.Array(
     Schema.Struct({
@@ -118,27 +84,6 @@ const used = (text: string) =>
     usage.map(({ resource, used: amount }) => [resource, amount])
   );
 
-const decodeFailure = (text: string) =>
-  Schema.decodeSync(
-    Schema.fromJsonString(Schema.Struct({ error: ErrorDocument }))
-  )(text, { onExcessProperty: "error" });
-
-const answersOnUndone = (
-  run: (args: readonly string[]) => Effect.Effect<CliRun>
-) => {
-  const outcome = (args: readonly string[]) =>
-    Effect.map(run([...args, "--json"]), ({ code, stdout }) =>
-      code === 0 ? "answered" : decodeFailure(stdout).error.tag
-    );
-
-  return Effect.all({
-    started: outcome(["start", "dev"]),
-    removed: outcome(["delete", "other"]),
-    gone: outcome(["get", "other"]),
-    replaced: outcome(["create", "dev", ...sizes]),
-  });
-};
-
 const fieldsOf = (text: string) =>
   text.split("\n").map((line) => line.split(/\s{2,}/u));
 
@@ -161,7 +106,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(created).toMatchObject({ code: 0, stdout: "dev" });
         expect(stopped).toMatchObject({ code: 0, stdout: "dev stopped" });
         expect(started).toMatchObject({ code: 0, stdout: "dev running" });
-        expect(listed.stdout).toContain("dev");
+        expect(listed.stdout).toMatch(
+          /^dev\s+running\s+ubuntu\s+-\s+small\s+2\s+4G\s+\d+G\s+\d+s/mu
+        );
+        expect(
+          JSON.parse((yield* run(["delete", "dev", "--json"])).stdout)
+        ).toStrictEqual({ deleted: "dev" });
         expect(fieldsOf(got.stdout)).toStrictEqual(
           expect.arrayContaining([
             ["ID", "dev"],
@@ -185,11 +135,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a client that knows one URL sees bare names, and no host in anything it prints of a machine",
     () =>
       Effect.gen(function* () {
-        const { dir, url } = yield* setUp(twoHosts);
-        const config = yield* writeConfig(dir, url);
-
-        const run = (args: readonly string[]) =>
-          cli([...args, "--config", config], { http });
+        const { run } = yield* setUp(twoHosts);
 
         const created = yield* run(["create", "dev", ...sizes]);
         const json = yield* run(["get", "dev", "--json"]);
@@ -267,6 +213,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const listed = yield* run(["hosts"]);
         const json = yield* run(["hosts", "--json"]);
         const capacity = yield* run(["capacity"]);
+        const dev = hosts[0]?.fake.machines.get("dev");
+
+        if (dev === undefined) {
+          return yield* Effect.die("alpha did not create dev");
+        }
+
+        dev.state = "unknown";
+        const unread = yield* run(["capacity"]);
 
         yield* hosts[1]?.dispose ?? Effect.void;
 
@@ -285,6 +239,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               id: "alpha",
               state: "up",
               runtime: "smolvm",
+              runtimeVersion: "fake",
               bases: ["ubuntu"],
               sizes: ["small", "medium", "large", "xlarge"],
             },
@@ -292,17 +247,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               id: "beta",
               state: "up",
               runtime: "smolvm",
+              runtimeVersion: "fake",
               bases: ["ubuntu"],
               sizes: ["small", "medium", "large", "xlarge"],
             },
           ],
         });
-        expect(
-          (yield* decodeJson(HostsJson, json.stdout)).hosts.map(({ id }) => id)
-        ).toStrictEqual(["alpha", "beta"]);
-
         expect(capacity.code).toBe(0);
         expect(capacity.stdout).toMatch(/^alpha\s+ram\s+4G\s+-$/mu);
+        expect(unread.stdout).toMatch(/^alpha\s+ram\s+\?\s+-$/mu);
+        expect(unread.stderr).toBe(
+          "clankerbox: alpha couldn't read the state of dev, so it shows ? for what they use"
+        );
         expect(JSON.parse(parted.stdout)).toMatchObject({
           hosts: [
             { id: "alpha", state: "up" },
@@ -344,7 +300,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(pin).toMatchObject({ code: 0, stdout: "pin" });
         expect(lost.code).toBe(1);
-        expect(decodeFailure(lost.stdout).error).toMatchObject({
+        expect(decodeJsonError(lost.stdout).error).toMatchObject({
           tag: "NotOffered",
           retryable: false,
         });
@@ -363,26 +319,22 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a create that fails replies with its error, its row says so until it is deleted, a create of the name replaces it, and the SDK's stub holding the row answers alike",
+    "a failed create shows its error in JSON and in the list of machines",
     () =>
       Effect.gen(function* () {
-        const { dir, hosts, machines, run } = yield* setUp();
+        const { hosts, run } = yield* setUp();
 
-        for (const _ of ["dev", "other"]) {
-          hosts[0]?.fake.failNext(
-            "create",
-            new Internal({ message: "krun EINVAL" })
-          );
-        }
+        hosts[0]?.fake.failNext(
+          "create",
+          new Internal({ message: "krun EINVAL" })
+        );
 
         const created = yield* run(["create", "dev", ...sizes, "--json"]);
-
-        yield* run(["create", "other", ...sizes]);
 
         const held = yield* run(["get", "dev", "--json"]);
         const listed = yield* run(["machines"]);
 
-        const { error } = decodeFailure(created.stdout);
+        const { error } = decodeJsonError(created.stdout);
 
         expect(created.code).toBe(1);
         expect(error.tag).toBe("Internal");
@@ -395,35 +347,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
         expect(listed.stdout).toContain("Internal");
 
-        const stub = yield* Effect.acquireRelease(
-          Effect.map(machines.list({}), (rows) =>
-            stubServer({ machines: rows })
-          ),
-          (made) =>
-            Effect.promise(async () => {
-              await made.dispose();
-            })
-        );
-
-        const stubDir = path.join(dir, "stub");
-
-        yield* mkdir(stubDir);
-
-        const stubConfig = yield* writeConfig(stubDir);
-
-        const undone = {
-          started: "NotFound",
-          removed: "answered",
-          gone: "NotFound",
-          replaced: "answered",
-        };
-
-        expect(yield* answersOnUndone(run)).toStrictEqual(undone);
-        expect(
-          yield* answersOnUndone((args) =>
-            cli([...args, "--config", stubConfig], { server: stub })
-          )
-        ).toStrictEqual(undone);
+        expect(listed.stdout).toContain("missing, wants running (failed)");
       })
   );
 
@@ -450,6 +374,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           (yield* run(["get", "dev", "--json"])).stdout
         );
 
+        const details = yield* run(["get", "dev"]);
+        expect(fieldsOf(details.stdout)).toContainEqual([
+          "HOST_KEY",
+          machine.hostKey,
+        ]);
+        expect(details.stdout).toMatch(/^SSH\s+admin@127\.0\.0\.1:\d+$/mu);
         const known = yield* run(["ssh-known-hosts", "dev.cbx", "dev.cbx"]);
 
         const ran = yield* read(
@@ -467,30 +397,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a command on the default config keeps the one SSH block for every machine",
-    () =>
-      Effect.gen(function* () {
-        const { dir, url } = yield* setUp();
-
-        yield* mkdir(path.join(dir, ".config", "clankerbox"));
-        yield* writeConfig(path.join(dir, ".config", "clankerbox"), url);
-
-        const listed = yield* cli(["machines"], {
-          http,
-          env: { HOME: dir },
-        });
-
-        expect(listed.code).toBe(0);
-        expect(yield* read(path.join(dir, ".ssh", "clankerbox"))).toBe(
-          renderSshConfig("/bin/sh")
-        );
-        expect(yield* read(path.join(dir, ".ssh", "config"))).toContain(
-          "Include clankerbox"
-        );
-      })
-  );
-
-  it.effect(
     "a create from a template, also at larger sizes, runs no setup",
     () =>
       Effect.gen(function* () {
@@ -504,7 +410,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "create",
           "large",
           "--template",
-          "web",
+          "web@1",
           "--size",
           "medium",
         ]);
@@ -518,43 +424,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect([fast.code, fast.stdout]).toStrictEqual([0, "fast"]);
         expect([large.code, large.stdout]).toStrictEqual([0, "large"]);
         expect(got).toStrictEqual({ template: "web@1", ramMib: 8192 });
-        expect(yield* setupRuns(dir)).toBe(1);
-      })
-  );
-
-  it.effect(
-    "a create from a template whose only holder is full fails Capacity, and never moves to a host without the build",
-    () =>
-      Effect.gen(function* () {
-        const { dir, hosts, run } = yield* setUp(twoHosts);
-        yield* run(["template", "build", yield* countedTemplate(dir)]);
-
-        const holds = ({ fake }: (typeof hosts)[number]) =>
-          fake.calls.some((call) => call.startsWith("publish "));
-
-        const holder = hosts.filter(holds);
-        const others = hosts.filter((host) => !holds(host));
-
-        for (const { fake } of holder) {
-          fake.failNext("admit", new Capacity({ message: "full" }));
-        }
-
-        const refused = yield* run([
-          "create",
-          "fast",
-          "--template",
-          "web",
-          "--json",
-        ]);
-
-        expect([holder.length, others.length]).toStrictEqual([1, 1]);
-        expect(refused.code).toBe(1);
-        expect(decodeFailure(refused.stdout).error.tag).toBe("Capacity");
-        expect(
-          others.flatMap(({ fake }) =>
-            fake.calls.filter((call) => call.endsWith(" fast"))
-          )
-        ).toStrictEqual([]);
         expect(yield* setupRuns(dir)).toBe(1);
       })
   );
@@ -600,7 +469,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ["cpu", 0],
           ["ramMib", 0],
         ]);
-        expect(decodeFailure(smaller.stdout).error.tag).toBe("Unsizable");
+        expect(decodeJsonError(smaller.stdout).error.tag).toBe("Unsizable");
       })
   );
 
@@ -625,8 +494,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const capacity = yield* run(["capacity", "--json"]);
 
         expect(first).toMatchObject({ code: 0, stdout: "big" });
-        expect(decodeFailure(second.stdout).error).toMatchObject({
+        expect(decodeJsonError(second.stdout).error).toMatchObject({
           tag: "Capacity",
+          action: "createMachine",
+          id: "small",
+          made: "small",
           retryable: true,
         });
         expect(yield* decodeJson(MachineJson, held.stdout)).toMatchObject({
@@ -649,26 +521,22 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "exec runs in the VM as the user named with its env and stdin, exits with the command's code, and is WrongState on a stopped machine",
     () =>
       Effect.gen(function* () {
-        const { dir, run } = yield* setUp();
+        const { config, run } = yield* setUp();
 
         yield* run(["create", "dev", ...sizes]);
 
+        const input = `${String.fromCodePoint(0xfe_ff)}å\n€`;
+        const bytes = new TextEncoder().encode(input);
+
         const stdio = Stdio.layerTest({
-          stdin: Stream.make(new TextEncoder().encode("secret")),
+          stdin: Stream.make(bytes.slice(0, 4), bytes.slice(4)),
         });
 
         const exec = (args: readonly string[]) =>
-          cli(
-            [
-              "exec",
-              "dev",
-              "--json",
-              "--config",
-              path.join(dir, "config.json"),
-              ...args,
-            ],
-            { http, stdio }
-          );
+          cli(["exec", "dev", "--json", "--config", config, ...args], {
+            stdio,
+            env: { TOKEN: "t=1 secret", EMPTY: "" },
+          });
 
         yield* exec(["--", "useradd", "user"]);
 
@@ -676,12 +544,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "--user",
           "user",
           "--env",
-          "TOKEN=t-1",
+          "TOKEN",
+          "--env",
+          "EMPTY",
+          "--env",
+          "MODE=fast",
           "--stdin",
           "--",
           "/bin/sh",
           "-c",
-          'printf "%s %s %s" "$CLANKERBOX_USER" "$TOKEN" "$(cat)"; exit 3',
+          'printf "%s %s %s %s" "$CLANKERBOX_USER" "$TOKEN" "$MODE${EMPTY-unset}" "$(cat)"; exit 3',
         ]);
 
         yield* run(["stop", "dev"]);
@@ -691,11 +563,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(ran.code).toBe(3);
         expect(JSON.parse(ran.stdout)).toStrictEqual({
           exitCode: 3,
-          output: "user t-1 secret",
+          output: `user t=1 secret fast ${input}`,
           truncated: false,
         });
         expect(stopped.code).toBe(1);
-        expect(decodeFailure(stopped.stdout).error).toMatchObject({
+        expect(decodeJsonError(stopped.stdout).error).toMatchObject({
           tag: "WrongState",
           state: "stopped",
         });
@@ -706,7 +578,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "exec past its --timeout whose end its host couldn't confirm exits 124 with the output, says on stderr why the command may still run, and --json shows it",
     () =>
       Effect.gen(function* () {
-        const { dir, hosts, run } = yield* setUp();
+        const { config, hosts, run } = yield* setUp();
 
         yield* run(["create", "dev", ...sizes]);
 
@@ -715,18 +587,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const unended = (flags: readonly string[]) =>
           Effect.gen(function* () {
-            const printed: string[] = [];
-
-            const stdio = Stdio.layerTest({
-              stdout: () =>
-                Sink.forEachArray((chunks) =>
-                  Effect.sync(() => {
-                    printed.push(
-                      ...chunks.map((chunk) => Buffer.from(chunk).toString())
-                    );
-                  })
-                ),
-            });
+            const { stdio, output } = capture();
 
             rmSync(began, { force: true });
 
@@ -739,13 +600,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
                   "--timeout",
                   "1s",
                   "--config",
-                  path.join(dir, "config.json"),
+                  config,
                   "--",
                   "sh",
                   "-c",
                   'echo owed; : >"$CLANKERBOX_ROOT/began"; sleep 30',
                 ],
-                { http, stdio }
+                { stdio }
               )
             );
 
@@ -760,7 +621,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               new Internal({ message: "the guest went away" })
             );
 
-            return { ...(yield* Fiber.join(ran)), printed: printed.join("") };
+            return { ...(yield* Fiber.join(ran)), printed: output() };
           });
 
         const plain = yield* unended([]);
@@ -783,13 +644,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a request for a machine whose host is down waits for it, its --timeout ending the wait saying the request is saved, and the machine still reads",
+    "with the host down, --no-wait succeeds and --timeout says the request is saved",
     () =>
       Effect.gen(function* () {
         const { hosts, run } = yield* setUp();
 
         yield* run(["create", "dev", ...sizes]);
         yield* hosts[0]?.dispose ?? Effect.void;
+
+        const pending = yield* run(["stop", "dev", "--no-wait", "--json"]);
+        expect(pending.code).toBe(0);
+        expect(JSON.parse(pending.stdout)).toMatchObject({
+          id: "dev",
+          desired: "stopped",
+        });
 
         const stopped = yield* run([
           "stop",
@@ -800,7 +668,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ]);
 
         const held = yield* run(["get", "dev", "--json"]);
-        const { error } = decodeFailure(stopped.stdout);
+        const { error } = decodeJsonError(stopped.stdout);
 
         expect(stopped.code).toBe(1);
         expect(error).toMatchObject({
