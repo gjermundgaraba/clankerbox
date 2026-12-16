@@ -59,19 +59,7 @@ export const make = (settings: {
     const store = yield* Store;
     const hosts = yield* Hosts;
 
-    const applying = advancing(
-      store,
-      copyChart,
-      (_found, _gone, event): CopyEvent =>
-        event.type === "read"
-          ? {
-              type: "refused",
-              error: new Internal({
-                message: "builder unavailable before save; build again",
-              }),
-            }
-          : event
-    );
+    const applying = advancing(store, copyChart);
 
     const following = (
       record: CopyRow,

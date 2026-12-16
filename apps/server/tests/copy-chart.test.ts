@@ -78,8 +78,6 @@ const cancelled: CopyEvent = {
 
 const gone: CopyEvent = { type: "lost", error };
 
-const refused: CopyEvent = { type: "refused", error };
-
 const vanished: CopyEvent = {
   type: "missing",
   host: "linux",
@@ -96,7 +94,6 @@ const events = {
   failed,
   cancelled,
   gone,
-  refused,
   vanished,
 };
 
@@ -107,7 +104,6 @@ const names = [
   "failed",
   "cancelled",
   "gone",
-  "refused",
   "vanished",
 ] as const;
 
@@ -119,7 +115,6 @@ const edges: Readonly<
   "publishing.due": {
     removal: "deleting.due",
     read: "publishing.sent",
-    refused: "failed",
   },
   "publishing.sent": {
     removal: "deleting.draining",

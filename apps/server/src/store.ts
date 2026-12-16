@@ -195,8 +195,7 @@ export interface Decision<R, O extends Operation> {
 
 export type Decide<R, K extends Lease["resource"]> = (
   row: R,
-  op: OperationOn<K> | undefined,
-  gone?: Lease
+  op: OperationOn<K> | undefined
 ) => Decision<R, OperationOn<K>>;
 
 export type AdvanceOf<R, K extends Lease["resource"]> = (

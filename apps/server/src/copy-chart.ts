@@ -26,7 +26,6 @@ const events = {
   read: types<Read>(),
   reported: types<Done | NotDone>(),
   lost: types<{ readonly error: HostError }>(),
-  refused: types<{ readonly error: HostError }>(),
   missing: types<{
     readonly host: string;
     readonly error: HostError;
@@ -54,10 +53,6 @@ export const copy = setup({
           meta: { phase: "publishing", activity: "read" },
           on: {
             read: { target: "sent" },
-            refused: ({ event }) => ({
-              target: "#copy.failed",
-              context: { error: event.error },
-            }),
             delete: { target: "#copy.deleting.due" },
           },
         },
