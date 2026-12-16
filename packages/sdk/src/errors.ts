@@ -72,7 +72,7 @@ export class NotOffered extends Schema.TaggedError<
   { httpApiStatus: 412 }
 ) {}
 
-/** No usable snapshot has been published under this name. */
+/** No snapshot under this name is available to clone. */
 export class NotBuilt extends Schema.TaggedError<
   NotBuilt,
   { readonly brand: unique symbol }
