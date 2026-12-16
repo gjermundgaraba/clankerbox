@@ -331,9 +331,6 @@ type Tables = {
   readonly [K in Lease["resource"]]: Table<Rows[K], OperationOn<K>>;
 };
 
-const taken = (resource: Lease["resource"], name: string) =>
-  new Conflict({ message: `${resource} ${name} exists`, id: name });
-
 const conflicting = (wanted: Lease, held: Lease): boolean =>
   wanted.resource === held.resource &&
   wanted.name === held.name &&
@@ -714,10 +711,6 @@ export const open = (
       findMachine,
       insertMachine: Effect.fn("Store.insertMachine")((row, read, target) =>
         inserting("machine", row.name, () => {
-          if (selectMachine.get(row.name) !== undefined) {
-            return taken("machine", row.name);
-          }
-
           const { source } = row;
 
           if (source.type === "snapshot") {
@@ -802,11 +795,11 @@ export const open = (
             });
           }
 
-          if (
-            selectCopy.get(record.name) !== undefined ||
-            selectOutput.get(record.build) !== undefined
-          ) {
-            return taken("copy", record.name);
+          if (selectOutput.get(record.build) !== undefined) {
+            return new Conflict({
+              id: record.build,
+              message: "the build already has a reserved output",
+            });
           }
 
           insertCopy.run(copyColumns(record));

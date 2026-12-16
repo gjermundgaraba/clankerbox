@@ -6,7 +6,7 @@ import { Handle } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { presets } from "@gjermundgaraba/clankerbox-host/testing";
-import { Conflict, Internal, NotFound } from "@gjermundgaraba/clankerbox-sdk";
+import { Internal, NotFound } from "@gjermundgaraba/clankerbox-sdk";
 import {
   mkdir,
   readDirectory,
@@ -432,35 +432,6 @@ layer(NodeServices.layer)((it) => {
         expect(error.message).toContain(path.join(stateDir, databaseFile));
         expect(error.message).toContain("no such column");
       })
-  );
-
-  it.effect("a taken machine name is Conflict and writes nothing", () =>
-    Effect.gen(function* () {
-      const stateDir = yield* stateIn;
-      const first = row("dev");
-
-      const [name, rows] = yield* withStore(stateDir, (store) =>
-        Effect.gen(function* () {
-          yield* store.insertMachine(first);
-
-          return [
-            yield* Effect.flip(
-              store.insertMachine(
-                row("dev", {
-                  source: { type: "base", name: "other", binding: "digest" },
-                })
-              )
-            ),
-            yield* store.machines,
-          ] as const;
-        })
-      );
-
-      expect(name).toStrictEqual(
-        new Conflict({ message: "machine dev exists", id: "dev" })
-      );
-      expect(rows).toStrictEqual([first]);
-    })
   );
 
   it.effect(
