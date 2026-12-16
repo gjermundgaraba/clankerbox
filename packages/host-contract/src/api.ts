@@ -17,6 +17,7 @@ import {
   Sizes,
   SshEndpoint,
   WrongState,
+  Unsizable,
   timedOutExitCode,
 } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
@@ -152,7 +153,7 @@ export const HostInfo = Schema.Struct({
   traits: RuntimeTraits,
   version: Schema.String,
   runtimeVersion: Schema.String,
-  bases: Schema.Array(Schema.String),
+  unsizable: Schema.optionalKey(Unsizable),
   baseSources: Schema.Record(Schema.String, Schema.NonEmptyString),
   boot: Schema.String,
 }).annotate({ identifier: "HostInfo" });
@@ -193,6 +194,7 @@ export const HostHttp = ActionHttp.make(
       ...read,
       error: [Invalid] as const,
       description: "Read what the control plane needs to know of this host.",
+      input: Schema.Struct({ sizes: Schema.optionalKey(Sizes) }),
       success: HostInfo,
     }),
     Action.make("readMachines", {

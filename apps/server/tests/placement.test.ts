@@ -1,16 +1,29 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, layer } from "@effect/vitest";
-import { Capacity, Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { Capacity, Internal, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect } from "effect";
 
 import {
   callsTo,
+  clientOf,
   request,
   restartedHost,
   seed,
   web,
   withClient,
 } from "./support.ts";
+
+const limited = (id: string, limit: number) => ({
+  id,
+  options: {
+    runtime: {
+      checkSize: ({ cpu }: { readonly cpu: number }) =>
+        cpu > limit
+          ? new Unsizable({ message: `at most ${limit} CPUs` })
+          : undefined,
+    },
+  },
+});
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
@@ -84,6 +97,24 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ))._tag
         ).toBe("Capacity");
         expect(callsTo(first, "create")).toStrictEqual([]);
+      })
+  );
+
+  it.effect(
+    "a base build goes to a host that supports the allocation and is refused before acceptance when none does",
+    () =>
+      Effect.gen(function* () {
+        const { client, url } = yield* withClient({
+          hosts: [limited("small", 1), limited("large", 2)],
+        });
+
+        yield* seed(client, { ...web, cpu: 2 });
+
+        const asking = yield* clientOf(url, { noWait: true });
+
+        expect(
+          (yield* Effect.flip(asking.createSnapshot({ ...web, cpu: 3 })))._tag
+        ).toBe("Unsizable");
       })
   );
 

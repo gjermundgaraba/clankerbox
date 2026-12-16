@@ -144,6 +144,7 @@ export const presets = {
 export type FakeRuntimeName = keyof typeof presets;
 
 export interface FakeOptions {
+  readonly checkSize?: Interface["checkSize"];
   readonly dir: string;
   readonly as?: FakeRuntimeName | undefined;
   readonly traits?: RuntimeTraits | undefined;
@@ -746,7 +747,7 @@ export const fakeRuntime = (options: FakeOptions) => {
 
       const runtime = Runtime.of({
         version: "fake",
-        checkSize: () => undefined,
+        checkSize: options.checkSize ?? (() => undefined),
         reach: relayed
           ? {
               _tag: "relayed",

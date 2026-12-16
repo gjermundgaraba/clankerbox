@@ -330,7 +330,6 @@ export const stubInfo = {
   },
   version,
   runtimeVersion: "fake",
-  bases: ["ubuntu"],
   baseSources: { ubuntu: "digest" },
   boot: "b00t",
 };

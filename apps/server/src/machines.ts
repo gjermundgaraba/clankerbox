@@ -5,7 +5,6 @@ import {
   ScriptFailed,
   Unsizable,
   Capacity,
-  NotOffered,
   execWait,
   isResting,
   labelledWith,
@@ -504,26 +503,9 @@ export const make = (
       const { name } = origin;
 
       if (origin.type === "base") {
-        const [info, ...rest] = yield* Effect.fromResult(
-          placing(yield* hosts.reachAll, name, origin.platform)
+        return yield* Effect.fromResult(
+          placing(yield* hosts.checkSizes(sizes), name, origin.platform)
         );
-
-        const binding = info.baseSources[name];
-
-        if (binding === undefined) {
-          return yield* new NotOffered({
-            base: name,
-            message: `base ${name} has no stable binding`,
-          });
-        }
-
-        return {
-          info,
-          source: { kind: "base", binding } as const,
-          untried: rest
-            .filter((host) => host.baseSources[name] === binding)
-            .map((host) => host.id),
-        };
       }
 
       const held = Option.getOrUndefined(yield* store.current(name));

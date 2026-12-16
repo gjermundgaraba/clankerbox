@@ -174,7 +174,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           traits: presets.smolvm.traits,
           version,
           runtimeVersion: "fake",
-          bases: ["ubuntu"],
           baseSources: operations.baseSources,
           boot: operations.boot,
         });

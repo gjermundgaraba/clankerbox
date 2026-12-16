@@ -1,7 +1,7 @@
-import { NotOffered } from "@gjermundgaraba/clankerbox-sdk";
+import { NotOffered, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
 import type { Platform } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
-import { Array as Arr, Result } from "effect";
+import { Result } from "effect";
 
 import type { Reached, Fresh } from "./hosts.ts";
 
@@ -9,15 +9,18 @@ export const placing = (
   reached: readonly Reached[],
   base: string,
   platform: Platform
-): Result.Result<
-  Arr.NonEmptyReadonlyArray<Fresh>,
-  NotOffered | Action.Unavailable
-> => {
-  const taken: Fresh[] = [];
+) => {
+  const taken: Array<{ readonly info: Fresh; readonly binding: string }> = [];
   const reasons: string[] = [];
   let unanswered = false;
+  let unsizable = false;
 
   for (const { member, info, problem } of reached) {
+    const binding =
+      info && Object.hasOwn(info.baseSources, base)
+        ? info.baseSources[base]
+        : undefined;
+
     if (member.draining) {
       reasons.push(`${member.id} is draining`);
     } else if (info === undefined) {
@@ -25,25 +28,35 @@ export const placing = (
       reasons.push(`${member.id}: ${problem.message}`);
     } else if (info.traits.platform !== platform) {
       reasons.push(`${member.id} runs ${info.traits.platform}`);
-    } else if (
-      !info.bases.includes(base) ||
-      !Object.hasOwn(info.baseSources, base)
-    ) {
+    } else if (binding === undefined) {
       reasons.push(`${member.id} does not offer a bound base ${base}`);
+    } else if (info.unsizable === undefined) {
+      taken.push({ info, binding });
     } else {
-      taken.push(info);
+      unsizable = true;
+      reasons.push(`${member.id}: ${info.unsizable.message}`);
     }
   }
 
-  if (Arr.isReadonlyArrayNonEmpty(taken)) {
-    return Result.succeed(taken);
+  const [first, ...others] = taken;
+
+  if (first !== undefined) {
+    return Result.succeed({
+      info: first.info,
+      source: { kind: "base", binding: first.binding } as const,
+      untried: others
+        .filter((other) => other.binding === first.binding)
+        .map((other) => other.info.id),
+    });
   }
 
-  const message = `no available ${platform} host offers base ${base}: ${reasons.join("; ")}`;
+  const message = `no available ${platform} host offers base ${base} at the requested size: ${reasons.join("; ")}`;
+
+  const refusal = unsizable
+    ? new Unsizable({ message })
+    : new NotOffered({ message, base });
 
   return Result.fail(
-    unanswered
-      ? new Action.Unavailable({ message })
-      : new NotOffered({ message, base })
+    unanswered ? new Action.Unavailable({ message }) : refusal
   );
 };
