@@ -35,10 +35,10 @@ const post = async (path: string, body: Schema.Json) => {
 };
 
 const create = {
-  id: "dev",
-  base: "ubuntu",
-  runtime: "smolvm",
-  size: "small",
+  snapshot: "web",
+  cpu: 2,
+  memoryMiB: 1024,
+  diskGiB: 20,
 };
 
 const answered = async (
@@ -119,7 +119,7 @@ describe("api", () => {
   it("an undeclared field is refused with InvalidInput, before the handler runs", async () => {
     const { status, body } = await post("createMachine", {
       ...create,
-      labels: ["x"],
+      host: "chosen",
     });
 
     expect(status).toBe(400);
@@ -130,7 +130,8 @@ describe("api", () => {
   it("the reads refuse undeclared fields with InvalidInput", async () => {
     for (const [path, body] of [
       ["getMachine", { id: "dev", extra: 1 }],
-      ["getTemplate", { id: "dev", extra: 1 }],
+      ["getSnapshotOperation", { id: "op-1", extra: 1 }],
+      ["getSnapshot", { id: "web", extra: 1 }],
       ["listHosts", { extra: 1 }],
       ["getCapacity", { extra: 1 }],
     ] as const) {
@@ -144,12 +145,12 @@ describe("api", () => {
     }
   });
 
-  it("malformed IDs and names, a size that is no class, and a resize that names no size, are refused with InvalidInput", async () => {
+  it("malformed names, client-chosen machine IDs and missing or invalid resources are refused with InvalidInput", async () => {
     for (const [path, body] of [
       ["getMachine", { id: "linux_dev" }],
-      ["createMachine", { ...create, id: "2dev" }],
-      ["createMachine", { ...create, id: "a".repeat(63) }],
-      ["createMachine", { ...create, size: "tiny" }],
+      ["createMachine", { ...create, id: "dev" }],
+      ["createMachine", { ...create, snapshot: "a".repeat(63) }],
+      ["createMachine", { ...create, cpu: 0 }],
       ["resizeMachine", { id: "dev" }],
     ] as const) {
       const answer = await post(path, body);
@@ -162,12 +163,16 @@ describe("api", () => {
     }
   });
 
-  it("a create refused for its setup doesn't carry the script in its message", async () => {
+  it("a snapshot build refused for its setup doesn't carry the script in its message", async () => {
     const marker = "setup-text-marker";
 
-    const answer = await post("createMachine", {
-      ...create,
-      setup: { script: `#!/bin/sh\necho ${marker}\n` },
+    const answer = await post("createSnapshot", {
+      name: "web",
+      source: { type: "snapshot", name: "parent" },
+      cpu: 2,
+      memoryMiB: 1024,
+      diskGiB: 20,
+      setup: { timeoutSeconds: 0, script: `#!/bin/sh\necho ${marker}\n` },
     });
 
     expect(answer.status).toBe(400);

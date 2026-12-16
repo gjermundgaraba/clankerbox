@@ -11,32 +11,24 @@ type Handle = NonNullable<CopyFacts["handle"]>;
 
 export interface Done {
   readonly status: "done";
-  readonly at: NonNullable<CopyFacts["failedAt"]>;
   readonly handle?: Handle;
 }
 
 export interface NotDone {
   readonly status: "failed" | "cancelled";
   readonly error: HostError;
-  readonly at: Done["at"];
   readonly handle?: Handle;
   readonly cleared: boolean;
 }
 
-export interface CopyRead extends Read {
-  readonly at: Done["at"];
-}
-
 const events = {
   delete: types<object>(),
-  read: types<CopyRead>(),
+  read: types<Read>(),
   reported: types<Done | NotDone>(),
   lost: types<{ readonly error: HostError }>(),
-  refused: types<{ readonly error: HostError; readonly at: Done["at"] }>(),
   missing: types<{
     readonly host: string;
     readonly error: HostError;
-    readonly at: Done["at"];
   }>(),
 };
 
@@ -61,10 +53,6 @@ export const copy = setup({
           meta: { phase: "publishing", activity: "read" },
           on: {
             read: { target: "sent" },
-            refused: ({ event }) => ({
-              target: "#copy.failed",
-              context: { error: event.error, failedAt: event.at },
-            }),
             delete: { target: "#copy.deleting.due" },
           },
         },
@@ -81,12 +69,12 @@ export const copy = setup({
                 };
               }
 
-              const { error, at, cleared } = event;
+              const { error, cleared } = event;
 
               return cleared
                 ? {
                     target: "#copy.failed",
-                    context: { error, failedAt: at },
+                    context: { error },
                   }
                 : {
                     target: "#copy.discarding.due",
@@ -109,18 +97,21 @@ export const copy = setup({
         missing: ({ context, event }) =>
           event.host === context.host
             ? {
-                target: "#copy.failed",
-                context: { error: event.error, failedAt: event.at },
+                target: "#copy.unavailable",
+                context: { error: event.error },
               }
             : undefined,
       },
+    },
+    unavailable: {
+      meta: { phase: "failed", activity: "none" },
+      on: { delete: { target: "#copy.deleting.due" } },
     },
     discarding: undoingRegion(
       "copy",
       "deleteCopy",
       { due: "failed", sent: "failed", held: "failed" },
-      ({ at }: Done) =>
-        ({ target: "#copy.failed", context: { failedAt: at } }) as const
+      () => ({ target: "#copy.failed" }) as const
     ),
     deleting: deletingRegion(
       "copy",
@@ -151,13 +142,6 @@ export const copy = setup({
 export type Leaf = LeafOf<typeof copy>;
 
 export type CopyRow = Stated<CopyFacts, Leaf>;
-
-export const heldCopy = (
-  records: readonly CopyRow[],
-  build: string,
-  host: string
-): CopyRow | undefined =>
-  records.find((record) => record.build === build && record.host === host);
 
 const leasesOf = (
   row: CopyRow,

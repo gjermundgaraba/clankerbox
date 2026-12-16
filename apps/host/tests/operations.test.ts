@@ -10,13 +10,13 @@ import {
   Missing,
   readTimeout,
   WrongState,
-  sizeClasses,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Setup, Sizes } from "@gjermundgaraba/clankerbox-sdk";
 import {
   chmod,
   exists,
   mkdir,
+  remove,
   read,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
@@ -32,6 +32,7 @@ import {
   relayPorts,
   runner,
   ref,
+  copyRef,
   reached,
   portIn,
   keptByRuntime,
@@ -51,6 +52,7 @@ import {
   locked,
 } from "./operations-kit.ts";
 import type { Runner } from "./operations-kit.ts";
+import { initialSizes, grownSizes } from "./sizes.ts";
 import {
   accepts,
   holding,
@@ -122,7 +124,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "removing a builder spares the published copy and retries a failed prune after deleting the builder",
+    "removing a builder never deletes a save, even when the caller lost its handle",
     () =>
       Effect.gen(function* () {
         const host = yield* runner({ as: "fixed" });
@@ -141,36 +143,23 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             finished(host, {
               _tag: "publish",
               machine: dev,
-              copy: ref(name),
+              copy: copyRef(name),
             }),
             (report) =>
               Effect.orDie(Effect.fromNullishOr(report.outcome.handle))
           );
 
-        const keep = [yield* published("kept")];
-
+        yield* published("kept");
         yield* published("lost");
-
-        host.fake.failNext("deleteCopy", new Internal({ message: "refused" }));
-
-        const refused = yield* finished(
-          host,
-          { _tag: "remove", machine: dev, keep },
-          3
-        );
-
-        const lostAfterRefusal = yield* stored(host, "lost");
 
         const removed = yield* finished(
           host,
-          { _tag: "remove", machine: dev, keep },
-          4
+          { _tag: "remove", machine: dev },
+          3
         );
 
-        expect([refused.status, lostAfterRefusal]).toStrictEqual([
-          "failed",
-          true,
-        ]);
+        expect(yield* stored(host, "lost")).toBe(true);
+        yield* finished(host, { _tag: "deleteCopy", copy: copyRef("lost") }, 2);
         expect(removed.status).toBe("done");
         expect(host.fake.machines.has("dev")).toBe(false);
         expect([
@@ -588,7 +577,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             source: {
               _tag: "copy",
               copy: {
-                ...ref("build"),
+                ...copyRef("build"),
                 ...(published.outcome.handle === undefined
                   ? {}
                   : { handle: published.outcome.handle }),
@@ -634,7 +623,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             taken: [firstPort],
             source: {
               _tag: "copy",
-              copy: ref("build"),
+              copy: copyRef("build"),
             },
           })
         );
@@ -746,6 +735,23 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
+  it.effect(
+    "a stale operator base binding refuses a make before admission",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* runner();
+
+        const refused = yield* finished(
+          host,
+          makes("web", {
+            source: { _tag: "base", base: "ubuntu", binding: "stale" },
+          })
+        );
+
+        expect(refused.error?._tag).toBe("NotOffered");
+        expect(host.fake.calls).toStrictEqual([]);
+      })
+  );
   it.effect("a bind that fails reports the failure, and makes nothing", () =>
     Effect.gen(function* () {
       const host = yield* runner({
@@ -759,7 +765,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const report = yield* ended(host, operation.id);
 
       expect(errorOf(report)).toStrictEqual(["failed", "Internal"]);
-      expect(report.error?.message).toBe("bind refused");
+      expect(report.error?.message).not.toContain("bind refused");
       expect(host.fake.calls).toStrictEqual([]);
     })
   );
@@ -843,7 +849,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
       const report = yield* finished(
         host,
-        makes("dev", { machine: { ramMib: 2048 } })
+        makes("dev", { machine: { memoryMiB: 2048 } })
       );
 
       expect(errorOf(report)).toStrictEqual(["failed", "Capacity"]);
@@ -894,12 +900,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(errorOf(refused)).toStrictEqual(["failed", "Capacity"]);
         expect(reading).toContainEqual({
-          resource: "ramMib",
+          resource: "memoryMiB",
           limit: 1024,
           used: 1024,
         });
         expect(after).toContainEqual({
-          resource: "ramMib",
+          resource: "memoryMiB",
           limit: 1024,
           used: 0,
         });
@@ -1008,6 +1014,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* finished(host, makes("dev"));
 
+        host.fake.calls.length = 0;
         const { entered, release } = host.fake.holdNext("stop");
 
         yield* deliver(host, delivery({ _tag: "stop", machine: dev }, 2));
@@ -1153,7 +1160,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   }
 
   it.effect(
-    "a machine from a template build installs the step's keys without changing the builder",
+    "a machine from a snapshot installs the step's keys without changing the builder",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
@@ -1178,7 +1185,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* finished(host, {
           _tag: "publish",
           machine: ref("builder"),
-          copy: ref("built"),
+          copy: copyRef("built"),
         });
 
         const authorizedKeys = `${operatorKey}\n\n${secondKey}\n`;
@@ -1188,7 +1195,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           makes("dev", {
             source: {
               _tag: "copy",
-              copy: ref("built"),
+              copy: copyRef("built"),
             },
             authorizedKeys,
           })
@@ -1356,18 +1363,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             {
               _tag: "resize",
               machine: ref("dev"),
-              to: sizeClasses.small,
+              to: initialSizes,
             },
             3
           )
         );
 
         yield* reading.entered;
-        host.fake.resizedTo("dev", { cpu: 2, ramMib: 4096 });
+        host.fake.resizedTo("dev", { cpu: 2, memoryMiB: 4096 });
         yield* reading.release;
 
         expect((yield* Fiber.join(resizing)).outcome.sizes).toStrictEqual(
-          sizeClasses.small
+          initialSizes
         );
       })
   );
@@ -1387,7 +1394,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         {
           _tag: "resize",
           machine: ref("dev"),
-          to: sizeClasses.small,
+          to: initialSizes,
         },
         3
       );
@@ -1395,8 +1402,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       expect(errorOf(report)).toStrictEqual(["failed", "Internal"]);
       expect(report.outcome.sizes).toStrictEqual({
         cpu: 1,
-        ramMib: 4096,
-        diskGib: 10,
+        memoryMiB: 4096,
+        diskGiB: 10,
       });
     })
   );
@@ -1411,7 +1418,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
 
         const unreadable = new Internal({ message: "no answer" });
-        const to = sizeClasses.small;
+        const to = initialSizes;
 
         host.fake.failNext("sizes", unreadable);
 
@@ -1430,12 +1437,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           4
         );
 
-        expect(given.outcome.sizes).toStrictEqual(sizeClasses.small);
+        expect(given.outcome.sizes).toStrictEqual(initialSizes);
         expect(refused.status).toBe("failed");
         expect(refused.outcome.sizes).toStrictEqual({
           cpu: 1,
-          ramMib: 1024,
-          diskGib: 10,
+          memoryMiB: 1024,
+          diskGiB: 10,
         });
       })
   );
@@ -1445,21 +1452,19 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
-        const dev = ref("dev", sizeClasses.medium);
+        const dev = ref("dev", grownSizes);
 
-        yield* finished(host, makes("dev", { machine: sizeClasses.medium }));
+        yield* finished(host, makes("dev", { machine: grownSizes }));
         host.fake.calls.length = 0;
 
         const resizing = (to: Sizes, sequence: number, machine = dev) =>
           finished(host, { _tag: "resize", machine, to }, sequence);
 
-        const smaller = yield* resizing(sizeClasses.small, 2);
-        const gone = yield* resizing(sizeClasses.small, 1, ref("gone"));
+        const smaller = yield* resizing(initialSizes, 2);
+        const gone = yield* resizing(initialSizes, 1, ref("gone"));
 
-        expect([smaller.error?._tag, smaller.error?.message]).toStrictEqual([
-          "Unsizable",
-          "machine dev takes at least 8G of RAM and 80G of disk, and size class small gives 4G and 80G",
-        ]);
+        expect(smaller.error?._tag).toBe("Unsizable");
+        expect(smaller.error?.message).toContain("8G");
         expect(gone.error?._tag).toBe("Missing");
         expect(host.fake.calls).toStrictEqual([]);
       })
@@ -1477,7 +1482,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         {
           _tag: "resize",
           machine: ref("dev"),
-          to: sizeClasses.small,
+          to: initialSizes,
         },
         2
       );
@@ -1503,23 +1508,24 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     })
   );
 
-  it.effect("a step that dies reports Internal, and the log has why", () => {
-    const logged: string[] = [];
+  it.effect(
+    "a builder that dies reports Internal without logging provider output",
+    () => {
+      const logged: string[] = [];
 
-    return Effect.gen(function* () {
-      const host = yield* runner();
+      return Effect.gen(function* () {
+        const host = yield* runner();
 
-      host.fake.dieNext("create", "the runtime blew up");
+        host.fake.dieNext("create", "the runtime blew up");
 
-      const report = yield* finished(host, makes("dev"));
+        const report = yield* finished(host, makes("dev"));
 
-      expect(errorOf(report)).toStrictEqual(["failed", "Internal"]);
-      expect(report.error?.message).toBe(
-        "make machine dev died; the host log has why"
-      );
-      expect(logged.join("\n")).toContain("the runtime blew up");
-    }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
-  });
+        expect(errorOf(report)).toStrictEqual(["failed", "Internal"]);
+        expect(report.error?.message).not.toContain("blew up");
+        expect(logged.join("\n")).not.toContain("blew up");
+      }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
+    }
+  );
 
   it.effect("a step that dies while it is cut short reports that it died", () =>
     Effect.gen(function* () {
@@ -1899,9 +1905,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
           yield* finished(host, makes("dev"));
 
-          if (instance !== undefined) {
-            yield* identified(host, instance);
-          }
+          yield* instance === undefined
+            ? remove(rootOf(host, "var/lib/clankerbox/instance"))
+            : identified(host, instance);
 
           if (hooks) {
             yield* leaveHooks(host);
@@ -1970,9 +1976,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* finished(host, {
           _tag: "publish",
           machine: ref("builder"),
-          copy: ref("built"),
+          copy: copyRef("built"),
         });
 
+        const builder = yield* finished(
+          host,
+          makes("derived", {
+            source: { _tag: "copy", copy: copyRef("built") },
+            setup: { script: "#!/bin/sh\nexit 0\n" },
+          })
+        );
+
+        expect(builder.status).toBe("done");
+        expect(
+          yield* exists(path.join(host.fake.root("derived") ?? "", "started"))
+        ).toBe(false);
         host.fake.calls.length = 0;
 
         const report = yield* finished(
@@ -1980,7 +1998,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           makes("dev", {
             source: {
               _tag: "copy",
-              copy: ref("built"),
+              copy: copyRef("built"),
             },
             authorizedKeys: `${operatorKey}\n`,
           })
@@ -2036,24 +2054,27 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update",
           "apt-get -o Acquire::Retries=5 install -y --no-install-recommends openssh-server sudo perl libnss-myhostname",
           "useradd -m -s /bin/bash -U admin",
+          expect.stringMatching(/^perl /u),
           `setup in ${path.join(host.fake.root("dev") ?? "", "home/admin")} with 1`,
         ]);
       })
   );
 
-  it.effect("a make from a base reports itself unprepared, for a start", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
+  it.effect(
+    "a builder reports preparation complete without a working machine start",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* runner();
 
-      const report = yield* finished(
-        host,
-        makes("dev", { setup: { script: hostKeySetup } })
-      );
+        const report = yield* finished(
+          host,
+          makes("dev", { setup: { script: hostKeySetup } })
+        );
 
-      expect(report.status).toBe("done");
-      expect(report.outcome.prepared).toBeUndefined();
-      expect(report.outcome.hostKey).toBeUndefined();
-    })
+        expect(report.status).toBe("done");
+        expect(report.outcome.prepared).toBe(true);
+        expect(report.outcome.hostKey).toBeUndefined();
+      })
   );
 });
 
@@ -2357,11 +2378,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(unfound).toStrictEqual([
           { resource: "cpu", unread: ["broken"] },
-          { resource: "ramMib", unread: ["broken"], limit: 4096 },
+          { resource: "memoryMiB", unread: ["broken"], limit: 4096 },
         ]);
         expect(found).toStrictEqual([
           { resource: "cpu", used: 2 },
-          { resource: "ramMib", used: 2048, limit: 4096 },
+          { resource: "memoryMiB", used: 2048, limit: 4096 },
         ]);
       })
   );
@@ -2403,7 +2424,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const refused = yield* finished(
           host,
           makes("big", {
-            machine: { ramMib: 2048 },
+            machine: { memoryMiB: 2048 },
             machines: [broken, gone, dev],
           })
         );
@@ -2452,7 +2473,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a step whose copy carries no handle reaches the one its runtime derives, with no search that could fail, and on a runtime that derives none a make from it is Missing",
+    "a step whose copy carries no handle reaches the one its runtime derives, with no search that could fail, and on a runtime with no such copy a make from it is Missing",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
@@ -2467,14 +2488,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           makes("copy", {
             source: {
               _tag: "copy",
-              copy: ref("build"),
+              copy: copyRef("build"),
             },
           })
         );
 
         const deleted = yield* finished(
           host,
-          { _tag: "deleteCopy", copy: ref("build") },
+          { _tag: "deleteCopy", copy: copyRef("build") },
           2
         );
 
@@ -2483,7 +2504,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const refused = yield* finished(
           rented,
           makes("copy", {
-            source: { _tag: "copy", copy: ref("build") },
+            source: { _tag: "copy", copy: copyRef("build") },
           })
         );
 

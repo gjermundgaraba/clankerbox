@@ -15,7 +15,7 @@ often it is delivered. Every request gets an answer. All of that holds with the
 control plane killed at any moment, the host restarted, the link cut, and
 deliveries lost, repeated or late, given the bounds below. On a runtime that
 stops a VM unasked, or lands a make after its undo looked for it, the recheck
-starts a machine wanted running again, and the runtime's own sweep deletes the
+records the unexpected stop and waits for a start, and the runtime's own sweep deletes the
 late VM, by the tombstone its delete left.
 
 **Harm.** A user or agent told that a machine is stopped while it runs (or the
@@ -102,16 +102,16 @@ table.
 
 A pass covers this scope, and only it:
 
-- **One machine**, created once. Build copies and resize
+- **One machine**, created once. Snapshot operations and resize
   are out, so a resize operation's `to`, a resize's stop and
   start of a running machine, and a failing step giving way to a resize owed,
   rest on `apps/server/tests`. A make's report may
   say it prepared the machine, as a copy's does, so the row rests with no start;
-  the make is otherwise the scripted one below.
+  `CanSend` checks whether its inputs are still available.
 - **The table holds what the model holds of a row**: its leaf, wish, `prepared`
   and whether it has an error, and a make's report that it prepared the
   machine. A key it lacks is an event the chart leaves unhandled. `resize`,
-  `sized`, `refused`, `ran`, `adopted`, a report's `move` and the rest of what a report
+  `sized`, `ran`, `adopted`, a report's `move` and the rest of what a report
   tells rest on `machine-chart.test.ts`.
 - **`MachineAnswers.cfg`**: one client beside the creator, with one of each
   fault: a step or read that fails, a control plane crash, a partition, a host
@@ -130,8 +130,13 @@ A pass covers this scope, and only it:
   fault ran for about 40 minutes, past 150 million distinct states, with no
   violation and its queue still growing, and was stopped. That is evidence, not
   a proof.
-- **The setup script is lost with the control plane's memory**, as in the code.
-  A make not yet delivered when the process dies is undone.
+- **The first make is recorded with the machine.** `Create` takes the chart's
+  first read and assigns a step in the same write. A host restart between
+  placement and commit is covered by restarting it before delivery.
+- **A crash can lose a make's input.** A builder whose setup was only in the
+  control plane's memory cannot be sent after a crash. A working machine can
+  still use its pinned snapshot. `Crash` checks both, and once the input is
+  lost a restart cannot bring it back.
 - **The runtime changes the VM only in steps**, each change atomic. A step cut
   short may make its change or not, and reports `cancelled` only once it ended,
   which is what Tart's and smolvm's masked stops give. Outside `Drifting.cfg` a
@@ -157,9 +162,6 @@ A pass covers this scope, and only it:
 - **The sequence fence is global.** The model's operation ID is its sequence,
   and the host's `highestSeqThisBoot` stands for the scope's sequence, which is
   one scope here. A fence per scope is the same for one machine.
-- **An unscripted make is out.** The model's make always has a script, so
-  `CanSend` covers only one the process still holds. The code also sends again a
-  make with no script.
 - **Only a definite failure moves a row.** The move to another host on
   `Capacity` is out; the model's create has one host.
 - **A client's read fails with the link.** `Shown` is `waiting` only when the
@@ -175,8 +177,8 @@ A pass says nothing of these, which rest on tests or on nothing:
 
 - **One store and one control plane.** A second control plane over the same
   hosts, a wiped store and a restored backup are out. See README's leftovers.
-- **One machine, one host, one instance.** Templates and
-  their builds, resize, placement and a move on `Capacity`,
+- **One machine, one host, one instance.** Snapshot builds and
+  publication, resize, placement and a move on `Capacity`,
   a host of another release or contract, and every other machine's loop are
   out.
 - **No clock.** The two minutes a wait reads on before `Unavailable`, a failed
@@ -211,7 +213,7 @@ Each model part stands for this code:
 | `LandLate`                       | a provider making a machine whose answer was lost; the fake's `landLate` hook |
 | `hostKeepsTombstone`, `AdapterTombstoneSweep` | boat's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/boat/tombstones.ts` `bury`, `refuse` and its sweep |
 | `Shown`                          | `machine-view.ts` `phaseShown`, in `Machines.get` and `list`               |
-| `Answer`                         | `packages/sdk/src/client.ts` `machineRest`, `following`, `gone`, `kept`, `answerOf` |
+| `Answer`                         | `packages/sdk/src/client.ts` `machineRest`, `gone`, `kept`, `answerOf` |
 
 A change to the chart needs no change here: rerun `check.sh`, which exports it.
 When any other covered function changes, update the matching action so the model
@@ -261,7 +263,7 @@ change.
 | `tomb-in-memory`: a host restart forgets its tombstones                        | model | `Drifting.cfg`       | `Tombstoned`         |
 | `drift-ignored`: the recheck of a settled row reads the row, not the VM        | model | `Drifting.cfg`       | `RunsWhenWanted`     |
 | `repeated-ask-rests`: a request for what a row already wants keeps its rest    | chart | `Drifting.cfg`       | `AnswerTrue`         |
-| `drift-fails`: a read of a stopped VM that should run rests the row `failed`   | chart | `Drifting.cfg`       | `RunsWhenWanted`     |
+| `drift-rests`: a VM seen stopped without a request still reads `settled`        | chart | `Drifting.cfg`       | `RestTrue`           |
 
 `skip-undo` fails `Tombstoned` before `NoOrphan`: the remove an undo sends is
 what buries the instance, so a row that rests undone without one holds a

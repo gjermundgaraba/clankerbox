@@ -5,6 +5,7 @@ import path from "node:path";
 import { hashToken, readCallers } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  eventually,
   startHost,
   suitePorts,
   hostKeySetup,
@@ -14,9 +15,9 @@ import type {
   TestHost,
 } from "@gjermundgaraba/clankerbox-host/testing";
 import { planeRange } from "@gjermundgaraba/clankerbox-host/testing/port-slot";
-import { Client, RuntimeName, version } from "@gjermundgaraba/clankerbox-sdk";
+import { Client, version } from "@gjermundgaraba/clankerbox-sdk";
 import type {
-  CreateRequest,
+  SnapshotRequest,
   Internal,
   Invalid,
   Machine,
@@ -59,7 +60,7 @@ import type {
   Facts,
   Interface as StoreInterface,
 } from "../src/store.ts";
-import * as Templates from "../src/templates.ts";
+import { standard } from "./resources.ts";
 
 export {
   eventually,
@@ -84,34 +85,36 @@ export const restartedHost = (
 
 export const quiet = Duration.hours(1);
 
-export const runtimes = {
-  smolvm: RuntimeName.make("smolvm"),
-  tart: RuntimeName.make("tart"),
-  fixed: RuntimeName.make("fixed"),
+export const web: SnapshotRequest = {
+  name: "web",
+  source: { type: "base", platform: "linux", name: "ubuntu" },
+  ...standard,
 };
 
-type BaseRequest = Extract<CreateRequest, { readonly base: string }>;
+export const request = { snapshot: web.name, ...standard };
 
-export const request = (
-  name: string,
-  fields?: Partial<BaseRequest>
-): BaseRequest => ({
-  id: name,
-  base: "ubuntu",
-  runtime: runtimes.smolvm,
-  size: "small",
-  ...fields,
+export const seed = Effect.fnUntraced(function* (
+  client: Client.Interface,
+  spec: SnapshotRequest = web
+) {
+  const { id } = yield* client.createSnapshot(spec);
+  yield* eventually(
+    client.getSnapshotOperation({ id }),
+    (op) => op.status === "published" && !op.cleanupPending
+  );
 });
 
-export const createWithLogin = (client: Client.Interface, name: string) =>
-  Effect.andThen(
-    client.buildTemplate({
-      ...request("unused"),
-      template: "keyed",
-      setup: { script: `#!/bin/sh\n${hostKeySetup}`, timeoutSeconds: 30 },
-    }),
-    client.createMachine({ id: name, template: "keyed" })
-  );
+export const createWithLogin = Effect.fnUntraced(function* (
+  client: Client.Interface
+) {
+  yield* seed(client, {
+    ...web,
+    name: "keyed",
+    setup: { script: `#!/bin/sh\n${hostKeySetup}`, timeoutSeconds: 30 },
+  });
+
+  return yield* client.createMachine({ ...request, snapshot: "keyed" });
+});
 
 export const at = ({ state, desired, phase }: Machine) => [
   state,
@@ -138,7 +141,6 @@ export const patched = (
 export interface Started {
   readonly url: string;
   readonly machines: Machines.Interface;
-  readonly templates: Templates.Interface;
   readonly store: StoreInterface;
   readonly crash: Effect.Effect<void>;
 }
@@ -153,7 +155,7 @@ export interface Plane {
   ) => Effect.Effect<Started, CannotStart | Internal | Invalid>;
 }
 
-const started = (
+export const started = (
   settings: ServerSettings & { readonly callers: string | undefined },
   port: number,
   logger: Logger.Logger<unknown, unknown> | undefined
@@ -185,7 +187,6 @@ const started = (
         Context.get(context, HttpServer.HttpServer).address
       ).replace("http:", "https:"),
       machines: Context.get(context, Machines.Machines),
-      templates: Context.get(context, Templates.Templates),
       store: Context.get(context, Store),
       crash: Scope.close(scope, Exit.void),
     };
@@ -318,9 +319,6 @@ export const withClient = (options?: Parameters<typeof running>[0]) =>
     return { ...served, client, host: firstHost(served) };
   });
 
-export const machineNames = (served: Pick<Started, "store">) =>
-  Effect.map(served.store.machines, (rows) => rows.map(({ name }) => name));
-
 export const callsTo = (host: TestHost, operation: string) =>
   host.fake.calls.filter((call) => call.startsWith(`${operation} `));
 
@@ -328,14 +326,12 @@ export const stubInfo = {
   id: "old",
   traits: {
     runtime: "smolvm",
-    sizes: ["small"],
+    platform: "linux",
   },
   version,
   runtimeVersion: "fake",
-  bases: ["ubuntu"],
-  images: { ubuntu: "ubuntu" },
+  baseSources: { ubuntu: "digest" },
   boot: "b00t",
-  builds: false,
 };
 
 export const stubHost = (

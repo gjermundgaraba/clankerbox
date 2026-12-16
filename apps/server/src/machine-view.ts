@@ -1,5 +1,5 @@
 import type { MachineState } from "@clankerbox/host-contract";
-import { loginUser, withClass } from "@gjermundgaraba/clankerbox-sdk";
+import { loginUser } from "@gjermundgaraba/clankerbox-sdk";
 import type { Machine } from "@gjermundgaraba/clankerbox-sdk";
 import { Array as Arr, Effect, Result } from "effect";
 
@@ -7,7 +7,7 @@ import type { Interface as Hosts } from "./hosts.ts";
 import { desiredOf, machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { identityOf } from "./steps.ts";
-import { templateOf } from "./store.ts";
+import { originOf } from "./store.ts";
 
 const readBatch = 100;
 
@@ -79,19 +79,20 @@ const loginOf = (found: MachineRow, state: MachineState): Machine["ssh"] => {
 export const machineOf = (found: MachineRow, seen?: MachineState): Machine => {
   const state = seen ?? "unknown";
   const ssh = loginOf(found, state);
-  const template = templateOf(found.source);
 
   return {
     id: found.name,
     runtime: found.runtime,
     createdAt: found.createdAt,
-    base: found.base,
-    ...withClass(found),
+    platform: found.platform,
+    origin: originOf(found.source),
+    cpu: found.cpu,
+    memoryMiB: found.memoryMiB,
+    diskGiB: found.diskGiB,
     state,
     desired: desiredOf(found),
     phase: phaseShown(found, seen),
     ...(found.labels === undefined ? {} : { labels: found.labels }),
-    ...(template === undefined ? {} : { template }),
     ...(found.error === undefined ? {} : { error: found.error }),
     boots: found.boots,
     ...(found.unasked === undefined ? {} : { unasked: found.unasked }),

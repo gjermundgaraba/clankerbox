@@ -1,8 +1,7 @@
-import { formatSizes, isId } from "@clankerbox/host-contract/traits";
+import { formatSizes } from "@clankerbox/host-contract/traits";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import {
   Capacity,
-  Conflict,
   Internal,
   Missing,
   Unsizable,
@@ -24,26 +23,18 @@ import type { FileSystem, Scope } from "effect";
 import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 
-import {
-  CannotStart,
-  Handle,
-  missing,
-  missingCopy,
-  Runtime,
-  timeoutFail,
-} from "../../runtime.ts";
+import { CannotStart, Handle, missing, Runtime } from "../../runtime.ts";
 import type {
   Dial,
   Identity,
   Interface,
   MachineState,
   Observed,
-  Origin,
   Target,
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
 import * as Api from "./api.ts";
-import type { ListedSnapshot, Sandbox, SshKey } from "./api.ts";
+import type { Sandbox, SshKey } from "./api.ts";
 import {
   noRoom,
   KeyedApiUrl,
@@ -53,11 +44,12 @@ import {
   untilRest,
 } from "./http.ts";
 import type { ApiError } from "./http.ts";
+import { snapshots, destination } from "./snapshots.ts";
 import * as Ssh from "./ssh.ts";
 import type { Pin } from "./ssh.ts";
 import { rented } from "./tombstones.ts";
 import type { Found, MarkedMachine } from "./tombstones.ts";
-import { sizesOf, traits as traitsOf, typeOf } from "./traits.ts";
+import { sizesOf, traits, typeOf } from "./traits.ts";
 
 export const BoatSettings = Schema.Struct({
   apiKeyFile: Schema.String,
@@ -69,27 +61,11 @@ export type BoatSettings = typeof BoatSettings.Type;
 
 const defaultApi = "https://boat.dev/api/v1";
 
-export const image = "ubuntu-24.04";
-
 const hostLabel = "cbx-host";
 
 export const instanceLabel = "cbx-instance";
 
 const snapshotPrefix = "cbx-";
-
-const snapshotMark = (name: string): boolean =>
-  name.startsWith(snapshotPrefix) && isId(name.slice(snapshotPrefix.length));
-
-const snapshotName = (copy: Pick<Identity, "instance">): string =>
-  `${snapshotPrefix}${copy.instance}`;
-
-const heldBy = (
-  snapshots: readonly ListedSnapshot[],
-  sandbox: string
-): Handle[] =>
-  snapshots.flatMap(({ name, sourceSandboxId }) =>
-    sourceSandboxId === sandbox && snapshotMark(name) ? [Handle.make(name)] : []
-  );
 
 const running = new Set(["ready", "idle", "running"]);
 
@@ -199,17 +175,11 @@ const dropped = (machine: Pick<Target, "name">) =>
     machine: machine.name,
   });
 
-const settled = new Set(["ready", "failed"]);
-
 const isType = Schema.is(Api.BoatType);
 
 const pollEvery = Duration.millis(500);
 
 const listedWithin = Duration.seconds(5);
-
-// Boat reports no progress during a save, even in updatedAt or lastSnapshotAttemptAt:
-// https://github.com/gjermundgaraba/clankerbox/commit/cfb98b89977939811607608dcfd4f10671b041b9
-const savingWithin = Duration.hours(2);
 
 const internal =
   (what: string) =>
@@ -243,14 +213,6 @@ const reading = (
   window === undefined || window === null
     ? []
     : [{ resource, used: window.used, limit: window.limit }];
-
-const createdFrom = (origin: Origin) => {
-  if (origin._tag === "copy") {
-    return { from: origin.copy.handle };
-  }
-
-  return origin.image === image ? {} : { from: origin.image };
-};
 
 const bracketed = /^\[(?<host>[^\]]+)\]$/u;
 
@@ -334,7 +296,7 @@ export const make = (
       });
     }
 
-    const traits = traitsOf(offered);
+    const saved = yield* snapshots(api, `${host.stateDir}/boat/saves`);
     const channel = yield* Ssh.make(`${host.stateDir}/boat`);
     const pins = new Map<string, Pin>();
     const mark = { [hostLabel]: host.id };
@@ -476,66 +438,6 @@ export const make = (
         }
       );
 
-    const savedAs = (machine: Target, name: string) =>
-      Effect.gen(function* () {
-        const before = yield* api
-          .saved(name)
-          .pipe(Effect.mapError(internal(`couldn't read snapshot ${name}`)));
-
-        if (before !== undefined && before.sourceSandboxId !== machine.handle) {
-          return yield* new Internal({
-            message: `boat snapshot ${name} belongs to another sandbox`,
-          });
-        }
-
-        if (before === undefined) {
-          yield* api.save(machine.handle, name).pipe(
-            Effect.catchTag("Unanswered", (lost) =>
-              Effect.flatMap(api.saved(name), (found) =>
-                found === undefined ? Effect.fail(lost) : Effect.void
-              )
-            ),
-            Effect.mapError(failure(`publish ${machine.name}`)),
-            bounded(`publish ${machine.name}'s save`)
-          );
-        }
-
-        const snapshot = yield* untilRest(
-          api
-            .saved(name)
-            .pipe(Effect.mapError(internal(`couldn't read snapshot ${name}`))),
-          (found) => found === undefined || settled.has(found.status),
-          pollEvery
-        ).pipe(
-          timeoutFail(
-            savingWithin,
-            () =>
-              new Internal({
-                message: `boat is still saving ${machine.name} as ${name} after ${Duration.format(savingWithin)}. The snapshot is billed until deleted.`,
-              })
-          )
-        );
-
-        if (snapshot?.status !== "ready") {
-          return yield* new Internal({
-            message: `boat's save of ${machine.name} as ${name} failed: ${snapshot?.error ?? "it is gone"}`,
-          });
-        }
-
-        if (
-          snapshot.name !== name ||
-          snapshot.sourceSandboxId !== machine.handle
-        ) {
-          return yield* new Internal({
-            message: `boat returned a different snapshot for ${machine.name} as ${name}`,
-          });
-        }
-      });
-
-    const snapshots = api.savedSnapshots(snapshotPrefix, (name) =>
-      snapshotMark(name)
-    );
-
     const searched = (machine: Identity) =>
       Effect.map(api.sandboxes(labelsOf(machine)), (found) =>
         found.find((sandbox) => heldOf(sandbox) !== "cancelled")
@@ -550,18 +452,6 @@ export const make = (
           : [{ instance, handle: Handle.make(sandbox.id) }];
       })
     ).pipe(Effect.mapError(internal("couldn't list what this host marked")));
-
-    const copiesOf = (machine: Target) =>
-      snapshots.pipe(
-        Effect.map((saved) =>
-          heldBy(saved, machine.handle).map((handle): Target => ({
-            name: handle,
-            instance: handle.slice(snapshotPrefix.length),
-            handle,
-          }))
-        ),
-        Effect.mapError(internal("couldn't list saved snapshots"))
-      );
 
     const listed = (machine: Identity) =>
       searched(machine).pipe(
@@ -712,7 +602,12 @@ export const make = (
     const runtime: Found = {
       traits,
       version: "api v1",
-      baseImages: "lackLoginUser",
+      checkSize: (sizes) =>
+        typeOf(offered, sizes) === undefined
+          ? new Unsizable({
+              message: `Boat offers ${offered.map((type) => formatSizes(sizesOf(type))).join("; ")}, not ${formatSizes(sizes)}`,
+            })
+          : undefined,
       admission: undefined,
       reach: {
         _tag: "relayed",
@@ -726,7 +621,7 @@ export const make = (
           ),
           Effect.mapError(internal(`couldn't search for ${machine.name}`))
         ),
-      derivedCopyHandle: () => undefined,
+      derivedCopyHandle: destination,
       observe: (machines) => {
         const [only] = machines;
 
@@ -777,28 +672,12 @@ export const make = (
 
           const key = `${snapshotPrefix}${host.id}-${machine.instance}`;
 
-          if (origin._tag === "copy") {
-            const { copy } = origin;
-
-            const snapshot = yield* api
-              .saved(copy.handle)
-              .pipe(
-                Effect.mapError(
-                  internal(`couldn't read snapshot ${copy.handle}`)
-                )
-              );
-
-            if (snapshot?.name !== copy.handle || snapshot.status !== "ready") {
-              return yield* missingCopy(traits.runtime, copy);
-            }
-          }
-
           const sent = api.create(
             {
               type,
               labels,
               name: machine.name,
-              ...createdFrom(origin),
+              from: yield* saved.source(origin),
             },
             key
           );
@@ -866,16 +745,8 @@ export const make = (
           bounded(`delete ${machine.name}`),
           Effect.andThen(Effect.sync(() => pins.delete(machine.handle)))
         ),
-      copiesOf,
       publish: (machine, copy) =>
-        Effect.gen(function* () {
-          const name = snapshotName(copy);
-
-          yield* requireStopped(machine);
-          yield* savedAs(machine, name);
-
-          return Handle.make(name);
-        }),
+        Effect.andThen(requireStopped(machine), saved.save(machine, copy)),
       resize: (machine, to) =>
         Effect.gen(function* () {
           const type = yield* typeFor(to, machine.name);
@@ -886,17 +757,7 @@ export const make = (
         Effect.flatMap(read(machine), (sandbox) =>
           Effect.map(sandboxType(machine, sandbox), sizesOf)
         ),
-      deleteCopy: (copy) =>
-        api.unsave(copy.handle).pipe(
-          Effect.mapError((error) =>
-            error._tag === "Refused" && error.code === "snapshot_not_ready"
-              ? new Conflict({
-                  message: `boat is still saving ${copy.handle}, and deletes a snapshot only once it is saved`,
-                })
-              : internal(`couldn't delete snapshot ${copy.handle}`)(error)
-          ),
-          bounded(`delete copy ${copy.name}`)
-        ),
+      deleteCopy: saved.remove,
       exec: (machine, command) =>
         channel.exec(
           machine.handle,

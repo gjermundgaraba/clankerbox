@@ -11,14 +11,15 @@ import {
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
 
-import { readTemplateFile } from "../src/template-file.ts";
+import { readSnapshotFile } from "../src/snapshot-file.ts";
 
 const script = "#!/bin/sh\necho set up\n";
 
 const fields = {
-  base: "base: ubuntu",
-  runtime: "runtime: smolvm",
-  size: "size: large",
+  source: "source: {type: base, platform: linux, name: ubuntu}",
+  cpu: "cpu: 3",
+  memory: "memoryMiB: 3072",
+  disk: "diskGiB: 30",
   setup: "setup: gg-linux-dev",
 };
 
@@ -44,7 +45,7 @@ const written = (name: string, contents: string) =>
 const refusal = (name: string, contents: string) =>
   Effect.gen(function* () {
     const { dir, file } = yield* written(name, contents);
-    const error = yield* Effect.flip(readTemplateFile(file));
+    const error = yield* Effect.flip(readSnapshotFile(file));
 
     return { dir, file, error };
   });
@@ -53,8 +54,8 @@ const fileRefusals = [
   {
     case: "a missing field",
     name: "web.yaml",
-    contents: yaml({ ...fields, size: "" }),
-    message: "size: missing",
+    contents: yaml({ ...fields, cpu: "" }),
+    message: "cpu: missing",
   },
   {
     case: "an unknown key",
@@ -63,10 +64,10 @@ const fileRefusals = [
     message: "setup_timeout: not a known field",
   },
   {
-    case: "a size that is no class",
+    case: "a timeout without setup",
     name: "web.yaml",
-    contents: yaml({ ...fields, size: "size: huge" }),
-    message: 'size: Expected "small" | "medium" | "large" | "xlarge"',
+    contents: yaml({ ...fields, setup: "setupTimeout: 15m" }),
+    message: "setupTimeout requires setup",
   },
   {
     case: "a duration it can't read",
@@ -80,13 +81,13 @@ const fileRefusals = [
     name: "Bad_Name.yaml",
     contents: yaml(fields),
     message:
-      "its stem names the template: a name is 1 to 62 characters: it starts with a letter, then letters, digits and '-', with no '--' and no '-' at the end",
+      "its stem names the snapshot: a name is 1 to 62 characters: it starts with a letter, then letters, digits and '-', with no '--' and no '-' at the end",
   },
   {
     case: "a name that isn't YAML's",
     name: "web.json",
     contents: yaml(fields),
-    message: "a template file's name ends .yaml or .yml",
+    message: "a snapshot file's name ends .yaml or .yml",
   },
   {
     case: "broken YAML",
@@ -118,7 +119,7 @@ const setupRefusals = [
 
 layer(NodeServices.layer)((it) => {
   it.effect(
-    "a file builds the template its stem names, from its base and sizes, with its setup read against its directory",
+    "a file builds the snapshot its stem names, from its base and sizes, with its setup read against its directory",
     () =>
       Effect.gen(function* () {
         const { dir, file } = yield* written(
@@ -126,11 +127,12 @@ layer(NodeServices.layer)((it) => {
           yaml({ ...fields, setupTimeout: "setupTimeout: 15m" })
         );
 
-        expect(yield* readTemplateFile(file)).toStrictEqual({
-          template: "gg-linux-dev",
-          base: "ubuntu",
-          runtime: "smolvm",
-          size: "large",
+        expect(yield* readSnapshotFile(file)).toStrictEqual({
+          name: "gg-linux-dev",
+          source: { type: "base", platform: "linux", name: "ubuntu" },
+          cpu: 3,
+          memoryMiB: 3072,
+          diskGiB: 30,
           setup: {
             script: yield* readSetup(path.join(dir, "gg-linux-dev")),
             timeoutSeconds: 900,
@@ -151,11 +153,12 @@ layer(NodeServices.layer)((it) => {
         yield* mkdir(path.join(dir, "scripts"));
         yield* write(path.join(dir, "scripts", "web.sh"), script);
 
-        expect(yield* readTemplateFile(file)).toStrictEqual({
-          template: "web",
-          base: "ubuntu",
-          runtime: "smolvm",
-          size: "large",
+        expect(yield* readSnapshotFile(file)).toStrictEqual({
+          name: "web",
+          source: { type: "base", platform: "linux", name: "ubuntu" },
+          cpu: 3,
+          memoryMiB: 3072,
+          diskGiB: 30,
           setup: { script },
         });
       })
@@ -167,7 +170,7 @@ layer(NodeServices.layer)((it) => {
         const { file, error } = yield* refusal(name, contents);
 
         expect(error).toStrictEqual(
-          new Invalid({ message: `template file ${file}: ${message}`, file })
+          new Invalid({ message: `snapshot file ${file}: ${message}`, file })
         );
       })
     );
@@ -177,9 +180,9 @@ layer(NodeServices.layer)((it) => {
     Effect.gen(function* () {
       const file = path.join(yield* scratch, "web.yaml");
 
-      expect(yield* Effect.flip(readTemplateFile(file))).toStrictEqual(
+      expect(yield* Effect.flip(readSnapshotFile(file))).toStrictEqual(
         new Invalid({
-          message: `template file ${file}: no such file or directory`,
+          message: `snapshot file ${file}: no such file or directory`,
           file,
         })
       );

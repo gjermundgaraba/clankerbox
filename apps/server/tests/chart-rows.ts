@@ -1,9 +1,10 @@
 import { presets } from "@gjermundgaraba/clankerbox-host/testing";
-import { Internal, sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
+import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { Brand, DateTime } from "effect";
 
 import type { FreshBoot } from "../src/hosts.ts";
 import type { CopyFacts, Facts, OperationOn } from "../src/store.ts";
+import { standard } from "./resources.ts";
 
 export const freshBoot = Brand.nominal<FreshBoot>();
 
@@ -16,10 +17,10 @@ export const facts = (fields?: Partial<Facts>): Facts => ({
   instance: "1",
   createdAt: DateTime.makeUnsafe(0),
   runtime: presets.smolvm.traits.runtime,
-  base: "ubuntu",
+  platform: "linux",
   cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  memoryMiB: 1024,
+  diskGiB: 10,
   host: "linux",
   handle: undefined,
   endpoint: undefined,
@@ -27,7 +28,8 @@ export const facts = (fields?: Partial<Facts>): Facts => ({
   prepared: false,
   error: undefined,
   resize: undefined,
-  source: { kind: "base" },
+  source: { type: "base", name: "ubuntu", binding: "digest" },
+  owner: undefined,
   hostKey: undefined,
   undoneAt: undefined,
   labels: undefined,
@@ -51,7 +53,7 @@ export const flight = (
   const machine = { ...operation, resource: "machine", name: "dev" } as const;
 
   return kind === "resize"
-    ? { ...machine, kind, to: sizeClasses.small }
+    ? { ...machine, kind, to: standard }
     : { ...machine, kind };
 };
 
@@ -73,13 +75,12 @@ export const copyFacts = (fields?: Partial<CopyFacts>): CopyFacts => ({
   machine: "dev",
   host: "linux",
   handle: undefined,
-  base: "ubuntu",
+  origin: { type: "base", name: "ubuntu" },
+  platform: "linux",
   cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  memoryMiB: 1024,
+  diskGiB: 10,
   error: undefined,
-  failedAt: undefined,
-  build: "web@1",
-  builderInstance: "builder-1",
+  build: "web",
   ...fields,
 });

@@ -30,6 +30,7 @@ const copied = [
   "apps/server/src/chart.ts",
   chart,
   "apps/server/tests/chart-rows.ts",
+  "apps/server/tests/resources.ts",
   answers,
   `${skill}/model/MachineAnswers.cfg`,
   `${skill}/model/TwoClients.cfg`,
@@ -343,7 +344,7 @@ const breaks: readonly Break[] = [
         resize:`,
         `        ask: (args) =>
           args.event.desired === args.context.desired
-            ? { context: asked(args) }
+            ? {}
             : { target: "#machine.made.observing", context: asked(args) },
         resize:`,
       ],
@@ -351,22 +352,20 @@ const breaks: readonly Break[] = [
     violated: "AnswerTrue",
   },
   {
-    name: "drift-fails",
+    name: "drift-rests",
     config: "Drifting.cfg",
     file: chart,
     edits: [
       [
-        `      ? ({
-          target: "#machine.made.stepping.starting",
-          context: { booting: true },
-        } as const)`,
-        `      ? ({
-          target: "#machine.made.failed",
-          context: { error: { _tag: "Internal", message: "drifted" } as never },
-        } as const)`,
+        `  if (what === "stopped") {
+    return {
+      target: "#machine.made.failed",`,
+        `  if (what === "stopped") {
+    return {
+      target: "#machine.made.settled",`,
       ],
     ],
-    violated: "RunsWhenWanted",
+    violated: "RestTrue",
   },
 ];
 

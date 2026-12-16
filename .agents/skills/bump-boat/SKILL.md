@@ -33,7 +33,7 @@ Each line names where the code holds it and how to check it again.
   <id>`; `POST .../sshkey {key}` answers `hostKey`, `machineIp` and
   `sshEndpoint`; `POST /saved-snapshots {sandboxId, name}`,
   `GET /saved-snapshots?namePrefix=cbx-`, each with its `sourceSandboxId`,
-  by which the host finds a deleted builder's snapshots; that
+  which the live suite uses to check for leftovers; that
   list takes only `name`, `namePrefix` and `org`, refuses `limit` and
   `cursor` with 400 `invalid_query`, and answers every snapshot at once,
   with no `pageInfo`;
@@ -54,10 +54,10 @@ Each line names where the code holds it and how to check it again.
   `make`.)
 - A save of a stopped sandbox deleted at once still ends `ready` and
   stays listed with the deleted sandbox's `sourceSandboxId`. Check
-  `landSaveDuringDelete` in the fake: only builder removal calls `copiesOf`,
-  after the delete answers. It preserves the exact handles in `keep`. An
-  empty list still triggers cleanup of late saves; no list means no pruning.
-  A start never prunes.
+  `snapshots.ts` against the provider's responses. After a lost save,
+  a 404 alone cannot prove that the save won't arrive. Confirm cleanup
+  waits and only deletes the reserved name with matching source and,
+  when known, snapshot ID. Never prune everything a builder made.
 - A resume within minutes of a stop answers 200 with the same machine, host
   key and address, and counts no start; past that, or with a `type`, it
   answers 202 and counts one. A resume of a sandbox that runs answers 200,
@@ -94,7 +94,7 @@ Each line names where the code holds it and how to check it again.
 - Machine types: `small` 2 vCPUs 4 GiB, `default` 4 and 8, `large` 8 and 16,
   `xlarge` 16 and 32, with the disk the guest's block device reads: 80 GiB
   on `small` and `default`, 149 GiB on `large`. `xlarge` is the docs' 251,
-  unmeasured until a plan offers it. (`traits.ts`'s `types`; the live
+  unmeasured until a plan offers it. (`traits.ts`'s `allocations`; the live
   suite's disk findings.)
 - The codes `limit_reached`, `rate_limited`, `out_of_capacity` and
   `no_ready_machine` mean no room, and `machine_class_plan_required` a type
@@ -112,8 +112,11 @@ Each line names where the code holds it and how to check it again.
   `save_in_progress` and leaves the first saving until it ends `ready`, about
   5 seconds later; a save over a ready name answers 202 `saving` while the
   name reads `ready` throughout (measured on the operator's account on
-  2026-11-13 and 2026-11-14). Check that `savedAs` waits for `ready` before
-  publishing: boat accepted a create from a snapshot still saving.
+  2026-11-13 and 2026-11-14). Check that a save uses a fresh name and
+  waits for `ready` and `snapshotId` before publication: boat accepted a
+  create from a snapshot still saving. On a dedicated account, check
+  the configured `BOAT_BASE` still resolves to its pinned ID. A create
+  refers to a saved name, so the operator must never re-save it.
 - A resize sends its typed resume to an archived sandbox only: once boat
   takes it, the sandbox comes back at the new type or the resize fails
   naming both types, as each resume counts a start; a lost one is read back

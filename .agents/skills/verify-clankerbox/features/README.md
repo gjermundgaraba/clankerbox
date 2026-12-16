@@ -1,55 +1,60 @@
 # What to drive, and what CI already proves
 
 CI runs the CLI against a real control plane over real hosts on the fake runtime
-in `apps/cli/tests/stack.test.ts`. Each row names the feature, then the commands
-that drive it here, with `--json` fields to check. `cb` is
-`.agents/skills/verify-clankerbox/scripts/cb.sh "$RUN"`.
+in `apps/cli/tests/stack.test.ts`. Launch a fresh run as in the skill. Use the
+generated machine ID, not the snapshot name, for every machine command.
+
+## Two independent machines
+
+```sh
+cb() { "$S/cb.sh" "$RUN" "$@"; }
+create() { cb create --snapshot web --cpu 2 --memory-mib 4096 --disk-gib 80 "$@"; }
+
+cb snapshot build "$RUN/recipes/web.yaml"
+cb snapshot get web --json
+cat "$RUN/recipe-ran"
+id=$(create --label app=web)
+cb get "$id" --json
+cb exec "$id" -- sh -c 'echo private > "$CLANKERBOX_ROOT/marker"'
+cb stop "$id"
+other=$(create)
+cb exec "$other" -- sh -c 'test ! -e "$CLANKERBOX_ROOT/marker"'
+op=$(cb snapshot build "$RUN/recipes/web.yaml" --no-wait)
+cb operation follow "$op" --json
+cb snapshot list --json
+cb snapshot delete web
+cb start "$id"
+cb exec "$id" -- sh -c 'cat "$CLANKERBOX_ROOT/marker"'
+```
+
+The recipe prints `web-recipe` through the first `cat`. The machine has a
+`hostKey` and snapshot origin. The other machine sees no marker. The operation
+reports publication under the same name. The first machine still prints
+`private` after the rebuild, deletion and restart.
+
+## Related checks
+
+Use the commands above up to the point each check needs. For a fresh run, build
+`web` before using `create`. The recipes choose the first runtime's base.
 
 | Feature | Drive it here | Check |
 | --- | --- | --- |
-| Create, stop, start, delete | `cb create dev --base ubuntu --runtime smolvm --size small`, then `cb stop dev`, `cb start dev`, `cb delete dev` | `cb get dev --json`: `state` and `desired` after each, and `phase` `settled`; `NotFound` after the delete. Also: a stop of a stopped machine leaves `state` and `desired` `stopped` |
-| Setup and host key | `cb template build "$RUN/recipes/web.yaml"`, `cb create app --template web`, then `cat "$RUN/recipe-ran"` | `get app --json` has `hostKey`; the `cat` prints `web-recipe` |
-| A setup that fails | a template file whose `setup` names a script that exits 1, then `cb template build <file> --json` | `error.tag` `ScriptFailed`; `template get <name> --json` has the build `failed` with the error; `machines` lists no builder |
-| Templates | `cb template build "$RUN/recipes/web.yaml"`, `cb template list`, `cb create fast --template web`, `cb template build "$RUN/recipes/web.yaml"`, `cb create old --template web@1 --size medium` | the builds print `web@1` and `web@2`; `template list` shows `web  ubuntu  web@1  ready`; `get fast --json` has `template` `web@1`; `get old --json` also names `web@1` |
-| Resize and capacity | `cb resize app --size medium`, `cb capacity --json` | a running machine's resize answers once it runs again at its new class, `runtime-calls.txt` showing `stop`, `resize`, `start`; a stopped one's grows in place; a class with less RAM or disk is refused `Unsizable`; `capacity` counts no stopped machine |
-| RAM budget, one host | `RUN=$(launch.sh smolvm 8192)`; create `medium`, then `small` | the second create's `error.tag` is `Capacity`, `retryable` `true`; `capacity --json` has `limit` |
-| A create moves to the next host | `RUN=$(launch.sh smolvm 8192 2)`; create `medium`, then `medium` | both `settled` with bare IDs; `capacity --json` shows one on each host; the client saw no host |
-| An unreachable host | `fault.sh "$RUN" kill-host smolvm-2` on a two-host run | `hosts --json` lists `smolvm-2` as down; a machine there reads `state` `unknown`; a create lands on `smolvm-1` |
-| A runtime's name | `cb hosts`, `cb hosts --json`, `cb get dev --json` | the hosts table has a `RUNTIME` column; each host that answers has `runtime`, and a machine has `runtime`, with no `traits` on either |
-| A create on a named host | `RUN=$(launch.sh smolvm 8192 2)`; `cb create pin --base ubuntu --runtime smolvm --size small --host smolvm-2`, then `--host nope` | `capacity --json` counts `pin` on `smolvm-2`; `--host nope` answers `NotOffered`; `template build --host` lands the builder alike |
-| A base no host names | `cb create img --base fedora --runtime smolvm --size small` | `NotOffered`, naming the bases its hosts offer, with no call in `runtime-calls.txt` |
-| A mixed fleet | `RUN=$(launch.sh fixed:1,smolvm:1)`, `cb hosts --json` | `fixed-1` and `smolvm-1` both `up`, with `runtime` `fixed` and `smolvm` |
-| Size classes | on `launch.sh fixed:1`, `cb create ci --base ubuntu --runtime fixed --size small`, then `cb create odd --base ubuntu --runtime fixed --size xlarge --json`, and `cb hosts` | `ci` is `settled` with `size` `small`; `odd` is refused `Unsizable` with no `create odd` in `runtime-calls.txt`; `hosts` lists `fixed-1`'s sizes `small,medium,large` |
-| A machine stops on its own | `fault.sh "$RUN" drift fixed-1 ci` on a running `ci` | `get ci --json` reads `failed` with `unasked` `stopped` after a recheck; no `start ci` after `drift ci` until `cb start ci` |
-| A make that lands late | `fault.sh "$RUN" land-late fixed-1`, then `cb create late --base ubuntu --runtime fixed --size small --json` | the create's `error.tag` is `Internal`; `get late --json` has `phase` `failed` and `state` `missing`; `runtime-calls.txt` has `make late`, `landed late`, then `delete <instance>`; `host-fixed-1.log` has the `sweep: deleting machine <instance>` line |
-| The control plane dies mid-create | see the skill's Faults section | the table there |
-| SSH config sync | `cb machines` | `$(cat "$RUN/home")/.ssh/clankerbox` has the one block `Host *.cbx` |
-| `ssh-known-hosts` | `cb ssh-known-hosts app app.example` | prints `app.example <hostKey>` |
-| `exec` | `cb exec app --user user --env TOKEN=t -- sh -c 'echo "$CLANKERBOX_USER $TOKEN"; exit 3'`, then `cb stop app` and `cb exec app --json -- true` | prints `user t` and exits 3; on the stopped machine `error.tag` is `WrongState` |
-| Machine labels | `cb create tagged --base ubuntu --runtime smolvm --size small --label app=web`, `cb machines --label app=web` | the list includes `tagged`; `cb machines --label app=api` leaves it out |
+| Child snapshot | Give a second YAML file the source `{type: snapshot, name: web}` instead of the base. Build it, remove `web` and create from the child. | Child's origin names `web`; the machine runs. |
+| Failed replacement | Set the web setup to `exit 1` after a successful build. Build again with `--json`. | Failure names the step but includes no setup output. The published snapshot stays usable. No builder in `cb machines`. |
+| Stop, start, delete | `cb stop "$id"` twice, `cb start "$id"`, `cb delete "$id"` | `cb get "$id" --json` shows the requested state and phase `settled`, then `NotFound` after deletion. |
+| Resize and capacity | `cb resize "$id" --cpu 4 --memory-mib 8192 --disk-gib 80`, `cb capacity --json` | A running machine stops, resizes and starts. A stopped one grows in place. A shrink is refused. Stopped machines use no RAM. |
+| RAM budget | `launch.sh smolvm 8192`; make a machine using all 8192 MiB, then another from the same snapshot | Second create: `Capacity`. Check the limit in `capacity --json`. |
+| Placement | `launch.sh smolvm 8192 2`; fill the first host and build a new name from the same base | The next host takes the build. A clone of the first snapshot still needs the first host. |
+| Unreachable host | `fault.sh "$RUN" kill-host smolvm-2` on a two-host run | The host stops answering. A machine there reads `unknown`. |
+| Missing base | Give a snapshot recipe the base name `fedora` | `NotOffered`, no make in `runtime-calls.txt`. |
+| Mixed fleet | `launch.sh fixed:1,smolvm:1`, `cb hosts --json` | Both hosts report `up`, their runtimes and platforms. |
+| Exact resources | On a fake boat run, ask for 3 CPUs. | `Unsizable`, never a different allocation. |
+| Unasked stop | `fault.sh "$RUN" drift fixed-1 "$id"` on a running machine on fixed | After a recheck, `failed` with `unasked` stopped. No restart until asked. |
+| Late make | `fault.sh "$RUN" land-late fixed-1` just before `create --json` | The failed create's machine reads `missing`. Look for `landed`, then deletion of the same instance in `runtime-calls.txt`. |
+| Restart mid-create | See the skill's Faults section | See its table. |
+| SSH config sync | `cb machines` | `$(cat "$RUN/home")/.ssh/clankerbox` has the one block `Host *.cbx`. |
+| Host key | `cb ssh-known-hosts "$id" app.example` | Prints `app.example <hostKey>`. |
+| Exec | `cb exec "$id" --user user --env TOKEN=t -- sh -c 'echo "$CLANKERBOX_USER $TOKEN"; exit 3'`, then `cb stop "$id"` and `cb exec "$id" --json -- true` | Prints `user t` and exits 3. On a stopped machine, `WrongState`. |
+| Machine labels | `cb machines --label app=web`, then `--label app=api` | The first list includes the tagged machine. The second omits it. |
 
-On a `tart` run (`launch.sh tart`) the base is `macos`, so drive with
-`--base macos --runtime tart` on a create; the run's template files name `macos` already.
-A clone or a resize takes a class with at least its
-source's RAM and disk, on every runtime.
-
-To check disk isolation on a fresh fake smolvm run, use one build twice:
-
-```sh
-cb() { .agents/skills/verify-clankerbox/scripts/cb.sh "$RUN" "$@"; }
-cb template build "$RUN/recipes/web.yaml"
-cb create app --template web
-cb exec app -- sh -c 'echo private > "$CLANKERBOX_ROOT/marker"'
-cb stop app
-cb start app
-cb exec app -- sh -c 'cat "$CLANKERBOX_ROOT/marker"'
-cb create other --template web
-cb exec other -- sh -c 'test ! -e "$CLANKERBOX_ROOT/marker"'
-```
-
-The first read prints `private`; the last command exits 0.
-
-Not drivable here:
-
-- `ssh` and `ssh-proxy`, which need an sshd in the machine. `ssh.test.ts`
-  covers them.
+The fake has no sshd. See `ssh.test.ts` for `ssh` and `ssh-proxy`.

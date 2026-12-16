@@ -8,7 +8,7 @@ import { Operations } from "../operations.ts";
 import { Runtime, stateIn } from "../runtime.ts";
 import type { HostSettings } from "../settings.ts";
 
-type Served = Pick<HostSettings, "id" | "bases">;
+type Served = Pick<HostSettings, "id">;
 
 const app = (config: Served) =>
   Action.implement(
@@ -18,15 +18,20 @@ const app = (config: Served) =>
       const runtime = yield* Runtime;
 
       return {
-        readHost: () =>
-          Effect.succeed({
+        readHost: ({ sizes }) => {
+          const unsizable =
+            sizes === undefined ? undefined : runtime.checkSize(sizes);
+
+          return Effect.succeed({
             id: config.id,
             traits: runtime.traits,
             version,
             runtimeVersion: runtime.version,
-            bases: [...config.bases.keys()],
+            ...(unsizable === undefined ? {} : { unsizable }),
+            baseSources: operations.baseSources,
             boot: operations.boot,
-          }),
+          });
+        },
         readMachines: ({ machines }) =>
           Effect.map(operations.read(machines), (observed) =>
             machines.map(({ name }) => ({

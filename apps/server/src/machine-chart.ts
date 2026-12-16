@@ -11,7 +11,6 @@ import type {
 } from "./chart.ts";
 import type {
   Facts,
-  Lease,
   MachinePhase,
   MachineState,
   OperationOn,
@@ -23,7 +22,7 @@ export type Asked = Wish | "deleted";
 
 type HostError = NonNullable<Facts["error"]>;
 
-type Sizes = Pick<Facts, "cpu" | "ramMib" | "diskGib">;
+type Sizes = Pick<Facts, "cpu" | "memoryMiB" | "diskGiB">;
 
 type Handle = NonNullable<Facts["handle"]>;
 
@@ -35,7 +34,7 @@ export interface Outcome {
   readonly handle?: Handle;
   readonly endpoint?: Endpoint;
   readonly hostKey?: string;
-  readonly sizes?: Pick<Facts, "cpu" | "ramMib" | "diskGib">;
+  readonly sizes?: Pick<Facts, "cpu" | "memoryMiB" | "diskGiB">;
   readonly prepared?: true;
 }
 
@@ -73,7 +72,6 @@ const events = {
   resize: types<{ readonly sizes: Sizes }>(),
   delete: types<object>(),
   read: types<Read>(),
-  refused: types<{ readonly error: HostError }>(),
   ran: types<Reach>(),
   adopted: types<Reach & { readonly instance: string }>(),
   reported: types<Done | NotDone>(),
@@ -273,13 +271,7 @@ export const machine = setup({
       states: {
         due: {
           meta: { phase: "observing", activity: "read" },
-          on: {
-            read: { target: "sent" },
-            refused: ({ event }) => ({
-              target: "#machine.undoing.due",
-              context: { error: event.error },
-            }),
-          },
+          on: { read: { target: "sent" } },
         },
         sent: {
           meta: { phase: "creating", step: "make", activity: "follow" },
@@ -436,24 +428,6 @@ export type MachineRow = Stated<Facts, Leaf>;
 
 export type Stage = TopOf<Leaf>;
 
-const leasesOf = (
-  row: MachineRow,
-  kind: OperationOn<"machine">["kind"]
-): readonly Lease[] => {
-  const self: Lease = {
-    resource: "machine",
-    name: row.name,
-    mode: "own",
-  };
-
-  return kind === "make" && "name" in row.source
-    ? [
-        self,
-        { resource: row.source.kind, name: row.source.name, mode: "share" },
-      ]
-    : [self];
-};
-
 export const machineChart = chartOf(
   machine,
   "machine",
@@ -464,7 +438,7 @@ export const machineChart = chartOf(
       name: row.name,
       host: row.host,
       boot,
-      leases: leasesOf(row, kind),
+      leases: [{ resource: "machine", name: row.name, mode: "own" }],
     } as const;
 
     if (kind !== "resize") {

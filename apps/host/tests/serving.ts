@@ -37,7 +37,7 @@ import {
 
 import { hostLayer } from "../src/composition/host.ts";
 import * as Boat from "../src/platform/boat/boat.ts";
-import { fakeBoat, fakeBoatSsh } from "./fake-boat.ts";
+import { fakeBoat, fakeBoatSsh, image } from "./fake-boat.ts";
 import type { Faults } from "./runtime-contract.ts";
 import { hostConfig } from "./support.ts";
 
@@ -351,7 +351,7 @@ const boatHost = (
 
       const config = {
         ...hostConfig(path.join(dir, "state"), undefined, id),
-        bases: new Map([["ubuntu", Boat.image]]),
+        bases: new Map([["ubuntu", image]]),
       };
 
       const context = yield* Layer.build(

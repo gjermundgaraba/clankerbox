@@ -17,6 +17,7 @@ import {
   Sizes,
   SshEndpoint,
   WrongState,
+  Unsizable,
   timedOutExitCode,
 } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
@@ -60,7 +61,7 @@ export type MachineState = typeof MachineState.Type;
 export const Source = Schema.Union([
   Schema.TaggedStruct("base", {
     base: Schema.String,
-    setup: Schema.optionalKey(Setup),
+    binding: Schema.NonEmptyString,
   }),
   Schema.TaggedStruct("copy", {
     copy: CopyRef,
@@ -79,6 +80,9 @@ export const Step = Schema.Union([
   Schema.TaggedStruct("make", {
     machine: MachineRef,
     source: Source,
+    builder: Schema.optionalKey(
+      Schema.Struct({ setup: Schema.optionalKey(Setup) })
+    ),
     authorizedKeys: Schema.optionalKey(PublicKeys),
     taken: Schema.Array(Port),
     ...otherMachinesOnHost,
@@ -90,7 +94,6 @@ export const Step = Schema.Union([
   Schema.TaggedStruct("stop", { machine: MachineRef, ...hooked }),
   Schema.TaggedStruct("remove", {
     machine: Ref,
-    keep: Schema.optionalKey(Schema.Array(Handle)),
     ...hooked,
   }),
   Schema.TaggedStruct("resize", {
@@ -150,7 +153,8 @@ export const HostInfo = Schema.Struct({
   traits: RuntimeTraits,
   version: Schema.String,
   runtimeVersion: Schema.String,
-  bases: Schema.Array(Schema.String),
+  unsizable: Schema.optionalKey(Unsizable),
+  baseSources: Schema.Record(Schema.String, Schema.NonEmptyString),
   boot: Schema.String,
 }).annotate({ identifier: "HostInfo" });
 
@@ -190,6 +194,7 @@ export const HostHttp = ActionHttp.make(
       ...read,
       error: [Invalid] as const,
       description: "Read what the control plane needs to know of this host.",
+      input: Schema.Struct({ sizes: Schema.optionalKey(Sizes) }),
       success: HostInfo,
     }),
     Action.make("readMachines", {

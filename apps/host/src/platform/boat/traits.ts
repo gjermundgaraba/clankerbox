@@ -1,35 +1,33 @@
 import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
-import {
-  classOf,
-  RuntimeName,
-  sizeClasses,
-} from "@gjermundgaraba/clankerbox-sdk";
-import type { SizeClass, Sizes } from "@gjermundgaraba/clankerbox-sdk";
-import type { Array as Arr } from "effect";
+import { RuntimeName } from "@gjermundgaraba/clankerbox-sdk";
+import type { Sizes } from "@gjermundgaraba/clankerbox-sdk";
 
 import type { BoatType } from "./api.ts";
 
-const classes: Readonly<Record<BoatType, SizeClass>> = {
-  small: "small",
-  default: "medium",
-  large: "large",
-  xlarge: "xlarge",
+const allocations: Readonly<Record<BoatType, Sizes>> = {
+  small: { cpu: 2, memoryMiB: 4096, diskGiB: 80 },
+  default: { cpu: 4, memoryMiB: 8192, diskGiB: 80 },
+  large: { cpu: 8, memoryMiB: 16_384, diskGiB: 149 },
+  xlarge: { cpu: 16, memoryMiB: 32_768, diskGiB: 251 },
 };
 
-export const sizesOf = (type: BoatType): Sizes => sizeClasses[classes[type]];
+export const sizesOf = (type: BoatType): Sizes => allocations[type];
 
 export const typeOf = (
   offered: readonly BoatType[],
   sizes: Sizes
-): BoatType | undefined => {
-  const size = classOf(sizes);
+): BoatType | undefined =>
+  offered.find((type) => {
+    const given = sizesOf(type);
 
-  return offered.find((type) => classes[type] === size);
-};
+    return (
+      given.cpu === sizes.cpu &&
+      given.memoryMiB === sizes.memoryMiB &&
+      given.diskGiB === sizes.diskGiB
+    );
+  });
 
-export const traits = (
-  offered: Arr.NonEmptyReadonlyArray<BoatType>
-): RuntimeTraits => ({
+export const traits: RuntimeTraits = {
   runtime: RuntimeName.make("boat"),
-  sizes: offered.map((type) => classes[type]),
-});
+  platform: "linux",
+};

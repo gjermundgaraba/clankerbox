@@ -10,8 +10,8 @@ import * as Hosts from "../hosts.ts";
 import * as Machines from "../machines.ts";
 import * as Sqlite from "../platform/sqlite.ts";
 import type { ServerSettings } from "../settings.ts";
+import * as Snapshots from "../snapshots.ts";
 import type { CannotStart, Store } from "../store.ts";
-import * as Templates from "../templates.ts";
 import { routes } from "./routes.ts";
 
 export const serverLayer = (
@@ -21,14 +21,14 @@ export const serverLayer = (
   | HttpServer.HttpServer
   | Machines.Machines
   | Copies.Copies
-  | Templates.Templates
+  | Snapshots.Snapshots
   | Hosts.Hosts
   | Store,
   CannotStart | Internal | Invalid,
   HttpClient.HttpClient | FileSystem.FileSystem
 > =>
   serve("control plane", listen, routes).pipe(
-    Layer.provideMerge(Templates.layer),
+    Layer.provideMerge(Snapshots.layer(config)),
     Layer.provideMerge(Copies.layer(config)),
     Layer.provideMerge(Machines.layer(config)),
     Layer.provideMerge(Hosts.layer(config.hosts)),

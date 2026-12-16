@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 
 import type {
@@ -99,8 +100,8 @@ export const ref = (
   name,
   instance: `${name}-instance`,
   cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  memoryMiB: 1024,
+  diskGiB: 10,
   ...fields,
 });
 
@@ -118,14 +119,17 @@ export const keptByRuntime = (host: Runner, name: string) => {
   });
 };
 
+export const copyRef = (name: string) =>
+  ref(name, { instance: createHash("md5").update(name).digest("hex") });
+
 export const publishing: Step = {
   _tag: "publish",
   machine: ref("dev"),
-  copy: ref("build"),
+  copy: copyRef("build"),
 };
 
 export const stored = (host: Runner, name: string) =>
-  exists(path.join(host.dir, "copies", `${name}-instance`));
+  exists(path.join(host.dir, "copies", copyRef(name).instance));
 
 export const ofBuild = (host: Runner) =>
   host.fake.calls.filter((call) => call.endsWith(" build"));
@@ -146,8 +150,11 @@ export const makes = (
   source: fields?.source ?? {
     _tag: "base",
     base: "ubuntu",
-    ...(fields?.setup === undefined ? {} : { setup: fields.setup }),
+    binding: createHash("sha256").update(image).digest("hex"),
   },
+  ...(fields?.source === undefined || fields.setup !== undefined
+    ? { builder: fields?.setup === undefined ? {} : { setup: fields.setup } }
+    : {}),
   ...(fields?.authorizedKeys === undefined
     ? {}
     : { authorizedKeys: fields.authorizedKeys }),

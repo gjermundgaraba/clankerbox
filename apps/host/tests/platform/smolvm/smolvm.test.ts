@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 
 import type { MachineRef } from "@clankerbox/host-contract";
@@ -124,8 +125,8 @@ const machine = sized({
   name: "dev",
   instance: "0123456789abcdef0123456789abcdef",
   cpu: 2,
-  ramMib: 2048,
-  diskGib: 20,
+  memoryMiB: 2048,
+  diskGiB: 20,
 });
 
 const smolvmArgs = (calls: readonly Call[]) =>
@@ -198,8 +199,8 @@ const buildRef = copyRef({
   name: "built-0123456789abcdef",
   instance: "fedcba9876543210fedcba9876543210",
   cpu: 2,
-  ramMib: 2048,
-  diskGib: 20,
+  memoryMiB: 2048,
+  diskGiB: 20,
 });
 
 const locked: Reply = { exitCode: 1, stderr: "Error: database is locked\n" };
@@ -960,7 +961,7 @@ layer(NodeServices.layer)((it) => {
       const spawner = scripted(() => {});
       const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-      yield* runtime.resize(machine, { cpu: 4, ramMib: 1024, diskGib: 30 });
+      yield* runtime.resize(machine, { cpu: 4, memoryMiB: 1024, diskGiB: 30 });
 
       expect(smolvmArgs(spawner.calls)).toStrictEqual([
         [
@@ -1003,11 +1004,19 @@ layer(NodeServices.layer)((it) => {
 
         storage = null;
 
-        const asked: Sized = { ...machine, diskGib: 40 };
+        const asked: Sized = { ...machine, diskGiB: 40 };
         const unrecorded = yield* runtime.sizes(asked);
 
-        expect(recorded).toStrictEqual({ cpu: 3, ramMib: 4096, diskGib: 30 });
-        expect(unrecorded).toStrictEqual({ cpu: 3, ramMib: 4096, diskGib: 20 });
+        expect(recorded).toStrictEqual({
+          cpu: 3,
+          memoryMiB: 4096,
+          diskGiB: 30,
+        });
+        expect(unrecorded).toStrictEqual({
+          cpu: 3,
+          memoryMiB: 4096,
+          diskGiB: 20,
+        });
       })
   );
 
@@ -1362,20 +1371,20 @@ layer(NodeServices.layer)((it) => {
           { _tag: "found", machine },
           {
             _tag: "found",
-            machine: sized({ ...machine, name: "two", ramMib: 1024 }),
+            machine: sized({ ...machine, name: "two", memoryMiB: 1024 }),
           },
           {
             _tag: "booting",
             machine: sized({
               ...machine,
               name: "boot",
-              ramMib: 512,
+              memoryMiB: 512,
             }),
           },
         ];
 
-        const admitNext = (ramMib: number) => {
-          const target = sized({ ...machine, name: "next", ramMib });
+        const admitNext = (memoryMiB: number) => {
+          const target = sized({ ...machine, name: "next", memoryMiB });
 
           return admitOn(runtime)({
             action: "createMachine",
@@ -1399,14 +1408,14 @@ layer(NodeServices.layer)((it) => {
 
         expect(capacity).toStrictEqual([
           { resource: "cpu", used: 4 },
-          { resource: "ramMib", limit: 4096, used: 2560 },
+          { resource: "memoryMiB", limit: 4096, used: 2560 },
         ]);
         expect(refused.message).toContain(
           "needs 1537M of RAM, and 1.5G of the host's 4G budget is free"
         );
         expect(unread).toStrictEqual([
           { resource: "cpu", unread: ["two"] },
-          { resource: "ramMib", limit: 4096, unread: ["two"] },
+          { resource: "memoryMiB", limit: 4096, unread: ["two"] },
         ]);
       })
   );
@@ -1543,7 +1552,7 @@ layer(NodeServices.layer)((it) => {
         const before = model.spawner.calls.length;
 
         yield* runtime.make(
-          { ...copy, ramMib: 1024 },
+          { ...copy, memoryMiB: 1024 },
           fromCopy({ ...buildRef, handle }),
           copyPort
         );
@@ -1597,8 +1606,8 @@ const observed = (name: string) =>
     name,
     instance: name.padStart(32, "0"),
     cpu: 1,
-    ramMib: 1024,
-    diskGib: 10,
+    memoryMiB: 1024,
+    diskGiB: 10,
   });
 
 layer(NodeServices.layer)((it) => {
@@ -1631,8 +1640,8 @@ const withoutHandle = (name: string, port: number): MachineRef => ({
   name,
   instance: name.padEnd(32, "0"),
   cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  memoryMiB: 1024,
+  diskGiB: 10,
   port,
 });
 
@@ -1675,6 +1684,31 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const capacity = yield* operations.capacity([dev, two]);
         const adopted = yield* operations.adopt([dev, two]);
 
+        const before = model.spawner.calls.length;
+
+        for (const [index, to] of [
+          { cpu: 17, memoryMiB: 2048, diskGiB: 20 },
+          { cpu: 2, memoryMiB: 2 ** 32, diskGiB: 20 },
+          { cpu: 2, memoryMiB: 2048, diskGiB: 2 ** 32 },
+        ].entries()) {
+          const id = `resize-${index}`;
+          yield* operations.run({
+            id,
+            boot: operations.boot,
+            scope: { resource: "machine", name: dev.name },
+            sequence: index + 1,
+            step: { _tag: "resize", machine: dev, to },
+          });
+
+          const report = yield* eventually(
+            operations.wait(id),
+            (value) => value.status !== "running"
+          );
+
+          expect(report.error?._tag).toBe("Unsizable");
+        }
+
+        expect(model.spawner.calls).toHaveLength(before);
         yield* operations.run({
           id: "make-web",
           boot: operations.boot,
@@ -1685,11 +1719,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             machine: {
               name: "web",
               instance: "web".padEnd(32, "0"),
-              cpu: 1,
-              ramMib: 1024,
-              diskGib: 10,
+              cpu: 2,
+              memoryMiB: 2048,
+              diskGiB: 20,
             },
-            source: { _tag: "base", base: "ubuntu" },
+            builder: {},
+            source: {
+              _tag: "base",
+              base: "ubuntu",
+              binding: createHash("sha256").update(image).digest("hex"),
+            },
             taken: [10_000, 10_001],
             machines: [dev, two],
           },
@@ -1705,7 +1744,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           two: "unknown",
         });
         expect(capacity).toContainEqual({
-          resource: "ramMib",
+          resource: "memoryMiB",
           unread: ["two"],
           limit: 4096,
         });

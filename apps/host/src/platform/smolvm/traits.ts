@@ -1,7 +1,7 @@
 import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
-import { RuntimeName, SizeClass } from "@gjermundgaraba/clankerbox-sdk";
+import { RuntimeName } from "@gjermundgaraba/clankerbox-sdk";
 
 export const traits: RuntimeTraits = {
   runtime: RuntimeName.make("smolvm"),
-  sizes: SizeClass.literals,
+  platform: "linux",
 };

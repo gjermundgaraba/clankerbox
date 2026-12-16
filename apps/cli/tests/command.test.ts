@@ -5,7 +5,10 @@ import { describe, layer } from "@effect/vitest";
 import { Capacity, ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
 import { ticking } from "@gjermundgaraba/clankerbox-sdk/testing/clock";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { machine } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
+import {
+  machine,
+  snapshot,
+} from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import { Effect } from "effect";
 import { afterEach, expect } from "vite-plus/test";
@@ -16,7 +19,7 @@ import {
   decodeJsonError,
   serverIn,
   serverUrl,
-  sizes,
+  create,
   writeConfig,
 } from "./support.ts";
 
@@ -71,9 +74,9 @@ describe("commands", () => {
           const dir = yield* scratch;
           const config = yield* writeConfig(dir);
 
-          const stub = server();
+          const stub = server({ snapshots: [snapshot("web")] });
 
-          stub.script("dev", [
+          stub.script("m-1", [
             {
               phase: "failed",
               state: "missing",
@@ -82,7 +85,7 @@ describe("commands", () => {
           ]);
 
           const { code, stdout } = yield* cli(
-            ["create", "dev", ...sizes, "--json", "--config", config],
+            [...create, "--json", "--config", config],
             { server: stub }
           );
 
@@ -92,8 +95,8 @@ describe("commands", () => {
             tag: "Capacity",
             retryable: true,
             action: "createMachine",
-            id: "dev",
-            made: "dev",
+            id: "m-1",
+            made: "m-1",
           });
         })
     );
@@ -104,9 +107,9 @@ describe("commands", () => {
         Effect.gen(function* () {
           const dir = yield* scratch;
           const config = yield* writeConfig(dir);
-          const stub = server();
+          const stub = server({ snapshots: [snapshot("web")] });
 
-          stub.script("dev", [
+          stub.script("m-1", [
             {
               phase: "failed",
               state: "missing",
@@ -118,7 +121,7 @@ describe("commands", () => {
           ]);
 
           const { code, stdout } = yield* cli(
-            ["create", "dev", ...sizes, "--json", "--config", config],
+            [...create, "--json", "--config", config],
             { server: stub }
           );
 
@@ -127,8 +130,8 @@ describe("commands", () => {
             tag: "ScriptFailed",
             message: "setup exited 7",
             action: "createMachine",
-            id: "dev",
-            made: "dev",
+            id: "m-1",
+            made: "m-1",
           });
         })
     );
@@ -139,12 +142,12 @@ describe("commands", () => {
         Effect.gen(function* () {
           const dir = yield* scratch;
           const config = yield* writeConfig(dir);
-          const stub = server();
+          const stub = server({ snapshots: [snapshot("web")] });
 
-          stub.script("dev", ["gone"]);
+          stub.script("m-1", ["gone"]);
 
           const { code, stdout } = yield* cli(
-            ["create", "dev", ...sizes, "--json", "--config", config],
+            [...create, "--json", "--config", config],
             { server: stub }
           );
 
@@ -153,7 +156,7 @@ describe("commands", () => {
             tag: "Superseded",
             by: "deleted",
             retryable: false,
-            id: "dev",
+            id: "m-1",
           });
         })
     );
@@ -211,21 +214,20 @@ describe("commands", () => {
     );
 
     it.effect(
-      "a mutation whose reply is lost says the action may have run, and to read what it made",
+      "a mutation whose reply is lost says the action may have run, without a made-up ID",
       () =>
         Effect.gen(function* () {
           const dir = yield* scratch;
           const config = yield* writeConfig(dir);
-          const stub = server();
+          const stub = server({ snapshots: [snapshot("web")] });
 
-          const { code, stderr } = yield* cli(
-            ["create", "dev", ...sizes, "--config", config],
-            { server: { lost: stub } }
-          );
+          const { code, stderr } = yield* cli([...create, "--config", config], {
+            server: { lost: stub },
+          });
 
           expect(code).toBe(1);
-          expect(stderr).toContain("may have run: read dev to see");
-          expect(stub.held()).toStrictEqual(["dev"]);
+          expect(stderr).toContain("may have run");
+          expect(stub.held()).toStrictEqual(["m-1"]);
         })
     );
 
@@ -235,32 +237,24 @@ describe("commands", () => {
         Effect.gen(function* () {
           const dir = yield* scratch;
           const config = yield* writeConfig(dir);
-          const stub = server();
+          const stub = server({ snapshots: [snapshot("web")] });
 
           const made = yield* cli(
-            [
-              "create",
-              "dev",
-              ...sizes,
-              "--no-wait",
-              "--json",
-              "--config",
-              config,
-            ],
+            [...create, "--no-wait", "--json", "--config", config],
             { server: stub }
           );
 
           const removed = yield* cli(
-            ["delete", "dev", "--no-wait", "--config", config],
+            ["delete", "m-1", "--no-wait", "--config", config],
             { server: stub }
           );
 
           expect(made.code).toBe(0);
           expect(JSON.parse(made.stdout)).toMatchObject({
-            id: "dev",
+            id: "m-1",
             phase: "observing",
           });
-          expect(removed).toMatchObject({ code: 0, stdout: "dev" });
+          expect(removed).toMatchObject({ code: 0, stdout: "m-1" });
           expect(stub.calls).toStrictEqual([
             "machine.create",
             "machine.delete",
@@ -284,8 +278,8 @@ describe("commands", () => {
             server: stub,
           });
 
-          const templates = yield* cli(
-            ["template", "list", "--config", config],
+          const snapshots = yield* cli(
+            ["snapshot", "list", "--config", config],
             {
               server: stub,
             }
@@ -297,10 +291,10 @@ describe("commands", () => {
             stderr: "clankerbox: no machines to list",
           });
           expect(JSON.parse(json.stdout)).toStrictEqual({ machines: [] });
-          expect(templates).toMatchObject({
+          expect(snapshots).toMatchObject({
             code: 0,
             stdout: "",
-            stderr: "clankerbox: no templates to list",
+            stderr: "clankerbox: no snapshots to list",
           });
         })
     );
@@ -331,54 +325,34 @@ describe("commands", () => {
         Effect.gen(function* () {
           const dir = yield* scratch;
           const config = yield* writeConfig(dir);
-          const stub = server();
 
-          stub.script("dev", ["creating"]);
-          stub.script("slow", ["creating"]);
+          const waiting = (...args: string[]) => {
+            const stub = server({ snapshots: [snapshot("web")] });
+            stub.script("m-1", ["creating"]);
+
+            return cli(
+              [...create, "--timeout", "1s", "--config", config, ...args],
+              { server: stub }
+            );
+          };
 
           const [text, json] = yield* Effect.all(
-            [
-              cli(
-                [
-                  "create",
-                  "dev",
-                  ...sizes,
-                  "--timeout",
-                  "1s",
-                  "--config",
-                  config,
-                ],
-                { server: stub }
-              ),
-              cli(
-                [
-                  "create",
-                  "slow",
-                  ...sizes,
-                  "--timeout",
-                  "1s",
-                  "--json",
-                  "--config",
-                  config,
-                ],
-                { server: stub }
-              ),
-            ],
+            [waiting(), waiting("--json")],
             { concurrency: "unbounded" }
           );
 
           expect(text.code).toBe(1);
           expect(text.stderr).toContain(
-            "dev didn't rest within 1s; the request is saved"
+            "m-1 didn't rest within 1s; the request is saved"
           );
           expect(json.code).toBe(1);
           expect(decodeJsonError(json.stdout).error).toMatchObject({
             tag: "Unavailable",
             retryable: false,
             readOnly: false,
-            id: "slow",
+            id: "m-1",
+            made: "m-1",
           });
-          expect(stub.creates).toHaveLength(2);
         })
     );
   });

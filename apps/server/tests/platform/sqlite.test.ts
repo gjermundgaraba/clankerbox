@@ -6,27 +6,14 @@ import { Handle } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { presets } from "@gjermundgaraba/clankerbox-host/testing";
-import {
-  Conflict,
-  Internal,
-  NotFound,
-  sizeClasses,
-} from "@gjermundgaraba/clankerbox-sdk";
+import { Internal, NotFound } from "@gjermundgaraba/clankerbox-sdk";
 import {
   mkdir,
   readDirectory,
   scratch,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import {
-  Arbitrary,
-  DateTime,
-  Effect,
-  Fiber,
-  Option,
-  Result,
-  Schema,
-} from "effect";
+import { Arbitrary, DateTime, Effect, Fiber, Option, Schema } from "effect";
 import { expect } from "vite-plus/test";
 
 import { advancing } from "../../src/chart.ts";
@@ -45,10 +32,9 @@ import type {
   Lease,
   Operation,
   OperationOn,
-  BuildRow,
-  TemplateRow,
 } from "../../src/store.ts";
 import { freshBoot } from "../chart-rows.ts";
+import { standard, expanded } from "../resources.ts";
 
 const withStore = <A, E>(
   stateDir: string,
@@ -72,10 +58,10 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   instance: "0123456789abcdef0123456789abcdef",
   createdAt: DateTime.makeUnsafe("2026-10-04T12:00:00Z"),
   runtime: presets.smolvm.traits.runtime,
-  base: "ubuntu",
+  platform: "linux",
   cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  memoryMiB: 1024,
+  diskGiB: 10,
   host: "linux",
   handle: undefined,
   endpoint: undefined,
@@ -84,7 +70,8 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   prepared: false,
   error: undefined,
   resize: undefined,
-  source: { kind: "base" },
+  source: { type: "base", name: "ubuntu", binding: "digest" },
+  owner: undefined,
   hostKey: undefined,
   undoneAt: undefined,
   labels: undefined,
@@ -101,15 +88,14 @@ const copy = (name: string, fields?: Partial<CopyRow>): CopyRow => ({
   machine: "dev",
   host: "linux",
   handle: undefined,
-  base: "ubuntu",
+  origin: { type: "base", name: "ubuntu" },
+  platform: "linux",
   cpu: 1,
-  ramMib: 1024,
-  diskGib: 10,
+  memoryMiB: 1024,
+  diskGiB: 10,
   state: "publishing.due",
   error: undefined,
-  failedAt: undefined,
   build: name,
-  builderInstance: "private-builder",
   ...fields,
 });
 
@@ -154,6 +140,17 @@ const finishing = (store: Interface, { resource, name }: Operation) =>
 
 const removing = (store: Interface, name: string) =>
   store.advance("machine", name, () => ({ next: "removed", finish: false }));
+
+const insertCopy = Effect.fnUntraced(function* (
+  store: Interface,
+  record: CopyRow
+) {
+  const { build } = record;
+  const builder = row(`builder-${build}`, { owner: build });
+  yield* store.insertMachine(builder, undefined, build);
+  yield* store.insertCopy(record);
+  yield* removing(store, builder.name);
+});
 
 const starting = (boots: number) => (given: MachineRow) =>
   ({
@@ -218,12 +215,8 @@ layer(NodeServices.layer)((it) => {
             prepared: true,
             desired: "stopped",
             error: new Internal({ message: "sshd didn't start" }),
-            resize: { cpu: 2, ramMib: 1024, diskGib: 20 },
-            source: {
-              kind: "copy",
-              name: "built-0123456789abcdef",
-              template: "web@1",
-            },
+            resize: { cpu: 2, memoryMiB: 1024, diskGiB: 20 },
+            platform: "macos",
           }),
           row("copy", {
             createdAt: DateTime.makeUnsafe("2026-10-04T12:01:00Z"),
@@ -233,7 +226,9 @@ layer(NodeServices.layer)((it) => {
         ];
 
         yield* withStore(stateDir, (store) =>
-          Effect.forEach(rows, store.insertMachine, { discard: true })
+          Effect.forEach(rows, (given) => store.insertMachine(given), {
+            discard: true,
+          })
         );
 
         const [listed, one] = yield* withStore(stateDir, (store) =>
@@ -255,7 +250,7 @@ layer(NodeServices.layer)((it) => {
         const held = yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
             yield* store.insertMachine(row("dev"));
-            yield* store.insertCopy(snap);
+            yield* insertCopy(store, snap);
             yield* store.recordBoot("linux", "boot-1");
 
             return yield* begun(store, operation("dev"));
@@ -379,7 +374,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  for (const id of [0, 0x63_62_78_75]) {
+  for (const id of [0, 0x63_62_78_76]) {
     it.effect(
       `a database with application ID ${id} is refused without erasing it`,
       () =>
@@ -439,31 +434,6 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect("a taken machine name is Conflict and writes nothing", () =>
-    Effect.gen(function* () {
-      const stateDir = yield* stateIn;
-      const first = row("dev");
-
-      const [name, rows] = yield* withStore(stateDir, (store) =>
-        Effect.gen(function* () {
-          yield* store.insertMachine(first);
-
-          return [
-            yield* Effect.flip(
-              store.insertMachine(row("dev", { base: "other" }))
-            ),
-            yield* store.machines,
-          ] as const;
-        })
-      );
-
-      expect(name).toStrictEqual(
-        new Conflict({ message: "machine dev exists", id: "dev" })
-      );
-      expect(rows).toStrictEqual([first]);
-    })
-  );
-
   it.effect(
     "machines on one host may hold any endpoint, which their host gives them, and a removed row frees its name",
     () =>
@@ -491,37 +461,6 @@ layer(NodeServices.layer)((it) => {
           "one",
           "two",
         ]);
-      })
-  );
-
-  it.effect(
-    "a create replaces a row left undone, and only that: one still making is Conflict",
-    () =>
-      Effect.gen(function* () {
-        const stateDir = yield* stateIn;
-
-        const undone = row("failed", {
-          state: "undone",
-          error: new Internal({ message: "setup failed" }),
-          undoneAt: DateTime.makeUnsafe("2026-10-04T12:02:00Z"),
-        });
-
-        const fresh = row("failed", { instance: "ffff" });
-
-        const [replaced, refused] = yield* withStore(stateDir, (store) =>
-          Effect.gen(function* () {
-            yield* store.insertMachine(undone);
-            yield* store.insertMachine(fresh);
-
-            return [
-              yield* found(store, "failed"),
-              yield* Effect.flip(store.insertMachine(row("failed"))),
-            ] as const;
-          })
-        );
-
-        expect(replaced).toStrictEqual(fresh);
-        expect(refused._tag).toBe("Conflict");
       })
   );
 
@@ -601,10 +540,11 @@ layer(NodeServices.layer)((it) => {
         instance: "abcd",
         createdAt: DateTime.makeUnsafe("2026-10-04T12:01:00Z"),
         runtime: presets.tart.traits.runtime,
-        base: "macos",
+        owner: undefined,
+        platform: "macos",
         cpu: 8,
-        ramMib: 2048,
-        diskGib: 40,
+        memoryMiB: 2048,
+        diskGiB: 40,
         host: "mac",
         handle: Handle.make("abcd-handle"),
         endpoint: { host: "127.0.0.1", port: 10_001 },
@@ -612,15 +552,19 @@ layer(NodeServices.layer)((it) => {
         state: "undoing.held",
         prepared: true,
         error: new NotFound({ message: "no copy snap", id: "snap" }),
-        resize: sizeClasses.large,
-        source: { kind: "copy", name: "snap", template: "web@2" },
+        resize: expanded,
+        source: { type: "snapshot", name: "web", copy: "snap" },
         hostKey: "key",
         undoneAt: DateTime.makeUnsafe("2026-10-04T12:02:00Z"),
       } as const;
 
       const written = yield* withStore(stateDir, (store) =>
         Effect.gen(function* () {
-          yield* store.insertMachine(row("dev"));
+          yield* store.insertMachine(
+            row("dev", { owner: "builder" }),
+            undefined,
+            "web"
+          );
           yield* store.advance("machine", "dev", (given) => ({
             next: { ...given, ...fields },
             finish: false,
@@ -643,7 +587,7 @@ layer(NodeServices.layer)((it) => {
         yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
             yield* store.insertMachine(row("dev"));
-            yield* store.insertCopy(copy("snap"));
+            yield* insertCopy(store, copy("snap"));
           })
         );
 
@@ -682,11 +626,11 @@ layer(NodeServices.layer)((it) => {
         const store = yield* open({ stateDir: yield* stateIn });
 
         yield* store.insertMachine(row("subject"));
-        yield* store.insertCopy(copy("subject"));
+        yield* insertCopy(store, copy("subject"));
 
         for (const name of ["one", "two"]) {
           yield* store.insertMachine(row(name));
-          yield* store.insertCopy(copy(name));
+          yield* insertCopy(store, copy(name));
         }
 
         let held: readonly Operation[] = [];
@@ -814,81 +758,6 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a begin that shares a row that is gone is decided again with that lease, and one that still begins writes nothing",
-    () =>
-      Effect.gen(function* () {
-        const stateDir = yield* stateIn;
-
-        const source = {
-          resource: "copy",
-          name: "snap",
-          mode: "share",
-        } as const;
-
-        const [told, refused, stubborn, after, held] = yield* withStore(
-          stateDir,
-          (store) =>
-            Effect.gen(function* () {
-              yield* store.insertMachine(row("dev"));
-              yield* store.insertMachine(row("other"));
-
-              let seen: Lease | undefined;
-
-              const answer = yield* store.advance(
-                "machine",
-                "dev",
-                (given, _op, gone) => {
-                  seen = gone;
-
-                  return gone === undefined
-                    ? {
-                        next: given,
-                        begin: operation("dev", {
-                          kind: "make",
-                          leases: [...operation("dev").leases, source],
-                        }),
-                        finish: false,
-                      }
-                    : { next: { ...given, cpu: 7 }, finish: false };
-                }
-              );
-
-              const failed = yield* Effect.flip(
-                store.advance("machine", "other", (given) => ({
-                  next: { ...given, cpu: 9 },
-                  begin: operation("other", {
-                    kind: "make",
-                    leases: [...operation("other").leases, source],
-                  }),
-                  finish: false,
-                }))
-              );
-
-              return [
-                seen,
-                answer,
-                failed,
-                [yield* found(store, "dev"), yield* found(store, "other")],
-                [
-                  yield* store.operationOn("machine", "dev"),
-                  yield* store.operationOn("machine", "other"),
-                ],
-              ] as const;
-            })
-        );
-
-        expect(told).toStrictEqual(source);
-        expect(refused.at).toBe("written");
-        expect(stubborn._tag).toBe("Internal");
-        expect(after.map(({ cpu }) => cpu)).toStrictEqual([
-          7,
-          row("other").cpu,
-        ]);
-        expect(held).toStrictEqual([Option.none(), Option.none()]);
-      })
-  );
-
-  it.effect(
     "operationOn reads the oldest operation of a resource, and of no other",
     () =>
       Effect.gen(function* () {
@@ -1005,15 +874,13 @@ layer(NodeServices.layer)((it) => {
 
         const left = yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
-            yield* store.insertMachine(
-              row("dev", { resize: sizeClasses.small })
-            );
+            yield* store.insertMachine(row("dev", { resize: standard }));
             yield* store.advance("machine", "dev", (given) => ({
               next: { ...given, resize: undefined },
               begin: {
                 ...operation("dev"),
                 kind: "resize",
-                to: sizeClasses.small,
+                to: standard,
               },
               finish: false,
             }));
@@ -1029,7 +896,7 @@ layer(NodeServices.layer)((it) => {
         expect(left.resize).toBeUndefined();
         expect(Option.getOrUndefined(resizing)).toMatchObject({
           kind: "resize",
-          to: sizeClasses.small,
+          to: standard,
         });
       })
   );
@@ -1046,7 +913,7 @@ layer(NodeServices.layer)((it) => {
             Effect.gen(function* () {
               yield* store.insertMachine(row("dev"));
               yield* store.insertMachine(row("kept"));
-              yield* store.insertCopy(copy("snap"));
+              yield* insertCopy(store, copy("snap"));
 
               yield* beginning(store, operation("dev"));
 
@@ -1107,12 +974,11 @@ layer(NodeServices.layer)((it) => {
               ["deleted", "snap"],
               (name) =>
                 Effect.andThen(
-                  store.insertCopy(copy(name)),
+                  insertCopy(store, copy(name)),
                   told(name, {
                     type: "read",
                     boot: freshBoot("boot-1"),
                     id: name,
-                    at: DateTime.makeUnsafe(0),
                   })
                 ),
               { discard: true }
@@ -1125,7 +991,6 @@ layer(NodeServices.layer)((it) => {
                 told(name, {
                   type: "reported",
                   status: "done",
-                  at: DateTime.makeUnsafe(0),
                 }),
               { discard: true }
             );
@@ -1143,7 +1008,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "expire takes undone machines and failed copies from before the time it is given, and nothing else",
+    "expiry removes old failed machine rows but keeps outstanding snapshot cleanup",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
@@ -1154,17 +1019,16 @@ layer(NodeServices.layer)((it) => {
         const failedRow = (name: string, undoneAt: DateTime.Utc) =>
           row(name, { state: "undone", error, undoneAt });
 
-        const failedCopy = (name: string, failedAt: DateTime.Utc) =>
-          copy(name, { state: "failed", error, failedAt });
-
         const [machines, copies] = yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
             yield* store.insertMachine(failedRow("old", earlier));
             yield* store.insertMachine(failedRow("at", before));
             yield* store.insertMachine(row("live", { state: "made.failed" }));
-            yield* store.insertCopy(failedCopy("old", earlier));
-            yield* store.insertCopy(failedCopy("at", before));
-            yield* store.insertCopy(copy("ready", { state: "ready" }));
+            yield* insertCopy(
+              store,
+              copy("failed", { state: "failed", error })
+            );
+            yield* insertCopy(store, copy("ready", { state: "ready" }));
             yield* store.expire(before);
 
             return [
@@ -1175,37 +1039,34 @@ layer(NodeServices.layer)((it) => {
         );
 
         expect(machines.toSorted()).toStrictEqual(["at", "live"]);
-        expect(copies.toSorted()).toStrictEqual(["at", "ready"]);
+        expect(copies.toSorted()).toStrictEqual(["failed", "ready"]);
       })
   );
 
-  it.effect("a copy survives every leaf and is unique per build and host", () =>
+  it.effect("a copy survives every leaf and is unique per build", () =>
     Effect.gen(function* () {
       const stateDir = yield* stateIn;
-      const failedAt = DateTime.makeUnsafe("2026-10-04T14:00:00Z");
       const error = new Internal({ message: "ENOSPC" });
 
       const rows = copyChart.leaves.map((state) =>
         copy(state, {
           state,
-          ...(state === "failed" ? { error, failedAt } : {}),
-          ...(state.startsWith("discarding") ? { error } : {}),
+          ...(state === "failed" || state.startsWith("discarding")
+            ? { error }
+            : {}),
         })
       );
 
       const store = yield* open({ stateDir });
-      yield* Effect.forEach(rows, store.insertCopy, { discard: true });
+      yield* Effect.forEach(rows, (given) => insertCopy(store, given), {
+        discard: true,
+      });
       const listed = yield* store.copies;
       expect(
         listed.toSorted((a, b) => a.name.localeCompare(b.name))
       ).toStrictEqual(rows.toSorted((a, b) => a.name.localeCompare(b.name)));
-      const second = copy("second", { build: "ready", host: "other" });
-      yield* store.insertCopy(second);
       yield* Effect.flip(
-        store.insertCopy(copy("duplicate", { build: "ready" }))
-      );
-      expect(yield* store.findBuildCopy("ready", "other")).toStrictEqual(
-        Option.some(second)
+        store.insertCopy(copy("duplicate", { build: "ready", host: "other" }))
       );
       expect(yield* store.findCopy("duplicate")).toStrictEqual(Option.none());
     })
@@ -1216,17 +1077,16 @@ layer(NodeServices.layer)((it) => {
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
-        const failedAt = DateTime.makeUnsafe("2026-10-04T14:00:00Z");
         const error = new Internal({ message: "EBUSY" });
 
         const [failed, cleared, other, none] = yield* withStore(
           stateDir,
           (store) =>
             Effect.gen(function* () {
-              yield* store.insertCopy(copy("snap"));
-              yield* store.insertCopy(copy("other"));
+              yield* insertCopy(store, copy("snap"));
+              yield* insertCopy(store, copy("other"));
               yield* store.advance("copy", "snap", (given) => ({
-                next: { ...given, state: "failed", error, failedAt },
+                next: { ...given, state: "failed", error },
                 finish: false,
               }));
 
@@ -1237,7 +1097,6 @@ layer(NodeServices.layer)((it) => {
                   ...given,
                   state: "deleting.due",
                   error: undefined,
-                  failedAt: undefined,
                 },
                 finish: false,
               }));
@@ -1255,7 +1114,7 @@ layer(NodeServices.layer)((it) => {
         );
 
         expect(failed).toStrictEqual(
-          Option.some(copy("snap", { state: "failed", error, failedAt }))
+          Option.some(copy("snap", { state: "failed", error }))
         );
         expect(cleared).toStrictEqual(
           Option.some(copy("snap", { state: "deleting.due" }))
@@ -1296,94 +1155,6 @@ layer(NodeServices.layer)((it) => {
         expect(first).toStrictEqual(Option.some("boot-1"));
         expect(second).toStrictEqual(Option.some("boot-2"));
         expect(other).toStrictEqual(Option.none());
-      })
-  );
-
-  it.effect(
-    "a template's row and its builds round-trip through a reopen, a change writes what it decides or nothing, and a removal takes its builds",
-    () =>
-      Effect.gen(function* () {
-        const stateDir = yield* stateIn;
-
-        const ready: BuildRow = {
-          number: 1,
-          createdAt: DateTime.makeUnsafe("2026-10-04T12:00:00Z"),
-          phase: "ready",
-          error: undefined,
-          host: "linux",
-          builder: "building-0123456789abcdef",
-          base: "ubuntu",
-          cpu: 2,
-          ramMib: 4096,
-          diskGib: 20,
-          setupTimeoutSeconds: 600,
-        };
-
-        const failed: BuildRow = {
-          number: 2,
-          createdAt: DateTime.makeUnsafe("2026-10-04T12:05:00Z"),
-          phase: "failed",
-          error: new Internal({ message: "setup exited 3" }),
-          host: "linux",
-          builder: undefined,
-          base: "debian",
-          cpu: 1,
-          ramMib: 1024,
-          diskGib: 10,
-          setupTimeoutSeconds: undefined,
-        };
-
-        const web: TemplateRow = {
-          name: "web",
-          createdAt: DateTime.makeUnsafe("2026-10-04T12:00:00Z"),
-          builds: [ready, failed],
-        };
-
-        const api: TemplateRow = {
-          name: "api",
-          createdAt: web.createdAt,
-          builds: [ready],
-        };
-
-        const rebuilt: TemplateRow = {
-          ...web,
-          builds: [{ ...failed, number: 3 }],
-        };
-
-        const [refused, unchanged] = yield* withStore(stateDir, (store) =>
-          Effect.gen(function* () {
-            yield* store.advanceTemplate("web", () => Result.succeed(web));
-            yield* store.advanceTemplate("api", () => Result.succeed(api));
-
-            const conflict = yield* Effect.flip(
-              store.advanceTemplate("web", () =>
-                Result.fail(new Conflict({ message: "building", id: "web" }))
-              )
-            );
-
-            return [conflict, yield* store.findTemplate("web")] as const;
-          })
-        );
-
-        const [reopened, removed] = yield* withStore(stateDir, (store) =>
-          Effect.gen(function* () {
-            const read = yield* store.templates;
-
-            yield* store.advanceTemplate("web", () =>
-              Result.succeed("removed")
-            );
-            yield* store.advanceTemplate("web", () => Result.succeed(rebuilt));
-
-            return [read, yield* store.templates] as const;
-          })
-        );
-
-        expect(refused).toStrictEqual(
-          new Conflict({ message: "building", id: "web" })
-        );
-        expect(unchanged).toStrictEqual(Option.some(web));
-        expect(reopened).toStrictEqual([api, web]);
-        expect(removed).toStrictEqual([api, rebuilt]);
       })
   );
 });

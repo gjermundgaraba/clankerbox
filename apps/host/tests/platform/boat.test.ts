@@ -12,7 +12,7 @@ import path from "node:path";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
-import { sizeClasses, WrongState } from "@gjermundgaraba/clankerbox-sdk";
+import { WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import type { Scope } from "effect";
 import {
@@ -23,7 +23,6 @@ import {
   Exit,
   Fiber,
   Layer,
-  Logger,
   Option,
   Redacted,
   Schedule,
@@ -40,17 +39,17 @@ import * as BoatApi from "../../src/platform/boat/api.ts";
 import {
   BoatSettings,
   endpointOf,
-  image,
   make,
 } from "../../src/platform/boat/boat.ts";
 import { SweepEvery } from "../../src/platform/boat/tombstones.ts";
 import { Handle, Runtime, stateIn } from "../../src/runtime.ts";
 import type { Interface, RuntimeError, Target } from "../../src/runtime.ts";
-import { fakeBoat } from "../fake-boat.ts";
+import { fakeBoat, image } from "../fake-boat.ts";
 import type { FakeBoat, FakeBoatOptions } from "../fake-boat.ts";
 import { cutAndLeftRunning } from "../guest-processes.ts";
 import { finished, runner } from "../operations-kit.ts";
 import { runtimeContract } from "../runtime-contract.ts";
+import { initialSizes, grownSizes, largerSizes } from "../sizes.ts";
 import { stallingHttp } from "../stalling-http.ts";
 
 const services = Layer.mergeAll(
@@ -86,7 +85,8 @@ const onFakeBoatWith = (options: Omit<FakeBoatOptions, "dir">) =>
 runtimeContract({
   name: "boat",
   image,
-  sizes: sizeClasses.small,
+  sizes: initialSizes,
+  larger: largerSizes,
   fixture: Effect.suspend(() => {
     const http = stallingHttp(NodeHttpClient.layerNodeHttp);
 
@@ -103,7 +103,7 @@ const instanceOf = (seed: string) =>
 
 const made = (runtime: Interface, name: string) =>
   Effect.gen(function* () {
-    const machine = { name, instance: instanceOf(name), ...sizeClasses.small };
+    const machine = { name, instance: instanceOf(name), ...initialSizes };
 
     const { handle } = yield* runtime.make(
       machine,
@@ -328,12 +328,10 @@ describe("the boat runtime over fake boat", () => {
 
           const resized = boat.calls.length;
 
-          yield* runtime.resize(machine, sizeClasses.large);
+          yield* runtime.resize(machine, largerSizes);
 
           expect(startsSince(boat, resized)).toBe(1);
-          expect(yield* runtime.sizes(machine)).toStrictEqual(
-            sizeClasses.large
-          );
+          expect(yield* runtime.sizes(machine)).toStrictEqual(largerSizes);
           expect(boat.sandboxes.get(machine.handle)?.running).toBe(false);
 
           yield* boat.keepStoppedFor(0);
@@ -461,7 +459,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "publish joins a pending save of this builder, but refuses the same name for a different builder",
+    "publish refuses a reserved name already in use and never deletes another save",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -472,10 +470,7 @@ describe("the boat runtime over fake boat", () => {
           yield* runtime.stop(machine);
           yield* boat.saveAs(machine.handle, name, "2 seconds");
 
-          const handle = yield* runtime.publish(machine, copy);
-
-          expect(handle).toBe(name);
-          expect(boat.snapshots.get(handle)?.status).toBe("ready");
+          const handle = name;
           const other = yield* made(runtime, "other");
           yield* runtime.stop(other);
 
@@ -500,7 +495,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "builder removal prunes a late save but preserves the disk a new machine boots with a key of its own",
+    "only exact cleanup after restart removes a late save and preserves the disk a new machine boots with a key of its own",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -540,21 +535,28 @@ describe("the boat runtime over fake boat", () => {
           const removed = yield* finished(host, {
             _tag: "remove",
             machine: source,
-            keep: [handle],
           });
 
           expect(removed.status).toBe("done");
           expect(boat.sandboxes.has(source.handle)).toBe(false);
-          expect([...boat.snapshots.keys()]).toStrictEqual([handle]);
+          expect(boat.snapshots.size).toBe(2);
+          expect(late.outcome.cleared).toBeUndefined();
 
           const restarted = Context.get(
             yield* Layer.build(Layer.provide(boat.layer, services)),
             Runtime
           );
 
+          const lost = { name: "late", instance: instanceOf("late") };
+          yield* restarted.deleteCopy({
+            ...lost,
+            handle: restarted.derivedCopyHandle(lost),
+          });
+          expect([...boat.snapshots.keys()]).toStrictEqual([handle]);
+
           const origin = {
             _tag: "copy",
-            copy: { ...build, ...sizeClasses.small, handle },
+            copy: { ...build, ...initialSizes, handle },
           } as const;
 
           const name = "working";
@@ -563,7 +565,7 @@ describe("the boat runtime over fake boat", () => {
           const machine = {
             name,
             instance: instanceOf(name),
-            ...sizeClasses.medium,
+            ...grownSizes,
           };
 
           const copy = yield* restarted.make(machine, origin, 10_022);
@@ -571,7 +573,7 @@ describe("the boat runtime over fake boat", () => {
           expect(startsSince(boat, from)).toBe(1);
           expect(
             yield* restarted.sizes({ ...machine, handle: copy.handle })
-          ).toStrictEqual(sizeClasses.medium);
+          ).toStrictEqual(grownSizes);
           expect(
             readFileSync(path.join(rootOf(boat, copy.handle), "marker"), "utf8")
           ).toBe("kept\n");
@@ -582,7 +584,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "a cut publication leaves its save among the builder’s copies, where deletion conflicts until the save ends",
+    "a cut publication leaves its save at its reserved destination, where deletion conflicts until the save ends",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -605,8 +607,8 @@ describe("the boat runtime over fake boat", () => {
 
           expect(Date.now() - cutAt).toBeLessThan(1000);
 
-          const [saving] = yield* runtime.copiesOf(source);
-          const left = yield* Effect.orDie(Effect.fromNullishOr(saving));
+          const lost = { name: "build", instance: instanceOf("build") };
+          const left = { ...lost, handle: runtime.derivedCopyHandle(lost) };
           const refused = yield* Effect.flip(runtime.deleteCopy(left));
 
           yield* runtime.deleteCopy(left).pipe(
@@ -633,15 +635,13 @@ describe("the boat runtime over fake boat", () => {
 
           yield* runtime.stop(machine);
           yield* boat.dropAnswer("resume");
-          yield* runtime.resize(machine, sizeClasses.medium);
+          yield* runtime.resize(machine, grownSizes);
 
           expect(boat.sandboxes.get(machine.handle)).toMatchObject({
             type: "default",
             running: false,
           });
-          expect(yield* runtime.sizes(machine)).toStrictEqual(
-            sizeClasses.medium
-          );
+          expect(yield* runtime.sizes(machine)).toStrictEqual(grownSizes);
         })
       ),
     30_000
@@ -659,7 +659,7 @@ describe("the boat runtime over fake boat", () => {
 
             yield* runtime.stop(machine);
             yield* boat.loseRequest("resume");
-            yield* runtime.resize(machine, sizeClasses.medium);
+            yield* runtime.resize(machine, grownSizes);
 
             expect(resumes.map(([line]) => line)).toStrictEqual([
               `POST /sandboxes/${machine.handle}/resume lost`,
@@ -704,7 +704,7 @@ describe("the boat runtime over fake boat", () => {
             const from = boat.starts();
 
             const failed = yield* Effect.flip(
-              runtime.resize(machine, sizeClasses.medium)
+              runtime.resize(machine, grownSizes)
             );
 
             expect(failed).toMatchObject({ _tag: "Internal" });
@@ -741,7 +741,7 @@ describe("the boat runtime over fake boat", () => {
           const from = boat.starts();
 
           const failed = yield* Effect.flip(
-            runtime.resize(machine, sizeClasses.medium)
+            runtime.resize(machine, grownSizes)
           );
 
           expect(failed.message).toContain("none of 3 resizes");
@@ -842,57 +842,6 @@ describe("the boat runtime over fake boat", () => {
           });
           expect(single).toStrictEqual([`GET /sandboxes/${a.handle}`]);
           expect(several).toStrictEqual(["GET /sandboxes?"]);
-        })
-      ),
-    30_000
-  );
-
-  it.live(
-    "lists no snapshot named cbx- by hand among a machine's copies, and asks for saved snapshots by name prefix alone",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const machine = yield* made(runtime, "dev");
-
-          yield* runtime.stop(machine);
-          yield* boat.saveAs(machine.handle, "cbx-before-upgrade");
-
-          expect(yield* runtime.copiesOf(machine)).toStrictEqual([]);
-          expect(
-            new Set(
-              boat.requests.flatMap(({ method, path: at }) =>
-                method === "GET" && at.startsWith("/saved-snapshots?")
-                  ? [at]
-                  : []
-              )
-            )
-          ).toStrictEqual(new Set(["/saved-snapshots?namePrefix=cbx-"]));
-        })
-      ),
-    30_000
-  );
-
-  it.live(
-    "reads of a saved snapshot only its name and source, and fails a list of a machine's copies on one it can't read only when the mark claims it",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const machine = yield* made(runtime, "dev");
-          const other = yield* made(runtime, "other");
-          const elsewhere = `cbx-${instanceOf("elsewhere")}`;
-          const broken = `cbx-${instanceOf("broken")}`;
-
-          yield* boat.malformedSnapshot(elsewhere, "bx_other");
-          yield* boat.malformedSnapshot("cbx-by-hand", 7);
-
-          const listed = yield* runtime.copiesOf(other);
-
-          yield* boat.malformedSnapshot(broken, 7);
-
-          const failed = yield* Effect.flip(runtime.copiesOf(machine));
-
-          expect(listed).toStrictEqual([]);
-          expect(failed.message).toContain(broken);
         })
       ),
     30_000
@@ -1333,6 +1282,15 @@ const scriptedBoat = (
         return HttpClientResponse.fromWeb(
           request,
           answer(route) ??
+            (route === "GET /saved-snapshots/operator-base"
+              ? Response.json({
+                  snapshot: {
+                    name: "operator-base",
+                    status: "ready",
+                    snapshotId: "frozen",
+                  },
+                })
+              : undefined) ??
             (route === "GET /limits"
               ? Response.json(boatLimits)
               : Response.json(
@@ -1389,10 +1347,10 @@ describe("a boat make of sizes no type gives", () => {
               name: "dev",
               instance: bx1.instance,
               cpu: 1,
-              ramMib: 4096,
-              diskGib: 80,
+              memoryMiB: 4096,
+              diskGiB: 80,
             },
-            { _tag: "image", image: "ubuntu-24.04" },
+            { _tag: "image", image },
             10_022
           )
         );
@@ -1429,8 +1387,8 @@ describe("a boat make of a type the account's plan no longer offers", () => {
 
         const refused = yield* Effect.flip(
           runtime.make(
-            { name: "dev", instance: bx1.instance, ...sizeClasses.small },
-            { _tag: "image", image: "ubuntu-24.04" },
+            { name: "dev", instance: bx1.instance, ...initialSizes },
+            { _tag: "image", image },
             10_022
           )
         );
@@ -1583,51 +1541,6 @@ describe("a boat refusal that asks to be waited out", () => {
           ).toHaveLength(1);
         }
       })
-  );
-});
-
-describe("a boat saved-snapshot list holding a record the host can't read", () => {
-  it.effect(
-    "names it by its name, or as one with none, and quotes nothing of its body",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const planted = "PLANTED-TOKEN-7f3a";
-          const logged: string[] = [];
-
-          const { runtime } = yield* scriptedBoat((route) => {
-            if (route === "GET /saved-snapshots") {
-              return Response.json({
-                snapshots: [
-                  { secretEnv: { API_TOKEN: planted } },
-                  { name: 7, secret: planted },
-                ],
-              });
-            }
-
-            return route === "GET /sandboxes"
-              ? Response.json({ sandboxes: [] })
-              : undefined;
-          });
-
-          yield* Effect.exit(runtime.copiesOf(bx1)).pipe(
-            Effect.provide(
-              Logger.layer([
-                Logger.make(({ message }) => {
-                  logged.push(String(message));
-                }),
-              ])
-            )
-          );
-
-          expect(logged.filter((line) => line.includes(planted))).toStrictEqual(
-            []
-          );
-          expect(logged.map((line) => line.split(", which")[0])).toStrictEqual([
-            "GET /saved-snapshots answered saved snapshot a record with no name",
-          ]);
-        })
-      )
   );
 });
 
@@ -1823,7 +1736,7 @@ describe("a boat resize refused as running while boat reads the sandbox archived
           });
 
           const resizing = yield* Effect.forkChild(
-            runtime.resize({ ...bx1, ...sizeClasses.small }, sizeClasses.medium)
+            runtime.resize({ ...bx1, ...initialSizes }, grownSizes)
           );
 
           yield* TestClock.adjust("100 millis");
@@ -1861,7 +1774,7 @@ describe("a boat resize of a sandbox boat moves", () => {
         });
 
         const ended = yield* endedWithin(
-          runtime.resize({ ...bx1, ...sizeClasses.small }, sizeClasses.medium),
+          runtime.resize({ ...bx1, ...initialSizes }, grownSizes),
           "1 minute"
         );
 

@@ -1,15 +1,6 @@
 import { it } from "@effect/vitest";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
-import {
-  Clock,
-  DateTime,
-  Duration,
-  Effect,
-  Exit,
-  Fiber,
-  Layer,
-  Result,
-} from "effect";
+import { Clock, Duration, Effect, Exit, Fiber, Layer, Result } from "effect";
 import { HttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect } from "vite-plus/test";
@@ -26,16 +17,14 @@ import {
   Unavailable,
   Unconfirmed,
   version,
-  RuntimeName,
 } from "../src/index.ts";
-import type { ExecRequest, MachineSpec } from "../src/index.ts";
+import type { ExecRequest, SnapshotRequest } from "../src/index.ts";
 import { elapsing, ticking } from "./clock.ts";
 import {
-  build,
   machine,
   Silent,
   stubServer,
-  template,
+  snapshot,
   transport,
 } from "./stub-server.ts";
 import type { Endpoint, StubServer, StubServerOptions } from "./stub-server.ts";
@@ -44,7 +33,7 @@ import { callerToken } from "./tls.ts";
 const stubs: StubServer[] = [];
 
 const server = (options?: StubServerOptions) => {
-  const stub = stubServer(options);
+  const stub = stubServer({ snapshots: [snapshot("web")], ...options });
 
   stubs.push(stub);
 
@@ -73,16 +62,14 @@ const clocked = <A, E>(wait: Effect.Effect<A, E>) =>
     return { answer, elapsed: Duration.millis(ended - started) };
   });
 
-const spec: MachineSpec = {
-  base: "ubuntu",
-  runtime: RuntimeName.make("smolvm"),
-  size: "small",
-};
+const sizes = { cpu: 4, memoryMiB: 8192, diskGiB: 80 };
+const spec = { snapshot: "web", ...sizes };
 
-const webBuild = {
-  template: "web",
+const webBuild: SnapshotRequest = {
+  name: "web",
+  source: { type: "base", name: "ubuntu", platform: "linux" },
   setup: { script: "#!/bin/sh\n" },
-  ...spec,
+  ...sizes,
 };
 
 const scriptFailed = new ScriptFailed({
@@ -160,40 +147,23 @@ describe("client", () => {
             yield* client.listHosts();
             yield* client.listMachines();
             yield* client.getCapacity();
-            yield* client.createMachine({ ...spec, id: "dev" });
-            yield* client.getMachine({ id: "dev" });
-            yield* client.startMachine({ id: "dev" });
-            yield* client.stopMachine({ id: "dev" });
-            yield* client.resizeMachine({ id: "dev", size: "medium" });
-            yield* client.buildTemplate(webBuild);
-            yield* client.listTemplates();
-            yield* client.getTemplate({ id: "web" });
-            yield* client.createMachine({ id: "cloned", template: "web" });
-            yield* client.deleteTemplate({ id: "web" });
-            yield* client.deleteMachine({ id: "dev" });
+            const { id } = yield* client.createMachine(spec);
+            yield* client.getMachine({ id });
+            yield* client.startMachine({ id });
+            yield* client.stopMachine({ id });
+            yield* client.resizeMachine({ id, ...sizes });
+            const op = yield* client.createSnapshot(webBuild);
+            yield* client.getSnapshotOperation({ id: op.id });
+            yield* client.listSnapshots();
+            yield* client.getSnapshot({ id: "web" });
+            yield* client.deleteSnapshot({ id: "web" });
+            yield* client.deleteMachine({ id });
           })
         );
 
-        expect(stub.calls).toContain("template.get");
+        expect(stub.calls).toContain("snapshot.get");
         expect(stub.versions).toStrictEqual(stub.calls.map(() => version));
       })
-    );
-
-    it.effect(
-      "a create from a template sends the template and the sizes given, and no base",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ templates: [template("web")] });
-
-          const made = yield* withClient(stub, (client) =>
-            client.createMachine({ id: "box", template: "web", size: "medium" })
-          );
-
-          expect(stub.creates).toStrictEqual([
-            { id: "box", template: "web", size: "medium" },
-          ]);
-          expect(made).toMatchObject({ template: "web@1", ramMib: 8192 });
-        })
     );
 
     it.effect("labels go with a create, and a list takes a filter", () =>
@@ -203,8 +173,8 @@ describe("client", () => {
 
         const seen = yield* withClient(stub, (client) =>
           Effect.gen(function* () {
-            yield* client.createMachine({ ...spec, id: "dev", labels });
-            yield* client.createMachine({ ...spec, id: "plain" });
+            yield* client.createMachine({ ...spec, labels });
+            yield* client.createMachine(spec);
 
             return {
               web: yield* client.listMachines({ labels: { app: "web" } }),
@@ -216,15 +186,12 @@ describe("client", () => {
           })
         );
 
-        expect(
-          stub.creates.map(({ id, labels: given }) => [id, given])
-        ).toStrictEqual([
-          ["dev", labels],
-          ["plain", undefined],
+        expect(stub.creates).toStrictEqual([{ ...spec, labels }, spec]);
+        expect(seen.web).toMatchObject([
+          { id: "m-1", origin: { type: "snapshot", name: "web" }, ...sizes },
         ]);
-        expect(seen.web.map(({ id }) => id)).toStrictEqual(["dev"]);
         expect(seen.prod).toStrictEqual([]);
-        expect(seen.all.map(({ id }) => id)).toStrictEqual(["dev", "plain"]);
+        expect(seen.all.map(({ id }) => id)).toStrictEqual(["m-1", "m-2"]);
         expect(seen.all[0]?.labels).toStrictEqual(labels);
         expect(seen.all[1]).not.toHaveProperty("labels");
       })
@@ -339,14 +306,13 @@ describe("client", () => {
         Effect.gen(function* () {
           const error = yield* withClient(
             server({ bases: ["macos"] }),
-            (client) =>
-              Effect.flip(client.createMachine({ ...spec, id: "dev" }))
+            (client) => Effect.flip(client.createSnapshot(webBuild))
           );
 
           expect(error._tag).toBe("NotOffered");
           expect(error).toMatchObject({
-            action: "createMachine",
-            id: "dev",
+            action: "createSnapshot",
+            id: "web",
             base: "ubuntu",
           });
           expect(error).not.toHaveProperty("made");
@@ -365,29 +331,6 @@ describe("client", () => {
 
           expect(error._tag).toBe("Invalid");
           expect(error).toMatchObject({ action: "startMachine" });
-          expect(stub.calls).toStrictEqual([]);
-        })
-    );
-
-    it.effect(
-      "a create that doesn't encode says once what is wrong with what it names, a template or a base",
-      () =>
-        Effect.gen(function* () {
-          const stub = server();
-
-          const refused = yield* withClient(stub, (client) =>
-            Effect.all([
-              Effect.flip(
-                client.createMachine({ id: "2dev", template: "web" })
-              ),
-              Effect.flip(client.createMachine({ ...spec, id: "2dev" })),
-            ])
-          );
-
-          expect(refused.map(({ message }) => message)).toStrictEqual([
-            `createMachine 2dev: the request doesn't match the action's input: a name is 1 to 62 characters: it starts with a letter, then letters, digits and '-', with no '--' and no '-' at the end\n  at ["id"]`,
-            `createMachine 2dev: the request doesn't match the action's input: a name is 1 to 62 characters: it starts with a letter, then letters, digits and '-', with no '--' and no '-' at the end\n  at ["id"]`,
-          ]);
           expect(stub.calls).toStrictEqual([]);
         })
     );
@@ -417,7 +360,6 @@ describe("client", () => {
               Effect.flip(
                 client.createMachine({
                   ...spec,
-                  id: "new",
                   labels: { "Bad Key": "x" },
                 })
               ),
@@ -480,7 +422,7 @@ describe("client", () => {
           });
 
           const error = yield* withClient(stub, (client) =>
-            Effect.flip(client.createMachine({ ...spec, id: "dev" }))
+            Effect.flip(client.createMachine(spec))
           );
 
           expect(error).toStrictEqual(
@@ -488,7 +430,6 @@ describe("client", () => {
               message: "no host answered",
               readOnly: true,
               action: "createMachine",
-              id: "dev",
             })
           );
           expect(retryable(error)).toBe(true);
@@ -528,16 +469,16 @@ describe("client", () => {
         Effect.gen(function* () {
           const stub = server({
             refuse: {
-              createMachine: new Conflict({ message: "dev exists", id: "dev" }),
+              createSnapshot: new Conflict({ message: "web busy", id: "web" }),
             },
           });
 
           const error = yield* withClient(stub, (client) =>
-            Effect.flip(client.createMachine({ ...spec, id: "dev" }))
+            Effect.flip(client.createSnapshot(webBuild))
           );
 
           expect(error._tag).toBe("Conflict");
-          expect(error).toMatchObject({ id: "dev" });
+          expect(error).toMatchObject({ id: "web" });
           expect(error).not.toHaveProperty("made");
         })
     );
@@ -568,20 +509,21 @@ describe("client", () => {
 
   describe("no reply", () => {
     it.effect(
-      "a mutation whose reply is lost is Unavailable, names the ID, and is not retried",
+      "a mutation whose reply is lost is Unavailable, has no generated ID, and is not retried",
       () =>
         Effect.gen(function* () {
           const stub = server();
 
           const error = yield* withClient({ lost: stub }, (client) =>
-            Effect.flip(client.createMachine({ ...spec, id: "dev" }))
+            Effect.flip(client.createMachine(spec))
           );
 
           expect(error._tag).toBe("Unavailable");
           expect(retryable(error)).toBe(false);
-          expect(error.message).toContain("read dev");
           expect(error.message).toContain("may have run");
-          expect(error).toMatchObject({ readOnly: false, made: "dev" });
+          expect(error).toMatchObject({ readOnly: false });
+          expect(error).not.toHaveProperty("made");
+          expect(stub.held()).toStrictEqual(["m-1"]);
           expect(stub.calls).toStrictEqual(["machine.create"]);
         })
     );
@@ -628,7 +570,7 @@ describe("client", () => {
             );
 
             const made = yield* withClient({ gateway }, (client) =>
-              Effect.flip(client.createMachine({ ...spec, id: "dev" }))
+              Effect.flip(client.createMachine(spec))
             );
 
             expect(read._tag, `${gateway}`).toBe("Unavailable");
@@ -636,7 +578,6 @@ describe("client", () => {
             expect(made, `${gateway}`).toMatchObject({
               _tag: "Unavailable",
               readOnly: false,
-              made: "dev",
             });
             expect(made.message).toContain("may have run");
           }
@@ -676,7 +617,7 @@ describe("client", () => {
     );
 
     it.effect(
-      "a mutation that outlasts the reply timeout is a lost reply, naming the ID to read",
+      "a mutation that outlasts the reply timeout is a lost reply, with no ID to read",
       () =>
         Effect.gen(function* () {
           const silent = new Silent();
@@ -685,8 +626,7 @@ describe("client", () => {
             "50 millis",
             withClient(
               silent,
-              (client) =>
-                Effect.flip(client.createMachine({ ...spec, id: "dev" })),
+              (client) => Effect.flip(client.createMachine(spec)),
               { replyTimeout: Duration.millis(50) }
             ),
             silent.reached
@@ -695,7 +635,7 @@ describe("client", () => {
           expect(error._tag).toBe("Unavailable");
           expect(retryable(error)).toBe(false);
           expect(error.message).toContain("timed out after 50ms");
-          expect(error.message).toContain("may have run: read dev to see");
+          expect(error.message).toContain("may have run: list machines");
         })
     );
 
@@ -743,15 +683,14 @@ describe("client", () => {
           });
 
           stub.script(
-            "dev",
+            "m-1",
             Array.from({ length: 10 }, () => "starting" as const)
           );
 
           const { answer, elapsed } = yield* clocked(
             withClient(
               stub,
-              (client) =>
-                Effect.flip(client.createMachine({ ...spec, id: "dev" })),
+              (client) => Effect.flip(client.createMachine(spec)),
               { timeout: Duration.seconds(20) }
             )
           );
@@ -760,7 +699,7 @@ describe("client", () => {
           expect(answer).toMatchObject({
             _tag: "Unavailable",
             readOnly: false,
-            made: "dev",
+            made: "m-1",
           });
           expect(answer.message).toContain("didn't rest within 20s");
         })
@@ -775,7 +714,7 @@ describe("client", () => {
             (client) =>
               Effect.gen(function* () {
                 const create = yield* Effect.forkChild(
-                  Effect.flip(client.createMachine({ ...spec, id: "dev" }))
+                  Effect.flip(client.createMachine(spec))
                 );
 
                 yield* Effect.yieldNow;
@@ -792,7 +731,6 @@ describe("client", () => {
           expect(error).toMatchObject({
             _tag: "Unavailable",
             readOnly: false,
-            made: "dev",
           });
           expect(error.message).toContain(
             "(its timeout of 5s ran out); the action may have run"
@@ -809,11 +747,11 @@ describe("client", () => {
           const stub = server();
 
           const made = yield* withClient(stub, (client) =>
-            client.createMachine({ ...spec, id: "dev" })
+            client.createMachine(spec)
           );
 
           expect(made).toMatchObject({
-            id: "dev",
+            id: "m-1",
             state: "running",
             desired: "running",
             phase: "settled",
@@ -865,12 +803,12 @@ describe("client", () => {
           const answers = yield* withClient(stub, (client) =>
             Effect.all([
               client.startMachine({ id: "dev" }),
-              client.buildTemplate(webBuild),
+              client.createSnapshot(webBuild),
             ])
           );
 
           expect([answers.map(({ id }) => id), stub.holds]).toStrictEqual([
-            ["dev", "web@1"],
+            ["dev", "op-1"],
             [5, 5, 5],
           ]);
         })
@@ -890,7 +828,7 @@ describe("client", () => {
 
           const resized = yield* ticking(
             withClient(stub, (client) =>
-              client.resizeMachine({ id: "dev", size: "medium" })
+              client.resizeMachine({ id: "dev", ...sizes })
             )
           );
 
@@ -911,7 +849,7 @@ describe("client", () => {
 
           const resized = yield* ticking(
             withClient(stub, (client) =>
-              client.resizeMachine({ id: "dev", size: "medium" })
+              client.resizeMachine({ id: "dev", ...sizes })
             )
           );
 
@@ -932,7 +870,7 @@ describe("client", () => {
         ]);
 
         const error = yield* withClient(stub, (client) =>
-          Effect.flip(client.resizeMachine({ id: "dev", size: "medium" }))
+          Effect.flip(client.resizeMachine({ id: "dev", ...sizes }))
         );
 
         expect(error).toMatchObject({ _tag: "Superseded", by: "deleted" });
@@ -1001,12 +939,10 @@ describe("client", () => {
         Effect.gen(function* () {
           const stub = server();
 
-          stub.script("dev", ["waiting", "waiting", "settled"]);
+          stub.script("m-1", ["waiting", "waiting", "settled"]);
 
           const made = yield* ticking(
-            withClient(stub, (client) =>
-              client.createMachine({ ...spec, id: "dev" })
-            )
+            withClient(stub, (client) => client.createMachine(spec))
           );
 
           expect(made.phase).toBe("settled");
@@ -1019,16 +955,16 @@ describe("client", () => {
         Effect.gen(function* () {
           const stub = server();
 
-          stub.script("dev", ["down", "waiting"]);
+          stub.script("m-1", ["down", "waiting"]);
 
           const { answer: error, elapsed } = yield* clocked(
             withClient(stub, (client) =>
-              Effect.flip(client.createMachine({ ...spec, id: "dev" }))
+              Effect.flip(client.createMachine(spec))
             )
           );
 
           expect(error._tag).toBe("Unavailable");
-          expect(error).toMatchObject({ readOnly: false, made: "dev" });
+          expect(error).toMatchObject({ readOnly: false, made: "m-1" });
           expect(error.message).toContain("can't be reached");
           expect(error.message).toContain("the request is saved");
           expect(retryable(error)).toBe(false);
@@ -1036,38 +972,6 @@ describe("client", () => {
             Duration.isGreaterThanOrEqualTo(elapsed, Duration.minutes(2))
           ).toBe(true);
           expect(Duration.isLessThan(elapsed, Duration.minutes(3))).toBe(true);
-        })
-    );
-
-    it.effect(
-      "a machine deleted and made again under its name during the wait is Superseded by the delete",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({
-            machines: [
-              machine("dev", { state: "stopped", desired: "stopped" }),
-            ],
-          });
-
-          stub.script("dev", [
-            {
-              createdAt: DateTime.makeUnsafe("2026-10-02T00:00:00Z"),
-              state: "running",
-              desired: "running",
-              phase: "settled",
-            },
-          ]);
-
-          const error = yield* withClient(stub, (client) =>
-            Effect.flip(client.startMachine({ id: "dev" }))
-          );
-
-          expect(error).toMatchObject({
-            _tag: "Superseded",
-            by: "deleted",
-            action: "startMachine",
-            id: "dev",
-          });
         })
     );
 
@@ -1264,79 +1168,80 @@ describe("client", () => {
           expect(retryable(error)).toBe(false);
         })
     );
-
-    it.effect(
-      "a create of the name during the wait ends it, even one whose host can't be read: the delete is done",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-
-          stub.script("dev", [
-            {
-              createdAt: DateTime.makeUnsafe("2026-10-02T00:00:00Z"),
-              desired: "running",
-              phase: "waiting",
-            },
-          ]);
-
-          const deleted = yield* withClient(stub, (client) =>
-            client.deleteMachine({ id: "dev" })
-          );
-
-          expect(deleted).toBe("deleted");
-        })
-    );
   });
 
-  describe("the wait on a template build", () => {
-    it.effect("a template build waits for the build to end", () =>
+  describe("the wait on a snapshot operation", () => {
+    it.effect("publication ends the wait before cleanup", () =>
       Effect.gen(function* () {
         const stub = server();
-
-        stub.scriptBuild("web@1", ["building", "ready"]);
+        stub.scriptBuild("op-1", [
+          "building",
+          { status: "published", cleanupPending: true },
+        ]);
 
         const built = yield* ticking(
-          withClient(stub, (client) => client.buildTemplate(webBuild))
+          withClient(stub, (client) => client.createSnapshot(webBuild))
         );
 
-        expect(built).toMatchObject({ id: "web@1", phase: "ready" });
-        expect(
-          stub.calls.filter((call) => call === "template.get")
-        ).toHaveLength(2);
-      })
-    );
-
-    it.effect("a template build that fails answers the build's error", () =>
-      Effect.gen(function* () {
-        const stub = server({ templates: [template("web")] });
-
-        stub.scriptBuild("web@2", [{ phase: "failed", error: scriptFailed }]);
-
-        const error = yield* withClient(stub, (client) =>
-          Effect.flip(client.buildTemplate(webBuild))
-        );
-
-        expect(error._tag).toBe("ScriptFailed");
-        expect(error).toMatchObject({ action: "buildTemplate", id: "web@2" });
-      })
-    );
-
-    it.effect("a template deleted during its build's wait is NotFound", () =>
-      Effect.gen(function* () {
-        const stub = server({
-          templates: [
-            template("web", { builds: [build("web@1"), build("web@2")] }),
-          ],
+        expect(built).toMatchObject({
+          id: "op-1",
+          status: "published",
+          cleanupPending: true,
         });
-
-        stub.scriptBuild("web@3", ["gone"]);
-
-        const error = yield* withClient(stub, (client) =>
-          Effect.flip(client.buildTemplate({ ...webBuild }))
-        );
-
-        expect(error._tag).toBe("NotFound");
       })
+    );
+
+    it.effect(
+      "a failed replacement answers the operation's error even with a current snapshot",
+      () =>
+        Effect.gen(function* () {
+          const stub = server();
+          stub.scriptBuild("op-1", [{ status: "failed", error: scriptFailed }]);
+
+          const error = yield* withClient(stub, (client) =>
+            Effect.flip(client.createSnapshot(webBuild))
+          );
+
+          expect(error).toMatchObject({
+            _tag: "ScriptFailed",
+            action: "createSnapshot",
+            id: "op-1",
+          });
+        })
+    );
+
+    it.effect(
+      "follow resumes the recorded operation even after the snapshot name disappears",
+      () =>
+        Effect.gen(function* () {
+          const stub = server();
+          stub.scriptBuild("op-1", [
+            "building",
+            { status: "failed", error: scriptFailed },
+          ]);
+
+          const error = yield* ticking(
+            withClient(
+              stub,
+              (client) =>
+                Effect.gen(function* () {
+                  const { id } = yield* client.createSnapshot(webBuild);
+                  yield* client.deleteSnapshot({ id: "web" });
+
+                  return yield* Effect.flip(
+                    client.followSnapshotOperation({ id })
+                  );
+                }),
+              { noWait: true }
+            )
+          );
+
+          expect(error).toMatchObject({
+            _tag: "ScriptFailed",
+            action: "getSnapshotOperation",
+            id: "op-1",
+          });
+        })
     );
   });
 
@@ -1363,11 +1268,11 @@ describe("client", () => {
         Effect.gen(function* () {
           const stub = server();
 
-          stub.script("dev", ["down"]);
+          stub.script("m-1", ["down"]);
 
           const { answer: error, elapsed } = yield* clocked(
             withClient(stub, (client) =>
-              Effect.flip(client.createMachine({ ...spec, id: "dev" }))
+              Effect.flip(client.createMachine(spec))
             )
           );
 
@@ -1376,8 +1281,8 @@ describe("client", () => {
           expect(error).toMatchObject({
             readOnly: false,
             action: "createMachine",
-            id: "dev",
-            made: "dev",
+            id: "m-1",
+            made: "m-1",
           });
           expect(retryable(error)).toBe(false);
           expect(
@@ -1402,12 +1307,10 @@ describe("client", () => {
           () => "down" as const
         );
 
-        stub.script("dev", [...downs, "creating", ...downs, "settled"]);
+        stub.script("m-1", [...downs, "creating", ...downs, "settled"]);
 
         const made = yield* ticking(
-          withClient(stub, (client) =>
-            client.createMachine({ ...spec, id: "dev" })
-          ),
+          withClient(stub, (client) => client.createMachine(spec)),
           Duration.seconds(1)
         );
 
@@ -1457,13 +1360,12 @@ describe("client", () => {
         Effect.gen(function* () {
           const stub = server();
 
-          stub.script("dev", ["creating"]);
+          stub.script("m-1", ["creating"]);
 
           const { answer: error, elapsed } = yield* clocked(
             withClient(
               stub,
-              (client) =>
-                Effect.flip(client.createMachine({ ...spec, id: "dev" })),
+              (client) => Effect.flip(client.createMachine(spec)),
               { timeout: Duration.minutes(5) }
             )
           );
@@ -1474,7 +1376,7 @@ describe("client", () => {
           expect(error).toMatchObject({
             readOnly: false,
             action: "createMachine",
-            made: "dev",
+            made: "m-1",
           });
           expect(retryable(error)).toBe(false);
           expect(Duration.isLessThan(elapsed, Duration.minutes(6))).toBe(true);
@@ -1493,11 +1395,11 @@ describe("client", () => {
             stub,
             (client) =>
               Effect.all({
-                created: client.createMachine({ ...spec, id: "new" }),
+                created: client.createMachine(spec),
                 started: client.startMachine({ id: "dev" }),
                 stopped: client.stopMachine({ id: "dev" }),
-                resized: client.resizeMachine({ id: "dev", size: "medium" }),
-                built: client.buildTemplate(webBuild),
+                resized: client.resizeMachine({ id: "dev", ...sizes }),
+                built: client.createSnapshot(webBuild),
                 deleted: client.deleteMachine({ id: "dev" }),
               }),
             { noWait: true }
@@ -1508,12 +1410,10 @@ describe("client", () => {
             started: { phase: "observing", desired: "running" },
             stopped: { phase: "observing", desired: "stopped" },
             resized: { phase: "observing", cpu: 4 },
-            built: { phase: "building" },
+            built: { status: "building" },
             deleted: "deleted",
           });
-          expect(
-            stub.calls.filter((call) => call.endsWith(".get"))
-          ).toStrictEqual([]);
+          expect(stub.holds).toStrictEqual([]);
         })
     );
   });
@@ -1522,19 +1422,19 @@ describe("client", () => {
     it.effect("a failure of a create names what it makes", () =>
       Effect.gen(function* () {
         const stub = server();
-        stub.script("new", [
+        stub.script("m-1", [
           { phase: "failed", error: new Capacity({ message: "no room" }) },
         ]);
 
         const error = yield* withClient(stub, (client) =>
-          Effect.flip(client.createMachine({ ...spec, id: "new" }))
+          Effect.flip(client.createMachine(spec))
         );
 
         expect(error).toMatchObject({
           _tag: "Capacity",
           action: "createMachine",
-          id: "new",
-          made: "new",
+          id: "m-1",
+          made: "m-1",
         });
         expect(retryable(error)).toBe(true);
       })

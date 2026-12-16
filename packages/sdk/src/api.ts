@@ -17,18 +17,17 @@ import {
 } from "./errors.ts";
 import { Name } from "./ids.ts";
 import {
-  Build,
-  BuildRequest,
   CapacityReport,
   CreateRequest,
   Executed,
   ExecRequest,
   Host,
-  keptBuilds,
   ListFilter,
   Machine,
   ResizeRequest,
-  Template,
+  Snapshot,
+  SnapshotOperation,
+  SnapshotRequest,
   timedOutExitCode,
 } from "./resources.ts";
 
@@ -57,13 +56,12 @@ export const execWait = (
         Duration.sum(endTimeout, readTimeout)
       );
 
-/** The longest a read of a machine or template may be held for it to rest. */
+/** The longest a read of a machine or snapshot operation may be held for it to rest. */
 export const longestHold = Duration.seconds(5);
 
 const ById = Schema.Struct({ id: Name });
 
-const HeldRead = Schema.Struct({
-  id: Name,
+const held = {
   holdSeconds: Schema.optionalKey(
     Schema.Int.check(
       Schema.isBetween({
@@ -75,7 +73,7 @@ const HeldRead = Schema.Struct({
         "Hold the read until the resource rests or is deleted, or that many seconds pass, and answer then.",
     })
   ),
-});
+};
 
 const read = { caller: Action.Anyone, readOnly: true } as const;
 
@@ -84,6 +82,16 @@ const write = { caller: Action.Anyone, readOnly: false } as const;
 const listing = [Invalid, Internal] as const;
 
 const reading = [Invalid, NotFound, Internal] as const;
+
+const creating = [
+  Invalid,
+  Unsizable,
+  Conflict,
+  Internal,
+  NotOffered,
+  NotBuilt,
+  NotFound,
+] as const;
 
 export const Http = ActionHttp.make(
   [
@@ -98,21 +106,14 @@ export const Http = ActionHttp.make(
       ...read,
       error: reading,
       description: "Read one machine.",
-      input: HeldRead,
+      input: Schema.Struct({ id: Name, ...held }),
       success: Machine,
     }),
     Action.make("createMachine", {
       ...write,
-      error: [
-        Invalid,
-        Unsizable,
-        Conflict,
-        Internal,
-        NotOffered,
-        NotBuilt,
-      ] as const,
+      error: creating,
       description:
-        "Create a machine and prepare it: from a template's current build, or the build it pins, cloned on the host that built it at the build's sizes, or in the size class given, which takes at least the build's RAM and disk; or from a base its host's config names, in the size class given, on a host with room of the `runtime` it names. Only a host of that runtime takes a create from a base, and one with no room moves it to the next host of the same runtime, never to another. With `host`, only that host is tried, as if it were the only one, and NotOffered answers a host the control plane doesn't know. NotOffered answers a base no host of the runtime offers, and Unsizable a size class that no host of it offering the base offers, each saying why it passed over each host. A clone whose host can't be read is Unavailable, recording nothing. A create runs no setup: a template's build runs one. NotBuilt answers a template with no ready build, a build whose host no longer holds its copy, or a `host` other than the build's, saying to build the template again, there when `host` is given. A create that fails deletes the VM, again at each recheck while that delete fails, and keeps the row, failed, to say why. A template's clone is prepared as part of its create, so one whose preparation fails goes the same way; a base's preparation that fails keeps the machine.",
+        "Clone the current snapshot into a machine with a generated ID and prepare it. A failed create removes the VM and keeps the failure for inspection.",
       input: CreateRequest,
       success: Machine,
     }),
@@ -136,7 +137,7 @@ export const Http = ActionHttp.make(
       ...write,
       error: [Invalid, NotFound, NotMade, Unsizable, Internal] as const,
       description:
-        "Move a machine to another size class: one its host's runtime offers, with at least the RAM and disk it has, and any vCPUs. A running machine is stopped, as a stop does, resized, then started again as a start does, needing room for its new RAM, unless a later request asked it to stay stopped, so its memory and processes are lost; one whose start finds no room, or whose resize fails part way, is left stopped and failed. Any other class is Unsizable, saying why: before anything is recorded where the machine is made and its host is known, and otherwise as the resize's error once its host decides. Its guest grows its filesystem into a larger disk at the next boot. It waits for a step under way, and the next step waits for it; a resize that fails part way keeps what the runtime gave.",
+        "Grow a machine without shrinking CPU, memory or disk. A running machine stops first, losing memory and processes, then starts again unless asked to stay stopped.",
       input: ResizeRequest,
       success: Machine,
     }),
@@ -163,31 +164,39 @@ export const Http = ActionHttp.make(
       input: ExecRequest,
       success: Executed,
     }),
-    Action.make("buildTemplate", {
+    Action.make("createSnapshot", {
       ...write,
-      error: [Invalid, Conflict, NotOffered, Unsizable, Internal] as const,
-      description: `Build a template: make a private machine from its base on the \`runtime\` the build names, run its setup, stop it, copy its disk and delete the machine. Only a host of that runtime takes the build, one with no room moving it to the next host of the same runtime. Its copy stays on the host that built it, where each clone of it runs. Each build gives the base, the runtime and the size class, whose sizes the template then shows, and a setup without a timeout takes the host's. With \`host\`, only that host is tried, as if it were the only one, and NotOffered answers a host the control plane doesn't know. NotOffered answers a base no host of the runtime offers, and Unsizable a size class no host of it that offers the base offers, each saying why it passed over each host. The template's current build moves to this one only once its disk is ready, and it keeps its last ${keptBuilds} ready builds. Conflict refuses a build of a template whose build still runs.`,
-      input: BuildRequest,
-      success: Build,
+      error: creating,
+      description:
+        "Build from an operator base or a named snapshot. Run optional setup on a private machine, then publish its stopped disk under the name only on success.",
+      input: SnapshotRequest,
+      success: SnapshotOperation,
     }),
-    Action.make("listTemplates", {
-      ...read,
-      error: listing,
-      description: "List every template, with its builds.",
-      success: Schema.Array(Template),
-    }),
-    Action.make("getTemplate", {
+    Action.make("getSnapshotOperation", {
       ...read,
       error: reading,
-      description: "Read one template, with its builds.",
-      input: HeldRead,
-      success: Template,
+      description: "Read a snapshot build by operation ID.",
+      input: Schema.Struct({ id: Schema.String, ...held }),
+      success: SnapshotOperation,
     }),
-    Action.make("deleteTemplate", {
+    Action.make("listSnapshots", {
+      ...read,
+      error: listing,
+      description: "List snapshots, including first builds in progress.",
+      success: Schema.Array(Snapshot),
+    }),
+    Action.make("getSnapshot", {
+      ...read,
+      error: reading,
+      description: "Read a snapshot by name.",
+      input: ById,
+      success: Snapshot,
+    }),
+    Action.make("deleteSnapshot", {
       ...write,
-      error: [Invalid, NotFound, Conflict, Internal] as const,
+      error: reading,
       description:
-        "Delete a template and its builds, once the creates that clone them are done, and answer null: the template is gone at once. Conflict refuses one whose build still runs. The machines cloned from it stay.",
+        "Free the name immediately and prevent any build in progress from publishing. Existing machines and child snapshots remain.",
       input: ById,
       success: Schema.Null,
     }),

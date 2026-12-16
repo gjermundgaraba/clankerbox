@@ -120,7 +120,9 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
 - Each runtime passes `apps/host/tests/runtime-contract.ts` over its own fake
   provider.
 - `vp run test:live` in `apps/host`, with
-  `BOAT_API_KEY` (and `BOAT_ENVIRONMENT` for a key limited to one environment) set, checks the real account. It
+  `BOAT_API_KEY` and `BOAT_BASE` (a dedicated saved snapshot's `name@snapshotId`)
+  set, checks the real account. Set `BOAT_ENVIRONMENT` as well for a key
+  limited to one environment. It
   never runs in CI. It spends money on the operator's account. Run
   `CLANKERBOX_LIVE=1 vp test
   tests/live/boat.test.ts`, in a shell that loads the key for that
@@ -129,8 +131,9 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
 - `tests/live/smolvm.test.ts` drives the real smolvm runtime, as root, with
   `CLANKERBOX_LIVE=1` and `SMOLVM_PREFIX` naming an install that carries no
   POSIX ACL. CI runs it under nested KVM, followed by
-  `.github/smolvm-stop-start.sh`, which checks a disk marker across stop and
-  start through the built host, control plane and CLI. The three rounds of
+  `.github/smolvm-stop-start.sh`, which checks independent disks after snapshot
+  deletion and restart through the built host, control plane and CLI.
+  The three rounds of
   `.github/smolvm-concurrent-first-starts.sh` need a separate installation
   because each round removes the expanded templates before starting VMs.
 - A fake of a provider is written from what we believe of it, so a test against
@@ -168,8 +171,7 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   once inside the transaction of `store.advance`, so no snapshot outlives the
   write. A chart has no `invoke`, no timers and no actors, and what it needs
   from the world rides on its event. Fibers do what takes time, and tell the
-  chart what they found as an event. A template's build is no chart: it is an
-  Effect sequence in `templates.ts`. A leaf's name is stored.
+  chart what they found as an event. A leaf's name is stored.
 - **A machine's row is intent and progress; the VM is always read.** The row
   keeps what was asked (`desired`), its chart's leaf (`state`), and the progress
   no runtime can tell again (`prepared`, the host key, the `handle` and the
@@ -207,10 +209,9 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   machine's execs in flight. Smolvm's agent ends a cut command too; a Tart
   guest and boat leave it running, measured on each,
   and the fake runtime's `cut` models each.
-- **Setup scripts stay in memory, on both sides, but for a macOS guest's
-  disk.** They may carry secrets, and are never stored or logged. A make that
-  hasn't reached its host when the control plane ends can't be sent again, and
-  is undone.
+- **Setup scripts stay in memory, on both sides.** They may carry secrets,
+  so never store or log them. A builder make that loses its setup before
+  reaching its host must be undone, not sent without it.
 - **Nothing ambiguous moves a create.** Only a `Capacity` failure moves a
   create to the next host.
 - **Shell comments.** Lint doesn't read the recipes' shell scripts; a comment

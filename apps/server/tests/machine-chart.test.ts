@@ -6,7 +6,7 @@ import { Handle, MachineState } from "@clankerbox/host-contract";
 import type { Report } from "@clankerbox/host-contract";
 import { describe, expect, it } from "@effect/vitest";
 import { presets } from "@gjermundgaraba/clankerbox-host/testing";
-import { Desired, Internal, sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
+import { Desired, Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime } from "effect";
 import { setup, types } from "xstate";
 import { adjacencyMapToArray, getAdjacencyMap } from "xstate/graph";
@@ -28,6 +28,7 @@ import {
   freshBoot,
   when as at,
 } from "./chart-rows.ts";
+import { standard, doubled } from "./resources.ts";
 
 const wishes: readonly Wish[] = ["running", "stopped"];
 
@@ -41,7 +42,7 @@ const stoppedUnasked = new Internal({ message: "stopped unasked" });
 
 const cut = new Internal({ message: "the make of dev ended on its host" });
 
-const sizes = { cpu: 2, ramMib: 2048, diskGib: 20 };
+const sizes = { cpu: 2, memoryMiB: 2048, diskGiB: 20 };
 
 const handle = Handle.make("mach-1");
 
@@ -145,7 +146,7 @@ const ask = (desired: Wish): MachineEvent => ({ type: "ask", desired });
 
 const removal: MachineEvent = { type: "delete" };
 
-const resizing: MachineEvent = { type: "resize", sizes: sizeClasses.medium };
+const resizing: MachineEvent = { type: "resize", sizes: doubled };
 
 type Top = "making" | "made" | "undoing" | "undone";
 
@@ -203,7 +204,7 @@ const inputRow = (input: Input, state: Leaf) =>
   rowAt(state, {
     desired: input.desired === "deleted" ? "running" : input.desired,
     prepared: input.prepared,
-    resize: input.resizing ? sizeClasses.small : undefined,
+    resize: input.resizing ? standard : undefined,
   });
 
 const decide = (input: Input): Leaf | "removed" =>
@@ -499,7 +500,7 @@ describe("a report", () => {
       after(
         rowAt("made.stepping.stopping", {
           desired: "stopped",
-          resize: sizeClasses.small,
+          resize: standard,
         }),
         failed
       )
@@ -508,13 +509,13 @@ describe("a report", () => {
 
   it("a delete that fails rests failed though a resize is owed, as a delete comes first", () => {
     expect(
-      after(rowAt("deleting.sent", { resize: sizeClasses.small }), failed)
+      after(rowAt("deleting.sent", { resize: standard }), failed)
     ).toMatchObject({ state: "deleting.held", error });
   });
 
   it("no resize's report writes the resize owed, which a later request may have set", () => {
     const owed = rowAt("made.stepping.resizing", {
-      resize: sizeClasses.medium,
+      resize: doubled,
     });
 
     expect([
@@ -522,9 +523,9 @@ describe("a report", () => {
       after(owed, report("failed", { sizes })),
       after(owed, gone),
     ]).toMatchObject([
-      { state: "made.observing", resize: sizeClasses.medium, ...sizes },
-      { state: "made.failed", resize: sizeClasses.medium, error, ...sizes },
-      { state: "made.observing", resize: sizeClasses.medium, cpu: 1 },
+      { state: "made.observing", resize: doubled, ...sizes },
+      { state: "made.failed", resize: doubled, error, ...sizes },
+      { state: "made.observing", resize: doubled, cpu: 1 },
     ]);
   });
 
@@ -588,29 +589,15 @@ describe("what a write begins and finishes", () => {
   });
 
   it("a resize moves what's owed to its operation, so a later one is owed anew", () => {
-    const row = rowAt("made.observing", { resize: sizeClasses.small });
+    const row = rowAt("made.observing", { resize: standard });
     const { next: moved, begin } = go(row, read("running"));
 
-    expect(begin).toMatchObject({ kind: "resize", to: sizeClasses.small });
+    expect(begin).toMatchObject({ kind: "resize", to: standard });
     expect(moved).toMatchObject({ resize: undefined });
     expect(after(after(row, read("running")), resizing)).toMatchObject({
       state: "made.stepping.resizing",
-      resize: sizeClasses.medium,
+      resize: doubled,
     });
-  });
-
-  it("a make of a copy shares what it copies", () => {
-    expect(
-      go(
-        rowAt("making.due", {
-          source: { kind: "copy", name: "snap", template: "web@1" },
-        }),
-        read("unknown")
-      ).begin?.leases
-    ).toStrictEqual([
-      { resource: "machine", name: "dev", mode: "own" },
-      { resource: "copy", name: "snap", mode: "share" },
-    ]);
   });
 
   it("a report finishes the operation, and a delete during a step keeps it in flight", () => {
@@ -743,7 +730,6 @@ const edgesEvents = [
   ["ask", ask("stopped")],
   ["resize", resizing],
   ["delete", removal],
-  ["refused", { type: "refused", error }],
   ["ran", { type: "ran", ...reach }],
   ["done", done],
   ["failed", failed],
@@ -776,7 +762,6 @@ const edges: Readonly<Record<Leaf, Edges>> = {
   "making.due": {
     ask: "making.due",
     delete: "deleting.due",
-    refused: "undoing.due",
   },
   "making.sent": {
     ask: "making.sent",
@@ -845,7 +830,7 @@ const fixtures = machineChart.leaves.flatMap((state) =>
               desired,
               prepared,
               error: erred ? earlier : undefined,
-              resize: owing ? sizeClasses.medium : undefined,
+              resize: owing ? doubled : undefined,
               ...reach,
             }),
             op: kind === undefined ? undefined : flight(kind),
@@ -991,7 +976,7 @@ const factsWritten: readonly Write[] = [
   ],
   [
     "a resize leaves the machine unprepared, as its host stops one that runs",
-    rowAt("made.observing", { ...prepared, resize: sizeClasses.small }),
+    rowAt("made.observing", { ...prepared, resize: standard }),
     read("running"),
     { state: "made.stepping.resizing", prepared: false, resize: undefined },
   ],
@@ -1093,7 +1078,7 @@ const factsWritten: readonly Write[] = [
     "a resize is owed, and clears what failed",
     rowAt("made.failed", { error: earlier, ...prepared }),
     resizing,
-    { state: "made.observing", resize: sizeClasses.medium, error: undefined },
+    { state: "made.observing", resize: doubled, error: undefined },
   ],
   [
     "a request during a step keeps reading the step",
@@ -1106,12 +1091,6 @@ const factsWritten: readonly Write[] = [
     rowAt("made.stepping.stopping", { desired: "stopped", error: earlier }),
     removal,
     { state: "deleting.draining", error: undefined },
-  ],
-  [
-    "a make the source's sizes refuse says why",
-    rowAt("making.due"),
-    { type: "refused", error },
-    { state: "undoing.due", error },
   ],
   [
     "a stopped machine starts without recording an unasked change",
@@ -1133,7 +1112,6 @@ const representatives: readonly MachineEvent[] = [
   removal,
   resizing,
   ...seens.map((seen) => read(seen)),
-  { type: "refused", error },
   { type: "ran", ...reach },
   ...["1", "other"].map((instance): MachineEvent => ({
     type: "adopted",
@@ -1252,7 +1230,7 @@ describe("the chart", () => {
       });
     });
 
-    expect(table).toHaveLength(machineChart.leaves.length * 9);
+    expect(table).toHaveLength(machineChart.leaves.length * 8);
     expect(table.filter(({ chart, named }) => chart !== named)).toStrictEqual(
       []
     );
@@ -1292,15 +1270,15 @@ describe("the chart", () => {
 
         const { next, begin, finish } = go(row, {
           type: "sized",
-          sizes: { cpu: 4, ramMib: 3072, diskGib: 7 },
+          sizes: { cpu: 4, memoryMiB: 3072, diskGiB: 7 },
         });
 
         return (
           next === "removed" ||
           next.state !== state ||
           next.cpu !== 4 ||
-          next.ramMib !== 3072 ||
-          next.diskGib !== 7 ||
+          next.memoryMiB !== 3072 ||
+          next.diskGiB !== 7 ||
           begin !== undefined ||
           finish
         );
@@ -1323,7 +1301,7 @@ describe("the chart", () => {
       host: "other",
       instance: "moved-instance",
       runtime: presets.tart.traits.runtime,
-      source: { kind: "copy", name: "built", template: "web@1" },
+      source: { type: "snapshot", name: "web", copy: "built" },
     } as const;
 
     expect(

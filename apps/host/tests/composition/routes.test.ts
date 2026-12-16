@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
+
 import { Handle, HostHttp, HostInfo, Report } from "@clankerbox/host-contract";
 import type { HostAction, hostActionsByName } from "@clankerbox/host-contract";
 import { mintToken, readCallers } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import {
-  sizeClasses,
   Internal,
   Invalid,
   version,
@@ -25,7 +26,9 @@ import {
 } from "effect";
 import { expect } from "vite-plus/test";
 
+import { image as boatImage } from "../fake-boat.ts";
 import { startBoatHost } from "../rented.ts";
+import { initialSizes } from "../sizes.ts";
 import {
   accepts,
   holding,
@@ -102,12 +105,13 @@ const deliver = (
 const dev = {
   name: "dev",
   instance: "0123456789abcdef0123456789abcdef",
-  ...sizeClasses.small,
+  ...initialSizes,
 };
 
 const made = (
   id: string,
-  sequence = 1
+  sequence = 1,
+  sourceImage = image
 ): Omit<Body<"runOperation">, "boot"> => ({
   id,
   scope: { resource: "machine", name: "dev" },
@@ -115,7 +119,12 @@ const made = (
   step: {
     _tag: "make",
     machine: dev,
-    source: { _tag: "base", base: "ubuntu" },
+    builder: {},
+    source: {
+      _tag: "base",
+      base: "ubuntu",
+      binding: createHash("sha256").update(sourceImage).digest("hex"),
+    },
     taken: [],
     machines: [],
   },
@@ -165,7 +174,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           traits: presets.smolvm.traits,
           version,
           runtimeVersion: "fake",
-          bases: ["ubuntu"],
+          baseSources: operations.baseSources,
           boot: operations.boot,
         });
       })
@@ -202,7 +211,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const report = yield* finished(url, "op-1");
 
       expect(report.status).toBe("failed");
-      expect(report.error).toStrictEqual(new Internal({ message: "no disk" }));
+      expect(report.error).toBeInstanceOf(Internal);
     })
   );
 
@@ -262,10 +271,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           { name: "dev", state: "running" },
           { name: "gone", state: "missing" },
         ]);
-        expect(JSON.parse(sizes.body)).toMatchObject(sizeClasses.small);
+        expect(JSON.parse(sizes.body)).toMatchObject(initialSizes);
         expect(JSON.parse(capacity.body)).toContainEqual({
           resource: "cpu",
-          used: sizeClasses.small.cpu,
+          used: initialSizes.cpu,
         });
       })
   );
@@ -327,7 +336,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a step's journal line holds the step's own fields alone, on one line, and leaves the output a failure carries to its report",
+    "a step's journal line holds the step's own fields alone, on one line, and neither logs nor reports provider output",
     () =>
       Effect.gen(function* () {
         const logged: Array<{
@@ -361,10 +370,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const step = logged.filter(({ line }) => line.includes("op-1"));
 
-        expect(error?.message).toContain("TOKEN=one\ntwo");
+        expect(error?.message).not.toContain("TOKEN=one");
         expect(step).toStrictEqual([
           {
-            line: "make machine dev failed, operation op-1: setup exited 1; its last output: (2 more lines in the operation's report)",
+            line: "make machine dev failed, operation op-1: The host could not prepare the builder",
             annotations: JSON.stringify({
               operation: "op-1",
               step: "make",
@@ -770,7 +779,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const host = yield* startBoatHost(yield* scratch);
         const { fake } = host;
 
-        yield* deliver(host.url, made("op-1"));
+        yield* deliver(host.url, made("op-1", 1, boatImage));
 
         const { handle } = (yield* ended(host.url, "op-1")).outcome;
 

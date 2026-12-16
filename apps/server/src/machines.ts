@@ -1,7 +1,10 @@
-import type { HostInfo, MachineState, Report } from "@clankerbox/host-contract";
+import type { MachineState, Report } from "@clankerbox/host-contract";
 import { newId, sizeRefusal } from "@clankerbox/host-contract/traits";
 import {
-  buildId,
+  Internal,
+  ScriptFailed,
+  Unsizable,
+  Capacity,
   execWait,
   isResting,
   labelledWith,
@@ -9,10 +12,7 @@ import {
   NotFound,
   NotMade,
   readTimeout,
-  templateRef,
-  Unavailable,
   Unconfirmed,
-  sizeClasses,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
@@ -21,31 +21,19 @@ import type {
   Declared,
   Executed,
   ExecRequest,
-  HostError,
-  Labels,
   ListFilter,
   Machine,
   ResizeRequest,
-  Setup,
-  Internal,
+  SnapshotSource,
+  Sizes,
 } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
-import {
-  Cause,
-  Context,
-  DateTime,
-  Effect,
-  Layer,
-  Option,
-  Result,
-} from "effect";
+import { Cause, Context, DateTime, Effect, Layer, Option } from "effect";
 import type { Duration, Scope } from "effect";
 
 import { advancing } from "./chart.ts";
 import { copyChart } from "./copy-chart.ts";
-import { copied, sourceGone } from "./copy-source.ts";
-import type { Spec } from "./copy-source.ts";
-import { driver, hold, recording, untilRest } from "./driver.ts";
+import { driver, hold, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
@@ -57,30 +45,25 @@ import {
   wants,
 } from "./machine-chart.ts";
 import type { MachineEvent, MachineRow, Move, Wish } from "./machine-chart.ts";
-import {
-  machineOf,
-  phaseShown,
-  readStates,
-  stateIn,
-  stateOf,
-} from "./machine-view.ts";
+import { machineOf, readStates, stateIn, stateOf } from "./machine-view.ts";
 import { collect, cutShort, poll, unreported } from "./operations.ts";
 import { placing } from "./placement.ts";
 import { machineStep, refOf } from "./steps.ts";
-import type { Build, Origin } from "./steps.ts";
+import type { Build } from "./steps.ts";
 import { notFound, readUntil, Store } from "./store.ts";
-import type {
-  BuildRow,
-  Interface as StoreInterface,
-  OperationOn,
-  TemplateRow,
-} from "./store.ts";
+import type { Interface as StoreInterface, OperationOn } from "./store.ts";
 
 export interface Settings {
   readonly recheck: Duration.Duration;
   readonly failedRowsLast: Duration.Duration;
   readonly authorizedKeys: string;
   readonly hookTimeoutSeconds: number;
+}
+
+interface Builder {
+  readonly owner: string;
+  readonly target: string;
+  readonly build: Build;
 }
 
 export interface Interface {
@@ -94,9 +77,17 @@ export interface Interface {
   readonly create: (
     request: CreateRequest
   ) => Effect.Effect<Machine, Answered<"createMachine">>;
-  readonly build: (
-    request: BaseCreate & { readonly setup: Setup }
-  ) => Effect.Effect<MachineRow, Answered<"buildTemplate">>;
+  readonly makeBuilder: (
+    origin: SnapshotSource,
+    sizes: Sizes,
+    builder: Builder
+  ) => Effect.Effect<DateTime.Utc, Answered<"createSnapshot">>;
+  readonly stopBuilder: (
+    id: string
+  ) => Effect.Effect<void, NotFound | Internal>;
+  readonly discardBuilder: (
+    id: string
+  ) => Effect.Effect<void, NotFound | Internal>;
   readonly start: (
     id: string
   ) => Effect.Effect<Machine, Declared<"startMachine">>;
@@ -113,9 +104,6 @@ export interface Interface {
     request: ExecRequest
   ) => Effect.Effect<Executed, Answered<"execMachine">>;
   readonly capacity: Effect.Effect<CapacityRead, Internal>;
-  readonly rest: (
-    name: string
-  ) => Effect.Effect<Option.Option<MachineRow>, HostError>;
 }
 
 export class Machines extends Context.Service<Machines, Interface>()(
@@ -135,63 +123,6 @@ const movesOn = (error: MachineRow["error"]): boolean =>
 interface CreateHeldInMemory {
   readonly build: Build | undefined;
   readonly untried: readonly string[];
-}
-
-type TemplateCreate = Extract<CreateRequest, { readonly template: string }>;
-
-export type BaseCreate = Exclude<CreateRequest, TemplateCreate>;
-
-const readyBuild = (
-  found: Option.Option<TemplateRow>,
-  { template, number }: ReturnType<typeof templateRef>
-): Result.Result<{ readonly id: string; readonly row: BuildRow }, NotBuilt> => {
-  const builds = Option.match(found, {
-    onNone: () => [],
-    onSome: (row) => row.builds,
-  });
-
-  const ready = builds.filter(({ phase }) => phase === "ready");
-
-  const build =
-    number === undefined
-      ? ready.at(-1)
-      : ready.find((each) => each.number === number);
-
-  if (build !== undefined) {
-    return Result.succeed({ id: buildId(template, build.number), row: build });
-  }
-
-  const asked =
-    number === undefined
-      ? builds.at(-1)
-      : builds.find((each) => each.number === number);
-
-  const kept = ready.map((each) => buildId(template, each.number));
-
-  const why = [
-    ...(asked === undefined
-      ? []
-      : [
-          asked.phase === "building"
-            ? `${buildId(template, asked.number)} is still building`
-            : `${buildId(template, asked.number)} failed: ${asked.error?.message ?? "its build ended"}`,
-        ]),
-    kept.length === 0
-      ? `run clankerbox template build on ${template}'s template file to make one`
-      : `its ready builds are ${kept.join(", ")}`,
-  ];
-
-  return Result.fail(
-    new NotBuilt({
-      message: `template ${template} has no ready build${number === undefined ? "" : ` ${buildId(template, number)}`}: ${why.join("; ")}`,
-      template,
-    })
-  );
-};
-
-interface Made {
-  readonly spec: Spec;
-  readonly labels: Labels | undefined;
 }
 
 const absent = ({ name, state, error }: MachineRow): NotFound => {
@@ -239,7 +170,7 @@ const madeMachine = (
   Effect.gen(function* () {
     const found = yield* store.findMachine(name);
 
-    if (Option.isNone(found)) {
+    if (Option.isNone(found) || found.value.owner !== undefined) {
       return yield* notFound("machine", name);
     }
 
@@ -249,6 +180,52 @@ const madeMachine = (
 
     return found.value;
   });
+
+const failure = (
+  found: MachineRow,
+  op: OperationOn<"machine">,
+  error: Report["error"]
+) => {
+  if (error?._tag === "Missing" && error.copy !== undefined) {
+    return new NotBuilt({
+      snapshot: found.source.name,
+      message: `snapshot ${found.source.name} is missing from its host; rebuild it`,
+    });
+  }
+
+  if (found.owner === undefined) {
+    return error ?? cutShort(op);
+  }
+
+  if (error?._tag === "Capacity") {
+    return new Capacity({
+      message: `host lacks capacity for builder ${op.kind}; free resources and retry`,
+    });
+  }
+
+  if (error?._tag === "ScriptFailed") {
+    return error.script === "setup"
+      ? new ScriptFailed({
+          script: "setup",
+          message: "snapshot setup failed; check the script and timeout",
+        })
+      : new ScriptFailed({
+          script: "preparation",
+          message: "builder preparation failed; check the source image",
+        });
+  }
+
+  if (error?._tag === "Unsizable") {
+    return new Unsizable({
+      message:
+        "the builder host cannot allocate the requested sizes; check its limits",
+    });
+  }
+
+  return new Internal({
+    message: `builder ${op.kind} failed (${error?._tag ?? "no report"})`,
+  });
+};
 
 export const make = (
   settings: Settings
@@ -266,14 +243,14 @@ export const make = (
         Effect.fromOption(found, () => notFound("machine", name))
       );
 
-    const applying = advancing(
-      store,
-      machineChart,
-      (found, gone): MachineEvent => ({
-        type: "refused",
-        error: sourceGone(found, gone),
-      })
-    );
+    const visible = (id: string) =>
+      Effect.flatMap(row(id), (found) =>
+        found.owner === undefined
+          ? Effect.void
+          : Effect.fail(notFound("machine", id))
+      );
+
+    const applying = advancing(store, machineChart);
 
     const movedOn = (found: MachineRow): Move | undefined => {
       const [next] = creates.get(found.name)?.untried ?? [];
@@ -299,7 +276,7 @@ export const make = (
           type: "reported",
           status,
           outcome,
-          error: error ?? cutShort(op),
+          error: failure(found, op, error),
         };
       }
 
@@ -313,22 +290,6 @@ export const make = (
         ...(move === undefined ? {} : { move }),
       };
     };
-
-    const sourceLost = (
-      host: string,
-      error: Report["error"],
-      at: DateTime.Utc
-    ) =>
-      error?._tag === "Missing" && error.copy !== undefined
-        ? Effect.asVoid(
-            advancing(store, copyChart)(error.copy, {
-              type: "missing",
-              host,
-              error,
-              at,
-            })
-          )
-        : Effect.void;
 
     const stored = (name: string, event: MachineEvent) =>
       Effect.gen(function* () {
@@ -403,8 +364,18 @@ export const make = (
               reportedBy(found, op, report, at)
             );
 
-            if (written && op.kind === "make") {
-              yield* sourceLost(found.host, report.error, at);
+            if (
+              written &&
+              op.kind === "make" &&
+              found.source.type === "snapshot" &&
+              report.error?._tag === "Missing" &&
+              report.error.copy === found.source.copy
+            ) {
+              yield* advancing(store, copyChart)(found.source.copy, {
+                type: "missing",
+                host: found.host,
+                error: failure(found, op, report.error),
+              });
             }
 
             return yield* collect(hosts, op);
@@ -417,7 +388,12 @@ export const make = (
 
             const written = yield* stored(name, {
               type: "lost",
-              error: unreported(op, heard.why),
+              error:
+                found.owner === undefined
+                  ? unreported(op, heard.why)
+                  : new Internal({
+                      message: `builder ${op.kind} could not be confirmed; build again`,
+                    }),
             });
 
             if (written && op.kind === "resize") {
@@ -460,7 +436,13 @@ export const make = (
           boot: info.boot,
           id: newId(),
           at: yield* DateTime.now,
-          stoppedUnasked: stoppedUnasked(name),
+          stoppedUnasked:
+            found.owner === undefined
+              ? stoppedUnasked(name)
+              : new Internal({
+                  message:
+                    "the builder stopped unexpectedly before saving; build again",
+                }),
         });
       });
 
@@ -506,49 +488,117 @@ export const make = (
         return { next, moved };
       });
 
-    const born = (
-      name: string,
-      { spec, labels }: Made,
-      origin: Origin,
-      info: HostInfo,
-      untried: readonly string[]
-    ) =>
-      Effect.gen(function* () {
-        const created: MachineRow = {
-          name,
-          instance: newId(),
-          createdAt: yield* DateTime.now,
-          runtime: info.traits.runtime,
-          base: spec.base,
-          cpu: spec.cpu,
-          ramMib: spec.ramMib,
-          diskGib: spec.diskGib,
-          labels,
-          host: info.id,
-          handle: undefined,
-          endpoint: undefined,
-          desired: "running",
-          state: "making.due",
-          prepared: false,
-          error: undefined,
-          resize: undefined,
-          source: origin.kind === "build" ? { kind: "build" } : origin,
-          hostKey: undefined,
-          undoneAt: undefined,
-          boots: 0,
-          booting: false,
-          unasked: undefined,
-        };
+    const resolve = Effect.fnUntraced(function* (
+      origin: SnapshotSource,
+      sizes: Sizes
+    ) {
+      const { name } = origin;
 
-        yield* store.insertMachine(created);
-        creates.set(name, {
-          build: origin.kind === "build" ? origin : undefined,
-          untried,
+      if (origin.type === "base") {
+        return yield* Effect.fromResult(
+          placing(yield* hosts.checkSizes(sizes), name, origin.platform)
+        );
+      }
+
+      const held = Option.getOrUndefined(yield* store.current(name));
+
+      if (held?.state !== "ready") {
+        return yield* new NotBuilt({
+          snapshot: name,
+          message: `snapshot ${name} has no usable disk; build it or wait for publication`,
         });
-        yield* drive(name);
+      }
 
-        return created;
-      });
+      const info = yield* answering(hosts, held.host, sizes);
+
+      if (info.traits.platform !== held.platform) {
+        return yield* new NotBuilt({
+          snapshot: name,
+          message: `snapshot ${name} requires ${held.platform}; check host ${held.host}'s configuration`,
+        });
+      }
+
+      if (info.unsizable !== undefined) {
+        return yield* info.unsizable;
+      }
+
+      if (sizes.memoryMiB < held.memoryMiB || sizes.diskGiB < held.diskGiB) {
+        return yield* new Unsizable({
+          message: `snapshot ${name} needs at least ${held.memoryMiB} MiB of RAM and ${held.diskGiB} GiB of disk`,
+        });
+      }
+
+      return {
+        info,
+        source: { type: "snapshot", name, copy: held.name } as const,
+        untried: [],
+      };
+    });
+
+    const born = Effect.fnUntraced(function* (
+      origin: SnapshotSource,
+      sizes: Sizes,
+      {
+        labels,
+        builder,
+      }: {
+        readonly labels?: CreateRequest["labels"];
+        readonly builder?: Builder;
+      }
+    ) {
+      const { info, source, untried } = yield* resolve(origin, sizes);
+      const name = `${builder === undefined ? "machine" : "builder"}-${newId()}`;
+
+      const created: MachineRow = {
+        name,
+        owner: builder?.owner,
+        source,
+        instance: newId(),
+        createdAt: yield* DateTime.now,
+        runtime: info.traits.runtime,
+        platform: info.traits.platform,
+        cpu: sizes.cpu,
+        memoryMiB: sizes.memoryMiB,
+        diskGiB: sizes.diskGiB,
+        labels,
+        host: info.id,
+        handle: undefined,
+        endpoint: undefined,
+        desired: "running",
+        state: "making.due",
+        prepared: false,
+        error: undefined,
+        resize: undefined,
+        hostKey: undefined,
+        undoneAt: undefined,
+        boots: 0,
+        booting: false,
+        unasked: undefined,
+      };
+
+      const first = {
+        id: newId(),
+        boot: info.boot,
+        seen: "unknown",
+        at: created.createdAt,
+        stoppedUnasked: stoppedUnasked(name),
+      } as const;
+
+      return yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const started = yield* store.insertMachine(
+            created,
+            first,
+            builder?.target
+          );
+
+          creates.set(name, { build: builder?.build, untried });
+          yield* drive(name);
+
+          return started;
+        })
+      );
+    });
 
     const asked = (name: string, desired: Wish) =>
       Effect.gen(function* () {
@@ -562,86 +612,11 @@ export const make = (
           : yield* absent(next);
       });
 
-    const fromBase = (
-      request: BaseCreate,
-      origin: Extract<Origin, { readonly kind: "base" | "build" }>
-    ) =>
-      Effect.gen(function* () {
-        const { id: name, labels, host, runtime, base, size } = request;
-
-        const [first, ...rest] = yield* Effect.fromResult(
-          placing(yield* hosts.reachAll, base, runtime, {
-            size,
-            host,
-          })
-        );
-
-        const spec = { base, ...sizeClasses[size] };
-
-        return yield* born(
-          name,
-          { spec, labels },
-          origin,
-          first,
-          rest.map(({ id }) => id)
-        );
-      });
-
-    const fromTemplate = (request: TemplateCreate) =>
-      Effect.gen(function* () {
-        const { id: name, template: ref, labels, host, size } = request;
-        const pinned = templateRef(ref);
-        const { template } = pinned;
-
-        const { id: build, row: made } = yield* Effect.fromResult(
-          readyBuild(yield* store.findTemplate(template), pinned)
-        );
-
-        const again = `run clankerbox template build on ${template}'s template file`;
-
-        if (host !== undefined && host !== made.host) {
-          return yield* new NotBuilt({
-            message: `build ${build} is on host ${made.host}, not ${host}; ${again} with --host ${host} to build it there`,
-            template,
-          });
-        }
-
-        const held = Option.getOrUndefined(
-          yield* store.findBuildCopy(build, made.host)
-        );
-
-        if (held?.state !== "ready") {
-          return yield* new NotBuilt({
-            message: `host ${made.host} holds no ready copy of build ${build}${held?.error === undefined ? "" : `: ${held.error.message}`}; ${again} to build it again`,
-            template,
-          });
-        }
-
-        const info = yield* answering(hosts, made.host);
-
-        const created = yield* born(
-          name,
-          {
-            spec: yield* copied(name, held, size, info.traits),
-            labels,
-          },
-          { kind: "copy", name: held.name, template: build },
-          info,
-          []
-        );
-
-        return machineOf(created);
-      });
-
-    const create: Interface["create"] = (request) =>
-      "template" in request
-        ? fromTemplate(request)
-        : Effect.map(fromBase(request, { kind: "base" }), (created) =>
-            machineOf(created)
-          );
-
-    const build: Interface["build"] = ({ setup, ...request }) =>
-      fromBase(request, { kind: "build", setup });
+    const create: Interface["create"] = ({ snapshot, labels, ...sizes }) =>
+      Effect.map(
+        born({ type: "snapshot", name: snapshot }, sizes, { labels }),
+        (created) => machineOf(created)
+      );
 
     const stepless = (name: string) =>
       readUntil(
@@ -685,7 +660,7 @@ export const make = (
 
     const resize = (request: ResizeRequest) =>
       Effect.gen(function* () {
-        const { id, size } = request;
+        const { id, ...sizes } = request;
         const found = yield* row(id);
         const info = hosts.known(found.host);
 
@@ -693,12 +668,7 @@ export const make = (
           info !== undefined &&
           machineChart.stageOf(found.state) === "made"
         ) {
-          const refusal = sizeRefusal(
-            info.traits,
-            id,
-            found,
-            sizeClasses[size]
-          );
+          const refusal = sizeRefusal(info.traits, id, found, sizes);
 
           if (refusal !== undefined) {
             return yield* refusal;
@@ -707,7 +677,7 @@ export const make = (
 
         const { next, moved } = yield* recorded(id, {
           type: "resize",
-          sizes: sizeClasses[size],
+          sizes,
         });
 
         return moved || machineChart.stageOf(next.state) === "deleting"
@@ -715,59 +685,9 @@ export const make = (
           : yield* unmade(next);
       });
 
-    const rests = (name: string) =>
-      Effect.gen(function* () {
-        const found = yield* store.findMachine(name);
-
-        if (Option.isNone(found)) {
-          return true;
-        }
-
-        const resting =
-          machineChart.activityOf(found.value.state) !== "follow" &&
-          isResting(machineChart.phaseOf(found.value.state));
-
-        if (!resting) {
-          return yield* hosts.read(found.value.host).pipe(
-            Effect.as(false),
-            Effect.mapError(
-              ({ message }) =>
-                new Unavailable({
-                  message: `machine ${name}'s host can't be reached: ${message}`,
-                  readOnly: true,
-                })
-            )
-          );
-        }
-
-        const phase = phaseShown(
-          found.value,
-          yield* stateOf(hosts, found.value)
-        );
-
-        if (phase === "waiting") {
-          return yield* new Unavailable({
-            message: `machine ${name}'s host can't be reached`,
-            readOnly: true,
-          });
-        }
-
-        return true;
-      });
-
     const read = (id: string) =>
       Effect.flatMap(row(id), (found) =>
         Effect.map(stateOf(hosts, found), (state) => machineOf(found, state))
-      );
-
-    const rest = (name: string) =>
-      untilRest(store, "machine", name, settings.recheck, rests(name)).pipe(
-        Effect.andThen(store.findMachine(name)),
-        Effect.tap((found) =>
-          Option.isSome(found) && found.value.error !== undefined
-            ? Effect.fail(found.value.error)
-            : Effect.void
-        )
       );
 
     const tick = recheckHosts(store, hosts, settings.failedRowsLast);
@@ -817,8 +737,8 @@ export const make = (
       list: Effect.fn("Machines.list")((filter) =>
         Effect.gen(function* () {
           const rows = (yield* store.machines).filter(
-            ({ source, labels }) =>
-              source.kind !== "build" && labelledWith(labels, filter.labels)
+            ({ owner, labels }) =>
+              owner === undefined && labelledWith(labels, filter.labels)
           );
 
           const states = yield* readStates(hosts, rows);
@@ -828,28 +748,45 @@ export const make = (
       ),
       get: Effect.fn("Machines.get")((id, holdSeconds) =>
         Effect.andThen(
-          hold(
-            store,
-            "machine",
-            id,
-            store.findMachine(id),
-            (found) => isResting(machineChart.phaseOf(found.state)),
-            holdSeconds
+          Effect.andThen(
+            visible(id),
+            hold(
+              store,
+              "machine",
+              id,
+              store.findMachine(id),
+              (found) => isResting(machineChart.phaseOf(found.state)),
+              holdSeconds
+            )
           ),
           read(id)
         )
       ),
       create: Effect.fn("Machines.create")(create),
-      build: Effect.fn("Machines.build")(build),
-      start: Effect.fn("Machines.start")((id) => asked(id, "running")),
-      stop: Effect.fn("Machines.stop")((id) => asked(id, "stopped")),
-      resize: Effect.fn("Machines.resize")(resize),
-      delete: Effect.fn("Machines.delete")(remove),
+      makeBuilder: Effect.fn("Machines.makeBuilder")((origin, sizes, builder) =>
+        Effect.map(
+          born(origin, sizes, { builder }),
+          ({ createdAt }) => createdAt
+        )
+      ),
+      start: Effect.fn("Machines.start")((id) =>
+        Effect.andThen(visible(id), asked(id, "running"))
+      ),
+      stop: Effect.fn("Machines.stop")((id) =>
+        Effect.andThen(visible(id), asked(id, "stopped"))
+      ),
+      resize: Effect.fn("Machines.resize")((request) =>
+        Effect.andThen(visible(request.id), resize(request))
+      ),
+      delete: Effect.fn("Machines.delete")((id) =>
+        Effect.andThen(visible(id), remove(id))
+      ),
       exec: Effect.fn("Machines.exec")(exec),
       capacity: capacity(store, hosts).pipe(
         Effect.withSpan("Machines.capacity")
       ),
-      rest,
+      stopBuilder: (id) => Effect.asVoid(asked(id, "stopped")),
+      discardBuilder: (id) => Effect.asVoid(remove(id)),
     } satisfies Interface;
   });
 

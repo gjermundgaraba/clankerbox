@@ -1,13 +1,5 @@
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
-import {
-  Cause,
-  Duration,
-  Effect,
-  Latch,
-  Option,
-  References,
-  Schedule,
-} from "effect";
+import { Cause, Duration, Effect, Latch, Option, References } from "effect";
 import type { Scope } from "effect";
 
 import type { Activity } from "./chart.ts";
@@ -219,36 +211,13 @@ export const recording =
       return { next: answer.next, moved: answer.moved };
     });
 
-export const apart =
+const apart =
   (annotations: Readonly<Record<string, string>>) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     effect.pipe(
       Effect.provideService(References.CurrentLogAnnotations, annotations),
       Effect.provideService(References.CurrentLogSpans, [])
     );
-
-export const untilRest = <E extends { readonly _tag: string }>(
-  store: Pick<Store, "watch">,
-  resource: Lease["resource"],
-  name: string,
-  bound: Duration.Duration,
-  rests: Effect.Effect<boolean, E>
-): Effect.Effect<void, E> =>
-  readUntil(
-    store,
-    resource,
-    name,
-    rests.pipe(
-      Effect.retry({
-        while: ({ _tag }) => _tag === "Unavailable",
-        schedule: Schedule.spaced(unreachableWait).pipe(
-          Schedule.upTo({ duration: bound })
-        ),
-      })
-    ),
-    (rested) => rested,
-    unreachableWait
-  ).pipe(Effect.asVoid);
 
 export const hold = <A, E>(
   store: Pick<Store, "watch">,

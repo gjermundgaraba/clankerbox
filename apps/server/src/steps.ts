@@ -10,7 +10,7 @@ import type { CopyRow } from "./copy-chart.ts";
 import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { Unsendable } from "./operations.ts";
-import type { OperationOn, Source, Interface as Store } from "./store.ts";
+import type { OperationOn, Interface as Store } from "./store.ts";
 
 export const identityOf = ({
   name,
@@ -25,16 +25,16 @@ export const identityOf = ({
 export const refOf = (row: MachineRow): MachineRef => ({
   ...identityOf(row),
   cpu: row.cpu,
-  ramMib: row.ramMib,
-  diskGib: row.diskGib,
+  memoryMiB: row.memoryMiB,
+  diskGiB: row.diskGiB,
   ...(row.endpoint === undefined ? {} : { port: row.endpoint.port }),
 });
 
 const copyRefOf = (record: CopyRow): CopyRef => ({
   ...identityOf(record),
   cpu: record.cpu,
-  ramMib: record.ramMib,
-  diskGib: record.diskGib,
+  memoryMiB: record.memoryMiB,
+  diskGiB: record.diskGiB,
 });
 
 export const hasEndpoint = (
@@ -58,11 +58,8 @@ const others = (store: Store, found: MachineRow) =>
   });
 
 export interface Build {
-  readonly kind: "build";
-  readonly setup: Setup;
+  readonly setup?: Setup;
 }
-
-export type Origin = Exclude<Source, { readonly kind: "build" }> | Build;
 
 const fromSource = (
   store: Store,
@@ -71,42 +68,38 @@ const fromSource = (
   authorizedKeys: string
 ) =>
   Effect.gen(function* () {
+    if (found.owner !== undefined && build === undefined) {
+      return yield* new Unsendable({
+        why: "its builder request is no longer in memory",
+      });
+    }
+
     const { source } = found;
 
-    switch (source.kind) {
-      case "base": {
-        return { source: { _tag: "base", base: found.base } } as const;
-      }
+    const access = {
+      authorizedKeys,
+      ...(build === undefined ? {} : { builder: build }),
+    };
 
-      case "build": {
-        if (build === undefined) {
-          return yield* new Unsendable({
-            why: "its setup left with a restart of the control plane",
-          });
-        }
-
-        return {
-          source: { _tag: "base", base: found.base, setup: build.setup },
-          authorizedKeys,
-        } as const;
-      }
-
-      case "copy": {
-        const from = yield* store.findCopy(source.name);
-
-        return Option.isSome(from)
-          ? ({
-              source: {
-                _tag: "copy",
-                copy: copyRefOf(from.value),
-              },
-              authorizedKeys,
-            } as const)
-          : yield* new Unsendable({
-              why: `its copy ${source.name} went`,
-            });
-      }
+    if (source.type === "base") {
+      return {
+        ...access,
+        source: { _tag: "base", base: source.name, binding: source.binding },
+      } as const;
     }
+
+    const from = yield* store.findCopy(source.copy);
+
+    if (Option.isNone(from) || from.value.state !== "ready") {
+      return yield* new Unsendable({
+        why: "its source snapshot is unavailable",
+      });
+    }
+
+    return {
+      ...access,
+      source: { _tag: "copy", copy: copyRefOf(from.value) },
+    } as const;
   });
 
 export const machineStep = (
@@ -121,7 +114,7 @@ export const machineStep = (
     const ref = refOf(found);
     const { machines, taken } = yield* others(store, found);
 
-    const building = found.source.kind === "build";
+    const building = found.owner !== undefined;
 
     const hook = building
       ? {}
@@ -132,9 +125,6 @@ export const machineStep = (
         return {
           _tag: "remove",
           machine: identityOf(found),
-          ...(building
-            ? { keep: yield* store.publishedBy(found.instance) }
-            : {}),
           ...hook,
         };
       }
@@ -184,11 +174,13 @@ export const copyStep = (
 
       case "publish": {
         const builder = yield* store.findMachine(record.machine);
+        const job = yield* store.findSnapshotOperation(record.build);
 
         if (
+          Option.isNone(job) ||
+          job.value.status !== "building" ||
           Option.isNone(builder) ||
-          builder.value.instance !== record.builderInstance ||
-          builder.value.source.kind !== "build"
+          builder.value.owner !== record.build
         ) {
           return yield* new Unsendable({
             why: `its builder ${record.machine} went`,

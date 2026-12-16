@@ -1,30 +1,15 @@
-import {
-  formatGib,
-  formatMib,
-  Machine,
-  stateLabel,
-} from "@gjermundgaraba/clankerbox-sdk";
+import { Machine, stateLabel } from "@gjermundgaraba/clankerbox-sdk";
 import type { DateTime } from "effect";
 import { Schema } from "effect";
 
 import { errorText, pairsText } from "../command.ts";
-import { age } from "../units.ts";
+import { resourceColumns } from "../resources.ts";
+import type { Columns } from "../resources.ts";
 
-const machineColumns: ReadonlyArray<
-  readonly [
-    label: string,
-    cell: (machine: Machine, now: DateTime.Utc) => string,
-  ]
-> = [
+const machineColumns: Columns<Machine> = [
   ["ID", (machine) => machine.id],
   ["STATE", stateLabel],
-  ["BASE", (machine) => machine.base],
-  ["TEMPLATE", (machine) => machine.template ?? "-"],
-  ["SIZE", (machine) => machine.size ?? "-"],
-  ["CPU", (machine) => String(machine.cpu)],
-  ["RAM", (machine) => formatMib(machine.ramMib)],
-  ["DISK", (machine) => formatGib(machine.diskGib)],
-  ["AGE", (machine, now) => age(machine.createdAt, now)],
+  ...resourceColumns,
 ];
 
 const listColumns: typeof machineColumns = [

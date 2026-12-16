@@ -20,7 +20,7 @@ Absent == [state |-> "absent", desired |-> None, prepared |-> FALSE, err |-> FAL
 VARIABLES
   row,
   planeUp,
-  setupInMemory,
+  makeAvailable,
   read,
   knownHostBoot,
   hostReachable,
@@ -42,7 +42,7 @@ VARIABLES
   late,
   hostKeepsTombstone
 
-vars == <<row, planeUp, setupInMemory, read, knownHostBoot, hostReachable, vm,
+vars == <<row, planeUp, makeAvailable, read, knownHostBoot, hostReachable, vm,
           hostBoot, highestSeqThisBoot, hostOperation, deliveries,
           cancelsInFlight, vmChangesPerOp, requests, nextOp, faults, crashes,
           partitions, restarts, drops, drift, late, hostKeepsTombstone>>
@@ -102,12 +102,13 @@ Finish(k, res, by) ==
 
 Create ==
   /\ planeUp /\ row.state = "absent" /\ requests[Creator].pc = "idle"
-  /\ row' = [state |-> "making.due", desired |-> "running", prepared |-> FALSE,
-             err |-> FALSE, op |-> NoOp]
-  /\ setupInMemory' = TRUE
+  /\ LET initial == [Absent EXCEPT !.state = "making.due", !.desired = "running"]
+     IN row' = Row(initial, "read:unknown", [id |-> nextOp, kind |-> "make", boot |-> hostBoot])
+  /\ nextOp' = nextOp + 1
+  /\ knownHostBoot' = hostBoot
+  /\ makeAvailable' = TRUE
   /\ requests' = [requests EXCEPT ![Creator] = [@ EXCEPT !.pc = "wait", !.d = "running"]]
-  /\ UNCHANGED <<planeUp, read, knownHostBoot, hostReachable, deliveries,
-                 cancelsInFlight, nextOp>>
+  /\ UNCHANGED <<planeUp, read, hostReachable, deliveries, cancelsInFlight>>
   /\ UNCHANGED hostVars /\ UNCHANGED worldVars
 
 Request(k) ==
@@ -137,7 +138,7 @@ Request(k) ==
        ELSE /\ row' = Row(row, e, row.op)
             /\ requests' = [requests EXCEPT ![k] = [@ EXCEPT !.pc = "wait", !.d = d,
                                                              !.pre = drift]]
-  /\ UNCHANGED <<planeUp, setupInMemory, read, knownHostBoot, hostReachable,
+  /\ UNCHANGED <<planeUp, makeAvailable, read, knownHostBoot, hostReachable,
                  deliveries, cancelsInFlight, nextOp>>
   /\ UNCHANGED hostVars /\ UNCHANGED worldVars
 
@@ -154,7 +155,7 @@ Answer(k) ==
              ELSE IF Shown = "failed" THEN Finish(k, "error", None)
              ELSE IF Shown = "lost" THEN Finish(k, "missing", None)
              ELSE Finish(k, "ok", None)
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, deliveries, cancelsInFlight, nextOp>>
   /\ UNCHANGED hostVars /\ UNCHANGED worldVars
 
@@ -165,7 +166,7 @@ Read ==
        /\ read' = v
        /\ faults' = IF v = "unknown" /\ hostReachable THEN faults + 1 ELSE faults
   /\ knownHostBoot' = IF hostReachable THEN hostBoot ELSE knownHostBoot
-  /\ UNCHANGED <<row, planeUp, setupInMemory, hostReachable, deliveries,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, hostReachable, deliveries,
                  cancelsInFlight, requests, nextOp>>
   /\ UNCHANGED hostVars
   /\ UNCHANGED <<crashes, partitions, restarts, drops, drift, late>>
@@ -183,12 +184,12 @@ Decide ==
         ELSE /\ row' = Row(row, e, NoOp)
              /\ UNCHANGED nextOp
   /\ drift' = IF drift = DriftUnread /\ read = vm THEN DriftRead ELSE drift
-  /\ UNCHANGED <<planeUp, setupInMemory, knownHostBoot, hostReachable,
+  /\ UNCHANGED <<planeUp, makeAvailable, knownHostBoot, hostReachable,
                  deliveries, cancelsInFlight, requests>>
   /\ UNCHANGED hostVars
   /\ UNCHANGED <<faults, crashes, partitions, restarts, drops, late>>
 
-CanSend(r) == r.op.kind # "make" \/ setupInMemory
+CanSend(r) == r.op.kind # "make" \/ makeAvailable
 
 Delivery(r) == [id |-> r.op.id, kind |-> r.op.kind, boot |-> r.op.boot]
 
@@ -198,7 +199,7 @@ Send ==
   /\ row.op.id > highestSeqThisBoot \/ hostBoot # row.op.boot
   /\ Delivery(row) \notin deliveries
   /\ deliveries' = deliveries \cup {Delivery(row)}
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, cancelsInFlight, requests, nextOp>>
   /\ UNCHANGED hostVars /\ UNCHANGED worldVars
 
@@ -206,7 +207,7 @@ Cut ==
   /\ planeUp /\ hostReachable /\ row.state # "absent" /\ row.op.id # 0 /\ ~Wants(row)
   /\ row.op.id \notin cancelsInFlight
   /\ cancelsInFlight' = cancelsInFlight \cup {row.op.id}
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, deliveries, requests, nextOp>>
   /\ UNCHANGED hostVars /\ UNCHANGED worldVars
 
@@ -229,7 +230,7 @@ Collect ==
            /\ row' = Row(row, "lost", NoOp)
            /\ UNCHANGED hostOperation
   /\ knownHostBoot' = hostBoot
-  /\ UNCHANGED <<planeUp, setupInMemory, read, hostReachable, deliveries,
+  /\ UNCHANGED <<planeUp, makeAvailable, read, hostReachable, deliveries,
                  cancelsInFlight, requests, nextOp>>
   /\ UNCHANGED <<vm, hostBoot, highestSeqThisBoot, vmChangesPerOp,
                  hostKeepsTombstone>> /\ UNCHANGED worldVars
@@ -243,7 +244,7 @@ Deliver ==
                /\ hostOperation' = [id |-> m.id, kind |-> m.kind, status |-> "running",
                                     pc |-> "begin", prepared |-> FALSE]
           ELSE UNCHANGED <<highestSeqThisBoot, hostOperation>>
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, vm, hostBoot, cancelsInFlight, vmChangesPerOp,
                  hostKeepsTombstone, requests, nextOp>>
   /\ UNCHANGED worldVars
@@ -255,7 +256,7 @@ Repeat ==
        /\ highestSeqThisBoot' = m.id
        /\ hostOperation' = [id |-> m.id, kind |-> m.kind, status |-> "running",
                             pc |-> "begin", prepared |-> FALSE]
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, vm, hostBoot, deliveries, cancelsInFlight,
                  vmChangesPerOp, hostKeepsTombstone, requests, nextOp>>
   /\ UNCHANGED worldVars
@@ -264,7 +265,7 @@ Lose ==
   /\ drops < MaxDrops
   /\ \E m \in deliveries : deliveries' = deliveries \ {m}
   /\ drops' = drops + 1
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, cancelsInFlight, requests, nextOp>>
   /\ UNCHANGED hostVars
   /\ UNCHANGED <<faults, crashes, partitions, restarts, drift, late>>
@@ -304,7 +305,7 @@ HostStep ==
             /\ hostOperation' = [hostOperation EXCEPT !.status = "done"]
             /\ Ran(hostOperation.id)
   /\ hostKeepsTombstone' = (hostKeepsTombstone \/ hostOperation.kind = "remove")
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, hostBoot, highestSeqThisBoot, deliveries,
                  cancelsInFlight, requests, nextOp>>
   /\ UNCHANGED worldVars
@@ -315,7 +316,7 @@ HostFail ==
   /\ faults' = faults + 1
   /\ hostOperation' = [hostOperation EXCEPT !.status = "failed"]
   /\ late' = IF Lands THEN LateMayLand ELSE late
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, vm, hostBoot, highestSeqThisBoot, deliveries,
                  cancelsInFlight, vmChangesPerOp, hostKeepsTombstone, requests,
                  nextOp>>
@@ -324,7 +325,7 @@ HostFail ==
 HostCancel ==
   /\ hostOperation.id # 0 /\ hostOperation.status = "running" /\ hostOperation.id \in cancelsInFlight
   /\ hostOperation' = [hostOperation EXCEPT !.status = "cancelled"]
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, vm, hostBoot, highestSeqThisBoot, deliveries,
                  cancelsInFlight, vmChangesPerOp, hostKeepsTombstone, requests,
                  nextOp>>
@@ -334,7 +335,7 @@ Crash ==
   /\ planeUp /\ crashes < MaxCrashes
   /\ planeUp' = FALSE
   /\ crashes' = crashes + 1
-  /\ setupInMemory' = FALSE
+  /\ makeAvailable' \in {FALSE, makeAvailable}
   /\ read' = None
   /\ UNCHANGED <<row, knownHostBoot, hostReachable, deliveries, cancelsInFlight,
                  requests, nextOp>>
@@ -344,7 +345,7 @@ Crash ==
 Revive ==
   /\ ~planeUp
   /\ planeUp' = TRUE
-  /\ UNCHANGED <<row, setupInMemory, read, knownHostBoot, hostReachable,
+  /\ UNCHANGED <<row, makeAvailable, read, knownHostBoot, hostReachable,
                  deliveries, cancelsInFlight, requests, nextOp>>
   /\ UNCHANGED hostVars /\ UNCHANGED worldVars
 
@@ -352,7 +353,7 @@ Partition ==
   /\ hostReachable /\ partitions < MaxPartitions
   /\ hostReachable' = FALSE
   /\ partitions' = partitions + 1
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot, deliveries,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot, deliveries,
                  cancelsInFlight, requests, nextOp>>
   /\ UNCHANGED hostVars
   /\ UNCHANGED <<faults, crashes, restarts, drops, drift, late>>
@@ -360,7 +361,7 @@ Partition ==
 Heal ==
   /\ ~hostReachable
   /\ hostReachable' = TRUE
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot, deliveries,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot, deliveries,
                  cancelsInFlight, requests, nextOp>>
   /\ UNCHANGED hostVars /\ UNCHANGED worldVars
 
@@ -371,7 +372,7 @@ HostRestart ==
   /\ highestSeqThisBoot' = 0
   /\ hostOperation' = NoRun
   /\ late' = IF hostOperation.status = "running" /\ Lands THEN LateMayLand ELSE late
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, vm, deliveries, cancelsInFlight, vmChangesPerOp,
                  hostKeepsTombstone, requests, nextOp>>
   /\ UNCHANGED <<faults, crashes, partitions, drops, drift>>
@@ -380,7 +381,7 @@ Drift ==
   /\ Drifts /\ drift = None /\ vm = "running"
   /\ vm' = "stopped"
   /\ drift' = DriftUnread
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, hostBoot, highestSeqThisBoot, hostOperation,
                  deliveries, cancelsInFlight, vmChangesPerOp,
                  hostKeepsTombstone, requests, nextOp>>
@@ -390,7 +391,7 @@ LandLate ==
   /\ late = LateMayLand /\ vm = "missing"
   /\ vm' = "running"
   /\ late' = LateLanded
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, hostBoot, highestSeqThisBoot, hostOperation,
                  deliveries, cancelsInFlight, vmChangesPerOp,
                  hostKeepsTombstone, requests, nextOp>>
@@ -402,7 +403,7 @@ AdapterTombstoneSweep ==
   /\ hostKeepsTombstone /\ vm # "missing"
   /\ vm' = "missing"
   /\ late' = IF late = LateLanded THEN LateSwept ELSE late
-  /\ UNCHANGED <<row, planeUp, setupInMemory, read, knownHostBoot,
+  /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, hostBoot, highestSeqThisBoot, hostOperation,
                  deliveries, cancelsInFlight, vmChangesPerOp,
                  hostKeepsTombstone, requests, nextOp>>
@@ -411,7 +412,7 @@ AdapterTombstoneSweep ==
 Init ==
   /\ row = Absent
   /\ planeUp = TRUE
-  /\ setupInMemory = FALSE
+  /\ makeAvailable = FALSE
   /\ read = None
   /\ knownHostBoot = 1
   /\ hostReachable = TRUE

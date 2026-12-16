@@ -25,7 +25,7 @@ const machine = (n: number): MarkedMachine => ({
   handle: Handle.make(`m-${n}`),
 });
 
-const sizes = { cpu: 1, ramMib: 1024, diskGib: 8 };
+const sizes = { cpu: 1, memoryMiB: 1024, diskGiB: 8 };
 
 const identity = (n: number) => ({ name: `m${n}`, instance: instance(n) });
 

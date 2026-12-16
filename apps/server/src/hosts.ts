@@ -7,7 +7,7 @@ import {
   release,
   version,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Host, Invalid } from "@gjermundgaraba/clankerbox-sdk";
+import type { Host, Invalid, Sizes } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import { Brand, Context, Data, Duration, Effect, Layer, Schema } from "effect";
@@ -49,7 +49,7 @@ export type HostApi = Effect.Success<ReturnType<typeof hostApi>>;
 export type Reached =
   | {
       readonly member: Member;
-      readonly info: HostInfo;
+      readonly info: Fresh;
       readonly problem: undefined;
     }
   | {
@@ -70,8 +70,12 @@ export interface Interface {
     run: (api: HostApi) => Effect.Effect<A, E>,
     within?: Duration.Duration
   ) => Effect.Effect<A, Extract<E, HostError> | Unreachable>;
-  readonly read: (host: string) => Effect.Effect<Fresh, Unreachable>;
+  readonly read: (
+    host: string,
+    sizes?: Sizes
+  ) => Effect.Effect<Fresh, Unreachable>;
   readonly known: (host: string) => HostInfo | undefined;
+  readonly checkSizes: (sizes: Sizes) => Effect.Effect<readonly Reached[]>;
   readonly reachAll: Effect.Effect<readonly Reached[]>;
 }
 
@@ -85,7 +89,6 @@ export const listed = ({ member, info, problem }: Reached): Host =>
         id: member.id,
         state: unread(problem),
         bases: [],
-        sizes: [],
         problem: problem.message,
       }
     : {
@@ -94,16 +97,17 @@ export const listed = ({ member, info, problem }: Reached): Host =>
         runtime: info.traits.runtime,
         version: info.version,
         runtimeVersion: info.runtimeVersion,
-        bases: info.bases,
-        sizes: info.traits.sizes,
+        bases: Object.keys(info.baseSources),
+        platform: info.traits.platform,
       };
 
 export const answering = (
   hosts: Interface,
-  host: string
-): Effect.Effect<HostInfo, Action.Unavailable> =>
+  host: string,
+  sizes: Sizes
+): Effect.Effect<Fresh, Action.Unavailable> =>
   hosts
-    .read(host)
+    .read(host, sizes)
     .pipe(
       Effect.mapError(({ message }) => new Action.Unavailable({ message }))
     );
@@ -292,9 +296,11 @@ export const make = (
           : Effect.fail(new Unsent({ host, message: refused.message }));
       });
 
-    const read = (host: string) =>
+    const read = (host: string, sizes?: Sizes) =>
       Effect.gen(function* () {
-        const info = yield* reaching(host, (api) => api.readHost({})).pipe(
+        const info = yield* reaching(host, (api) =>
+          api.readHost(sizes === undefined ? {} : { sizes })
+        ).pipe(
           Effect.catchTag("Invalid", ({ message }) =>
             Effect.fail(
               new Incompatible({
@@ -319,7 +325,8 @@ export const make = (
           });
         }
 
-        infos.set(host, info);
+        const { unsizable: _refusal, ...stable } = info;
+        infos.set(host, stable);
 
         return { ...info, boot: freshBoot(info.boot) };
       }).pipe(
@@ -338,15 +345,11 @@ export const make = (
         })
       );
 
-    return {
-      members,
-      call,
-      read,
-      known: (host) => infos.get(host),
-      reachAll: Effect.forEach(
+    const reachAll = (sizes?: Sizes) =>
+      Effect.forEach(
         members,
         (member) =>
-          read(member.id).pipe(
+          read(member.id, sizes).pipe(
             Effect.match({
               onSuccess: (info): Reached => ({
                 member,
@@ -361,7 +364,15 @@ export const make = (
             })
           ),
         { concurrency: "unbounded" }
-      ),
+      );
+
+    return {
+      members,
+      call,
+      read,
+      known: (host) => infos.get(host),
+      reachAll: reachAll(),
+      checkSizes: reachAll,
     } satisfies Interface;
   });
 

@@ -24,7 +24,7 @@ const addingMissingKeys = [
   `    ${guestPath}`,
   `    sudo -n -u "$login" -H sh -c 'umask 077 && mkdir -p "$HOME/.ssh" && for key do grep -qxF -e "$key" "$HOME/.ssh/authorized_keys" 2>/dev/null || printf "\\n%s\\n" "$key" >>"$HOME/.ssh/authorized_keys" || exit 1; done' clankerbox-keys "$@"`,
   "  ) || {",
-  `    echo "couldn't install the authorized keys for $login: the machine's image, from its setup or its template, must have that user, and sudo"`,
+  `    echo "couldn't install the authorized keys for $login: the machine's image, from its setup or its snapshot, must have that user, and sudo"`,
   "    exit 1",
   "  }",
   "fi",
@@ -82,11 +82,15 @@ export const prepareBase = (
 const setupHeld = [
   "set -eu",
   "kernel=$2",
-  `script=$(mktemp "$1/clankerbox-setup.XXXXXX")`,
-  `trap "rm -f \\"$script\\"" EXIT`,
-  `cat >"$script"`,
   `cd "$HOME"`,
-  `IFS= read -r first <"$script" || true`,
+  `if [ "$kernel" = Linux ]; then`,
+  `  script=$(mktemp "$1/clankerbox-setup.XXXXXX")`,
+  `  trap "rm -f \\"$script\\"" EXIT`,
+  `  cat >"$script"`,
+  `  IFS= read -r first <"$script" || true`,
+  "else",
+  "  IFS= read -r first || true",
+  "fi",
   `case "$first" in`,
   `  "#!"*)`,
   "    shebang=${first#??}",
@@ -96,17 +100,21 @@ const setupHeld = [
   `    argument=\${argument#"\${argument%%[![:blank:]]*}"}`,
   `    argument=\${argument%"\${argument##*[![:blank:]]}"}`,
   `    if [ -z "$argument" ]; then set --; elif [ "$kernel" = Linux ]; then set -- "$argument"; else set -f; set -- $argument; set +f; fi`,
-  `    "$interpreter" "$@" "$script" </dev/null`,
   "    ;;",
-  `  *) /bin/sh "$script" </dev/null ;;`,
+  `  *) interpreter=/bin/sh; set -- ;;`,
   "esac",
+  `if [ "$kernel" = Linux ]; then`,
+  `  "$interpreter" "$@" "$script" </dev/null`,
+  "else",
+  `  { printf "%s\\n" "$first"; cat; } | "$interpreter" "$@" /dev/fd/3 3<&0 </dev/null`,
+  "fi",
 ].join("\n");
 
 const heldDir = [
   // Linux uses tmpfs for /dev/shm:
   // https://www.kernel.org/doc/html/latest/filesystems/tmpfs.html
   "kernel=$(uname -s)",
-  `if [ "$kernel" = Linux ]; then held="$root/dev/shm"; else held="$root/var/tmp"; fi`,
+  `held="$root/dev/shm"`,
 ];
 
 const setupRunner = [
@@ -124,6 +132,7 @@ const unholdScript = [
   "set -eu",
   "root=${CLANKERBOX_ROOT-}",
   ...heldDir,
+  `[ "$kernel" = Linux ] || exit 0`,
   `rm -f "$held"/clankerbox-setup.*`,
 ].join("\n");
 
@@ -137,9 +146,9 @@ const unhold = (runtime: Runtime, machine: Target) =>
     { argv: ["/bin/sh", "-c", unholdScript, "clankerbox-unhold"] },
     unholdTimeout
   ).pipe(
-    Effect.catch((error) =>
+    Effect.catch(() =>
       Effect.logWarning(
-        `couldn't remove ${machine.name}'s setup script after its setup ended early: ${error.message}`
+        `couldn't remove ${machine.name}'s setup script after its setup ended early`
       )
     )
   );
@@ -242,7 +251,7 @@ export const identityScript = [
   `  mkdir -p "$state"`,
   `  printf '%s\\n' "$id" >"$state/machine-id.new"`,
   `  mv "$state/machine-id.new" "$state/machine-id"`,
-  `  if [ -e "$root/etc/clankerbox/new-identity" ]; then`,
+  `  if [ "\${3-machine}" = machine ] && [ -e "$root/etc/clankerbox/new-identity" ]; then`,
   `    "$root/etc/clankerbox/new-identity" </dev/null`,
   "  fi",
   `  printf '%s\\n' "$instance" >"$state/instance.new"`,
@@ -262,7 +271,7 @@ export const startScript = [
   `    "$root/usr/sbin/sshd"`,
   "  fi",
   "fi",
-  `if [ -e "$root/etc/clankerbox/start" ]; then`,
+  `if [ "\${1-machine}" = machine ] && [ -e "$root/etc/clankerbox/start" ]; then`,
   `  "$root/etc/clankerbox/start" </dev/null`,
   "fi",
   "for type in ed25519 ecdsa rsa; do",
@@ -290,7 +299,8 @@ export const hostKeyIn = (output: string): string | undefined => {
 
 export const identify = (
   runtime: Runtime,
-  machine: Target
+  machine: Target,
+  role: "machine" | "builder" = "machine"
 ): Effect.Effect<void, RuntimeError | ScriptFailed> =>
   Effect.asVoid(
     runInGuest(
@@ -305,6 +315,7 @@ export const identify = (
           "clankerbox-identity",
           machine.instance,
           machine.name,
+          role,
         ],
         stdin: Hex.encode(
           globalThis.crypto.getRandomValues(new Uint8Array(seedBytes))
@@ -316,13 +327,14 @@ export const identify = (
 
 export const prepare = (
   runtime: Runtime,
-  machine: Target
+  machine: Target,
+  role: "machine" | "builder" = "machine"
 ): Effect.Effect<string | undefined, RuntimeError | ScriptFailed> =>
   runInGuest(
     runtime,
     "preparation",
     machine,
-    { argv: ["/bin/sh", "-c", startScript, "clankerbox-start"] },
+    { argv: ["/bin/sh", "-c", startScript, "clankerbox-start", role] },
     preparationTimeout
   ).pipe(Effect.map(hostKeyIn));
 

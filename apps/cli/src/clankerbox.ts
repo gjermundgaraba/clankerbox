@@ -13,14 +13,16 @@ import {
   start,
   stop,
 } from "./machines/commands.ts";
-import { ssh, sshKnownHosts, sshProxy } from "./ssh.ts";
 import {
-  buildTemplate,
-  deleteTemplate,
-  getTemplate,
-  listTemplates,
-  template,
-} from "./templates.ts";
+  createSnapshot,
+  getSnapshotOperation,
+  deleteSnapshot,
+  getSnapshot,
+  listSnapshots,
+  operation,
+  snapshot,
+} from "./snapshots.ts";
+import { ssh, sshKnownHosts, sshProxy } from "./ssh.ts";
 
 export const actionCommands = {
   listMachines: machines,
@@ -30,10 +32,11 @@ export const actionCommands = {
   stopMachine: stop,
   resizeMachine: resize,
   deleteMachine,
-  buildTemplate,
-  listTemplates,
-  getTemplate,
-  deleteTemplate,
+  createSnapshot,
+  getSnapshotOperation,
+  listSnapshots,
+  getSnapshot,
+  deleteSnapshot,
   listHosts: hosts,
   getCapacity: capacity,
   execMachine: exec,
@@ -46,7 +49,8 @@ export const clankerbox = Command.make("clankerbox").pipe(
     capacity,
     machines,
     getMachine,
-    template,
+    operation,
+    snapshot,
     create,
     start,
     stop,

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -45,7 +46,7 @@ import {
   supported,
 } from "../../../src/platform/tart/tart.ts";
 import type { Settings } from "../../../src/platform/tart/tart.ts";
-import { diskGibOf } from "../../../src/platform/tart/traits.ts";
+import { diskGiBOf } from "../../../src/platform/tart/traits.ts";
 import * as Reach from "../../../src/reach.ts";
 import { Runtime } from "../../../src/runtime.ts";
 import type {
@@ -78,8 +79,8 @@ const machineOn = (name: string) =>
     name,
     instance: `${name.length.toString(16).padStart(2, "0")}23456789abcdef0123456789abcdef`,
     cpu: 4,
-    ramMib: 8192,
-    diskGib: 60,
+    memoryMiB: 8192,
+    diskGiB: 60,
   });
 
 const sshPort = 10_022;
@@ -96,8 +97,8 @@ const snapOf = () =>
     name: "snap",
     instance: "fedcba9876543210fedcba9876543210",
     cpu: 4,
-    ramMib: 8192,
-    diskGib: 60,
+    memoryMiB: 8192,
+    diskGiB: 60,
   });
 
 const runtimeOn = (options?: {
@@ -203,7 +204,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     const ref = { name: "dev", instance: "0123456789abcdef0123456789abcdef" };
 
     expect(machineName("mac", ref)).toBe("cbx-mac-m-dev-01234567");
-    expect(copyName("mac", ref)).toBe("cbx-mac-c-dev-01234567");
+    expect(copyName("mac", ref)).toBe(
+      "cbx-mac-c-0123456789abcdef0123456789abcdef"
+    );
     expect([diskGb(1), diskGb(46), diskGb(47), diskGb(50)]).toStrictEqual([
       2, 50, 51, 54,
     ]);
@@ -676,11 +679,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a diskGib below the base's disk is Unsizable at tart set, after the clone, and nothing boots",
+    "a diskGiB below the base's disk is Unsizable at tart set, after the clone, and nothing boots",
     () =>
       Effect.gen(function* () {
         const { mac, runtime } = yield* runtimeOn();
-        const machine = { ...machineOn("small"), diskGib: 20 };
+        const machine = { ...machineOn("small"), diskGiB: 20 };
         const vm = vmOf(machine);
 
         const error = yield* Effect.flip(
@@ -879,12 +882,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(idle).toStrictEqual([
           { resource: "runningVms", limit: 2, used: 2 },
           { resource: "cpu", used: 4 },
-          { resource: "ramMib", used: 8192 },
+          { resource: "memoryMiB", used: 8192 },
         ]);
         expect(booting).toStrictEqual([
           { resource: "runningVms", limit: 2, used: 3 },
           { resource: "cpu", used: 8 },
-          { resource: "ramMib", used: 16_384 },
+          { resource: "memoryMiB", used: 16_384 },
         ]);
       })
   );
@@ -938,7 +941,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it("a disk's size in GB, as tart get reads it, gives back the GiB a create or resize asked for", () => {
     const sizes = Array.from({ length: 4096 }, (_, at) => at + 1);
 
-    expect(sizes.filter((gib) => diskGibOf(diskGb(gib)) !== gib)).toStrictEqual(
+    expect(sizes.filter((gib) => diskGiBOf(diskGb(gib)) !== gib)).toStrictEqual(
       []
     );
   });
@@ -953,13 +956,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         mac.vms.set(vm, "stopped");
 
-        const to = { cpu: 2, ramMib: 4096, diskGib: 60 };
+        const to = { cpu: 2, memoryMiB: 4096, diskGiB: 60 };
 
         yield* runtime.resize(machine, to);
-        yield* runtime.resize(machine, { ...to, diskGib: 100 });
+        yield* runtime.resize(machine, { ...to, diskGiB: 100 });
 
         const least = yield* Effect.flip(
-          runtime.resize(machine, { cpu: 1, ramMib: 8192, diskGib: 100 })
+          runtime.resize(machine, { cpu: 1, memoryMiB: 8192, diskGiB: 100 })
         );
 
         expect(calls(mac)).toStrictEqual([
@@ -1002,11 +1005,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const failed = yield* Effect.flip(runtime.sizes(machine));
 
-        expect(known).toStrictEqual({ cpu: 2, ramMib: 4096, diskGib: 100 });
+        expect(known).toStrictEqual({ cpu: 2, memoryMiB: 4096, diskGiB: 100 });
         expect(unread).toStrictEqual({
           cpu: 2,
-          ramMib: 4096,
-          diskGib: undefined,
+          memoryMiB: 4096,
+          diskGiB: undefined,
         });
         expect(failed._tag).toBe("Internal");
         expect(calls(mac)[0]).toBe(`tart get ${vmOf(machine)} --format json`);
@@ -1027,6 +1030,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         mac.vms.set(vmOf(source), "stopped");
         yield* runtime.publish(source, copy);
         yield* runtime.make(created, fromCopy(copy), sshPort);
+        mac.elsewhere.add({
+          name: "tart",
+          args: `${binary} clone ${vmOf(source)} ${snap}`,
+        });
+        expect((yield* Effect.flip(runtime.deleteCopy(copy)))._tag).toBe(
+          "Internal"
+        );
+        mac.elsewhere.clear();
         yield* runtime.deleteCopy(copy);
         yield* runtime.deleteCopy(copy);
 
@@ -1069,7 +1080,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect("create sets sizes that differ from the build copy", () =>
     Effect.gen(function* () {
       const { mac, runtime } = yield* runtimeOn();
-      const created = { ...machineOn("created"), cpu: 2, ramMib: 4096 };
+      const created = { ...machineOn("created"), cpu: 2, memoryMiB: 4096 };
 
       const copy = snapOf();
 
@@ -1521,7 +1532,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           used: [
             { resource: "runningVms", limit: 2, used: 0 },
             { resource: "cpu", used: 0 },
-            { resource: "ramMib", used: 0 },
+            { resource: "memoryMiB", used: 0 },
           ],
           kickstarted: [`launchctl kickstart gui/501/${vm}`],
           after: new Map([[machine.name, "running"]]),
@@ -2096,7 +2107,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a make whose admission fails Internal clones nothing and fails with that error, and its undo finds nothing and is done",
+    "a failed admission clones nothing; undo confirms no pending clone when ps recovers",
     () =>
       Effect.gen(function* () {
         const { mac, runtime } = yield* runtimeOn();
@@ -2123,11 +2134,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const made = yield* ended("make", 1, {
           _tag: "make",
-          machine: { ...identity, cpu: 4, ramMib: 8192, diskGib: 60 },
-          source: { _tag: "base", base: "macos" },
+          machine: { ...identity, cpu: 4, memoryMiB: 8192, diskGiB: 60 },
+          builder: {},
+          source: {
+            _tag: "base",
+            base: "macos",
+            binding: createHash("sha256").update("base").digest("hex"),
+          },
           taken: [],
           machines: [],
         });
+
+        delete mac.hooks.ps;
 
         const undone = yield* ended("undo", 2, {
           _tag: "remove",
@@ -2141,7 +2159,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ]).toStrictEqual([
           "failed",
           undefined,
-          ["Internal", "ps exited 1: ps: fault"],
+          ["Internal", "The host could not prepare the builder"],
         ]);
         expect(undone.status).toBe("done");
         expect(calls(mac)).toStrictEqual([]);
@@ -2185,8 +2203,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const made = yield* ended("make", 1, {
           _tag: "make",
-          machine: { ...identity, cpu: 4, ramMib: 8192, diskGib: 60 },
-          source: { _tag: "base", base: "macos" },
+          machine: { ...identity, cpu: 4, memoryMiB: 8192, diskGiB: 60 },
+          builder: {},
+          source: {
+            _tag: "base",
+            base: "macos",
+            binding: createHash("sha256").update("base").digest("hex"),
+          },
           taken: [],
           machines: [],
         });

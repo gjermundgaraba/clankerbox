@@ -6,7 +6,6 @@ import type { Handle, Operation, Report } from "@clankerbox/host-contract";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
-import { sizeClasses } from "@gjermundgaraba/clankerbox-sdk";
 import type { Sizes } from "@gjermundgaraba/clankerbox-sdk";
 import { Context, Duration, Effect, Layer, Stream } from "effect";
 import { expect } from "vite-plus/test";
@@ -16,6 +15,7 @@ import { Operations } from "../../src/operations.ts";
 import * as Smolvm from "../../src/platform/smolvm/smolvm.ts";
 import { Runtime, stateIn } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
+import { initialSizes, grownSizes } from "../sizes.ts";
 import { hostConfig, loopbackServer, suitePorts } from "../support.ts";
 
 const prefix = process.env["SMOLVM_PREFIX"] ?? "";
@@ -27,7 +27,7 @@ const image =
 
 const hostId = "smolvm-live";
 
-const sized: Sizes = sizeClasses.small;
+const sized: Sizes = initialSizes;
 
 const instanceOf = (name: string) =>
   Buffer.from(name).toString("hex").padEnd(32, "0").slice(0, 32);
@@ -181,6 +181,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
               _tag: "make",
               machine: refOf(name, undefined, sizes),
               source,
+              ...(source._tag === "base" ? { builder: {} } : {}),
               taken: [],
               machines: others(),
             });
@@ -191,7 +192,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
 
             held.set(name, handle);
 
-            if (report.outcome.prepared !== true) {
+            if (source._tag !== "base" && report.outcome.prepared !== true) {
               yield* step(name, {
                 _tag: "start",
                 machine: refOf(name, handle, sizes),
@@ -202,12 +203,11 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
             expect(yield* stateOf(name)).toBe("running");
           });
 
-        const removed = (name: string, keep?: readonly Handle[]) =>
+        const removed = (name: string) =>
           Effect.gen(function* () {
             yield* step(name, {
               _tag: "remove",
               machine: refOf(name, held.get(name)),
-              ...(keep === undefined ? {} : { keep }),
             });
             expect(
               yield* Effect.orDie(runtime.find(target(name)))
@@ -222,9 +222,13 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
             );
           });
 
-        const grown = sizeClasses.medium;
+        const grown = grownSizes;
 
-        yield* made("builder", { _tag: "base", base: "ubuntu" });
+        yield* made("builder", {
+          _tag: "base",
+          base: "ubuntu",
+          binding: operations.baseSources["ubuntu"] ?? "",
+        });
         yield* shell(
           "builder",
           "echo root-marker > /root/marker && mkdir -p /workspace && echo workspace-marker > /workspace/marker && sync"
@@ -238,7 +242,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
 
         const sizes = yield* Effect.orDie(runtime.sizes(target("builder")));
 
-        expect(sizes.ramMib, "the grown RAM").toBe(grown.ramMib);
+        expect(sizes.memoryMiB, "the grown RAM").toBe(grown.memoryMiB);
         expect(yield* stateOf("builder"), "the resize stopped it").toBe(
           "stopped"
         );
@@ -270,7 +274,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
 
         kept.set(build, handle);
         expect(yield* stateOf("builder")).toBe("stopped");
-        yield* removed("builder", [handle]);
+        yield* removed("builder");
         const copy = refOf(build, handle, grown);
         yield* made("working", { _tag: "copy", copy }, grown);
         yield* holdsMarkers("working");

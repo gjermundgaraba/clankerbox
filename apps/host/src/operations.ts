@@ -10,9 +10,10 @@ import type {
   Source,
   Step,
 } from "@clankerbox/host-contract";
-import { sizeRefusal } from "@clankerbox/host-contract/traits";
+import { sizeRefusal, isId } from "@clankerbox/host-contract/traits";
 import {
   Conflict,
+  ScriptFailed,
   Internal,
   NotOffered,
   timedOutExitCode,
@@ -57,7 +58,6 @@ import {
   lastLines,
   inTime,
   missing,
-  missingCopy,
   Runtime,
   sizedBy,
   stateIn,
@@ -75,6 +75,7 @@ import type {
 import type { HostSettings } from "./settings.ts";
 
 export interface Interface {
+  readonly baseSources: Readonly<Record<string, string>>;
   readonly boot: string;
   readonly run: (operation: Operation) => Effect.Effect<Report, Conflict>;
   readonly wait: (id: string) => Effect.Effect<Report>;
@@ -106,8 +107,8 @@ const keyOf = ({ resource, name }: Resource) => `${resource} ${name}`;
 const sizedOf = (machine: MachineRef, handle: Handle): Sized => ({
   ...targetOf(machine, handle),
   cpu: machine.cpu,
-  ramMib: machine.ramMib,
-  diskGib: machine.diskGib,
+  memoryMiB: machine.memoryMiB,
+  diskGiB: machine.diskGiB,
 });
 
 const surviving = <A, E>(what: string, work: Effect.Effect<A, E>) =>
@@ -171,6 +172,41 @@ const ended = (
       ? Effect.logError(`${name} died, operation ${id}`, exit.cause)
       : Effect.logInfo(`${name} failed, operation ${id}: ${oneLine(error)}`);
   });
+
+const privateStep = (step: Step, work: Effect.Effect<void, HostError>) => {
+  if (
+    step._tag !== "publish" &&
+    (step._tag !== "make" || step.builder === undefined)
+  ) {
+    return work;
+  }
+
+  const failed = () =>
+    new Internal({
+      message:
+        step._tag === "make"
+          ? "The host could not prepare the builder"
+          : "The host could not save the snapshot",
+    });
+
+  return work.pipe(
+    Effect.catchDefect(() => Effect.fail(failed())),
+    Effect.mapError((error) => {
+      if (error._tag === "Internal") {
+        return failed();
+      }
+
+      if (error._tag === "ScriptFailed" && error.script !== "setup") {
+        return new ScriptFailed({
+          script: "preparation",
+          message: "Builder preparation failed",
+        });
+      }
+
+      return error;
+    })
+  );
+};
 
 const apartFromItsRequest = <E>(
   { id, step, scope }: Operation,
@@ -247,6 +283,25 @@ export const make = (
     const runtime = yield* Runtime;
     const { traits } = runtime;
 
+    const baseSources = Object.fromEntries(
+      yield* Effect.forEach(config.bases, ([name, image]) =>
+        Effect.promise(
+          async () =>
+            [
+              name,
+              Hex.encode(
+                new Uint8Array(
+                  await globalThis.crypto.subtle.digest(
+                    "SHA-256",
+                    new TextEncoder().encode(image)
+                  )
+                )
+              ),
+            ] as const
+        )
+      )
+    );
+
     const reaches = yield* Reaches;
     const hostScope = yield* Effect.scope;
     const admitting = yield* Semaphore.make(1);
@@ -272,8 +327,24 @@ export const make = (
             )
         : Effect.succeed(machine.handle);
 
-    const copyHandle = (copy: Ref) =>
-      copy.handle ?? runtime.derivedCopyHandle(copy);
+    const copyHandle = (copy: Ref) => {
+      if (!isId(copy.instance)) {
+        return Effect.fail(
+          new Internal({ message: "Invalid snapshot destination" })
+        );
+      }
+
+      const handle = runtime.derivedCopyHandle(copy);
+
+      return copy.handle === undefined || handle === copy.handle
+        ? Effect.succeed(handle)
+        : Effect.fail(
+            new Internal({
+              message:
+                "Snapshot handle does not match its reserved destination",
+            })
+          );
+    };
 
     const machineTarget = (machine: MachineRef) =>
       Effect.flatMap(found(machine), (handle) =>
@@ -282,29 +353,9 @@ export const make = (
           : Effect.succeed(sizedOf(machine, handle))
       );
 
-    const copyDeleted = (copy: Ref) => {
-      const handle = copyHandle(copy);
-
-      return handle === undefined
-        ? Effect.void
-        : runtime.deleteCopy(targetOf(copy, handle));
-    };
-
-    const pruned = (machine: Target, keep: ReadonlySet<Handle>) =>
-      runtime.copiesOf(machine).pipe(
-        Effect.flatMap((held) =>
-          Effect.forEach(
-            held.filter(({ handle }) => !keep.has(handle)),
-            runtime.deleteCopy,
-            { discard: true }
-          )
-        ),
-        Effect.mapError(
-          (error) =>
-            new Internal({
-              message: `couldn't prune ${machine.name}'s copies that no row keeps: ${error.message}`,
-            })
-        )
+    const copyDeleted = (copy: Ref) =>
+      Effect.flatMap(copyHandle(copy), (handle) =>
+        runtime.deleteCopy(targetOf(copy, handle))
       );
 
     const heldOf = (machine: MachineRef) =>
@@ -398,9 +449,12 @@ export const make = (
         if (source._tag === "base") {
           const image = config.bases.get(source.base);
 
-          if (image === undefined) {
+          if (
+            image === undefined ||
+            source.binding !== baseSources[source.base]
+          ) {
             return yield* new NotOffered({
-              message: `host ${config.id} offers no base ${source.base}`,
+              message: `host ${config.id} no longer offers that source for base ${source.base}`,
               base: source.base,
             });
           }
@@ -409,11 +463,7 @@ export const make = (
         }
 
         const { copy } = source;
-        const handle = copyHandle(copy);
-
-        if (handle === undefined) {
-          return yield* missingCopy(traits.runtime, copy);
-        }
+        const handle = yield* copyHandle(copy);
 
         return { _tag: "copy", copy: sizedOf(copy, handle) } as const;
       });
@@ -529,17 +579,19 @@ export const make = (
       Effect.gen(function* () {
         const { name } = step.machine;
         const { to } = step;
+
+        const refusal =
+          sizeRefusal(traits, name, step.machine, to) ?? runtime.checkSize(to);
+
+        if (refusal !== undefined) {
+          return yield* refusal;
+        }
+
         const machine = yield* machineTarget(step.machine);
         const seen = yield* stateNow(machine, "resized");
 
         if (seen === "missing") {
           return yield* missing(traits.runtime, machine);
-        }
-
-        const refusal = sizeRefusal(traits, name, machine, to);
-
-        if (refusal !== undefined) {
-          return yield* refusal;
         }
 
         if (seen === "running") {
@@ -565,7 +617,11 @@ export const make = (
               Effect.logWarning(
                 `resize ${name}: couldn't read its sizes back, so the host keeps ${given ? "those asked" : "those it had"}: ${error.message}`
               ),
-              { cpu: known.cpu, ramMib: known.ramMib, diskGib: known.diskGib }
+              {
+                cpu: known.cpu,
+                memoryMiB: known.memoryMiB,
+                diskGiB: known.diskGiB,
+              }
             )
           )
         );
@@ -583,6 +639,12 @@ export const make = (
       Effect.gen(function* () {
         const { machine, source, machines, authorizedKeys, taken } = step;
 
+        const refusal = runtime.checkSize(machine);
+
+        if (refusal !== undefined) {
+          return yield* refusal;
+        }
+
         const origin = yield* originOf(source);
 
         const { handle, sizes } = yield* Effect.scoped(
@@ -598,23 +660,26 @@ export const make = (
 
         yield* relayed(progress, ref, port, new Set(taken));
 
-        if (
-          source._tag === "base" &&
-          (source.setup !== undefined || runtime.baseImages === "lackLoginUser")
-        ) {
-          yield* prepareBase(runtime, ref);
+        if (step.builder !== undefined) {
+          if (source._tag === "base") {
+            yield* prepareBase(runtime, ref);
+          }
+
+          yield* identify(runtime, ref, "builder");
+          yield* prepare(runtime, ref, "builder");
         }
 
-        if (source._tag === "base" && source.setup !== undefined) {
-          yield* runSetup(runtime, ref, source.setup, authorizedKeys);
+        if (step.builder?.setup !== undefined) {
+          yield* runSetup(runtime, ref, step.builder.setup, authorizedKeys);
         } else if (authorizedKeys !== undefined) {
           yield* addMissingKeys(runtime, ref, authorizedKeys);
         }
 
-        if (source._tag !== "base") {
+        if (step.builder === undefined) {
           yield* readied(progress, ref);
-          progress.outcome = { ...progress.outcome, prepared: true };
         }
+
+        progress.outcome = { ...progress.outcome, prepared: true };
       });
 
     const perform = (
@@ -702,10 +767,6 @@ export const make = (
 
             yield* runtime.delete({ name, instance, handle });
             yield* reaches.close(step.machine);
-
-            if (machine !== undefined && step.keep !== undefined) {
-              yield* pruned(machine, new Set(step.keep));
-            }
           });
         }
 
@@ -721,6 +782,8 @@ export const make = (
           );
 
           return Effect.gen(function* () {
+            yield* copyHandle(copy);
+
             const machine = yield* Effect.tapError(
               stoppedBuilder(step.machine),
               () => cleared
@@ -905,12 +968,15 @@ export const make = (
               apartFromItsRequest(
                 operation,
                 Effect.onExit(
-                  before === undefined
-                    ? work
-                    : Effect.andThen(
-                        Effect.uninterruptible(forgetting(before)),
-                        work
-                      ),
+                  privateStep(
+                    step,
+                    before === undefined
+                      ? work
+                      : Effect.andThen(
+                          Effect.uninterruptible(forgetting(before)),
+                          work
+                        )
+                  ),
                   (exit) =>
                     Effect.andThen(
                       Exit.isSuccess(exit) ? Effect.void : release,
@@ -1095,6 +1161,7 @@ export const make = (
 
     return {
       boot,
+      baseSources,
       run,
       wait,
       cancel,

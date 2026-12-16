@@ -161,7 +161,7 @@ jobs:
           sudo env "PATH=$PATH" "SMOLVM_PREFIX=$SMOLVM_PREFIX" CLANKERBOX_LIVE=1 vp test run tests/live/smolvm.test.ts --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/smolvm.json"
       - name: Check that the suite ran its test and skipped none
         run: jq -e '[.testResults[].assertionResults[]] | length > 0 and all(.status == "passed")' "$RUNNER_TEMP/smolvm.json"
-      - name: Stop and restart a machine through the host, control plane and CLI
+      - name: Check independent machine disks after deleting a snapshot and restarting the control plane
         run: bash .github/smolvm-stop-start.sh "$SMOLVM_PREFIX"
 
   smolvm:

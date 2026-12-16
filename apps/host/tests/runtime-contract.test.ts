@@ -41,14 +41,14 @@ const tartAdapter = Effect.gen(function* () {
 
 const facetsOf = (runtime: Interface) => ({
   traits: runtime.traits,
-  baseImages: runtime.baseImages,
+
   reach: runtime.reach._tag,
   admits: runtime.admission !== undefined,
 });
 
 const presetFacets = (preset: Preset) => ({
   traits: preset.traits,
-  baseImages: preset.baseImages,
+
   reach: preset.relayed ? "relayed" : "published",
   admits: preset.admit !== undefined,
 });
@@ -78,7 +78,7 @@ const onFake = (as: FakeRuntimeName) => {
   runtimeContract({
     name: `fake ${as}`,
     image,
-    sizes: { cpu: 1, ramMib: 1024, diskGib: 10 },
+    sizes: { cpu: 1, memoryMiB: 1024, diskGiB: 10 },
     lacks: {
       stall:
         "the fake runtime is no adapter: it answers each call in memory, with no provider call to hold",
@@ -125,7 +125,7 @@ runtimeContract({
       "smolvm keeps no quota: the host's RAM budget refuses a make before smolvm runs, as the admission tests hold",
   },
   image: "registry.example/ubuntu@sha256:00",
-  sizes: { cpu: 2, ramMib: 2048, diskGib: 20 },
+  sizes: { cpu: 2, memoryMiB: 2048, diskGiB: 20 },
   fixture: Effect.gen(function* () {
     const { model, runtime } = yield* smolvmAdapter;
 
@@ -158,7 +158,7 @@ runtimeContract({
       "tart is a CLI on this host, whose answer is its exit status, which no connection can lose",
   },
   image: "ghcr.io/cirruslabs/macos-sequoia-base:latest",
-  sizes: { cpu: 4, ramMib: 8192, diskGib: 60 },
+  sizes: { cpu: 4, memoryMiB: 8192, diskGiB: 60 },
   fixture: Effect.gen(function* () {
     const { mac, runtime } = yield* tartAdapter;
 

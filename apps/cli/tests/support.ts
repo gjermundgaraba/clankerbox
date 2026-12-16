@@ -181,11 +181,6 @@ const decodeJson = Schema.decodeUnknownSync(JsonError);
 export const decodeJsonError = (text: string) =>
   decodeJson(text, { onExcessProperty: "error" });
 
-export const sizes = [
-  "--base",
-  "ubuntu",
-  "--runtime",
-  "smolvm",
-  "--size",
-  "medium",
-];
+export const sizes = ["--cpu", "3", "--memory-mib", "6144", "--disk-gib", "90"];
+
+export const create = ["create", "--snapshot", "web", ...sizes];

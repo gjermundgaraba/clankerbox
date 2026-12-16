@@ -1,10 +1,16 @@
 import { DatabaseSync } from "node:sqlite";
 import type { StatementSync } from "node:sqlite";
 
-import { Handle } from "@clankerbox/host-contract";
-import { Conflict, Internal } from "@gjermundgaraba/clankerbox-sdk";
 import {
-  Array as Arr,
+  Conflict,
+  Internal,
+  HostError,
+  NotFound,
+  SnapshotOperation,
+} from "@gjermundgaraba/clankerbox-sdk";
+import type { Snapshot } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  Latch,
   DateTime,
   Effect,
   FileSystem,
@@ -17,10 +23,10 @@ import {
 } from "effect";
 import type { Scope } from "effect";
 
+import { applied } from "../chart.ts";
 import { copyChart } from "../copy-chart.ts";
 import { machineChart } from "../machine-chart.ts";
 import {
-  BuildRow,
   CannotStart,
   CopyFacts,
   Facts,
@@ -28,7 +34,6 @@ import {
   Operations,
   Resize,
   Store,
-  TemplateFacts,
 } from "../store.ts";
 import type {
   Advanced,
@@ -37,22 +42,21 @@ import type {
   Interface,
   OperationOn,
   Rows,
-  TemplateRow,
   Lease,
   Watched,
 } from "../store.ts";
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_76;
+export const applicationId = 0x63_62_78_77;
 
 const schema = `CREATE TABLE machines (
     name TEXT PRIMARY KEY,
     instance TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    base TEXT NOT NULL,
+    platform TEXT NOT NULL,
     cpu INTEGER NOT NULL,
-    ram_mib INTEGER NOT NULL,
+    memory_mib INTEGER NOT NULL,
     disk_gib INTEGER NOT NULL,
     host TEXT NOT NULL,
     handle TEXT,
@@ -63,6 +67,7 @@ const schema = `CREATE TABLE machines (
     error TEXT,
     resize TEXT,
     source TEXT NOT NULL,
+    owner TEXT UNIQUE REFERENCES snapshot_operations(id),
     host_key TEXT,
     undone_at TEXT,
     labels TEXT,
@@ -77,41 +82,43 @@ const schema = `CREATE TABLE machines (
     created_at TEXT NOT NULL,
     machine TEXT NOT NULL,
     host TEXT NOT NULL,
-    base TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    platform TEXT NOT NULL,
     cpu INTEGER NOT NULL,
-    ram_mib INTEGER NOT NULL,
+    memory_mib INTEGER NOT NULL,
     disk_gib INTEGER NOT NULL,
     state TEXT NOT NULL,
     error TEXT,
-    failed_at TEXT,
-    builder_instance TEXT NOT NULL,
-    build TEXT NOT NULL,
-    handle TEXT,
-    UNIQUE(build, host)
+    build TEXT NOT NULL UNIQUE REFERENCES snapshot_operations(id),
+    handle TEXT
   ) STRICT;
-  CREATE INDEX copies_by_builder ON copies(builder_instance);
-  CREATE TABLE templates (
-    name TEXT PRIMARY KEY,
-    created_at TEXT NOT NULL
-  ) STRICT;
-  CREATE TABLE builds (
-    template TEXT NOT NULL,
-    number INTEGER NOT NULL,
+  CREATE TABLE snapshot_operations(
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    phase TEXT NOT NULL,
-    error TEXT,
-    host TEXT NOT NULL,
-    base TEXT NOT NULL,
-    cpu INTEGER NOT NULL,
-    ram_mib INTEGER NOT NULL,
-    disk_gib INTEGER NOT NULL,
-    setup_timeout_seconds INTEGER,
-    builder TEXT,
-    PRIMARY KEY (template, number)
+    status TEXT NOT NULL CHECK(status IN ('building','failed','published')),
+    error TEXT
   ) STRICT;
-  CREATE TABLE build_numbers (
-    template TEXT PRIMARY KEY,
-    last INTEGER NOT NULL
+  CREATE INDEX building ON snapshot_operations(id) WHERE status='building';
+  CREATE UNIQUE INDEX writer ON snapshot_operations(name) WHERE status='building';
+  CREATE TABLE snapshot_names(
+    name TEXT PRIMARY KEY,
+    current TEXT NOT NULL UNIQUE REFERENCES copies(name)
+  ) STRICT;
+  CREATE VIEW snapshots AS
+    SELECT name, current,
+      (SELECT id FROM snapshot_operations WHERE name=n.name AND status='building') AS writer
+    FROM snapshot_names n
+    UNION ALL
+    SELECT name, NULL, id FROM snapshot_operations o
+    WHERE status='building' AND NOT EXISTS (SELECT 1 FROM snapshot_names WHERE name=o.name);
+  CREATE TABLE pins(
+    machine TEXT PRIMARY KEY REFERENCES machines(name) ON DELETE CASCADE,
+    copy TEXT NOT NULL REFERENCES copies(name)
+  ) STRICT;
+  CREATE INDEX pinned ON pins(copy);
+  CREATE TABLE retirements(
+    build TEXT PRIMARY KEY REFERENCES copies(build) ON DELETE CASCADE
   ) STRICT;
   CREATE TABLE operations (
     id TEXT PRIMARY KEY,
@@ -143,9 +150,6 @@ const isSqliteError = (
 
 // https://www.sqlite.org/rescode.html#busy
 const sqliteBusy = 5;
-
-// https://www.sqlite.org/rescode.html#constraint_primarykey
-const sqlitePrimaryKey = 1555;
 
 const describe = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
@@ -228,7 +232,9 @@ const initialize = (
   });
 
 const snakeCase = (field: string): string =>
-  field.replaceAll(/[A-Z]/gu, (letter) => `_${letter.toLowerCase()}`);
+  field
+    .replaceAll("iB", "ib")
+    .replaceAll(/[A-Z]/gu, (letter) => `_${letter.toLowerCase()}`);
 
 const snakeColumns = <const Fields extends Schema.Struct.Fields>(
   fields: Fields
@@ -247,18 +253,32 @@ const StoredCopy = snakeColumns({
   state: Schema.Literals(copyChart.leaves),
 });
 
-const StoredTemplate = snakeColumns(TemplateFacts.fields);
+const snapshotNameOf = Schema.decodeUnknownSync(
+  Schema.Struct({
+    name: Schema.String,
+    current: Schema.NullOr(Schema.String),
+    writer: Schema.NullOr(Schema.String),
+  })
+);
 
-const StoredBuild = snakeColumns({
-  template: Schema.String,
-  ...BuildRow.fields,
-});
+const errorColumn = Schema.fromJsonString(HostError);
+const encodeError = Schema.encodeSync(errorColumn);
+
+const decodeSnapshotOperation = Schema.decodeUnknownSync(
+  snakeColumns({
+    id: Schema.String,
+    name: Schema.String,
+    createdAt: Schema.DateTimeUtcFromString,
+    status: SnapshotOperation.fields.status,
+    error: Schema.NullOr(errorColumn),
+  })
+);
+
+const idOf = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }));
 
 const decodeBoot = Schema.decodeUnknownSync(
   Schema.Struct({ boot: Schema.String })
 );
-
-type Bound = string | number | null;
 
 const insertInto = (
   table: string,
@@ -284,7 +304,6 @@ const updateIn = (
 
 const rowOf = Schema.decodeUnknownSync(StoredMachine);
 
-const publishedOf = Schema.decodeUnknownSync(Schema.Struct({ handle: Handle }));
 const copyOf = Schema.decodeUnknownSync(StoredCopy);
 
 const operationOf = Schema.decodeUnknownSync(Operation);
@@ -299,33 +318,18 @@ const copyColumns = Schema.encodeSync(StoredCopy);
 
 const operationColumns = Schema.encodeSync(Operation);
 
-const templateFactsOf = Schema.decodeUnknownSync(StoredTemplate);
-
-const decodeLastBuild = Schema.decodeUnknownSync(
-  Schema.Struct({ last: Schema.Int })
-);
-
-const buildsOf = Schema.decodeUnknownSync(Schema.NonEmptyArray(StoredBuild));
-
-const templateColumns = Schema.encodeSync(StoredTemplate);
-
-const buildColumns = Schema.encodeSync(StoredBuild);
-
 interface Table<R, O> {
   readonly select: StatementSync;
-  readonly update: StatementSync;
+  readonly update: (row: R) => void;
   readonly remove: StatementSync;
   readonly decoded: (raw: unknown) => R;
-  readonly columns: (row: R) => Readonly<Record<string, Bound>>;
+
   readonly operation: (raw: unknown) => O;
 }
 
 type Tables = {
   readonly [K in Lease["resource"]]: Table<Rows[K], OperationOn<K>>;
 };
-
-const taken = (resource: Lease["resource"], name: string) =>
-  new Conflict({ message: `${resource} ${name} exists`, id: name });
 
 const conflicting = (wanted: Lease, held: Lease): boolean =>
   wanted.resource === held.resource &&
@@ -393,14 +397,10 @@ export const open = (
       updateIn("machines", StoredMachine.from)
     );
 
-    const deleteUndone = yield* prepare(
-      "DELETE FROM machines WHERE name = ? AND undone_at IS NOT NULL"
-    );
-
     const deleteMachine = yield* prepare("DELETE FROM machines WHERE name = ?");
 
     const deleteExpired = yield* prepare(
-      "DELETE FROM machines WHERE undone_at < ?"
+      "DELETE FROM machines WHERE undone_at < ? AND owner IS NULL"
     );
 
     const selectCopies = yield* prepare(
@@ -409,12 +409,10 @@ export const open = (
 
     const selectCopy = yield* prepare("SELECT * FROM copies WHERE name = ?");
 
-    const selectPublished = yield* prepare(
-      "SELECT handle FROM copies WHERE builder_instance = ? AND handle IS NOT NULL"
-    );
+    const selectOutput = yield* prepare("SELECT * FROM copies WHERE build=?");
 
-    const selectBuildCopy = yield* prepare(
-      "SELECT * FROM copies WHERE build = ? AND host = ?"
+    const selectBuilder = yield* prepare(
+      "SELECT * FROM machines WHERE owner=?"
     );
 
     const insertCopy = yield* prepare(insertInto("copies", StoredCopy.from));
@@ -422,10 +420,6 @@ export const open = (
     const updateCopy = yield* prepare(updateIn("copies", StoredCopy.from));
 
     const deleteCopy = yield* prepare("DELETE FROM copies WHERE name = ?");
-
-    const deleteExpiredCopies = yield* prepare(
-      "DELETE FROM copies WHERE failed_at < ?"
-    );
 
     const selectOperations = yield* prepare(
       "SELECT * FROM operations ORDER BY sequence"
@@ -445,39 +439,50 @@ export const open = (
       "UPDATE sequence SET last = last + 1 RETURNING last"
     );
 
-    const selectTemplates = yield* prepare(
-      "SELECT * FROM templates ORDER BY created_at, name"
+    const names = yield* prepare("SELECT * FROM snapshots ORDER BY name");
+
+    const selectName = yield* prepare("SELECT * FROM snapshots WHERE name=?");
+
+    const building = yield* prepare(
+      "SELECT 1 FROM snapshot_operations WHERE id=? AND status='building'"
     );
 
-    const selectTemplate = yield* prepare(
-      "SELECT * FROM templates WHERE name = ?"
+    const selectJob = yield* prepare(
+      "SELECT * FROM snapshot_operations WHERE id=?"
     );
 
-    const insertTemplate = yield* prepare(
-      insertInto("templates", StoredTemplate.from)
+    const insertJob = yield* prepare(
+      "INSERT INTO snapshot_operations(id,name,created_at,status) VALUES(?,?,?,'building')"
     );
 
-    const deleteTemplate = yield* prepare(
-      "DELETE FROM templates WHERE name = ?"
+    const finishJob = yield* prepare(
+      "UPDATE snapshot_operations SET status=?,error=? WHERE id=? AND status='building'"
     );
 
-    const selectBuilds = yield* prepare(
-      "SELECT * FROM builds WHERE template = ? ORDER BY number"
+    const publish = yield* prepare(
+      `INSERT INTO snapshot_names(name, current) VALUES(?, ?)
+       ON CONFLICT(name) DO UPDATE SET current = excluded.current`
     );
 
-    const insertBuild = yield* prepare(insertInto("builds", StoredBuild.from));
+    const dropName = yield* prepare("DELETE FROM snapshot_names WHERE name=?");
 
-    const deleteBuilds = yield* prepare(
-      "DELETE FROM builds WHERE template = ?"
+    const pin = yield* prepare("INSERT INTO pins(machine,copy) VALUES(?,?)");
+    const unpin = yield* prepare("DELETE FROM pins WHERE machine=?");
+
+    const retire = yield* prepare(
+      "INSERT OR IGNORE INTO retirements(build) SELECT build FROM copies WHERE name=?"
     );
 
-    const selectLastBuild = yield* prepare(
-      "SELECT last FROM build_numbers WHERE template = ?"
+    const disposable = yield* prepare(
+      `SELECT 1 FROM retirements WHERE build = ?
+       AND NOT EXISTS (SELECT 1 FROM pins WHERE copy = ?)`
     );
 
-    const raiseLastBuild = yield* prepare(
-      `INSERT INTO build_numbers (template, last) VALUES (?, ?)
-      ON CONFLICT (template) DO UPDATE SET last = MAX(last, excluded.last)`
+    const selectPending = yield* prepare(
+      `SELECT id FROM snapshot_operations WHERE status = 'building' AND id > ?
+       UNION SELECT owner AS id FROM machines WHERE owner > ?
+       UNION SELECT build AS id FROM retirements WHERE build > ?
+       ORDER BY id LIMIT 32`
     );
 
     const selectBoot = yield* prepare("SELECT boot FROM hosts WHERE id = ?");
@@ -507,18 +512,30 @@ export const open = (
     const tables: Tables = {
       machine: {
         select: selectMachine,
-        update: updateMachine,
+        update: (row) => {
+          updateMachine.run(machineColumns(row));
+
+          if (
+            row.source.type === "snapshot" &&
+            (row.state === "undone" ||
+              machineChart.stageOf(row.state) === "made")
+          ) {
+            unpin.run(row.name);
+          }
+        },
         remove: deleteMachine,
         decoded: rowOf,
-        columns: machineColumns,
+
         operation: machineOperationOf,
       },
       copy: {
         select: selectCopy,
-        update: updateCopy,
+        update: (row) => {
+          updateCopy.run(copyColumns(row));
+        },
         remove: deleteCopy,
         decoded: copyOf,
-        columns: copyColumns,
+
         operation: copyOperationOf,
       },
     };
@@ -528,30 +545,27 @@ export const open = (
       readonly name: string;
     }>();
 
-    const told = (resource: Watched, name: string) =>
-      Effect.asVoid(PubSub.publish(written, { resource, name }));
+    const changed = yield* Latch.make();
 
-    const inserting = (
+    const told = (resource: Watched, name: string) =>
+      Effect.andThen(
+        changed.open,
+        Effect.asVoid(PubSub.publish(written, { resource, name }))
+      );
+
+    const inserting = <A>(
       resource: Lease["resource"],
       name: string,
-      run: () => void
+      run: () => Conflict | A
     ) =>
-      Effect.flatMap(
-        sql(`insert ${resource} ${name}`, () => {
-          try {
-            run();
-
-            return Result.void;
-          } catch (error) {
-            if (isSqliteError(error) && error.errcode === sqlitePrimaryKey) {
-              return Result.fail(taken(resource, name));
-            }
-
-            throw error;
-          }
-        }),
-        Effect.fromResult
-      ).pipe(Effect.andThen(told(resource, name)), Effect.uninterruptible);
+      transaction(db, `insert ${resource} ${name}`, run).pipe(
+        Effect.flatMap((error) =>
+          error instanceof Conflict
+            ? Effect.fail(error)
+            : Effect.as(told(resource, name), error)
+        ),
+        Effect.uninterruptible
+      );
 
     interface Wrote<R> {
       readonly answer: Advanced<R>;
@@ -562,7 +576,7 @@ export const open = (
       resource: Lease["resource"],
       table: Table<R, O>,
       name: string,
-      decide: (row: R, op: O | undefined, gone?: Lease) => Decision<R, O>
+      decide: (row: R, op: O | undefined) => Decision<R, O>
     ) =>
       transaction(db, `advance ${resource} ${name}`, (): Wrote<R> => {
         const raw = table.select.get(name);
@@ -574,20 +588,7 @@ export const open = (
         const row = table.decoded(raw);
         const stored = selectOperation.get(resource, name);
         const op = stored === undefined ? undefined : table.operation(stored);
-        const decided = decide(row, op);
-
-        const gone = decided.begin?.leases.find(
-          (lease) => tables[lease.resource].select.get(lease.name) === undefined
-        );
-
-        const { next, begin, finish } =
-          gone === undefined ? decided : decide(row, op, gone);
-
-        if (gone !== undefined && begin !== undefined) {
-          throw new Error(
-            `${resource} ${name} began ${begin.kind} on ${gone.resource} ${gone.name}, which is gone`
-          );
-        }
+        const { next, begin, finish } = decide(row, op);
 
         if (begin !== undefined) {
           const by = holderOf(begin.leases);
@@ -606,7 +607,7 @@ export const open = (
         if (next === "removed") {
           table.remove.run(name);
         } else if (next !== row) {
-          table.update.run(table.columns(next));
+          table.update(next);
         }
 
         const moved = next !== row;
@@ -621,22 +622,55 @@ export const open = (
         Effect.uninterruptible
       );
 
-    const templateOf = (raw: unknown): TemplateRow => {
-      const facts = templateFactsOf(raw);
+    const named = (name: string) => {
+      const raw = selectName.get(name);
+
+      return raw === undefined ? undefined : snapshotNameOf(raw);
+    };
+
+    const snapshot = (raw: unknown): Snapshot => {
+      const { name, current, writer } = snapshotNameOf(raw);
+      const result = { name, ...(writer === null ? {} : { building: writer }) };
+
+      const disk =
+        current === null ? undefined : copyOf(selectCopy.get(current));
+
+      if (disk?.state !== "ready") {
+        return result;
+      }
+
+      const { createdAt, origin, platform, cpu, memoryMiB, diskGiB } = disk;
 
       return {
-        ...facts,
-        builds: Arr.map(
-          buildsOf(selectBuilds.all(facts.name)),
-          ({ template: _template, ...build }) => build
-        ),
+        ...result,
+        current: { createdAt, origin, platform, cpu, memoryMiB, diskGiB },
       };
     };
 
-    const foundTemplate = (name: string) => {
-      const raw = selectTemplate.get(name);
+    const work = (raw: unknown) => {
+      const { error, ...job } = decodeSnapshotOperation(raw);
+      const { id } = job;
+      const made = selectBuilder.get(id);
+      const saved = selectOutput.get(id);
+      const builder = made === undefined ? undefined : rowOf(made);
+      const output = saved === undefined ? undefined : copyOf(saved);
 
-      return raw === undefined ? Option.none() : Option.some(templateOf(raw));
+      const operation: SnapshotOperation = {
+        ...job,
+        ...(error === null ? {} : { error }),
+        cleanupPending:
+          job.status !== "building" &&
+          (builder !== undefined ||
+            (job.status === "failed" && output !== undefined)),
+      };
+
+      return {
+        operation,
+        builder,
+        output,
+        retire:
+          output !== undefined && disposable.get(id, output.name) !== undefined,
+      };
     };
 
     const findMachine = Effect.fn("Store.findMachine")((name: string) =>
@@ -662,10 +696,62 @@ export const open = (
         selectMachines.all().map((raw) => rowOf(raw))
       ).pipe(Effect.withSpan("Store.machines")),
       findMachine,
-      insertMachine: Effect.fn("Store.insertMachine")((row) =>
+      insertMachine: Effect.fn("Store.insertMachine")((row, read, target) =>
         inserting("machine", row.name, () => {
-          deleteUndone.run(row.name);
-          insertMachine.run(machineColumns(row));
+          const { source } = row;
+
+          if (source.type === "snapshot") {
+            const { name, copy } = source;
+
+            if (
+              named(name)?.current !== copy ||
+              copyOf(selectCopy.get(copy)).state !== "ready"
+            ) {
+              return new Conflict({
+                id: name,
+                message: `snapshot ${name} changed during placement; try again`,
+              });
+            }
+          }
+
+          const { next, begin: first } =
+            read === undefined
+              ? { next: row, begin: undefined }
+              : applied(
+                  machineChart,
+                  row,
+                  { ...read, type: "read" },
+                  undefined
+                );
+
+          if (next === "removed") {
+            throw new Error("create removed its machine");
+          }
+
+          if (target !== undefined && row.owner !== undefined) {
+            const writer = named(target)?.writer;
+
+            if (writer !== undefined && writer !== null) {
+              return new Conflict({
+                id: target,
+                message: `snapshot ${target} is building; follow operation ${writer} before rebuilding`,
+              });
+            }
+
+            insertJob.run(row.owner, target, DateTime.formatIso(row.createdAt));
+          }
+
+          insertMachine.run(machineColumns(next));
+
+          if (source.type === "snapshot") {
+            pin.run(row.name, source.copy);
+          }
+
+          if (first !== undefined) {
+            begun(first);
+          }
+
+          return next;
         })
       ),
       advance: (resource, name, decide) =>
@@ -673,21 +759,13 @@ export const open = (
           Effect.withSpan("Store.advance")
         ),
       expire: Effect.fn("Store.expire")((before) =>
-        sql("expire failed rows", () => {
-          const at = DateTime.formatIso(before);
-
-          deleteExpired.run(at);
-          deleteExpiredCopies.run(at);
+        sql("expire failed machines", () => {
+          deleteExpired.run(DateTime.formatIso(before));
         })
       ),
       copies: sql("list copies", () =>
         selectCopies.all().map((raw) => copyOf(raw))
       ).pipe(Effect.withSpan("Store.copies")),
-      publishedBy: Effect.fn("Store.publishedBy")((instance) =>
-        sql(`read disks of builder ${instance}`, () =>
-          selectPublished.all(instance).map((raw) => publishedOf(raw).handle)
-        )
-      ),
       findCopy: Effect.fn("Store.findCopy")((name) =>
         sql(`read copy ${name}`, () => {
           const row = selectCopy.get(name);
@@ -695,57 +773,101 @@ export const open = (
           return row === undefined ? Option.none() : Option.some(copyOf(row));
         })
       ),
-      findBuildCopy: Effect.fn("Store.findBuildCopy")((build, host) =>
-        sql(`read copy of ${build} on ${host}`, () => {
-          const row = selectBuildCopy.get(build, host);
-
-          return row === undefined ? Option.none() : Option.some(copyOf(row));
-        })
-      ),
       insertCopy: Effect.fn("Store.insertCopy")((record) =>
         inserting("copy", record.name, () => {
+          if (building.get(record.build) === undefined) {
+            return new Conflict({
+              id: record.build,
+              message: "publication revoked",
+            });
+          }
+
           insertCopy.run(copyColumns(record));
+
+          return undefined;
         })
       ),
-      templates: sql("list templates", () =>
-        selectTemplates.all().map((raw) => templateOf(raw))
-      ).pipe(Effect.withSpan("Store.templates")),
-      findTemplate: Effect.fn("Store.findTemplate")((name) =>
-        sql(`read template ${name}`, () => foundTemplate(name))
+      changed,
+      snapshots: sql("list snapshots", () =>
+        names.all().map((raw) => snapshot(raw))
       ),
-      advanceTemplate: (name, decide) =>
-        transaction(db, `change template ${name}`, () => {
-          const stored = selectLastBuild.get(name);
+      findSnapshot: (name) =>
+        sql("read snapshot", () =>
+          Option.map(Option.fromNullishOr(selectName.get(name)), (raw) =>
+            snapshot(raw)
+          )
+        ),
+      current: (name) =>
+        sql("resolve snapshot", () => {
+          const key = named(name)?.current;
 
-          const decided = decide(
-            foundTemplate(name),
-            stored === undefined ? 0 : decodeLastBuild(stored).last
-          );
+          return key !== null && key !== undefined
+            ? Option.some(copyOf(selectCopy.get(key)))
+            : Option.none();
+        }),
+      findSnapshotOperation: (id) =>
+        sql("read snapshot operation", () =>
+          Option.map(
+            Option.fromNullishOr(selectJob.get(id)),
+            (raw) => work(raw).operation
+          )
+        ),
+      pending: (after) =>
+        sql("read pending snapshots", () =>
+          selectPending
+            .all(after, after, after)
+            .map((raw) => work(selectJob.get(idOf(raw).id)))
+        ),
+      advanceSnapshot: (name, decide) =>
+        transaction(db, "advance snapshot", () => {
+          const found = named(name);
 
-          if (Result.isSuccess(decided)) {
-            deleteTemplate.run(name);
-            deleteBuilds.run(name);
+          if (found === undefined) {
+            return Result.fail(
+              new NotFound({ id: name, message: `no snapshot ${name}` })
+            );
+          }
 
-            const row: TemplateRow | "removed" = decided.success;
+          const { current, writer } = found;
+          const raw = writer === null ? undefined : selectOutput.get(writer);
+          const output = raw === undefined ? undefined : copyOf(raw);
+          const next = decide({ current, writer, output });
 
-            if (row !== "removed") {
-              const { builds, ...facts } = row;
+          if (next === undefined) {
+            return Result.succeed(Effect.void);
+          }
 
-              insertTemplate.run(templateColumns(facts));
+          if (next.current !== current) {
+            if (next.current === null) {
+              dropName.run(name);
+            } else {
+              publish.run(name, next.current);
+            }
 
-              for (const build of builds) {
-                insertBuild.run(buildColumns({ template: name, ...build }));
-                raiseLastBuild.run(name, build.number);
+            if (current !== null) {
+              retire.run(current);
+            }
+          }
+
+          if (writer !== null) {
+            if (next.error === undefined) {
+              finishJob.run("published", null, writer);
+            } else {
+              finishJob.run("failed", encodeError(next.error), writer);
+
+              if (output !== undefined) {
+                retire.run(output.name);
               }
             }
           }
 
-          return decided;
+          return Result.succeed(
+            writer === null ? changed.open : told("snapshotOperation", writer)
+          );
         }).pipe(
           Effect.flatMap(Effect.fromResult),
-          Effect.tap(told("template", name)),
-          Effect.uninterruptible,
-          Effect.withSpan("Store.advanceTemplate")
+          Effect.flatten,
+          Effect.uninterruptible
         ),
       operationOn: (resource, name) =>
         sql(`read the operation on ${name}`, () => {

@@ -290,7 +290,7 @@ export const print = (
 ) => (json ? Console.log(JSON.stringify(document())) : Console.log(text()));
 
 export const machineArgument = Argument.String("machine").pipe(
-  Argument.withDescription("The machine's name.")
+  Argument.withDescription("The machine's ID.")
 );
 
 interface Listing<A> {

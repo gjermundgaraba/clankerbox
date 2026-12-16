@@ -1,136 +1,62 @@
-import type { HostInfo } from "@clankerbox/host-contract";
-import { offered } from "@clankerbox/host-contract/traits";
 import { NotOffered, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
-import type { RuntimeName, SizeClass } from "@gjermundgaraba/clankerbox-sdk";
+import type { Platform } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
-import { Array as Arr, Result } from "effect";
+import { Result } from "effect";
 
-import type { Reached } from "./hosts.ts";
-
-interface Miss {
-  readonly why: string;
-  readonly unsized?: true;
-}
-
-const missed = (why: string): Miss => ({ why });
-
-const unsized = (info: HostInfo, size: SizeClass): Miss => ({
-  why: `offers ${offered(info.traits)}, not ${size}`,
-  unsized: true,
-});
-
-const sifted = <A>(
-  reached: readonly Reached[],
-  take: (info: HostInfo) => Result.Result<A, Miss>
-) => {
-  const taken: A[] = [];
-  const misses: string[] = [];
-  let unsizable = false;
-  let noReply = false;
-
-  const passed = (host: string, miss: Miss) => {
-    misses.push(`${host} ${miss.why}`);
-    unsizable ||= miss.unsized === true;
-  };
-
-  for (const { member, info, problem } of reached) {
-    if (member.draining) {
-      passed(member.id, missed("is draining"));
-    } else if (problem?._tag === "Incompatible") {
-      passed(member.id, missed(`can't be used: ${problem.message}`));
-    } else if (info === undefined) {
-      noReply = true;
-      misses.push(`${member.id} failed: ${problem.message}`);
-    } else {
-      const took = take(info);
-
-      if (Result.isSuccess(took)) {
-        taken.push(took.success);
-      } else {
-        passed(member.id, took.failure);
-      }
-    }
-  }
-
-  return { taken, reasons: misses.join("; "), noReply, unsizable };
-};
-
-export interface Ask {
-  readonly size: SizeClass;
-  readonly host: string | undefined;
-}
-
-const among = (
-  reached: readonly Reached[],
-  { host }: Ask
-): Result.Result<readonly Reached[], string> => {
-  if (host === undefined) {
-    return Result.succeed(reached);
-  }
-
-  const named = reached.filter(({ member }) => member.id === host);
-
-  return named.length === 0
-    ? Result.fail(`the control plane knows no host ${host}`)
-    : Result.succeed(named);
-};
+import type { Reached, Fresh } from "./hosts.ts";
 
 export const placing = (
   reached: readonly Reached[],
   base: string,
-  runtime: RuntimeName,
-  ask: Ask
-): Result.Result<
-  Arr.NonEmptyReadonlyArray<HostInfo>,
-  NotOffered | Unsizable | Action.Unavailable
-> => {
-  const named = among(reached, ask);
+  platform: Platform
+) => {
+  const taken: Array<{ readonly info: Fresh; readonly binding: string }> = [];
+  const reasons: string[] = [];
+  let unanswered = false;
+  let unsizable = false;
 
-  if (Result.isFailure(named)) {
-    return Result.fail(new NotOffered({ message: named.failure, base }));
-  }
+  for (const { member, info, problem } of reached) {
+    const binding =
+      info && Object.hasOwn(info.baseSources, base)
+        ? info.baseSources[base]
+        : undefined;
 
-  const { taken, reasons, noReply, unsizable } = sifted(
-    named.success,
-    (info) => {
-      if (info.traits.runtime !== runtime) {
-        return Result.fail(missed(`runs ${info.traits.runtime}`));
-      }
-
-      if (!info.bases.includes(base)) {
-        return Result.fail(
-          missed(
-            `offers ${info.bases.length > 0 ? info.bases.join(", ") : "no bases"}`
-          )
-        );
-      }
-
-      return info.traits.sizes.includes(ask.size)
-        ? Result.succeed(info)
-        : Result.fail(unsized(info, ask.size));
+    if (member.draining) {
+      reasons.push(`${member.id} is draining`);
+    } else if (info === undefined) {
+      unanswered ||= problem._tag !== "Incompatible";
+      reasons.push(`${member.id}: ${problem.message}`);
+    } else if (info.traits.platform !== platform) {
+      reasons.push(`${member.id} runs ${info.traits.platform}`);
+    } else if (binding === undefined) {
+      reasons.push(`${member.id} does not offer a bound base ${base}`);
+    } else if (info.unsizable === undefined) {
+      taken.push({ info, binding });
+    } else {
+      unsizable = true;
+      reasons.push(`${member.id}: ${info.unsizable.message}`);
     }
-  );
-
-  if (Arr.isReadonlyArrayNonEmpty(taken)) {
-    return Result.succeed(taken);
   }
 
-  if (noReply) {
-    return Result.fail(
-      new Action.Unavailable({
-        message: `no ${runtime} host answered that can take base ${base}: ${reasons}`,
-      })
-    );
+  const [first, ...others] = taken;
+
+  if (first !== undefined) {
+    return Result.succeed({
+      info: first.info,
+      source: { type: "base", name: base, binding: first.binding } as const,
+      untried: others
+        .filter((other) => other.binding === first.binding)
+        .map((other) => other.info.id),
+    });
   }
+
+  const message = `no available ${platform} host offers base ${base} at the requested size: ${reasons.join("; ")}`;
+
+  const refusal = unsizable
+    ? new Unsizable({ message })
+    : new NotOffered({ message, base });
 
   return Result.fail(
-    unsizable
-      ? new Unsizable({
-          message: `no ${runtime} host that offers base ${base} offers size class ${ask.size}: ${reasons}`,
-        })
-      : new NotOffered({
-          message: `no ${runtime} host offers base ${base}: ${reasons}`,
-          base,
-        })
+    unanswered ? new Action.Unavailable({ message }) : refusal
   );
 };

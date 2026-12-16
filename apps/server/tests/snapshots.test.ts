@@ -1,0 +1,424 @@
+import path from "node:path";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { layer } from "@effect/vitest";
+import { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import type { Client, SnapshotRequest } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  exists,
+  read,
+  readBytes,
+  readDirectory,
+  write,
+} from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
+import { Duration, Effect, Fiber, Logger, Option, References } from "effect";
+import { expect } from "vite-plus/test";
+
+import { doubled, standard } from "./resources.ts";
+import {
+  callsTo,
+  clientOf,
+  eventually,
+  firstHost,
+  plane,
+  request,
+  restartedHost,
+  seed,
+  web,
+  withClient,
+} from "./support.ts";
+
+const parent = { type: "snapshot", name: "web" } as const;
+const child: SnapshotRequest = { ...web, name: "child", source: parent };
+const named = { id: "web" };
+
+const marked = (marker: string) => ({
+  script: `#!/bin/sh\necho ${marker} >>"$CLANKERBOX_ROOT/marker"\n`,
+});
+
+const cleaned = (client: Client.Interface, id: string) =>
+  eventually(
+    client.getSnapshotOperation({ id }),
+    (op) => op.status !== "building" && !op.cleanupPending
+  );
+
+layer(NodeServices.layer, { excludeTestServices: true })((it) => {
+  it.effect(
+    "a first build is visible but not clonable; deleting it revokes its save even when the name is reused before the report",
+    () =>
+      Effect.gen(function* () {
+        const { client, url, host, store } = yield* withClient({
+          recheck: Duration.millis(100),
+        });
+
+        const asking = yield* clientOf(url, { noWait: true });
+        const saving = host.fake.holdNext("publish");
+        const first = yield* asking.createSnapshot(web);
+        yield* saving.entered;
+        expect(yield* client.listSnapshots()).toStrictEqual([
+          { name: "web", building: first.id },
+        ]);
+        expect(yield* Effect.flip(client.createMachine(request))).toMatchObject(
+          { _tag: "NotBuilt", snapshot: "web" }
+        );
+        expect(
+          (yield* Effect.flip(client.createSnapshot({ ...web, ...doubled })))
+            ._tag
+        ).toBe("Conflict");
+        const [reserved] = yield* store.copies;
+        expect(yield* client.deleteSnapshot(named)).toBe("deleted");
+        expect(yield* client.listSnapshots()).toStrictEqual([]);
+        const next = yield* client.createSnapshot({ ...web, ...doubled });
+        yield* saving.release;
+        expect((yield* cleaned(client, first.id)).status).toBe("failed");
+        expect((yield* cleaned(client, next.id)).status).toBe("published");
+        yield* eventually(store.copies, (rows) => rows.length === 1);
+        expect(callsTo(host, "deleteCopy")).toStrictEqual([
+          `deleteCopy ${reserved?.name}`,
+        ]);
+        const current = yield* client.getSnapshot(named);
+        expect(current.current).toMatchObject({
+          ...doubled,
+          origin: { type: "base", name: "ubuntu" },
+          platform: "linux",
+        });
+        expect(yield* client.listSnapshots()).toStrictEqual([current]);
+        expect((yield* Effect.flip(client.createMachine(request)))._tag).toBe(
+          "Unsizable"
+        );
+
+        const smaller = yield* client.createMachine({
+          ...request,
+          memoryMiB: doubled.memoryMiB,
+        });
+
+        expect(smaller).toMatchObject({ phase: "settled", cpu: request.cpu });
+      })
+  );
+
+  it.effect(
+    "a child gets its own identity and setup, never runs the parent's start hook, and stays private even by machine ID",
+    () =>
+      Effect.gen(function* () {
+        const { client, host, dir, store, url } = yield* withClient();
+        const starts = path.join(dir, "starts");
+        const runs = path.join(dir, "runs");
+        const identity = 'cat "$CLANKERBOX_ROOT/var/lib/clankerbox/machine-id"';
+        yield* seed(client, {
+          ...web,
+          setup: {
+            script: [
+              "#!/bin/sh",
+              `${identity} >>"${runs}"`,
+              'mkdir -p "$CLANKERBOX_ROOT/etc/clankerbox"',
+              `printf '#!/bin/sh\\necho start >>"%s"\\n' "${starts}" >"$CLANKERBOX_ROOT/etc/clankerbox/start"`,
+              'chmod 755 "$CLANKERBOX_ROOT/etc/clankerbox/start"',
+            ].join("\n"),
+          },
+        });
+        const asking = yield* clientOf(url, { noWait: true });
+        const saving = host.fake.holdNext("publish");
+
+        const op = yield* asking.createSnapshot({
+          ...child,
+          setup: { script: `#!/bin/sh\n${identity} >>"${runs}"\n` },
+        });
+
+        yield* saving.entered;
+        const [builder] = yield* store.machines;
+        const id = builder!.name;
+        expect(builder?.owner).toBe(op.id);
+        expect(host.fake.machines.get(id)?.state).toBe("stopped");
+        expect(yield* client.listMachines()).toStrictEqual([]);
+
+        for (const call of [
+          Effect.asVoid(client.getMachine({ id })),
+          Effect.asVoid(client.stopMachine({ id })),
+          Effect.asVoid(client.startMachine({ id })),
+          Effect.asVoid(client.resizeMachine({ id, ...doubled })),
+          Effect.asVoid(client.execMachine({ id, argv: ["true"] })),
+        ]) {
+          expect((yield* Effect.flip(call))._tag).toBe("NotFound");
+        }
+
+        expect(yield* client.deleteMachine({ id })).toBe("absent");
+        expect(yield* exists(starts)).toBe(false);
+        const removing = host.fake.holdNext("delete");
+        yield* saving.release;
+        yield* removing.entered;
+        expect(
+          yield* client.followSnapshotOperation({ id: op.id })
+        ).toMatchObject({ status: "published", cleanupPending: true });
+        yield* removing.release;
+        yield* cleaned(client, op.id);
+        expect(yield* store.machines).toStrictEqual([]);
+        expect(
+          (yield* client.getSnapshot({ id: "child" })).current
+        ).toMatchObject({ ...standard, platform: "linux", origin: parent });
+        yield* client.createMachine({ ...request, snapshot: "child" });
+        expect(yield* read(starts)).toBe("start\n");
+        const identities = (yield* read(runs)).trim().split("\n");
+        expect(identities).toStrictEqual([expect.any(String), id]);
+        expect(identities[0]).not.toBe(id);
+      })
+  );
+
+  it.effect(
+    "a clone and child pin their input across replacement; only new requests see the new disk, and deleting the parent affects neither",
+    () =>
+      Effect.gen(function* () {
+        const { client, host, store, url } = yield* withClient({
+          recheck: Duration.millis(100),
+        });
+
+        const marker = (id: string) => path.join(host.fake.root(id)!, "marker");
+        yield* seed(client, { ...web, setup: marked("old") });
+        const [old] = yield* store.copies;
+        const asking = yield* clientOf(url, { noWait: true });
+        const saving = host.fake.holdNext("publish");
+
+        const replacement = yield* asking.createSnapshot({
+          ...web,
+          setup: marked("new"),
+        });
+
+        yield* saving.entered;
+        expect(yield* client.getSnapshot(named)).toMatchObject({
+          building: replacement.id,
+          current: { ...standard },
+        });
+        const copying = host.fake.holdNext("create");
+        const machine = yield* Effect.forkChild(client.createMachine(request));
+        yield* copying.entered;
+        const building = host.fake.holdNext("create");
+        const derived = yield* Effect.forkChild(client.createSnapshot(child));
+        yield* building.entered;
+        yield* saving.release;
+        yield* client.followSnapshotOperation({ id: replacement.id });
+        expect(
+          (yield* Effect.flip(
+            client.createMachine({ ...request, snapshot: old!.name })
+          ))._tag
+        ).toBe("NotBuilt");
+        const latest = yield* client.createMachine(request);
+        expect(yield* read(marker(latest.id))).toBe("new\n");
+        yield* copying.release;
+        const { id } = yield* Fiber.join(machine);
+        expect(yield* read(marker(id))).toBe("old\n");
+        yield* write(marker(id), "edited");
+        expect(callsTo(host, "deleteCopy")).toStrictEqual([]);
+        yield* building.release;
+        yield* Fiber.join(derived);
+        yield* eventually(store.copies, (rows) => rows.length === 2);
+        expect(callsTo(host, "deleteCopy")).toStrictEqual([
+          `deleteCopy ${old?.name}`,
+        ]);
+        yield* client.deleteSnapshot(named);
+        yield* eventually(store.copies, (rows) => rows.length === 1);
+        expect((yield* Effect.flip(client.createMachine(request)))._tag).toBe(
+          "NotBuilt"
+        );
+
+        const copy = yield* client.createMachine({
+          ...request,
+          snapshot: "child",
+        });
+
+        expect(yield* read(marker(copy.id))).toBe("old\n");
+        yield* client.stopMachine({ id });
+        yield* client.startMachine({ id });
+        expect(yield* read(marker(id))).toBe("edited");
+      })
+  );
+
+  it.effect("a failed create keeps its source pinned until its undo ends", () =>
+    Effect.gen(function* () {
+      const { client, host, store } = yield* withClient({
+        recheck: Duration.millis(100),
+      });
+
+      yield* seed(client);
+      const [disk] = yield* store.copies;
+      host.fake.failNext("exec", new Internal({ message: "agent gone" }));
+      const undoing = host.fake.holdNext("delete");
+
+      const failed = yield* Effect.forkChild(
+        Effect.flip(client.createMachine(request))
+      );
+
+      yield* undoing.entered;
+      yield* client.deleteSnapshot(named);
+      expect(
+        (yield* store.pending("")).map(({ output, retire }) => [
+          output?.name,
+          retire,
+        ])
+      ).toStrictEqual([[disk?.name, false]]);
+      yield* undoing.release;
+      yield* Fiber.join(failed);
+      yield* eventually(store.copies, (rows) => rows.length === 0);
+      expect(callsTo(host, "deleteCopy")).toStrictEqual([
+        `deleteCopy ${disk?.name}`,
+      ]);
+    })
+  );
+
+  it.effect(
+    "a lost disk refuses clones by public name, never by internal output ID, until the name is rebuilt",
+    () =>
+      Effect.gen(function* () {
+        const { client, host, store } = yield* withClient();
+        yield* seed(client);
+        const [disk] = yield* store.copies;
+        yield* host.fake.lose(disk!.handle!);
+        const first = yield* Effect.flip(client.createMachine(request));
+        const refused = yield* Effect.flip(client.createMachine(request));
+
+        for (const error of [first, refused]) {
+          expect(error).toMatchObject({ _tag: "NotBuilt", snapshot: "web" });
+        }
+
+        expect(
+          JSON.stringify([first, refused, yield* client.listMachines()])
+        ).not.toContain(disk!.name);
+        expect((yield* client.getSnapshot(named)).current).toBeUndefined();
+        yield* seed(client);
+        yield* eventually(store.copies, (rows) => rows.length === 1);
+        expect(callsTo(host, "deleteCopy")).toStrictEqual([
+          `deleteCopy ${disk!.name}`,
+        ]);
+        expect((yield* client.createMachine(request)).phase).toBe("settled");
+      })
+  );
+
+  it.effect(
+    "a lost save report after restart never causes a second save or reclaims the current disk",
+    () =>
+      Effect.gen(function* () {
+        const plan = yield* plane({ recheck: Duration.millis(100) });
+        const host = firstHost(plan);
+        const first = yield* plan.start();
+        yield* seed(yield* clientOf(first.url), {
+          ...web,
+          setup: marked("old"),
+        });
+        const asking = yield* clientOf(first.url, { noWait: true });
+        const saving = host.fake.holdNext("publish");
+        host.fake.calls.length = 0;
+        const replacement = yield* asking.createSnapshot(web);
+        yield* saving.entered;
+
+        const reserved = (yield* first.store.copies).find(
+          (row) => row.build === replacement.id
+        )!;
+
+        const step = Option.getOrThrow(
+          yield* first.store.operationOn("copy", reserved.name)
+        );
+
+        yield* first.crash;
+        yield* saving.release;
+        expect((yield* host.operations.wait(step.id)).status).toBe("done");
+        yield* restartedHost(host);
+        const second = yield* plan.start();
+        yield* Effect.addFinalizer(() => second.crash);
+        const client = yield* clientOf(second.url);
+        const failed = yield* cleaned(client, replacement.id);
+        expect(failed.status).toBe("failed");
+        expect(JSON.stringify(failed)).not.toContain(reserved.name);
+        yield* eventually(second.store.copies, (rows) => rows.length === 1);
+        expect(callsTo(host, "publish")).toHaveLength(1);
+        expect(callsTo(host, "deleteCopy")).toStrictEqual([
+          `deleteCopy ${reserved.name}`,
+        ]);
+        expect(yield* second.store.machines).toStrictEqual([]);
+        const made = yield* client.createMachine(request);
+        expect(yield* read(path.join(host.fake.root(made.id)!, "marker"))).toBe(
+          "old\n"
+        );
+      })
+  );
+
+  it.effect(
+    "failed setup and save keep the old snapshot and keep scripts, output, keys and raw provider errors out of logs, replies and storage",
+    () =>
+      Effect.gen(function* () {
+        const logged: string[] = [];
+
+        const logger = Logger.map(Logger.formatJson, (line) => {
+          logged.push(line);
+        });
+
+        const { client, host, stateDir, url, dir } = yield* withClient({
+          logger,
+          runtime: { logger },
+          recheck: Duration.millis(100),
+        }).pipe(Effect.provideService(References.MinimumLogLevel, "All"));
+
+        const secret = "setup-secret-6f1c";
+        const provider = "provider-secret-18ef";
+        const output = "output-secret-932a";
+        const file = path.join(dir, "ran");
+        const script = `#!/bin/sh\nTOKEN=${secret}\necho "$0" >"${file}"\necho ${output} >&2\n`;
+        yield* seed(client, {
+          ...web,
+          setup: { script: `${script}echo kept >"$CLANKERBOX_ROOT/marker"\n` },
+        });
+        const asking = yield* clientOf(url, { noWait: true });
+
+        const failed = yield* asking.createSnapshot({
+          ...web,
+          setup: { script: `${script}exit 3\n` },
+        });
+
+        const error = yield* Effect.flip(
+          client.followSnapshotOperation({ id: failed.id })
+        );
+
+        const ended = yield* cleaned(client, failed.id);
+        expect(ended.status).toBe("failed");
+        expect(ended.error).toMatchObject({
+          _tag: "ScriptFailed",
+          script: "setup",
+        });
+        const scriptPath = (yield* read(file)).trim();
+        expect(scriptPath).toMatch(/\/dev\/shm\/clankerbox-setup\./u);
+        expect(yield* exists(scriptPath)).toBe(false);
+        host.fake.failNext("publish", new Internal({ message: provider }));
+        const save = yield* Effect.flip(client.createSnapshot(web));
+        const made = yield* client.createMachine(request);
+        expect(yield* read(path.join(host.fake.root(made.id)!, "marker"))).toBe(
+          "kept\n"
+        );
+        const files = yield* readDirectory(stateDir);
+
+        const texts = yield* Effect.forEach(files, (fileName) =>
+          Effect.map(readBytes(path.join(stateDir, fileName)), (bytes) =>
+            new TextDecoder("latin1").decode(bytes)
+          )
+        );
+
+        expect(texts.join("")).toContain(made.id);
+        expect(logged.length).toBeGreaterThan(0);
+
+        const visible = JSON.stringify([
+          logged,
+          texts,
+          error,
+          ended,
+          save,
+          yield* client.listSnapshots(),
+        ]);
+
+        for (const value of [
+          secret,
+          output,
+          provider,
+          operatorKey.split(" ")[1]!,
+        ]) {
+          expect(visible).not.toContain(value);
+        }
+      })
+  );
+});

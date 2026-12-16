@@ -11,8 +11,11 @@ import { expect } from "vite-plus/test";
 import { loadConfig } from "../../src/composition/config.ts";
 import type { ReservedPorts } from "../../src/settings.ts";
 
-const image = "registry.example/ubuntu@sha256:00";
-const macImage = "registry.example/macos@sha256:00";
+const image =
+  "registry.example/ubuntu@sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+const macImage =
+  "registry.example/macos@sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
 const tls = { cert: "cert.pem", key: "key.pem" };
 
@@ -69,6 +72,17 @@ layer(NodeServices.layer)((it) => {
           runtime: { name: "smolvm", settings: { prefix: "/opt/smolvm" } },
         });
       })
+  );
+
+  it.effect("a floating image cannot stand in for a pinned operator base", () =>
+    Effect.gen(function* () {
+      const { loaded } = yield* load({
+        ...config,
+        bases: { ubuntu: "ubuntu:latest" },
+      });
+
+      expect((yield* Effect.flip(loaded)).message).toContain("bases.ubuntu");
+    })
   );
 
   const mac = {
