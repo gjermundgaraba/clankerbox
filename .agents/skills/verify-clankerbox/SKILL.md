@@ -53,7 +53,7 @@ with no `hosts` argument: `launch.sh fixed:1,smolvm:1`. Hosts start in the
 fleet's order and are named `<runtime>-<n>`, numbered per runtime: `fixed-1`,
 `smolvm-1`. Each fakes its runtime with that runtime's traits:
 
-- `CLANKERBOX_FAKE_SHARED=1` on `launch.sh` and `fault.sh start-host` shares `runtimes/archives` among fake smolvm hosts. It models placement and pins, not the real transport or cache.
+- `CLANKERBOX_FAKE_SHARED=1` on `launch.sh` and `fault.sh start-host` shares `runtimes/archives` among fake smolvm and Tart hosts. It models placement and pins, not the real transport or cache.
 - `smolvm` and `tart`; a start of a smolvm machine whose port another
   program on this machine listens on fails `Capacity`, as a smolvm host's does;
 - `fixed`, which stands for no provider: machines that stop unasked and carry the host's

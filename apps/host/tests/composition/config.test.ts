@@ -54,6 +54,16 @@ const load = (contents: Schema.Json, ephemeral = linuxDefault) =>
     return { file, loaded: loadConfig(file, ephemeral) };
   });
 
+const mac = {
+  id: "tart",
+  listen: { address: "100.64.0.20", port: 8484, tls, callers: "callers" },
+  stateDir: "state",
+  bases: { macos: macImage },
+  runtime: {
+    tart: { binary: "/opt/tart/2.42.0/tart.app/Contents/MacOS/tart" },
+  },
+};
+
 const configured = (archives: Schema.Json) =>
   load({
     ...config,
@@ -93,13 +103,21 @@ layer(NodeServices.layer)((it) => {
           secretAccessKeyFile: "key",
         };
 
-        const { file, loaded } = yield* configured(settings);
-        expect((yield* loaded).runtime.settings).toMatchObject({
-          archives: {
-            accessKeyIdFile: path.resolve(file, "../id"),
-            secretAccessKeyFile: path.resolve(file, "../key"),
-          },
-        });
+        for (const host of [
+          configured(settings),
+          load({
+            ...mac,
+            runtime: { tart: { ...mac.runtime.tart, archives: settings } },
+          }),
+        ]) {
+          const { file, loaded } = yield* host;
+          expect((yield* loaded).runtime.settings).toMatchObject({
+            archives: {
+              accessKeyIdFile: path.resolve(file, "../id"),
+              secretAccessKeyFile: path.resolve(file, "../key"),
+            },
+          });
+        }
 
         for (const invalid of [
           { endpoint: "http://store.test" },
@@ -130,16 +148,6 @@ layer(NodeServices.layer)((it) => {
       expect((yield* Effect.flip(loaded)).message).toContain("bases.ubuntu");
     })
   );
-
-  const mac = {
-    id: "tart",
-    listen: { address: "100.64.0.20", port: 8484, tls, callers: "callers" },
-    stateDir: "state",
-    bases: { macos: macImage },
-    runtime: {
-      tart: { binary: "/opt/tart/2.42.0/tart.app/Contents/MacOS/tart" },
-    },
-  };
 
   it.effect("a tart host config names its tart binary", () =>
     Effect.gen(function* () {

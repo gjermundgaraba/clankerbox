@@ -91,7 +91,7 @@ runServe(
           fake: fakeRuntime({
             dir: kept,
             shared:
-              runtime === "smolvm" &&
+              runtime !== "fixed" &&
               process.env["CLANKERBOX_FAKE_SHARED"] === "1",
             as: runtime,
             ramBudgetMib,

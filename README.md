@@ -21,7 +21,7 @@ clankerbox gives people and coding agents persistent development machines. Build
 | A create fails | The control plane removes the VM, retrying on each recheck. A failed machine record remains for a day after removal unless you delete it sooner. |
 | A host has no room | The control plane looks for a host with access to the source and room for the requested size. It never queues a create. Only a definite capacity refusal before work begins permits another placement. After a terminal capacity failure, free resources and use a fresh request ID. |
 
-Machines stay on the host that made them. [Shared smolvm snapshots](#share-smolvm-snapshots) let another host create new machines, not take over existing ones.
+Machines stay on the host that made them. [Shared snapshots](#share-snapshots) let another host create new machines, not take over existing ones.
 
 The control plane is one instance over one SQLite file. Back up its state directory: it is the only record of what exists.
 
@@ -121,7 +121,7 @@ A host process runs one runtime from one JSON config file:
 - `listen` sets [management access](#management-access). Machines publish SSH on `publish.address`, defaulting to the listener IP. For a socket or wildcard listener, set `publish.address` to an IP clients can reach, not `0.0.0.0` or `::`.
 - `stateDir`, relative to the config, holds the runtime's files. On smolvm it is at most 52 bytes and outside every home directory, such as `/srv/clankerbox/smolvm`.
 - `bases` maps names clients ask for to images, pinned by digest. Use the same digest on hosts offering the same base name. The reference images are smolvm's `ubuntu` above and Tart's `macos`, `ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9`, Cirrus's Xcode 27.2 on macOS 27, whose 140 GB ASIF disk takes a `diskGiB` of 130 or more: 130 GiB is the disk it already holds, which the host leaves as it is, as the 140 GB that GiB rounds up to falls below the bytes the ASIF disk holds, which Tart refuses as a shrink.
-- `runtime` names the host's one runtime, with its settings: `{ "smolvm": {prefix, archives?} }`, smolvm's install, `{ "tart": {binary} }`, the `tart` executable of a versioned install, or `{ "boat": {apiKeyFile, api?, environment?} }`, a boat account (see below).
+- `runtime` names the host's one runtime, with its settings: `{ "smolvm": {prefix, archives?} }`, smolvm's install, `{ "tart": {binary, archives?} }`, the `tart` executable of a versioned install, or `{ "boat": {apiKeyFile, api?, environment?} }`, a boat account (see below).
 - A smolvm host admits machines up to its RAM budget: physical RAM less smolvm's own reserve for the host, 6% of it, but at least 8 GiB and at most a quarter. That is at most 94% of it, below `smolvm.slice`'s cap of 97% (see Install), which leaves room for each VM's own memory beside its guest's.
 - `machinePorts: {first, last}`, optional, is the range machines' SSH ports come from, 10000–19999 by default; `listen.port` lies outside it. A host refuses to start with machine ports in its box's ephemeral ports: on Linux the box's own `net.ipv4.ip_local_port_range`, read as the host starts, or the default 32768–60999 where it can't be read, and 49152–65535 on macOS. A Linux box set to hand out every port from 1024 up, as `1024 65535`, leaves machines only the privileged ports below 1024: narrow its range first, as with `sysctl -w net.ipv4.ip_local_port_range="32768 60999"`, and keep it across a boot with the line `net.ipv4.ip_local_port_range = 32768 60999` in a file under `/etc/sysctl.d/`. A smolvm machine's VM publishes its own port at each boot, so its host can't hold the port while the machine is stopped: a `start` whose port another program has taken since answers `Capacity`, naming the port, and records nothing on the VM: free the port and ask again. A program that takes it in the moment between the host's check and the boot fails the boot `Internal` with smolvm's own words instead.
 
@@ -145,9 +145,11 @@ clankerbox-host --config /etc/clankerbox/smolvm-1.json
 
 The host exits 130 on SIGINT or SIGTERM and 1 when it fails.
 
-### Share smolvm snapshots
+### Share snapshots
 
-Leave `archives` out to store snapshots only on the builder's host. To create from a snapshot while that host is offline, configure the same private S3-compatible bucket on each participating Linux/amd64 host with smolvm 1.37.7. For example, set `runtime.smolvm` to:
+To create machines while the builder's host is offline, configure the same private S3-compatible bucket on each participating host. Use `runtime.smolvm.archives` on Linux/amd64 with smolvm 1.37.7 or `runtime.tart.archives` on Apple Silicon with Tart 2.42.0. Leave `archives` out for local snapshots. This setting affects new builds, not existing snapshots.
+
+For example, set `runtime.smolvm` to:
 
 ```json
 {
@@ -163,11 +165,17 @@ Leave `archives` out to store snapshots only on the builder's host. To create fr
 }
 ```
 
-- Use an HTTPS origin without a path. Give this installation exclusive use of an unversioned bucket. Each pack contains guest data. Expire abandoned multipart uploads, not completed objects.
+- Use an HTTPS origin without a path. Give this installation exclusive use of an unversioned bucket. Each archive contains guest data. Expire abandoned multipart uploads, not completed objects.
 - Allow hosts to read, write and delete objects and to list, complete and abort multipart uploads. On AWS, grant `s3:ListBucket` too. Without it, [a missing object returns 403 instead of 404](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html), so a host cannot confirm deletion.
 - Keep the two credential files private to the host user. Paths are relative to the host config. The control plane and guests need no bucket credentials.
-- A build uploads one stopped pack and reads it back to verify length and SHA-256 before publication. Allow for that extra read. With 16 MiB parts, [S3’s 10,000-part limit](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html) allows a pack of up to 156.25 GiB. Keep the original storage settings and host state until pending uploads and cleanup finish. Losing a save reply doesn't prove the object won't arrive.
-- On first use a host downloads and verifies the exact pack. Concurrent creates share the download. Set `cacheBytes` large enough for the largest pack. This budget covers disposable archives, not machine disks or extracted smolvm files. Don't remove those files: stopped machines may still need them.
+- A build uploads one archive of the stopped builder and reads it back to verify length and SHA-256 before publication. Allow for that extra read. With 16 MiB parts, [S3’s 10,000-part limit](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html) allows an archive of up to 156.25 GiB. Keep the original storage settings and host state until pending uploads and cleanup finish. Losing a save reply doesn't prove the object won't arrive.
+- Concurrent creates share one download and verification on first use. Set `cacheBytes` for the largest **cached source**. The host evicts idle sources to stay within budget. Allow separate space for temporary files and machine disks.
+
+**smolvm** caches the verified pack. Extracted smolvm files aren't part of this budget. Don't remove them: stopped machines may still need them.
+
+**Tart** caches a stopped import, not the compressed `.tvm`. Use the same `archives` fields beside `binary`, but size the budget for the expanded VM. The 20 GiB example above is too small for the reference Xcode base. Allow room on the Tart volume for the archive and import together, including on the builder Mac: it imports once to validate the export before publishing. APFS clones can keep blocks allocated after eviction.
+
+Only stopped, standalone macOS ASIF images can be shared. The destination must support the guest's virtual hardware model. Each machine boots from a private clone, never the import. Reuse checks the disk, NVRAM and configuration again but skips download and import. Keep the host's Tart home private and don't start, modify or prune its cached VMs.
 
 ## Run the control plane
 
