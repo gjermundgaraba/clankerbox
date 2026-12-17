@@ -86,10 +86,17 @@ const stopped = Schema.decodeUnknownEffect(
 );
 
 const hardwareProbe = `function run(argv) {
-  ObjC.import("Virtualization")
+  ObjC.import("Foundation")
+  const bundle = $.NSBundle.bundleWithPath("/System/Library/Frameworks/Virtualization.framework")
+  if (!bundle.load) throw new Error("Cannot load Virtualization.framework")
+  const HardwareModel = $.NSClassFromString("VZMacHardwareModel")
   const data = $.NSData.alloc.initWithBase64EncodedStringOptions(argv[0], 0)
-  const model = $.VZMacHardwareModel.alloc.initWithDataRepresentation(data)
-  return model.isSupported === true ? "supported" : "unsupported"
+  const model = HardwareModel.alloc.initWithDataRepresentation(data)
+  if (!model || model.isNil()) return "invalid"
+  const supported = model.isSupported
+  if (supported === true || supported === 1) return "supported"
+  if (supported === false || supported === 0) return "unsupported"
+  throw new Error("Unexpected isSupported result: " + String(supported))
 }`;
 
 const incompatible = () =>
