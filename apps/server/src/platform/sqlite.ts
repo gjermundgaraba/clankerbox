@@ -64,11 +64,13 @@ const prune = (
   table: string,
   column: string
 ) => `CREATE TRIGGER prune_after_${table}
-    AFTER DELETE ON ${table} WHEN OLD.${column} IS NOT NULL BEGIN
+    AFTER DELETE ON ${table} WHEN OLD.${column} IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM receipts WHERE build=OLD.${column})
+    BEGIN
       DELETE FROM snapshot_operations WHERE id=OLD.${column} AND status != 'building'
-        AND NOT EXISTS(SELECT 1 FROM receipts WHERE build=OLD.${column})
         AND NOT EXISTS(SELECT 1 FROM machines WHERE owner=OLD.${column})
         AND NOT EXISTS(SELECT 1 FROM copies WHERE build=OLD.${column});
+      UPDATE snapshot_operations SET expires_at=NULL WHERE id=OLD.${column} AND expires_at IS NOT NULL;
     END;`;
 
 const schema = `CREATE TABLE machines (
@@ -118,6 +120,7 @@ const schema = `CREATE TABLE machines (
     name TEXT NOT NULL,
     created_at TEXT NOT NULL,
     effective TEXT,
+    expires_at INTEGER,
     step TEXT NOT NULL DEFAULT 'make',
     status TEXT NOT NULL CHECK(status IN ('building','failed','published')),
     error TEXT
@@ -126,11 +129,10 @@ const schema = `CREATE TABLE machines (
   CREATE TABLE receipts(
     request_id TEXT PRIMARY KEY,
     original TEXT NOT NULL,
-    build TEXT NOT NULL REFERENCES snapshot_operations(id),
-    expires_at INTEGER
+    build TEXT NOT NULL REFERENCES snapshot_operations(id)
   ) STRICT;
   CREATE INDEX receipts_for_build ON receipts(build);
-  CREATE INDEX expiring ON receipts(expires_at) WHERE expires_at IS NOT NULL;
+  CREATE INDEX expiring ON snapshot_operations(expires_at) WHERE expires_at IS NOT NULL;
   ${prune("receipts", "build")}
   ${prune("machines", "owner")}
   ${prune("copies", "build")}
@@ -529,7 +531,8 @@ export const open = (
     );
 
     const selectReceipt = yield* prepare(
-      "SELECT build,original FROM receipts WHERE request_id=? AND (expires_at IS NULL OR expires_at>?)"
+      `SELECT original, o.* FROM receipts JOIN snapshot_operations o ON o.id=build
+       WHERE request_id=? AND (expires_at IS NULL OR expires_at>?)`
     );
 
     const removeReceipt = yield* prepare(
@@ -545,15 +548,14 @@ export const open = (
     );
 
     const finishJob = yield* prepare(
-      "UPDATE snapshot_operations SET status=?,error=?,step=?,effective=NULL WHERE id=? AND status='building'"
-    );
-
-    const setExpiry = yield* prepare(
-      "UPDATE receipts SET expires_at=? WHERE build=?"
+      "UPDATE snapshot_operations SET status=?,error=?,step=?,effective=NULL,expires_at=? WHERE id=? AND status='building'"
     );
 
     const forget = yield* prepare(
-      "DELETE FROM receipts WHERE request_id IN (SELECT request_id FROM receipts WHERE expires_at<=? ORDER BY expires_at LIMIT 32)"
+      `DELETE FROM receipts WHERE request_id IN (
+         SELECT request_id FROM snapshot_operations o CROSS JOIN receipts r ON r.build=o.id
+         WHERE expires_at<=? ORDER BY expires_at LIMIT 32
+       )`
     );
 
     const publish = yield* prepare(
@@ -799,11 +801,10 @@ export const open = (
         return;
       }
 
-      const { build, original } = Schema.decodeUnknownSync(
-        Schema.Struct({ build: Schema.String, original: Schema.String })
-      )(found);
-
-      return { original, operation: work(selectJob.get(build)).operation };
+      return {
+        original: Schema.decodeUnknownSync(Schema.String)(found["original"]),
+        operation: work(found).operation,
+      };
     };
 
     const sourceChanged = (source: Source) => {
@@ -1052,16 +1053,19 @@ export const open = (
           }
 
           if (writer !== null) {
-            const { step } = work(selectJob.get(writer)).operation;
-            setExpiry.run(
-              clock.currentTimeMillisUnsafe() + receiptLifetime,
-              writer
-            );
+            const expiry = clock.currentTimeMillisUnsafe() + receiptLifetime;
 
             if (next.error === undefined) {
-              finishJob.run("published", null, "publish", writer);
+              finishJob.run("published", null, "publish", expiry, writer);
             } else {
-              finishJob.run("failed", encodeError(next.error), step, writer);
+              const { step } = work(selectJob.get(writer)).operation;
+              finishJob.run(
+                "failed",
+                encodeError(next.error),
+                step,
+                expiry,
+                writer
+              );
 
               if (output !== undefined) {
                 retire.run(output.name);

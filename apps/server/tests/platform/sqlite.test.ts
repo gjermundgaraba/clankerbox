@@ -211,11 +211,21 @@ layer(NodeServices.layer)((it) => {
         const requestId = "original";
         const owner = "build";
         const target = "web";
+
+        const build = {
+          requestId,
+          target,
+          original: "recipe",
+          effective: "input",
+        };
+
+        const builder = { ...row("builder"), owner };
         yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
-            yield* store.acceptBuild(
-              { requestId, target, original: "recipe", effective: "input" },
-              { ...row("builder"), owner }
+            yield* store.acceptBuild(build, builder);
+            yield* store.joinBuild(
+              { ...build, requestId: "joined" },
+              builder.source
             );
             yield* TestClock.adjust("8 days");
             yield* store.expire(yield* DateTime.now);
@@ -241,13 +251,22 @@ layer(NodeServices.layer)((it) => {
             expect(yield* store.findReceipt(requestId)).toStrictEqual(
               Option.none()
             );
+            yield* store.acceptBuild(build, { ...row("next"), owner: "next" });
             yield* store.expire(yield* DateTime.now);
-            expect(yield* store.pending("")).toMatchObject([
-              {
-                builder: { owner },
-                operation: { status: "failed", cleanupPending: true },
-              },
-            ]);
+            expect(yield* store.findReceipt("joined")).toStrictEqual(
+              Option.none()
+            );
+            expect(
+              Option.getOrThrow(yield* store.findReceipt(requestId)).operation
+                .id
+            ).toBe("next");
+            const pending = yield* store.pending("");
+            expect(
+              pending.find((job) => job.operation.id === owner)
+            ).toMatchObject({
+              builder: { owner },
+              operation: { status: "failed", cleanupPending: true },
+            });
             yield* removing(store, "builder");
             expect(yield* store.findSnapshotOperation(owner)).toStrictEqual(
               Option.none()
