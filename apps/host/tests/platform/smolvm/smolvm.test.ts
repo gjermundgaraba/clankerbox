@@ -6,7 +6,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { Name } from "@gjermundgaraba/clankerbox-sdk";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
-import { readDirectory } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import {
+  readDirectory,
+  scratch,
+} from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   Context,
   Duration,
@@ -48,6 +51,7 @@ import type {
   Sized,
   Sizes,
 } from "../../../src/runtime.ts";
+import { fakeRuntime, furnish, writeStubs } from "../../fake-runtime.ts";
 import { scripted as scriptedSpawner } from "../../scripted.ts";
 import type { Call, Reply } from "../../scripted.ts";
 import { dataDir, prepared, smolvmModel } from "../../smolvm-model.ts";
@@ -1671,7 +1675,23 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             ? locked
             : undefined;
 
-        const operations = yield* operationsOver(runtime);
+        const dir = yield* scratch;
+        const guest = fakeRuntime({ dir });
+
+        const { exec } = Context.get(yield* Layer.build(guest.layer), Runtime);
+        const root = path.join(dir, "web");
+
+        furnish(root, writeStubs(dir));
+
+        const operations = yield* operationsOver({
+          ...runtime,
+          exec: (target, command) => {
+            guest.hold({ ...target, root, state: "running" });
+
+            return exec(target, command);
+          },
+        });
+
         const read = yield* operations.read([dev, two]);
         const capacity = yield* operations.capacity([dev, two]);
         const adopted = yield* operations.adopt([dev, two]);

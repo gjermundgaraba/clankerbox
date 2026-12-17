@@ -26,6 +26,7 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Executed,
+  GuestUnavailable,
   Capacity,
   HostError,
   Invalid,
@@ -45,13 +46,15 @@ import {
   References,
   Semaphore,
 } from "effect";
-import type { Scope } from "effect";
+import type { FileSystem, Path, Scope } from "effect";
 import { Hex } from "effect/encoding";
 
-import { runCommand } from "./exec.ts";
+import { connected, provisioner } from "./connection.ts";
+import { runCommand, runInGuest } from "./exec.ts";
 import type { Leaving } from "./exec.ts";
 import {
-  identify,
+  rotate,
+  newIdentity,
   addMissingKeys,
   leave,
   prepareBase,
@@ -105,7 +108,10 @@ export interface Interface {
   readonly adopt: Recheck.Interface["adopt"];
   readonly exec: (
     command: ExecCommand
-  ) => Effect.Effect<Executed, Invalid | Missing | WrongState | Internal>;
+  ) => Effect.Effect<
+    Executed,
+    GuestUnavailable | Invalid | Missing | WrongState | Internal
+  >;
 }
 
 export class Operations extends Context.Service<Operations, Interface>()(
@@ -219,6 +225,10 @@ const privateStep = (
   return work.pipe(
     Effect.catchDefect(() => Effect.fail(failed())),
     Effect.mapError((error) => {
+      if (error._tag === "GuestUnavailable") {
+        return error;
+      }
+
       const script = progress.outcome.buildStep;
 
       if (script !== undefined && error._tag === "ScriptFailed") {
@@ -283,10 +293,29 @@ type Settings = Pick<HostSettings, "id" | "bases">;
 
 export const make = (
   config: Settings
-): Effect.Effect<Interface, never, Runtime | Reaches | Scope.Scope> =>
+): Effect.Effect<
+  Interface,
+  never,
+  Runtime | Reaches | FileSystem.FileSystem | Path.Path | Scope.Scope
+> =>
   Effect.gen(function* () {
     const runtime = yield* Runtime;
     const { traits } = runtime;
+    const guest = connected(runtime);
+    const provision = yield* provisioner(runtime);
+
+    const settle = (machine: Target) =>
+      runtime.settle === undefined
+        ? Effect.void
+        : Effect.flatMap(runtime.settle, (command) =>
+            runInGuest(
+              guest,
+              "preparation",
+              machine,
+              command,
+              Duration.seconds(30)
+            )
+          );
 
     const baseSources = Object.fromEntries(
       yield* Effect.forEach(config.bases, ([name, image]) =>
@@ -580,9 +609,7 @@ export const make = (
 
     const readied = (progress: Progress, machine: Target) =>
       Effect.gen(function* () {
-        yield* identify(runtime, machine);
-
-        const hostKey = yield* prepare(runtime, machine);
+        const hostKey = yield* prepare(guest, machine);
 
         progress.outcome = {
           ...progress.outcome,
@@ -632,7 +659,7 @@ export const make = (
               );
 
               const { exitCode, output, mayStillRun } = yield* leave(
-                runtime,
+                guest,
                 machine,
                 leaving,
                 hook.timeoutSeconds
@@ -805,23 +832,30 @@ export const make = (
 
         if (step.builder !== undefined) {
           progress.outcome = { ...progress.outcome, buildStep: "preparation" };
+        }
 
-          if (source._tag === "base") {
-            yield* prepareBase(runtime, ref);
-          }
+        yield* provision(ref);
+        yield* settle(ref);
 
-          yield* identify(runtime, ref, "builder");
-          yield* prepare(runtime, ref, "builder");
+        if (source._tag === "base") {
+          yield* prepareBase(guest, ref);
+        }
+
+        yield* rotate(guest, ref);
+
+        if (step.builder !== undefined) {
+          yield* prepare(guest, ref, "builder");
         }
 
         if (step.builder?.setup !== undefined) {
           progress.outcome = { ...progress.outcome, buildStep: "setup" };
-          yield* runSetup(runtime, ref, step.builder.setup, authorizedKeys);
+          yield* runSetup(guest, ref, step.builder.setup, authorizedKeys);
         } else if (authorizedKeys !== undefined) {
-          yield* addMissingKeys(runtime, ref, authorizedKeys);
+          yield* addMissingKeys(guest, ref, authorizedKeys);
         }
 
         if (step.builder === undefined) {
+          yield* newIdentity(guest, ref);
           yield* readied(progress, ref);
         }
 
@@ -875,6 +909,7 @@ export const make = (
                   started
                 );
 
+            yield* settle(machine);
             yield* readied(progress, machine);
           });
         }
@@ -1210,7 +1245,7 @@ export const make = (
             }
 
             return yield* runCommand(
-              runtime,
+              guest,
               { ...command, machine },
               Deferred.await(left)
             );
@@ -1310,5 +1345,8 @@ export const make = (
 
 export const layer = (
   config: Settings
-): Layer.Layer<Operations, never, Runtime | Reaches> =>
-  Layer.effect(Operations, make(config));
+): Layer.Layer<
+  Operations,
+  never,
+  Runtime | Reaches | FileSystem.FileSystem | Path.Path
+> => Layer.effect(Operations, make(config));

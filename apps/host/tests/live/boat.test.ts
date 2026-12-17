@@ -752,9 +752,9 @@ describe.runIf(live)("boat, against the real account", () => {
 
         const provision = yield* provisioner(runtime);
         yield* provision(machine);
-        expect(yield* endsACutCommand(runtime, machine, finding)).toStrictEqual(
-          ended
-        );
+        expect(
+          yield* endsACutCommand(connected(runtime), machine, finding)
+        ).toStrictEqual(ended);
       }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 10 * 60 * 1000 }
   );

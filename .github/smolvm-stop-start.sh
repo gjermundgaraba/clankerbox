@@ -108,6 +108,12 @@ wait_until_host_listed_up
 
 cb start "$first"
 test "$(cb exec "$first" -- cat /root/marker /workspace/marker)" = "$(printf 'root-marker\nworkspace-marker')"
+cb exec "$first" -- sh -c 'echo different > /var/lib/clankerbox/instance'
+if cb exec "$first" --json -- true > "$dir/refusal.json"; then exit 1; fi
+jq -e '.error.tag == "GuestUnavailable" and .error.retryable == false' "$dir/refusal.json"
+cb stop "$first"
+if cb start "$first" --json > "$dir/refusal.json"; then exit 1; fi
+jq -e '.error.tag == "GuestUnavailable"' "$dir/refusal.json"
 cb delete "$first"
 
 cb start "$second"
