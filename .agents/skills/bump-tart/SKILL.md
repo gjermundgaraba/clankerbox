@@ -436,6 +436,11 @@ times, and the disk's capacity and format)
   state and `admin`'s sudoers entry; `tart get` while it runs, for `Disk`;
   and, stopped, a `tart set --disk-size` a GB above the capacity, read back
   with `tart get`.
+- Recheck native export, import and the hardware-model probe on two compatible
+  Macs. Start from a stopped standalone ASIF builder. With the builder offline,
+  check one download and import on the empty Mac, then a warm clone after
+  restarting the host. Verify guest access, distinct identities and independent
+  edits after eviction and restart. Record the archive size and both timings.
 - When `VMDirectory.swift`'s `state`, `layout` or `PIDLock` changed, re-time
   the reads above against a private home padded with stopped clones of the
   base, and check that `Home.countsAsVm` and `running` still read what `tart list`
@@ -462,7 +467,9 @@ times, and the disk's capacity and format)
   the host. Every `start` writes the VM's
   job again, and a stopped job launchd still holds whose arguments aren't this
   host's is reloaded, so VMs move as they restart; keep the old install until
-  no running VM's job names it.
+  no running VM's job names it. Shared snapshots require the publisher's
+  exact Tart release. Keep a compatible host until each name is rebuilt and
+  tested on the new release, parents before children.
 - And how the base moves: `tart pull` the new reference as the host's user,
   into its Tart home, then set it as `bases.macos` in the host's config and
   restart the host.

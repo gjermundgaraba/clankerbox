@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 
 import { TransferFailed } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect, Schema, Stream } from "effect";
+import { Duration, Effect, Exit, Schema, Stream } from "effect";
 import type { FileSystem } from "effect";
 
 import { inTime } from "../../runtime.ts";
@@ -99,20 +99,27 @@ const incompatible = () =>
       "A shared Tart snapshot needs a stopped standalone macOS ASIF disk, matching Tart release and supported hardware model on Apple Silicon with macOS 26 or later",
   });
 
-export const compatibility = (
+export const compatibility = Effect.fnUntraced(function* (
   run: Effect.Success<ReturnType<typeof cliIn>>["run"],
   release: string
-) => {
+) {
   const read = (binary: string, args: readonly string[]) =>
     run(binary, args, binary).pipe(
       Effect.flatMap((ran) => expect(ran, binary)),
       Effect.map(({ stdout }) => stdout.trim())
     );
 
+  const host = yield* Effect.cachedWithTTL(
+    Effect.all([
+      read("/usr/bin/uname", ["-m"]),
+      read("/usr/bin/sw_vers", ["-productVersion"]),
+    ]),
+    (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero)
+  );
+
   const supported = Effect.fnUntraced(
     function* (hardwareModel: string) {
-      const arch = yield* read("/usr/bin/uname", ["-m"]);
-      const os = yield* read("/usr/bin/sw_vers", ["-productVersion"]);
+      const [arch, os] = yield* host;
 
       if (arch !== "arm64" || !(Number(os.split(".")[0]) >= 26)) {
         return yield* incompatible();
@@ -155,7 +162,7 @@ export const compatibility = (
   });
 
   return { source, supported };
-};
+});
 
 const configBudget = 64 * 1024;
 const files = new Set(["disk.img", "nvram.bin", "config.json", "control.sock"]);

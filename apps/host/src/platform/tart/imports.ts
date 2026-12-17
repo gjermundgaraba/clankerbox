@@ -76,7 +76,7 @@ export const make = Effect.fnUntraced(function* (
   idle: (name: string) => Effect.Effect<void, Internal>
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const { source, supported } = Tvm.compatibility(run, release);
+  const { source, supported } = yield* Tvm.compatibility(run, release);
   const dir = path.resolve(home.root, `.clankerbox-${host}`);
   const cache = `cbx-${host}-import-`;
   const check = `cbx-${host}-check-`;
