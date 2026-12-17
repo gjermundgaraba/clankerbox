@@ -44,6 +44,7 @@ import type { Duration, Scope } from "effect";
 import { effectiveBuild, originalRequest, previous } from "./builds.ts";
 import type { BuildRequest } from "./builds.ts";
 import { advancing } from "./chart.ts";
+import type { CopyRow } from "./copy-chart.ts";
 import { copyChart } from "./copy-chart.ts";
 import { driver, hold, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
@@ -501,27 +502,11 @@ export const make = (
         return { next, moved };
       });
 
-    const resolve = Effect.fnUntraced(function* (
-      origin: SnapshotSource,
+    const checkHost = Effect.fnUntraced(function* (
+      name: string,
+      held: CopyRow,
       sizes: Sizes
     ) {
-      const { name } = origin;
-
-      if (origin.type === "base") {
-        return yield* Effect.fromResult(
-          placing(yield* hosts.checkSizes(sizes), name, origin.platform)
-        );
-      }
-
-      const held = Option.getOrUndefined(yield* store.current(name));
-
-      if (held?.state !== "ready") {
-        return yield* new NotBuilt({
-          snapshot: name,
-          message: `snapshot ${name} has no usable disk; build it or wait for publication`,
-        });
-      }
-
       const info = yield* answering(hosts, held.host, sizes);
 
       if (info.traits.platform !== held.platform) {
@@ -541,20 +526,52 @@ export const make = (
         });
       }
 
+      return info;
+    });
+
+    const resolve = Effect.fnUntraced(function* (
+      origin: SnapshotSource,
+      sizes: Sizes
+    ) {
+      const { name } = origin;
+
+      if (origin.type === "base") {
+        const { source, info, untried } = yield* Effect.fromResult(
+          placing(yield* hosts.checkSizes(sizes), name, origin.platform)
+        );
+
+        return {
+          source,
+          platform: origin.platform,
+          host: Effect.succeed(info),
+          untried,
+        };
+      }
+
+      const held = Option.getOrUndefined(yield* store.current(name));
+
+      if (held?.state !== "ready") {
+        return yield* new NotBuilt({
+          snapshot: name,
+          message: `snapshot ${name} has no usable disk; build it or wait for publication`,
+        });
+      }
+
       return {
-        info,
         source: { type: "snapshot", name, copy: held.name } as const,
+        platform: held.platform,
+        host: checkHost(name, held, sizes),
         untried: [],
       };
     });
 
     const plan = Effect.fnUntraced(function* (
-      origin: SnapshotSource,
+      { source, host, untried }: Effect.Success<ReturnType<typeof resolve>>,
       sizes: Sizes,
       owner?: string,
       labels?: CreateRequest["labels"]
     ) {
-      const { info, source, untried } = yield* resolve(origin, sizes);
+      const info = yield* host;
       const name = `${owner === undefined ? "machine" : "builder"}-${newId()}`;
 
       const created: MachineRow = {
@@ -606,8 +623,13 @@ export const make = (
       labels,
       ...sizes
     }: CreateRequest) {
-      const { created, first, untried } = yield* plan(
+      const resolved = yield* resolve(
         { type: "snapshot", name: snapshot },
+        sizes
+      );
+
+      const { created, first, untried } = yield* plan(
+        resolved,
         sizes,
         undefined,
         labels
@@ -645,28 +667,44 @@ export const make = (
         return accepted;
       }
 
-      const owner = newId();
-      const placement = yield* Effect.result(plan(source, sizes, owner));
+      const resolution = yield* Effect.result(resolve(source, sizes));
 
-      if (Result.isFailure(placement)) {
-        const raced = yield* lookup;
-
-        return raced ?? (yield* placement.failure);
+      if (Result.isFailure(resolution)) {
+        return (yield* lookup) ?? (yield* resolution.failure);
       }
 
-      const { created, first, untried } = placement.success;
+      const resolved = resolution.success;
 
       const identity = {
         requestId,
         target,
         original,
         effective: effectiveBuild(
-          created,
+          { ...sizes, source: resolved.source, platform: resolved.platform },
           setup,
           settings.authorizedKeys,
           store.fingerprint
         ),
       };
+
+      const join = store.joinBuild(identity, resolved.source);
+
+      if (resolved.source.type === "snapshot") {
+        const joined = yield* join;
+
+        if (joined !== undefined) {
+          return joined;
+        }
+      }
+
+      const owner = newId();
+      const placement = yield* Effect.result(plan(resolved, sizes, owner));
+
+      if (Result.isFailure(placement)) {
+        return (yield* join) ?? (yield* placement.failure);
+      }
+
+      const { created, first, untried } = placement.success;
 
       return yield* store
         .acceptBuild(identity, { ...created, owner }, first)

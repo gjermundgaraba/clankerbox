@@ -5,6 +5,7 @@ import type {
   SnapshotOperation,
   SnapshotRequest,
   Setup,
+  Sizes,
 } from "@gjermundgaraba/clankerbox-sdk";
 
 import type { CopyRow } from "./copy-chart.ts";
@@ -33,7 +34,13 @@ export const originalRequest = (
   );
 
 export const effectiveBuild = (
-  { source, platform, cpu, memoryMiB, diskGiB }: MachineRow,
+  {
+    source,
+    platform,
+    cpu,
+    memoryMiB,
+    diskGiB,
+  }: Sizes & Pick<MachineRow, "source" | "platform">,
   setup: Setup | undefined,
   authorizedKeys: string,
   digest: (input: string) => string

@@ -43,6 +43,7 @@ import {
 import type {
   Advanced,
   Begin,
+  BuildIdentity,
   Decision,
   Interface,
   OperationOn,
@@ -823,6 +824,41 @@ export const open = (
       return undefined;
     };
 
+    const recordReceipt = (
+      { requestId, original }: BuildIdentity,
+      id: string
+    ) => {
+      removeReceipt.run(requestId);
+      addReceipt.run(requestId, original, id);
+
+      return work(selectJob.get(id)).operation;
+    };
+
+    const join = (identity: BuildIdentity, source: Source) => {
+      const { requestId, original, target, effective } = identity;
+
+      const before =
+        previous(receipt(requestId), requestId, original) ??
+        sourceChanged(source);
+
+      if (before !== undefined) {
+        return before;
+      }
+
+      const writer = named(target)?.writer;
+
+      if (writer === null || writer === undefined) {
+        return;
+      }
+
+      return selectJob.get(writer)?.["effective"] === effective
+        ? recordReceipt(identity, writer)
+        : new Conflict({
+            id: target,
+            message: `snapshot ${target} is building; follow operation ${writer} before rebuilding`,
+          });
+    };
+
     const insert = (row: MachineRow, read: Read | undefined) => {
       const { source } = row;
 
@@ -883,52 +919,41 @@ export const open = (
         sql("record build progress", () => {
           stepOf.run(step, id, step);
         }),
-      acceptBuild: Effect.fn("Store.acceptBuild")(
-        ({ requestId, original, target, effective }, row, read) =>
-          transaction(db, "accept build", () => {
-            const before =
-              previous(receipt(requestId), requestId, original) ??
-              sourceChanged(row.source);
+      joinBuild: Effect.fn("Store.joinBuild")(function* (identity, source) {
+        const answer = yield* transaction(db, "join build", () =>
+          join(identity, source)
+        );
 
-            if (before !== undefined) {
-              return before;
+        return answer instanceof Conflict ? yield* answer : answer;
+      }),
+      acceptBuild: Effect.fn("Store.acceptBuild")((identity, row, read) =>
+        transaction(db, "accept build", () => {
+          const joined = join(identity, row.source);
+
+          if (joined !== undefined) {
+            return joined;
+          }
+
+          insertJob.run(
+            row.owner,
+            identity.target,
+            DateTime.formatIso(row.createdAt),
+            identity.effective
+          );
+          insert(row, read);
+
+          return recordReceipt(identity, row.owner);
+        }).pipe(
+          Effect.flatMap((answer) => {
+            if (answer instanceof Conflict) {
+              return Effect.fail(answer);
             }
 
-            const writer = named(target)?.writer;
-            const id = writer ?? row.owner;
-
-            if (writer === undefined || writer === null) {
-              insertJob.run(
-                id,
-                target,
-                DateTime.formatIso(row.createdAt),
-                effective
-              );
-              insert(row, read);
-            } else if (selectJob.get(writer)?.["effective"] !== effective) {
-              return new Conflict({
-                id: target,
-                message: `snapshot ${target} is building; follow operation ${
-                  writer
-                } before rebuilding`,
-              });
-            }
-
-            removeReceipt.run(requestId);
-            addReceipt.run(requestId, original, id);
-
-            return work(selectJob.get(id)).operation;
-          }).pipe(
-            Effect.flatMap((answer) => {
-              if (answer instanceof Conflict) {
-                return Effect.fail(answer);
-              }
-
-              return answer.id === row.owner
-                ? Effect.as(told("machine", row.name), answer)
-                : Effect.succeed(answer);
-            })
-          )
+            return answer.id === row.owner
+              ? Effect.as(told("machine", row.name), answer)
+              : Effect.succeed(answer);
+          })
+        )
       ),
       advance: (resource, name, decide) =>
         advanced(resource, tables[resource], name, decide).pipe(

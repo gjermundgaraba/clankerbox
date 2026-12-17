@@ -440,7 +440,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "losing the host report after setup ran fails that build without repeating setup or replacing the current disk",
+    "a child build can be joined offline; losing its setup report fails both requests without replay or replacement",
     () =>
       Effect.gen(function* () {
         const plan = yield* plane({ recheck: Duration.millis(100) });
@@ -453,7 +453,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const asking = yield* clientOf(first.url, { noWait: true });
         const { runs, go, script } = slowSetup(plan.dir);
 
-        const recipe = { ...web, requestId: newRequestId(), setup: { script } };
+        const recipe = {
+          ...web,
+          source: parent,
+          requestId: newRequestId(),
+          setup: { script },
+        };
 
         const { id } = yield* asking.createSnapshot(recipe);
         expect((yield* inSetup(asking.getSnapshotOperation({ id }))).step).toBe(
@@ -468,11 +473,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* first.crash;
         yield* write(go, "");
         expect((yield* host.operations.wait(step.id)).status).toBe("done");
-        yield* restartedHost(host);
+        yield* host.dispose;
         const second = yield* plan.start();
         yield* Effect.addFinalizer(() => second.crash);
+        const joining = yield* clientOf(second.url, { noWait: true });
+        const requestId = newRequestId();
+        expect(
+          yield* joining.createSnapshot({ ...recipe, requestId })
+        ).toMatchObject({ id, status: "building" });
+        yield* restartedHost(host);
         const client = yield* clientOf(second.url);
         const failed = yield* cleaned(client, id);
+        expect(
+          yield* client.lookupSnapshotRequest({ requestId })
+        ).toStrictEqual(failed);
         expect(failed).toMatchObject({
           status: "failed",
           step: "setup",

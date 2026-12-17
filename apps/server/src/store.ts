@@ -237,6 +237,10 @@ export interface Interface {
   readonly findReceipt: (
     requestId: string
   ) => Effect.Effect<Option.Option<Receipt>, Internal>;
+  readonly joinBuild: (
+    identity: BuildIdentity,
+    source: Source
+  ) => Effect.Effect<SnapshotOperation | undefined, Conflict | Internal>;
   readonly acceptBuild: (
     identity: BuildIdentity,
     row: MachineRow & { readonly owner: string },
