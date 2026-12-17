@@ -474,61 +474,6 @@ describe("a report", () => {
     });
   });
 
-  it("a step that fails still wanted rests failed, however often it was asked since it began", () => {
-    const asked = after(
-      after(
-        rowAt("made.stepping.stopping", { desired: "stopped" }),
-        ask("running")
-      ),
-      ask("stopped")
-    );
-
-    expect(after(asked, failed)).toMatchObject({
-      state: "made.failed",
-      error,
-    });
-  });
-
-  it("a step that fails no longer wanted is decided afresh, and its failure answers nobody", () => {
-    expect(
-      after(rowAt("made.stepping.stopping", { desired: "running" }), failed)
-    ).toMatchObject({ state: "made.observing", error: undefined });
-  });
-
-  it("a step that fails with a resize owed is decided afresh, so the resize runs", () => {
-    expect(
-      after(
-        rowAt("made.stepping.stopping", {
-          desired: "stopped",
-          resize: standard,
-        }),
-        failed
-      )
-    ).toMatchObject({ state: "made.observing", error: undefined });
-  });
-
-  it("a delete that fails rests failed though a resize is owed, as a delete comes first", () => {
-    expect(
-      after(rowAt("deleting.sent", { resize: standard }), failed)
-    ).toMatchObject({ state: "deleting.held", error });
-  });
-
-  it("no resize's report writes the resize owed, which a later request may have set", () => {
-    const owed = rowAt("made.stepping.resizing", {
-      resize: doubled,
-    });
-
-    expect([
-      after(owed, report("done", { sizes })),
-      after(owed, report("failed", { sizes })),
-      after(owed, gone),
-    ]).toMatchObject([
-      { state: "made.observing", resize: doubled, ...sizes },
-      { state: "made.failed", resize: doubled, error, ...sizes },
-      { state: "made.observing", resize: doubled, cpu: 1 },
-    ]);
-  });
-
   it("a make's handle and endpoint stay on every report, so a later step acts on its VM and another can't take its port", () => {
     expect(
       (["done", "failed", "cancelled"] as const).flatMap((status) =>
@@ -585,18 +530,6 @@ describe("what a write begins and finishes", () => {
       host: "linux",
       boot: "fresh",
       leases: [{ resource: "machine", name: "dev", mode: "own" }],
-    });
-  });
-
-  it("a resize moves what's owed to its operation, so a later one is owed anew", () => {
-    const row = rowAt("made.observing", { resize: standard });
-    const { next: moved, begin } = go(row, read("running"));
-
-    expect(begin).toMatchObject({ kind: "resize", to: standard });
-    expect(moved).toMatchObject({ resize: undefined });
-    expect(after(after(row, read("running")), resizing)).toMatchObject({
-      state: "made.stepping.resizing",
-      resize: doubled,
     });
   });
 
@@ -694,16 +627,6 @@ describe("a request", () => {
       ])
     );
   });
-
-  it("a resize has no edge before a machine is made, which is what answers NotMade", () => {
-    expect(
-      (["making.due", "making.sent"] as const).map((state) => {
-        const row = rowAt(state);
-
-        return go(row, resizing).next === row;
-      })
-    ).toStrictEqual([true, true]);
-  });
 });
 
 const phases: Readonly<Record<Leaf, MachinePhase>> = {
@@ -747,24 +670,19 @@ const madeAtRest = {
   delete: "deleting.due",
 } as const;
 
-const stepTo = (leaf: Leaf) =>
-  ({
-    ask: leaf,
-    resize: leaf,
-    delete: "deleting.draining",
-    done: "made.observing",
-    failed: "made.failed",
-    cancelled: "made.observing",
-    lost: "made.observing",
-  }) as const;
+const stepping = {
+  delete: "deleting.draining",
+  done: "made.observing",
+  failed: "made.failed",
+  cancelled: "made.observing",
+  lost: "made.observing",
+} as const;
 
 const edges: Readonly<Record<Leaf, Edges>> = {
   "making.due": {
-    ask: "making.due",
     delete: "deleting.due",
   },
   "making.sent": {
-    ask: "making.sent",
     delete: "deleting.draining",
     ran: "making.sent",
     done: "made.observing",
@@ -772,13 +690,13 @@ const edges: Readonly<Record<Leaf, Edges>> = {
     cancelled: "undoing.due",
     lost: "undoing.due",
   },
-  "made.observing": madeAtRest,
+  "made.observing": { delete: "deleting.due" },
   "made.settled": madeAtRest,
   "made.lost": madeAtRest,
   "made.failed": madeAtRest,
-  "made.stepping.starting": stepTo("made.stepping.starting"),
-  "made.stepping.stopping": stepTo("made.stepping.stopping"),
-  "made.stepping.resizing": stepTo("made.stepping.resizing"),
+  "made.stepping.starting": stepping,
+  "made.stepping.stopping": stepping,
+  "made.stepping.resizing": stepping,
   "undoing.due": { delete: "deleting.due" },
   "undoing.sent": {
     delete: "deleting.sent",
@@ -981,9 +899,9 @@ const factsWritten: readonly Write[] = [
     { state: "made.stepping.resizing", prepared: false, resize: undefined },
   ],
   [
-    "a resize done tells its sizes",
+    "a resize that stopped its machine tells its sizes and lets it start",
     rowAt("made.stepping.resizing"),
-    report("done", { sizes }),
+    report("done", { sizes, stoppedForResize: true }),
     { state: "made.observing", ...sizes },
   ],
   [
@@ -1014,7 +932,7 @@ const factsWritten: readonly Write[] = [
     "a resize cut short keeps the sizes it told",
     rowAt("made.stepping.resizing"),
     report("cancelled", { sizes }),
-    { state: "made.observing", ...sizes },
+    { state: "made.observing", desired: "stopped", ...sizes },
   ],
   [
     "a step lost is decided afresh, and says nothing",
@@ -1079,12 +997,6 @@ const factsWritten: readonly Write[] = [
     rowAt("made.failed", { error: earlier, ...prepared }),
     resizing,
     { state: "made.observing", resize: doubled, error: undefined },
-  ],
-  [
-    "a request during a step keeps reading the step",
-    rowAt("made.stepping.starting", prepared),
-    ask("stopped"),
-    { desired: "stopped" },
   ],
   [
     "a delete during a step reads deleting at once",

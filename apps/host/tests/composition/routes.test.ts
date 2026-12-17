@@ -561,7 +561,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const bodies = {
           readHost: {},
-          checkClone: { machine: ref, copy: dev, machines: [] },
+          checkClone: { machine: ref, copy: dev, machines: [], taken: [] },
           readMachines: {
             machines: [{ name: dev.name, instance: dev.instance }],
           },
@@ -628,7 +628,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const bodies = {
           readHost: {},
-          checkClone: { machine: ref, copy: dev, machines: [] },
+          checkClone: { machine: ref, copy: dev, machines: [], taken: [] },
           readMachines: {
             machines: [{ name: dev.name, instance: dev.instance }],
           },

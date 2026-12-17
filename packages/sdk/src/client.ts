@@ -347,9 +347,9 @@ const waitEnded = (
         readOnly: false,
       });
 
-type Verdict<A> = Option.Option<Effect.Effect<A, ClankerboxError>>;
-
-const finished = (row: OperationResult): Verdict<OperationResult> => {
+const finished = (
+  row: OperationResult
+): Option.Option<Effect.Effect<OperationResult, ClankerboxError>> => {
   if (row.status === "building" || row.status === "pending") {
     return Option.none();
   }
@@ -409,14 +409,14 @@ const bounded = <A, E>(
         })
   );
 
-const rested = <A, B>(
-  read: Effect.Effect<A, ClankerboxError>,
-  verdict: (value: A) => Verdict<B>,
+const rested = (
+  read: Effect.Effect<OperationResult, ClankerboxError>,
   action: ServerAction,
   subject: string,
-  deadline: Deadline | undefined
-): Effect.Effect<B, ClankerboxError> => {
-  const looked: Effect.Effect<B, ClankerboxError> = read.pipe(
+  deadline: Deadline | undefined,
+  recorded?: OperationResult
+) => {
+  const looked: Effect.Effect<OperationResult, ClankerboxError> = read.pipe(
     Effect.retry({
       while: ({ _tag }) => _tag === "Unavailable",
       schedule: Schedule.spaced(outageRetry).pipe(
@@ -428,12 +428,16 @@ const rested = <A, B>(
     Effect.catchTag("Unavailable", ({ message }) =>
       Effect.fail(waitEnded(action, subject, message))
     ),
-    Effect.flatMap((value) => Option.getOrElse(verdict(value), () => looked))
+    Effect.flatMap((value) => Option.getOrElse(finished(value), () => looked))
   );
 
-  return bounded(looked, action, subject, deadline).pipe(
-    Effect.mapError((error) => located(error, { action, id: subject }))
-  );
+  const wait = bounded(looked, action, subject, deadline);
+
+  return (
+    recorded === undefined
+      ? wait
+      : Option.getOrElse(finished(recorded), () => wait)
+  ).pipe(Effect.mapError((error) => located(error, { action, id: subject })));
 };
 
 /** Connect over HTTPS, or to a local socket with the Node transport. */
@@ -506,12 +510,14 @@ export const make = (
         Effect.flatMap(started, (deadline) => mutation(deadline)(...args));
 
     const follow = (
-      id: string,
+      target: OperationResult | { readonly id: string },
       action: Submissions | "getOperation",
-      deadline: Deadline | undefined,
-      subject = id
-    ) =>
-      rested(
+      deadline: Deadline | undefined
+    ) => {
+      const { id } = target;
+      const subject = "machine" in target ? target.machine.id : id;
+
+      return rested(
         call(
           "getOperation",
           { id, holdSeconds: Duration.toSeconds(longestHold) },
@@ -528,11 +534,19 @@ export const make = (
               })
           )
         ),
-        finished,
         action,
         subject,
-        deadline
-      ).pipe(Effect.mapError((error) => located(error, { operationId: id })));
+        deadline,
+        "status" in target ? target : undefined
+      ).pipe(
+        Effect.mapError((error) =>
+          located(error, {
+            operationId: id,
+            made: action === "createMachine" ? subject : undefined,
+          })
+        )
+      );
+    };
 
     const submission = <N extends Submissions>(
       action: N,
@@ -548,26 +562,16 @@ export const make = (
           Schema.is(actions[action].success)(op);
 
         return send(action, request, subject, { deadline }).pipe(
-          Effect.flatMap((recorded) => {
-            if (noWait) {
-              return Effect.succeed(recorded);
-            }
-
-            const machine =
-              "machine" in recorded ? recorded.machine.id : undefined;
-
-            return follow(recorded.id, action, deadline, machine).pipe(
-              Effect.filterOrFail(
-                matches,
-                () => new Internal({ message: "Unexpected operation type" })
-              ),
-              Effect.mapError((error) =>
-                located(error, {
-                  made: action === "createMachine" ? machine : undefined,
-                })
+          Effect.filterOrElse(
+            () => noWait,
+            (recorded) =>
+              follow(recorded, action, deadline).pipe(
+                Effect.filterOrFail(
+                  matches,
+                  () => new Internal({ message: "Unexpected operation type" })
+                )
               )
-            );
-          }),
+          ),
           Effect.mapError((error) => located(error, { requestId }))
         );
       });
@@ -589,7 +593,7 @@ export const make = (
       followOperation: bounding(
         (deadline) =>
           ({ id }) =>
-            follow(id, "getOperation", deadline)
+            follow({ id }, "getOperation", deadline)
       ),
       execMachine,
       createMachine: submission("createMachine", identified),

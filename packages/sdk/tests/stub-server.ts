@@ -63,6 +63,7 @@ export interface StubServerOptions {
   readonly machines?: readonly Machine[];
   readonly snapshots?: readonly Snapshot[];
   readonly operations?: readonly SnapshotOperation[];
+  readonly savedCreate?: MachineOperation;
   readonly refuse?: Refusals;
   readonly answerAfter?: {
     readonly [N in Client.ServerAction]?: Duration.Duration;
@@ -549,14 +550,16 @@ export const stubServer = (options: StubServerOptions = {}) => {
       recording(
         "createMachine",
         "machine.create",
-        accepted(
-          "create",
-          requestId,
-          Effect.andThen(
-            Effect.sync(() => creates.push(request)),
-            recordCreate(request)
-          )
-        )
+        options.savedCreate === undefined
+          ? accepted(
+              "create",
+              requestId,
+              Effect.andThen(
+                Effect.sync(() => creates.push(request)),
+                recordCreate(request)
+              )
+            )
+          : Effect.succeed(options.savedCreate)
       ),
     startMachine: ({ id, requestId }) =>
       recording(

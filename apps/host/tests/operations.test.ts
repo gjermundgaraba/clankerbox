@@ -1464,18 +1464,34 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const dev = ref("dev", grownSizes);
 
         yield* finished(host, makes("dev", { machine: grownSizes }));
-        host.fake.calls.length = 0;
+        const held = host.fake.holdNext("exec");
+
+        const running = yield* Effect.forkChild(
+          host.operations.exec({ machine: dev, argv: ["true"] })
+        );
+
+        yield* held.entered;
 
         const resizing = (to: Sizes, sequence: number, machine = dev) =>
           finished(host, { _tag: "resize", machine, to }, sequence);
 
         const smaller = yield* resizing(initialSizes, 2);
+
+        const stale = yield* resizing(
+          initialSizes,
+          3,
+          ref("dev", initialSizes)
+        );
+
+        yield* held.release;
+        expect((yield* Fiber.join(running)).exitCode).toBe(0);
+        expect(stale.error?._tag).toBe("Unsizable");
         const gone = yield* resizing(initialSizes, 1, ref("gone"));
 
         expect(smaller.error?._tag).toBe("Unsizable");
         expect(smaller.error?.message).toContain("8G");
         expect(gone.error?._tag).toBe("Missing");
-        expect(host.fake.calls).toStrictEqual([]);
+        expect(host.fake.machines.get("dev")?.state).toBe("running");
       })
   );
 

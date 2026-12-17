@@ -258,28 +258,6 @@ const instanceLeftBy = (step: Step): string | undefined => {
   }
 };
 
-const leftBy = (
-  step: Step
-): { readonly name: string; readonly leaving: Leaving } | undefined => {
-  switch (step._tag) {
-    case "stop":
-    case "resize": {
-      return { name: step.machine.name, leaving: "stop" };
-    }
-
-    case "remove": {
-      return { name: step.machine.name, leaving: "delete" };
-    }
-
-    case "make":
-    case "start":
-    case "publish":
-    case "deleteCopy": {
-      return undefined;
-    }
-  }
-};
-
 interface InFlight {
   readonly left: Deferred.Deferred<Leaving>;
   readonly done: Deferred.Deferred<void>;
@@ -438,10 +416,22 @@ export const make = (
       return runtime.checkSize(machine);
     };
 
+    const unavailablePorts = (taken: readonly number[]) =>
+      new Set([
+        ...taken,
+        ...[...entries.values()].flatMap(({ progress: { status, outcome } }) =>
+          (status === "running" || status === "done") &&
+          outcome.endpoint !== undefined
+            ? [outcome.endpoint.port]
+            : []
+        ),
+      ]);
+
     const checkClone = Effect.fn("Operations.checkClone")(function* ({
       machine,
       copy,
       machines,
+      taken,
     }: Clone) {
       const refusal = sizeFor(machine, copy);
 
@@ -452,6 +442,7 @@ export const make = (
       const handle = yield* copyHandle(copy);
       yield* runtime.checkCopy(sizedOf(copy, handle));
       yield* room("checkClone", machine, machines);
+      yield* reaches.available(unavailablePorts(taken));
 
       return null;
     });
@@ -553,6 +544,28 @@ export const make = (
           ...progress.outcome,
           ...(hostKey === undefined ? {} : { hostKey }),
         };
+      });
+
+    const execsEnded = (name: string, leaving: Leaving) =>
+      Effect.suspend(() => {
+        const flights = [...(inFlight.get(name) ?? [])];
+
+        return flights.length === 0
+          ? Effect.void
+          : Effect.andThen(
+              Effect.logInfo(
+                `${leaving} ${name}: first ending ${flights.length === 1 ? "the exec" : `the ${flights.length} execs`} in flight in it`
+              ),
+              Effect.forEach(
+                flights,
+                ({ left, done }) =>
+                  Effect.andThen(
+                    Deferred.succeed(left, leaving),
+                    Deferred.await(done)
+                  ),
+                { concurrency: "unbounded", discard: true }
+              )
+            );
       });
 
     const beforeLeaving = (
@@ -659,6 +672,7 @@ export const make = (
         }
 
         if (seen === "running") {
+          yield* execsEnded(name, "stop");
           yield* beforeLeaving(
             machine,
             "stop",
@@ -666,6 +680,7 @@ export const make = (
             Effect.succeed(seen)
           );
           yield* runtime.stop(machine);
+          progress.outcome = { ...progress.outcome, stoppedForResize: true };
         }
 
         const result = yield* Effect.exit(runtime.resize(machine, to));
@@ -766,6 +781,9 @@ export const make = (
               return yield* missing(traits.runtime, machine);
             }
 
+            const sizes = yield* allocation(machine);
+            progress.outcome = { ...progress.outcome, sizes };
+
             const { port } = step.machine;
 
             const taken = new Set(
@@ -785,7 +803,7 @@ export const make = (
               ? started
               : withRoom(
                   "startMachine",
-                  { ...step.machine, handle: machine.handle },
+                  { ...step.machine, handle: machine.handle, ...sizes },
                   machines,
                   started
                 );
@@ -798,6 +816,7 @@ export const make = (
           const { hook } = step;
 
           return Effect.gen(function* () {
+            yield* execsEnded(step.machine.name, "stop");
             const machine = yield* machineTarget(step.machine);
 
             yield* beforeLeaving(
@@ -815,6 +834,7 @@ export const make = (
 
           return Effect.gen(function* () {
             const { name, instance } = step.machine;
+            yield* execsEnded(name, "delete");
             const handle = yield* found(step.machine);
 
             const machine =
@@ -878,29 +898,18 @@ export const make = (
             ...(progress.error === undefined ? {} : { error: progress.error }),
           };
 
-    const heldPorts = () =>
-      [...entries.values()].flatMap(({ progress: { status, outcome } }) =>
-        (status === "running" || status === "done") &&
-        outcome.endpoint !== undefined
-          ? [outcome.endpoint.port]
-          : []
-      );
-
     const claimed = (progress: Progress, step: Make) =>
-      Effect.match(
-        reaches.claim(step.machine, new Set([...step.taken, ...heldPorts()])),
-        {
-          onFailure: (error) => ({
-            work: Effect.fail<HostError>(error),
-            release: Effect.void,
-          }),
-          onSuccess: ({ port, release }) => {
-            progress.outcome = { endpoint: reaches.endpoint(port) };
+      Effect.match(reaches.claim(step.machine, unavailablePorts(step.taken)), {
+        onFailure: (error) => ({
+          work: Effect.fail<HostError>(error),
+          release: Effect.void,
+        }),
+        onSuccess: ({ port, release }) => {
+          progress.outcome = { endpoint: reaches.endpoint(port) };
 
-            return { work: made(progress, step, port), release };
-          },
-        }
-      );
+          return { work: made(progress, step, port), release };
+        },
+      });
 
     const forgetting = (id: string) =>
       Effect.suspend(() => {
@@ -974,42 +983,6 @@ export const make = (
         })
       );
 
-    const execsEnded = ({
-      name,
-      leaving,
-    }: {
-      readonly name: string;
-      readonly leaving: Leaving;
-    }) =>
-      Effect.suspend(() => {
-        const flights = [...(inFlight.get(name) ?? [])];
-
-        return flights.length === 0
-          ? Effect.void
-          : Effect.andThen(
-              Effect.logInfo(
-                `${leaving} ${name}: first ending ${flights.length === 1 ? "the exec" : `the ${flights.length} execs`} in flight in it`
-              ),
-              Effect.forEach(
-                flights,
-                ({ left, done }) =>
-                  Effect.andThen(
-                    Deferred.succeed(left, leaving),
-                    Deferred.await(done)
-                  ),
-                { concurrency: "unbounded", discard: true }
-              )
-            );
-      });
-
-    const performed = (progress: Progress, step: Exclude<Step, Make>) => {
-      const left = leftBy(step);
-
-      return left === undefined
-        ? perform(progress, step)
-        : Effect.andThen(execsEnded(left), perform(progress, step));
-    };
-
     const accept = (operation: Operation, before: string | undefined) =>
       Effect.gen(function* () {
         const { id, step, scope, sequence } = operation;
@@ -1026,7 +999,7 @@ export const make = (
             const { work, release } =
               step._tag === "make"
                 ? yield* claimed(progress, step)
-                : { work: performed(progress, step), release: Effect.void };
+                : { work: perform(progress, step), release: Effect.void };
 
             const fiber = yield* Effect.forkIn(
               apartFromItsRequest(

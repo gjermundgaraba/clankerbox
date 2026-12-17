@@ -202,6 +202,22 @@ const holds = (wanted: Lease, held: readonly Lease[]): boolean =>
       (lease.mode === "share" && wanted.mode === "share")
   );
 
+const stop = (store: Interface, commandId: string, receipt: string) =>
+  store.submit(
+    { id: commandId, requestId: receipt, original: "input" },
+    {
+      command: "stop",
+      name: "dev",
+      event: { type: "ask", desired: "stopped" },
+    }
+  );
+
+const settle = (store: Interface) =>
+  store.advance("machine", "dev", (machine) => ({
+    next: { ...machine, state: "made.settled" },
+    finish: false,
+  }));
+
 layer(NodeServices.layer)((it) => {
   it.effect(
     "a command survives restart and deletion for seven days after completion, not submission",
@@ -210,19 +226,13 @@ layer(NodeServices.layer)((it) => {
         const stateDir = yield* stateIn;
         const id = "stop-id";
         const requestId = "stop-request";
+
         yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
             yield* store.insertMachine(
               row("dev", { state: "made.settled", prepared: true })
             );
-            yield* store.submit(
-              { id, requestId, original: "input" },
-              {
-                command: "stop",
-                name: "dev",
-                event: { type: "ask", desired: "stopped" },
-              }
-            );
+            yield* stop(store, id, requestId);
           })
         );
         yield* TestClock.adjust("8 days");
@@ -233,10 +243,13 @@ layer(NodeServices.layer)((it) => {
               Option.getOrThrow(yield* store.findReceipt(requestId)).operation
                 .status
             ).toBe("pending");
-            yield* store.advance("machine", "dev", (machine) => ({
-              next: { ...machine, state: "made.settled" },
-              finish: false,
-            }));
+            yield* settle(store);
+
+            for (let n = 0; n < 65; n += 1) {
+              yield* stop(store, `op-${n}`, `request-${n}`);
+              yield* settle(store);
+            }
+
             yield* removing(store, "dev");
           })
         );
@@ -258,6 +271,18 @@ layer(NodeServices.layer)((it) => {
             );
           })
         );
+        const db = new DatabaseSync(path.join(stateDir, databaseFile));
+
+        try {
+          expect(
+            db.prepare("SELECT id FROM machine_commands").all()
+          ).toStrictEqual([]);
+          expect(
+            db.prepare("SELECT request_id FROM receipts").all()
+          ).toStrictEqual([]);
+        } finally {
+          db.close();
+        }
       })
   );
   it.effect(
@@ -280,10 +305,14 @@ layer(NodeServices.layer)((it) => {
         yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
             yield* store.acceptBuild(build, builder);
-            yield* store.joinBuild(
-              { ...build, requestId: "joined" },
-              builder.source
-            );
+
+            for (let n = 0; n < 65; n += 1) {
+              yield* store.joinBuild(
+                { ...build, requestId: `joined-${n}` },
+                builder.source
+              );
+            }
+
             yield* TestClock.adjust("8 days");
             yield* store.expire(yield* DateTime.now);
             expect(
@@ -310,7 +339,7 @@ layer(NodeServices.layer)((it) => {
             );
             yield* store.acceptBuild(build, { ...row("next"), owner: "next" });
             yield* store.expire(yield* DateTime.now);
-            expect(yield* store.findReceipt("joined")).toStrictEqual(
+            expect(yield* store.findReceipt("joined-64")).toStrictEqual(
               Option.none()
             );
             expect(

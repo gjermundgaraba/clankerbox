@@ -141,8 +141,7 @@ export const make = (settings: {
       }),
       discard: Effect.fn("Copies.discard")((name) =>
         remove(name, { type: "delete" }).pipe(
-          Effect.catchTag("NotFound", () => Effect.void),
-          Effect.asVoid
+          Effect.catchTag("NotFound", () => Effect.void)
         )
       ),
     } satisfies Interface;

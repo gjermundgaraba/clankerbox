@@ -63,7 +63,7 @@ import {
   toldNewReach,
   wants,
 } from "./machine-chart.ts";
-import type { MachineEvent, MachineRow, Move, Wish } from "./machine-chart.ts";
+import type { MachineEvent, MachineRow, Move } from "./machine-chart.ts";
 import { machineOf, readStates, stateIn, stateOf } from "./machine-view.ts";
 import { collect, cutShort, poll, unreported } from "./operations.ts";
 import { placing } from "./placement.ts";
@@ -356,6 +356,7 @@ export const make = (
       );
 
       if (
+        found.desired === "stopped" &&
         sizes !== undefined &&
         sizes.cpu === to.cpu &&
         sizes.diskGiB === to.diskGiB &&
@@ -534,22 +535,6 @@ export const make = (
 
     const requested = recording("machine", applying, drive);
 
-    const remove = (name: string) =>
-      Effect.map(requested(name, { type: "delete" }), ({ next }) =>
-        next === "removed" ? null : machineOf(next)
-      );
-
-    const recorded = (name: string, event: MachineEvent) =>
-      Effect.gen(function* () {
-        const { next, moved } = yield* requested(name, event);
-
-        if (next === "removed") {
-          return yield* notFound("machine", name);
-        }
-
-        return { next, moved };
-      });
-
     const checkHost = Effect.fnUntraced(function* (
       name: string,
       held: CopyRow,
@@ -652,11 +637,11 @@ export const make = (
       };
 
       if (owner === undefined && "copy" in resolved) {
-        const { machines } = yield* others(store, created);
+        const { machines, taken } = yield* others(store, created);
         const { copy } = resolved;
         yield* hosts
           .call(info.id, (api) =>
-            api.checkClone({ copy, machines, machine: refOf(created) })
+            api.checkClone({ copy, machines, taken, machine: refOf(created) })
           )
           .pipe(
             Effect.catchTags({
@@ -853,18 +838,6 @@ export const make = (
         );
     });
 
-    const asked = (name: string, desired: Wish) =>
-      Effect.gen(function* () {
-        const { next, moved } = yield* recorded(name, {
-          type: "ask",
-          desired,
-        });
-
-        return moved || machineChart.stageOf(next.state) === "deleting"
-          ? machineOf(next)
-          : yield* absent(next);
-      });
-
     const stepless = (name: string) =>
       readUntil(
         store,
@@ -1014,8 +987,8 @@ export const make = (
       capacity: capacity(store, hosts).pipe(
         Effect.withSpan("Machines.capacity")
       ),
-      stopBuilder: (id) => Effect.asVoid(asked(id, "stopped")),
-      discardBuilder: (id) => Effect.asVoid(remove(id)),
+      stopBuilder: (id) => requested(id, { type: "ask", desired: "stopped" }),
+      discardBuilder: (id) => requested(id, { type: "delete" }),
     } satisfies Interface;
   });
 

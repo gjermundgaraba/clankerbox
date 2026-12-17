@@ -37,6 +37,9 @@ export interface Claim {
 }
 
 export interface Interface {
+  readonly available: (
+    taken: ReadonlySet<number>
+  ) => Effect.Effect<void, Capacity | Internal>;
   readonly claim: (
     machine: Identity,
     taken: ReadonlySet<number>
@@ -99,8 +102,12 @@ export const make = (
         return yield* noneFree;
       });
 
+    const available = (taken: ReadonlySet<number>) =>
+      Effect.asVoid(Effect.scoped(firstFree(taken)));
+
     if (reach._tag === "published") {
       return {
+        available,
         claim: (_machine, taken) =>
           Effect.map(Effect.scoped(firstFree(taken)), ({ port }) => ({
             port,
@@ -230,6 +237,7 @@ export const make = (
       }).pipe(holding.withPermits(1));
 
     return {
+      available,
       claim: (machine, taken) =>
         holding.withPermits(1)(
           Effect.map(kept(machine, firstFree(taken)), (hold) => ({

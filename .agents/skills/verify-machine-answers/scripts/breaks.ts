@@ -45,13 +45,12 @@ const breaks: readonly Break[] = [
     file: chart,
     edits: [
       [
-        `        ask: (args) => ({
-          target: "#machine.made.observing",
-          context: asked(args),
-        }),
-        resize:`,
-        `        ask: (args) => ({ context: asked(args) }),
-        resize:`,
+        `  ask: (args: On<"ask">) =>
+    ({
+      target: "#machine.made.observing",
+      context: asked(args),
+    }) as const,`,
+        `  ask: (args: On<"ask">) => ({ context: asked(args) }),`,
       ],
     ],
     violated: "RestTrue",
@@ -163,28 +162,13 @@ const breaks: readonly Break[] = [
     violated: "OpIsState",
   },
   {
-    name: "no-overtaken",
-    config: "MachineAnswers.cfg",
-    file: chart,
-    edits: [
-      [
-        `      event.status === "failed" &&
-      wants(kind, context.desired) &&
-      context.resize === undefined`,
-        `      event.status === "failed" &&
-      context.resize === undefined`,
-      ],
-    ],
-    violated: "nothing",
-  },
-  {
     name: "stop-keeps-prepared",
     config: "MachineAnswers.cfg",
     file: chart,
     edits: [
       [
-        `on: { reported: ended("stop", { prepared: false }) },`,
-        `on: { reported: ended("stop", {}) },`,
+        `on: { reported: ended({ prepared: false }) },`,
+        `on: { reported: ended({}) },`,
       ],
     ],
     violated: "nothing",
@@ -341,16 +325,15 @@ const breaks: readonly Break[] = [
     file: chart,
     edits: [
       [
-        `        ask: (args) => ({
-          target: "#machine.made.observing",
-          context: asked(args),
-        }),
-        resize:`,
-        `        ask: (args) =>
-          args.event.desired === args.context.desired
-            ? {}
-            : { target: "#machine.made.observing", context: asked(args) },
-        resize:`,
+        `  ask: (args: On<"ask">) =>
+    ({
+      target: "#machine.made.observing",
+      context: asked(args),
+    }) as const,`,
+        `  ask: (args: On<"ask">) =>
+    args.event.desired === args.context.desired
+      ? {}
+      : { target: "#machine.made.observing", context: asked(args) },`,
       ],
     ],
     violated: "AnswerTrue",

@@ -783,6 +783,52 @@ describe("client", () => {
 
   describe("the wait on a machine", () => {
     it.effect(
+      "a replay uses the saved result even if operation reads are unavailable",
+      () =>
+        Effect.gen(function* () {
+          const input = { ...spec, requestId: "replay" };
+
+          const saved = {
+            id: "operation",
+            command: "create",
+            machine: machine("dev"),
+            status: "succeeded",
+          } as const;
+
+          expect(
+            yield* withClient(server({ savedCreate: saved }), (client) =>
+              client.createMachine(input)
+            )
+          ).toStrictEqual(saved);
+
+          const failed = {
+            ...saved,
+            status: "failed",
+            error: new Internal({ message: "failed to prepare" }),
+          } as const;
+
+          const replay = server({ savedCreate: failed });
+          expect(
+            yield* withClient(replay, (client) =>
+              Effect.flip(client.createMachine(input))
+            )
+          ).toMatchObject({
+            _tag: "Internal",
+            message: failed.error.message,
+            action: "createMachine",
+            requestId: input.requestId,
+            operationId: saved.id,
+            id: "dev",
+            made: "dev",
+          });
+          expect(
+            yield* withClient(replay, (client) => client.createMachine(input), {
+              noWait: true,
+            })
+          ).toStrictEqual(failed);
+        })
+    );
+    it.effect(
       "a mutation answers with the first rest it reads, sleeping for nothing",
       () =>
         Effect.gen(function* () {

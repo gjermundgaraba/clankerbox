@@ -323,6 +323,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(at(started)).toStrictEqual(["running", "running", "settled"]);
         expect(fake.calls).toStrictEqual([
+          `sizes ${dev}`,
           `start ${dev}`,
           `exec ${dev}`,
           `exec ${dev}`,
@@ -355,6 +356,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(fake.calls).toStrictEqual([
           `exec ${dev}`,
           `stop ${dev}`,
+          `sizes ${dev}`,
           `admit ${dev}`,
           `start ${dev}`,
           `exec ${dev}`,
@@ -2161,10 +2163,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a host whose ports are all taken refuses a create with Capacity, and its row says why",
+    "a host whose ports are all taken refuses before creating a machine or a receipt",
     () =>
       Effect.gen(function* () {
-        const { client, machine } = yield* served({
+        const { client } = yield* served({
           runtime: {
             ports: { first: portsOfHere.first, last: portsOfHere.first + 1 },
           },
@@ -2173,17 +2175,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* client.createMachine(request);
         yield* client.createMachine(request);
 
-        const full = yield* Effect.flip(client.createMachine(request));
-        const c = failedId(full);
+        const requestId = "no-port";
+
+        const full = yield* Effect.flip(
+          client.createMachine({ ...request, requestId })
+        );
 
         expect(full._tag).toBe("Capacity");
         expect(full.message).toBe(
           `no free port in ${portsOfHere.first}-${portsOfHere.first + 1} on 127.0.0.1`
         );
-        expect(refusal(yield* machine(c))).toStrictEqual([
-          "failed",
-          "Capacity",
-        ]);
+        expect(yield* client.listMachines()).toHaveLength(2);
+        expect(
+          yield* Effect.flip(client.lookupRequest({ requestId }))
+        ).toMatchObject({ _tag: "NotFound" });
       })
   );
 
@@ -2388,38 +2393,90 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "unconfirmed sizes after a lost resize never let a later request shrink the disk",
+    "matching sizes alone after a lost resize never authorize a restart",
     () =>
       Effect.gen(function* () {
-        const { asking, client, fake, host, machine } = yield* served();
+        const { asking, client, fake, host } = yield* served();
 
         const {
-          machine: { id: dev },
+          machine: { id },
         } = yield* client.createMachine(request);
 
-        yield* client.stopMachine({ id: dev });
-
         const { entered } = fake.holdNext("resize");
-
-        yield* asking.resizeMachine({ id: dev, ...doubled });
+        const operation = yield* asking.resizeMachine({ id, ...doubled });
         yield* entered;
-        fake.resizedTo(dev, { ...doubled, diskGiB: 149 });
-        fake.failNext("sizes", new Internal({ message: "status failed" }));
-
+        fake.resizedTo(id, doubled);
         yield* restartedHost(host);
 
-        const shown = yield* eventually(
-          machine(dev),
-          ({ phase }) => phase === "failed"
+        const result = yield* eventually(
+          client.getOperation({ id: operation.id }),
+          ({ status }) => status !== "pending"
         );
 
-        expect(sizesOf(shown)).toStrictEqual([2, 4096, 80]);
-        expect(
-          yield* Effect.flip(client.resizeMachine({ id: dev, ...doubled }))
-        ).toMatchObject({ _tag: "Unsizable" });
-        expect((yield* machine(dev)).diskGiB).toBe(149);
+        expect(result).toMatchObject({ status: "failed", machine: doubled });
+        expect(fake.machines.get(id)?.state).toBe("stopped");
       })
   );
+
+  for (const command of ["resize", "start"] as const) {
+    it.effect(
+      `after a lost resize, ${command} checks the real allocation before acting`,
+      () =>
+        Effect.gen(function* () {
+          const { asking, client, fake, host, machine } = yield* served({
+            runtime: { runtime: { ramBudgetMib: 8192 } },
+          });
+
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
+
+          yield* client.stopMachine({ id: dev });
+
+          const { entered } = fake.holdNext("resize");
+
+          yield* asking.resizeMachine({ id: dev, ...doubled });
+          yield* entered;
+          fake.resizedTo(dev, { ...doubled, diskGiB: 149 });
+          fake.failNext("sizes", new Internal({ message: "status failed" }));
+
+          yield* restartedHost(host);
+
+          const shown = yield* eventually(
+            machine(dev),
+            ({ phase }) => phase === "failed"
+          );
+
+          expect(sizesOf(shown)).toStrictEqual([2, 4096, 80]);
+
+          if (command === "start") {
+            fake.failNext(
+              "sizes",
+              new Internal({ message: "status still unreadable" })
+            );
+            expect(
+              yield* Effect.flip(client.startMachine({ id: dev }))
+            ).toMatchObject({
+              _tag: "Internal",
+              message: "status still unreadable",
+            });
+            expect(fake.machines.get(dev)?.state).toBe("stopped");
+            yield* client.createMachine(request);
+            expect(
+              yield* Effect.flip(client.startMachine({ id: dev }))
+            ).toMatchObject({ _tag: "Capacity" });
+            expect(sizesOf(yield* machine(dev))).toStrictEqual([4, 8192, 149]);
+
+            return;
+          }
+
+          expect(
+            yield* Effect.flip(client.resizeMachine({ id: dev, ...doubled }))
+          ).toMatchObject({ _tag: "Unsizable" });
+          expect((yield* machine(dev)).diskGiB).toBe(149);
+        })
+    );
+  }
 
   it.effect(
     "a resize whose caller leaves still finishes, and records its sizes",

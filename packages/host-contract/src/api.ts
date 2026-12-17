@@ -78,6 +78,7 @@ const hooked = {
 };
 
 export const Clone = Schema.Struct({
+  taken: Schema.Array(Port),
   machine: MachineRef,
   copy: CopyRef,
   ...otherMachinesOnHost,
@@ -145,6 +146,7 @@ export const Outcome = Schema.Struct({
   hostKey: Schema.optionalKey(Schema.String),
   sizes: Schema.optionalKey(Sizes),
   prepared: Schema.optionalKey(Schema.Literal(true)),
+  stoppedForResize: Schema.optionalKey(Schema.Literal(true)),
   cleared: Schema.optionalKey(Schema.Literal(true)),
 });
 

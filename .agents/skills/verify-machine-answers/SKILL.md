@@ -278,10 +278,7 @@ A break of the chart's `read` that rests a stopped machine settled fails
 `RestTrue` before any liveness, so `drift-ignored` keeps the recheck turning
 and has it never see the VM.
 
-Two breaks pass, on purpose, and `breaks.ts` fails if they stop passing.
-
-`no-overtaken` no longer distinguishes public requests: a competing command
-cannot change the desired state of a working machine with a step in flight.
+One break passes on purpose, and `breaks.ts` fails if it stops passing.
 
 `stop-keeps-prepared` leaves `prepared` set across a stop. It broke nothing here,
 as `ask` clears it for a start in the write that records the request, and the

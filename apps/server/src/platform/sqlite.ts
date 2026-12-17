@@ -26,6 +26,7 @@ import {
   Record,
   Result,
   Schema,
+  Struct,
 } from "effect";
 import type { Scope } from "effect";
 
@@ -63,6 +64,7 @@ export const applicationId = 0x63_62_78_79;
 
 const receiptLifetime = Duration.toMillis(Duration.days(7));
 const keyBytes = 32;
+const expiryBatch = 32;
 
 const prune = (
   table: string,
@@ -103,6 +105,7 @@ const schema = `CREATE TABLE machines (
     booting INTEGER NOT NULL,
     unasked TEXT
   ) STRICT;
+  CREATE INDEX machines_by_host ON machines(host);
   CREATE TABLE copies (
     name TEXT PRIMARY KEY,
     instance TEXT NOT NULL,
@@ -304,6 +307,21 @@ const StoredMachine = snakeColumns({
   state: Schema.Literals(machineChart.leaves),
 });
 
+const peerOf = Schema.decodeUnknownSync(
+  snakeColumns({
+    ...Struct.pick(Facts.fields, [
+      "name",
+      "instance",
+      "handle",
+      "cpu",
+      "memoryMiB",
+      "diskGiB",
+      "endpoint",
+    ]),
+    state: Schema.Literals(machineChart.leaves),
+  })
+);
+
 const StoredCopy = snakeColumns({
   ...CopyFacts.fields,
   state: Schema.Literals(copyChart.leaves),
@@ -485,6 +503,10 @@ export const open = (
           }),
       });
 
+    const selectPeers = yield* prepare(
+      "SELECT name,instance,handle,cpu,memory_mib,disk_gib,endpoint,state FROM machines WHERE host=? AND name<>?"
+    );
+
     const selectMachines = yield* prepare(
       "SELECT * FROM machines ORDER BY created_at, name"
     );
@@ -584,7 +606,7 @@ export const open = (
     );
 
     const forgetCommands = yield* prepare(
-      "DELETE FROM machine_commands WHERE id IN (SELECT id FROM machine_commands WHERE expires_at<=? ORDER BY expires_at LIMIT 32)"
+      "DELETE FROM machine_commands WHERE id IN (SELECT id FROM machine_commands WHERE expires_at<=? ORDER BY expires_at LIMIT ?)"
     );
 
     const removeReceipt = yield* prepare(
@@ -606,7 +628,7 @@ export const open = (
     const forget = yield* prepare(
       `DELETE FROM receipts WHERE request_id IN (
          SELECT request_id FROM snapshot_operations o CROSS JOIN receipts r ON r.build=o.id
-         WHERE expires_at<=? ORDER BY expires_at LIMIT 32
+         WHERE expires_at<=? ORDER BY expires_at LIMIT ?
        )`
     );
 
@@ -1007,6 +1029,10 @@ export const open = (
       machines: sql("list machines", () =>
         selectMachines.all().map((raw) => rowOf(raw))
       ).pipe(Effect.withSpan("Store.machines")),
+      peers: (host, except) =>
+        sql("list peers", () =>
+          selectPeers.all(host, except).map((raw) => peerOf(raw))
+        ),
       findMachine,
       insertMachine: Effect.fn("Store.insertMachine")((row, read) =>
         inserting(
@@ -1157,13 +1183,25 @@ export const open = (
         advanced(resource, tables[resource], name, decide).pipe(
           Effect.withSpan("Store.advance")
         ),
-      expire: Effect.fn("Store.expire")((before) =>
-        sql("expire failed machines and operation receipts", () => {
-          forget.run(clock.currentTimeMillisUnsafe());
-          forgetCommands.run(clock.currentTimeMillisUnsafe());
-          deleteExpired.run(DateTime.formatIso(before));
-        })
-      ),
+      expire: Effect.fn("Store.expire")(function* (before) {
+        const now = yield* Clock.currentTimeMillis;
+        yield* sql("expire failed machines", () =>
+          deleteExpired.run(DateTime.formatIso(before))
+        );
+
+        const full = sql("expire operation receipts", () => {
+          const builds = forget.run(now, expiryBatch);
+          const commands = forgetCommands.run(now, expiryBatch);
+
+          return (
+            builds.changes === expiryBatch || commands.changes === expiryBatch
+          );
+        });
+
+        while (yield* full) {
+          yield* Effect.yieldNow;
+        }
+      }),
       copies: sql("list copies", () =>
         selectCopies.all().map((raw) => copyOf(raw))
       ).pipe(Effect.withSpan("Store.copies")),

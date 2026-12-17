@@ -153,6 +153,18 @@ export const Facts = Schema.Struct({
 
 export type Facts = typeof Facts.Type;
 
+export type Peer = Pick<
+  MachineRow,
+  | "name"
+  | "instance"
+  | "handle"
+  | "cpu"
+  | "memoryMiB"
+  | "diskGiB"
+  | "endpoint"
+  | "state"
+>;
+
 export type ShownPhase = "publishing" | "ready" | "failed" | "deleting";
 
 export const CopyFacts = Schema.Struct({
@@ -247,6 +259,10 @@ export interface Interface {
     name: string
   ) => Effect.Effect<Effect.Effect<void>, never, Scope.Scope>;
   readonly machines: Effect.Effect<readonly MachineRow[], Internal>;
+  readonly peers: (
+    host: string,
+    except: string
+  ) => Effect.Effect<readonly Peer[], Internal>;
   readonly findMachine: (
     name: string
   ) => Effect.Effect<Option.Option<MachineRow>, Internal>;

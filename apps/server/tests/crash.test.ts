@@ -351,7 +351,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a resize recorded but never sent when the control plane died is sent from its operation",
+    "a resize recorded but never sent when the control plane died runs without restarting a VM that has since stopped",
     () =>
       Effect.gen(function* () {
         const { client, first, fake, planned, restart } = yield* killedPlane();
@@ -361,7 +361,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           machine: { id: dev },
         } = yield* client.createMachine(request);
 
-        yield* client.stopMachine({ id: dev });
         fake.calls.length = 0;
 
         yield* applying(first.store, dev, {
@@ -369,9 +368,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           sizes: doubled,
         });
         yield* unsent(first.store, host!.operations.boot, dev, "running");
+        fake.machines.get(dev)!.state = "stopped";
         const second = yield* restart;
         const rest = Option.getOrThrow(yield* second.rests(dev));
 
+        expect(fake.machines.get(dev)?.state).toBe("stopped");
         expect([rest.cpu, rest.diskGiB, rest.resize]).toStrictEqual([
           doubled.cpu,
           doubled.diskGiB,
