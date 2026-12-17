@@ -54,3 +54,8 @@ step "Vite+ $vp_version or newer" install_vp
 . "$HOME/.config/vite-plus/env"
 step "Node.js and pnpm" vp env install
 step "dependencies" vp install --frozen-lockfile
+if ! command -v rustup >/dev/null; then
+  curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+  . "$HOME/.cargo/env"
+fi
+step "Rust guest toolchain" rustc --version

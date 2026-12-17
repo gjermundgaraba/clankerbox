@@ -33,6 +33,7 @@ jobs:
         run: vp install --frozen-lockfile
       - name: Install the guest shells the host's tests run the launcher under
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh busybox-static
+      - run: vp run --filter ./apps/host --fail-if-no-match test
       - name: Check the Rust guest
         working-directory: apps/guest
         run: |
@@ -41,7 +42,6 @@ jobs:
           for guest in ../host/guests/linux-{x64,arm64}; do
             file "$guest" | grep -Eq 'static-pie linked|statically linked'
           done
-      - run: vp run --filter ./apps/host --fail-if-no-match test
       - run: git diff --exit-code
 
   workspace:
@@ -180,7 +180,7 @@ jobs:
       - name: Run the smolvm runtime's live suite as root, as a smolvm host runs
         working-directory: apps/host
         run: >-
-          sudo env "PATH=$PATH" "SMOLVM_PREFIX=$SMOLVM_PREFIX" CLANKERBOX_LIVE=1 vp test run tests/live/smolvm.test.ts --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/smolvm.json"
+          sudo env "PATH=$PATH" "SMOLVM_PREFIX=$SMOLVM_PREFIX" CLANKERBOX_LIVE=1 CLANKERBOX_GUEST_PREBUILT=1 vp test run tests/live/smolvm.test.ts --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/smolvm.json"
       - name: Check that the suite ran its test and skipped none
         run: jq -e '[.testResults[].assertionResults[]] | length > 0 and all(.status == "passed")' "$RUNNER_TEMP/smolvm.json"
       - name: Check independent machine disks after deleting a snapshot and restarting the control plane

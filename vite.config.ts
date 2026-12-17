@@ -7,5 +7,6 @@ export default defineConfig({
   fmt,
   lint,
   run: { cache: true },
+  test: { globalSetup: "./tools/test-guest.ts" },
   staged: { "*": "vp check --fix" },
 });

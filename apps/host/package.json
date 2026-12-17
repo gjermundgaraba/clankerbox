@@ -29,7 +29,7 @@
   },
   "scripts": {
     "build": "bash ../guest/build.sh && vp pack",
-    "test": "bash ../guest/build.sh && bash ../guest/test.sh && vp test"
+    "test": "bash ../guest/build.sh && bash ../guest/test.sh && CLANKERBOX_GUEST_PREBUILT=1 vp test"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "catalog:",

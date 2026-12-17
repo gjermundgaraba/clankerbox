@@ -32,7 +32,7 @@ The npm packages are `@gjermundgaraba/clankerbox` (the CLI), `@gjermundgaraba/cl
 
 ## Install
 
-The host package includes the guest program for Linux x86-64 and arm64 and macOS arm64. Neither the operator nor the guest needs Rust. To build from source, install `rustup` before `vp install`. Run `vp run guest` to rebuild the binaries after editing the guest. Packaging all three requires an Apple Silicon Mac.
+The host package includes the guest program for Linux x86-64 and arm64 and macOS arm64. Neither the operator nor the guest needs Rust.
 
 Each package needs the Node release in `.node-version` or later. The CLI bundles everything it runs. The control plane and the host bundle the SDK, the host contract and the serving package, and install `effect`, `@effect/platform-node` and `@gjermundgaraba/effect-actions` from npm, plus `xstate` on the control plane and `@aws-sdk/client-s3` on the host. The SDK takes `effect`, `@effect/platform-node` and `@gjermundgaraba/effect-actions` as peers, from the program that uses it.
 
@@ -437,7 +437,9 @@ program.pipe(
 - Track a machine change or build with `client.getOperation({ id })`. Inspect the current name with `client.getSnapshot({ id: "web" })`. The operation tells you whether your build published, even if a different build has since replaced it.
 - `client.execMachine({ id, argv, user, env, stdin, timeoutSeconds })` runs a command and answers `{ exitCode, output, truncated }`, with `mayStillRun` when a timeout's end couldn't be confirmed; `stdin` is a string. The client waits as long as the command runs, or `timeoutSeconds`, the host's 15 s for the end, the 10 s the control plane waits for a step under way on the machine, and the reply timeout. `client.listMachines()` lists every machine and takes `{ labels }` to filter by labels.
 
-## Release
+## Build and release
+
+Run `vp install` to install the workspace dependencies. Install `rustup` before building the host or running the app tests: both build the guest, using the toolchain in `rust-toolchain.toml`. Run `vp run guest` to build just the guest binaries. Packaging all three requires an Apple Silicon Mac. The guest takes its version from the host package at compile time.
 
 A pushed tag publishes. Bump the version of every published package, commit, tag `v<version>`, and push the tag. `.github/workflows/npm.yml` checks that the tag names that version, then publishes each package whose version npm doesn't have yet, through npm trusted publishing. A new package's first version is published by hand with `vp pm publish`, then trusted with `npm trust github <package> --repo <repo> --file npm.yml --allow-publish`, which confirms at a terminal and signs in through the browser.
 

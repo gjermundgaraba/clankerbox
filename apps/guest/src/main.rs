@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 const MAX_IDENTITY: usize = 62;
-const BUILD: &str = env!("CARGO_PKG_VERSION");
+const BUILD: &str = env!("CLANKERBOX_VERSION");
 
 fn identity(path: &Path) -> Option<String> {
     let mut value = String::new();
