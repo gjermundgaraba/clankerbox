@@ -40,6 +40,7 @@ Use the commands above up to the point each check needs. For a fresh run, build
 | Feature | Drive it here | Check |
 | --- | --- | --- |
 | Child snapshot | Give a second YAML file the source `{type: snapshot, name: web}` instead of the base. Build it, remove `web` and create from the child. | Child's origin names `web`; the machine runs. |
+| Shared builds and lost replies | Run the slow recipe twice as in [Faults](../SKILL.md#faults). | Both request IDs recover the same operation and only one builder runs. |
 | Failed replacement | Set the web setup to `exit 1` after a successful build. Build again with `--json`. | Failure names the step but includes no setup output. The published snapshot stays usable. No builder in `cb machines`. |
 | Stop, start, delete | `cb stop "$id"` twice, `cb start "$id"`, `cb delete "$id"` | `cb get "$id" --json` shows the requested state and phase `settled`, then `NotFound` after deletion. |
 | Resize and capacity | `cb resize "$id" --cpu 4 --memory-mib 8192 --disk-gib 80`, `cb capacity --json` | A running machine stops, resizes and starts. A stopped one grows in place. A shrink is refused. Stopped machines use no RAM. |

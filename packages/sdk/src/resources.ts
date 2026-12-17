@@ -1,7 +1,7 @@
 import { Result, Schema } from "effect";
 
 import { Desired, HostError } from "./errors.ts";
-import { HostId, Name, RuntimeName } from "./ids.ts";
+import { HostId, Name, RequestId, RuntimeName } from "./ids.ts";
 import { isBareIPAddress } from "./reach.ts";
 import { Size, Sizes } from "./sizes.ts";
 
@@ -235,6 +235,14 @@ export const SnapshotOperation = Schema.Struct({
   name: Name,
   createdAt: Schema.DateTimeUtcFromString,
   status: Schema.Literals(["building", "published", "failed"]),
+  step: Schema.Literals([
+    "make",
+    "preparation",
+    "setup",
+    "stop",
+    "save",
+    "publish",
+  ]),
   error: Schema.optionalKey(HostError),
   cleanupPending: Schema.Boolean,
 }).annotate({ identifier: "SnapshotOperation" });
@@ -387,6 +395,7 @@ export const SnapshotSource = Schema.Union([
 export type SnapshotSource = typeof SnapshotSource.Type;
 
 export const SnapshotRequest = Schema.Struct({
+  requestId: Schema.optionalKey(RequestId),
   name: Name,
   source: SnapshotSource,
   ...Sizes.fields,

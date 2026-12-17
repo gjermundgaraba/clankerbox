@@ -32,9 +32,15 @@ import {
   Unconfirmed,
 } from "./errors.ts";
 import type { ClankerboxError } from "./errors.ts";
+import { newRequestId } from "./ids.ts";
 import { version, versionHeader } from "./release.ts";
 import { secretKind, isResting } from "./resources.ts";
-import type { TokenKind, Machine, SnapshotOperation } from "./resources.ts";
+import type {
+  TokenKind,
+  Machine,
+  SnapshotOperation,
+  SnapshotRequest,
+} from "./resources.ts";
 import { readToken } from "./setup.ts";
 
 const HttpsUrl = Schema.String.check(
@@ -169,6 +175,8 @@ type Waits =
   | Deletes;
 
 /**
+ * For lost replies, pass a saved newRequestId() as createSnapshot's requestId, then use
+ * lookupSnapshotRequest. If omitted the SDK generates it and includes it on errors.
  * One method per action, named and typed as in the contract, its input optional where each of its
  * fields is. Each request on a machine or build waits until it rests at what it asked,
  * unless `noWait`, failing also `Superseded` by a later request and with what its reads find, such as
@@ -178,9 +186,11 @@ type Waits =
  */
 export type Interface = {
   readonly [N in ServerAction]: (
-    ...input: Record<string, never> extends Input<N>
-      ? [input?: Input<N>]
-      : [input: Input<N>]
+    ...input: N extends "createSnapshot"
+      ? [input: SnapshotRequest]
+      : Record<string, never> extends Input<N>
+        ? [input?: Input<N>]
+        : [input: Input<N>]
   ) => Effect.Effect<
     N extends Deletes ? Deleted : Success<N>,
     N extends Waits ? ClankerboxError : ErrorOf<N>
@@ -227,11 +237,14 @@ interface CallContext {
   readonly timedOut: string;
   readonly readOnly: boolean;
   readonly what: string;
-  readonly target: string | undefined;
+  readonly check: string;
 }
 
 const causeDetail = (error: HttpClientError.HttpClientError): string =>
   error.cause instanceof Error ? error.cause.message : error.message;
+
+const checkResource = (subject: string | undefined) =>
+  subject === undefined ? "list machines to check" : `read ${subject} to see`;
 
 const unanswered = (context: CallContext, detail: string): Unavailable =>
   context.readOnly
@@ -240,7 +253,7 @@ const unanswered = (context: CallContext, detail: string): Unavailable =>
         readOnly: true,
       })
     : new Unavailable({
-        message: `no reply from the control plane to ${context.what} (${detail}); the action may have run: ${context.target === undefined ? "list machines to check" : `read ${context.target} to see`}`,
+        message: `no reply from the control plane to ${context.what} (${detail}); the action may have run: ${context.check}`,
         readOnly: false,
       });
 
@@ -538,7 +551,10 @@ export const make = (
             : `timed out after ${Duration.format(timeout)}`,
           readOnly: actions[name].readOnly,
           what: subject === undefined ? name : `${name} ${subject}`,
-          target: subject,
+          check:
+            "requestId" in input
+              ? `look up request ${input.requestId}`
+              : checkResource(subject),
         });
       });
 
@@ -656,6 +672,8 @@ export const make = (
       listMachines: (input) => send("listMachines", input ?? {}),
       getMachine: (input) => send("getMachine", input, input.id),
       getSnapshot: (input) => send("getSnapshot", input, input.id),
+      lookupSnapshotRequest: (input) =>
+        send("lookupSnapshotRequest", input, input.requestId),
       getSnapshotOperation: (input) =>
         send("getSnapshotOperation", input, input.id),
       followSnapshotOperation: bounding(
@@ -685,17 +703,21 @@ export const make = (
               machineRest(recorded, "resize", "resizeMachine", deadline)
           )
       ),
-      createSnapshot: bounding(
-        (deadline) => (input) =>
-          Effect.flatMap(
-            send("createSnapshot", input, input.name, { deadline }),
-            (recorded) =>
-              unlessNoWait(
-                recorded,
-                snapshotRest(recorded.id, "createSnapshot", deadline)
-              )
-          )
-      ),
+      createSnapshot: bounding((deadline) => (input) => {
+        const requestId = input.requestId ?? newRequestId();
+
+        return send("createSnapshot", { ...input, requestId }, input.name, {
+          deadline,
+        }).pipe(
+          Effect.flatMap((recorded) =>
+            unlessNoWait(
+              recorded,
+              snapshotRest(recorded.id, "createSnapshot", deadline)
+            )
+          ),
+          Effect.mapError((error) => located(error, { requestId }))
+        );
+      }),
       deleteSnapshot: bounding(
         (deadline) =>
           ({ id }) =>

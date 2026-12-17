@@ -127,7 +127,10 @@ export const Operation = Schema.Struct({
 
 export type Operation = typeof Operation.Type;
 
+export const defaultSetupTimeoutSeconds = 600;
+
 export const Outcome = Schema.Struct({
+  buildStep: Schema.optionalKey(Schema.Literals(["preparation", "setup"])),
   handle: Schema.optionalKey(Handle),
   endpoint: Schema.optionalKey(SshEndpoint),
   hostKey: Schema.optionalKey(Schema.String),

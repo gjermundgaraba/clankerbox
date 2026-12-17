@@ -135,6 +135,7 @@ export default config({
             allow: [
               "^\\.\\./[a-z-]+\\.ts$",
               "^node:sqlite$",
+              "^node:crypto$",
               "^@clankerbox/host-contract$",
               "^@gjermundgaraba/clankerbox-sdk$",
               "^effect$",

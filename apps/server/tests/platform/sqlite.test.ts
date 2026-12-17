@@ -14,6 +14,7 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Arbitrary, DateTime, Effect, Fiber, Option, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
 import { advancing } from "../../src/chart.ts";
@@ -146,8 +147,11 @@ const insertCopy = Effect.fnUntraced(function* (
   record: CopyRow
 ) {
   const { build } = record;
-  const builder = row(`builder-${build}`, { owner: build });
-  yield* store.insertMachine(builder, undefined, build);
+  const builder = { ...row(`builder-${build}`), owner: build };
+  yield* store.acceptBuild(
+    { requestId: build, target: build, original: build, effective: build },
+    builder
+  );
   yield* store.insertCopy(record);
   yield* removing(store, builder.name);
 });
@@ -199,6 +203,79 @@ const holds = (wanted: Lease, held: readonly Lease[]): boolean =>
   );
 
 layer(NodeServices.layer)((it) => {
+  it.effect(
+    "build receipts last seven days from failure, not submission or cleanup",
+    () =>
+      Effect.gen(function* () {
+        const stateDir = yield* stateIn;
+        const requestId = "original";
+        const owner = "build";
+        const target = "web";
+
+        const build = {
+          requestId,
+          target,
+          original: "recipe",
+          effective: "input",
+        };
+
+        const builder = { ...row("builder"), owner };
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* store.acceptBuild(build, builder);
+            yield* store.joinBuild(
+              { ...build, requestId: "joined" },
+              builder.source
+            );
+            yield* TestClock.adjust("8 days");
+            yield* store.expire(yield* DateTime.now);
+            expect(
+              Option.getOrThrow(yield* store.findReceipt(requestId)).operation
+                .status
+            ).toBe("building");
+
+            yield* store.advanceSnapshot(target, () => ({
+              current: null,
+              error: new Internal({ message: "revoked" }),
+            }));
+          })
+        );
+
+        yield* TestClock.adjust("167 hours");
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            expect(
+              Option.getOrThrow(yield* store.findReceipt(requestId)).operation
+            ).toMatchObject({ status: "failed", cleanupPending: true });
+            yield* TestClock.adjust("1 hour");
+            expect(yield* store.findReceipt(requestId)).toStrictEqual(
+              Option.none()
+            );
+            yield* store.acceptBuild(build, { ...row("next"), owner: "next" });
+            yield* store.expire(yield* DateTime.now);
+            expect(yield* store.findReceipt("joined")).toStrictEqual(
+              Option.none()
+            );
+            expect(
+              Option.getOrThrow(yield* store.findReceipt(requestId)).operation
+                .id
+            ).toBe("next");
+            const pending = yield* store.pending("");
+            expect(
+              pending.find((job) => job.operation.id === owner)
+            ).toMatchObject({
+              builder: { owner },
+              operation: { status: "failed", cleanupPending: true },
+            });
+            yield* removing(store, "builder");
+            expect(yield* store.findSnapshotOperation(owner)).toStrictEqual(
+              Option.none()
+            );
+          })
+        );
+      })
+  );
+
   it.effect(
     "machine rows round-trip whole, and a reopened database keeps them",
     () =>
@@ -370,11 +447,12 @@ layer(NodeServices.layer)((it) => {
           "lost+found",
           "notes.txt",
           databaseFile,
+          `${databaseFile}.key`,
         ]);
       })
   );
 
-  for (const id of [0, 0x63_62_78_76]) {
+  for (const id of [0, 0x63_62_78_77]) {
     it.effect(
       `a database with application ID ${id} is refused without erasing it`,
       () =>
@@ -412,6 +490,20 @@ layer(NodeServices.layer)((it) => {
         expect(
           yield* withStore(stateDir, (store) => store.machines)
         ).toStrictEqual([]);
+      })
+  );
+
+  it.effect(
+    "a key from a different backup cannot change how a restart compares requests",
+    () =>
+      Effect.gen(function* () {
+        const stateDir = yield* stateIn;
+        yield* withStore(stateDir, (store) => store.machines);
+        yield* write(
+          path.join(stateDir, `${databaseFile}.key`),
+          "x".repeat(32)
+        );
+        expect((yield* opening(stateDir))._tag).toBe("CannotStart");
       })
   );
 
@@ -560,10 +652,14 @@ layer(NodeServices.layer)((it) => {
 
       const written = yield* withStore(stateDir, (store) =>
         Effect.gen(function* () {
-          yield* store.insertMachine(
-            row("dev", { owner: "builder" }),
-            undefined,
-            "web"
+          yield* store.acceptBuild(
+            {
+              requestId: "request",
+              target: "web",
+              original: "recipe",
+              effective: "input",
+            },
+            { ...row("dev"), owner: "builder" }
           );
           yield* store.advance("machine", "dev", (given) => ({
             next: { ...given, ...fields },

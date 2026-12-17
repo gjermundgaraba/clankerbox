@@ -6,6 +6,7 @@ import type {
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Option } from "effect";
 
+import { effectiveBuild } from "./builds.ts";
 import type { CopyRow } from "./copy-chart.ts";
 import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
@@ -69,16 +70,25 @@ const fromSource = (
 ) =>
   Effect.gen(function* () {
     if (found.owner !== undefined && build === undefined) {
-      return yield* new Unsendable({
-        why: "its builder request is no longer in memory",
-      });
+      const empty = effectiveBuild(
+        found,
+        undefined,
+        authorizedKeys,
+        store.fingerprint
+      );
+
+      if (!(yield* store.matchesBuild(found.owner, empty))) {
+        return yield* new Unsendable({
+          why: "its original builder inputs are no longer available",
+        });
+      }
     }
 
     const { source } = found;
 
     const access = {
       authorizedKeys,
-      ...(build === undefined ? {} : { builder: build }),
+      ...(found.owner === undefined ? {} : { builder: build ?? {} }),
     };
 
     if (source.type === "base") {

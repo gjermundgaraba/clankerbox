@@ -194,12 +194,32 @@ What a kill catches decides the outcome:
 | A create's make, before or after it reached the host | The restart sends it, or finds it by ID, and the machine is `settled` |
 | A snapshot build, during setup | The host can finish a step it accepted. Never run setup twice. A failed replacement leaves the previous snapshot usable. |
 
-For the second, capture the operation ID with
-`op=$(cb snapshot build "$RUN/recipes/slow.yaml" --no-wait)`. Wait for
-`$RUN/setup-began`, kill the server, release setup with `fault.sh "$RUN" setup-go`
-and restart the server. Check `cb operation follow "$op" --json` and the runtime calls.
-`apps/server/tests/crash.test.ts` covers the first, which a user can't time
-from the CLI.
+For the second, launch with `launch.sh smolvm 4096`. Run Doctor first. Then:
+
+```sh
+op=$(cb snapshot build "$RUN/recipes/slow.yaml" --request-id first --no-wait)
+for try in $(seq 20); do
+  if [ -e "$RUN/setup-began" ] && cb operation get "$op" --json | grep -q '"step":"setup"'; then
+    break
+  fi
+  sleep 0.5
+done
+cb operation get "$op" --json | grep '"step":"setup"' || exit 1
+[ "$(cb snapshot build "$RUN/recipes/slow.yaml" --request-id second --no-wait)" = "$op" ] || exit 1
+"$S/fault.sh" "$RUN" kill-server
+"$S/fault.sh" "$RUN" setup-go
+"$S/fault.sh" "$RUN" start-server
+cb operation lookup first --json
+cb operation lookup second --json
+cb operation follow "$op" --json
+```
+
+Both requests must identify one operation, even with no room for another builder.
+The host reports setup progress on its next poll. Check for one make, save and
+builder deletion in the runtime calls. Check `operation get` again for
+`cleanupPending: false`. The served tests in `apps/server/tests/snapshots.test.ts`
+count setup executions and cut an acceptance reply. `apps/server/tests/crash.test.ts`
+also interrupts publication and cleanup.
 
 ## Evidence
 

@@ -1,3 +1,4 @@
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { StatementSync } from "node:sqlite";
 
@@ -10,6 +11,8 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Snapshot } from "@gjermundgaraba/clankerbox-sdk";
 import {
+  Clock,
+  Duration,
   Latch,
   DateTime,
   Effect,
@@ -23,8 +26,10 @@ import {
 } from "effect";
 import type { Scope } from "effect";
 
+import { buildStep, previous } from "../builds.ts";
 import { applied } from "../chart.ts";
 import { copyChart } from "../copy-chart.ts";
+import type { MachineRow, Read } from "../machine-chart.ts";
 import { machineChart } from "../machine-chart.ts";
 import {
   CannotStart,
@@ -38,17 +43,35 @@ import {
 import type {
   Advanced,
   Begin,
+  BuildIdentity,
   Decision,
   Interface,
   OperationOn,
   Rows,
+  Source,
   Lease,
   Watched,
 } from "../store.ts";
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_77;
+export const applicationId = 0x63_62_78_78;
+
+const receiptLifetime = Duration.toMillis(Duration.days(7));
+const keyBytes = 32;
+
+const prune = (
+  table: string,
+  column: string
+) => `CREATE TRIGGER prune_after_${table}
+    AFTER DELETE ON ${table} WHEN OLD.${column} IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM receipts WHERE build=OLD.${column})
+    BEGIN
+      DELETE FROM snapshot_operations WHERE id=OLD.${column} AND status != 'building'
+        AND NOT EXISTS(SELECT 1 FROM machines WHERE owner=OLD.${column})
+        AND NOT EXISTS(SELECT 1 FROM copies WHERE build=OLD.${column});
+      UPDATE snapshot_operations SET expires_at=NULL WHERE id=OLD.${column} AND expires_at IS NOT NULL;
+    END;`;
 
 const schema = `CREATE TABLE machines (
     name TEXT PRIMARY KEY,
@@ -96,9 +119,23 @@ const schema = `CREATE TABLE machines (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    effective TEXT,
+    expires_at INTEGER,
+    step TEXT NOT NULL DEFAULT 'make',
     status TEXT NOT NULL CHECK(status IN ('building','failed','published')),
     error TEXT
   ) STRICT;
+  CREATE TABLE build_key(digest TEXT NOT NULL) STRICT;
+  CREATE TABLE receipts(
+    request_id TEXT PRIMARY KEY,
+    original TEXT NOT NULL,
+    build TEXT NOT NULL REFERENCES snapshot_operations(id)
+  ) STRICT;
+  CREATE INDEX receipts_for_build ON receipts(build);
+  CREATE INDEX expiring ON snapshot_operations(expires_at) WHERE expires_at IS NOT NULL;
+  ${prune("receipts", "build")}
+  ${prune("machines", "owner")}
+  ${prune("copies", "build")}
   CREATE INDEX building ON snapshot_operations(id) WHERE status='building';
   CREATE UNIQUE INDEX writer ON snapshot_operations(name) WHERE status='building';
   CREATE TABLE snapshot_names(
@@ -206,7 +243,8 @@ const lock = (
 
 const initialize = (
   db: DatabaseSync,
-  file: string
+  file: string,
+  initKey: Effect.Effect<string, CannotStart>
 ): Effect.Effect<void, CannotStart | Internal> =>
   Effect.gen(function* () {
     const { id, empty } = yield* sql("read its header", () => ({
@@ -225,8 +263,10 @@ const initialize = (
       });
     }
 
+    const digest = yield* initKey;
     yield* transaction(db, "initialize", () => {
       db.exec(schema);
+      db.prepare("INSERT INTO build_key VALUES(?)").run(digest);
       db.exec(`PRAGMA application_id = ${applicationId}`);
     });
   });
@@ -270,6 +310,7 @@ const decodeSnapshotOperation = Schema.decodeUnknownSync(
     name: Schema.String,
     createdAt: Schema.DateTimeUtcFromString,
     status: SnapshotOperation.fields.status,
+    step: SnapshotOperation.fields.step,
     error: Schema.NullOr(errorColumn),
   })
 );
@@ -370,7 +411,41 @@ export const open = (
     );
 
     yield* lock(db, stateDir);
-    yield* initialize(db, file);
+    const keyFile = `${file}.key`;
+
+    const keyFailure = () =>
+      new CannotStart({
+        message: `cannot use the build fingerprint key at ${
+          keyFile
+        }; restore the matching private key with the state database`,
+      });
+
+    const readKey = Effect.gen(function* () {
+      const key = yield* fs.readFile(keyFile).pipe(Effect.mapError(keyFailure));
+
+      if (key.byteLength !== keyBytes) {
+        return yield* keyFailure();
+      }
+
+      return { key, digest: createHash("sha256").update(key).digest("hex") };
+    });
+
+    yield* initialize(
+      db,
+      file,
+      Effect.gen(function* () {
+        if (!(yield* fs.exists(keyFile))) {
+          yield* fs.writeFile(keyFile, randomBytes(keyBytes), {
+            flag: "wx",
+            mode: 0o600,
+          });
+        }
+
+        return (yield* readKey).digest;
+      }).pipe(Effect.mapError(keyFailure))
+    );
+
+    const clock = yield* Clock.Clock;
 
     const prepare = (statement: string) =>
       Effect.try({
@@ -452,11 +527,35 @@ export const open = (
     );
 
     const insertJob = yield* prepare(
-      "INSERT INTO snapshot_operations(id,name,created_at,status) VALUES(?,?,?,'building')"
+      "INSERT INTO snapshot_operations(id,name,created_at,effective,status) VALUES(?,?,?,?,'building')"
+    );
+
+    const selectReceipt = yield* prepare(
+      `SELECT original, o.* FROM receipts JOIN snapshot_operations o ON o.id=build
+       WHERE request_id=? AND (expires_at IS NULL OR expires_at>?)`
+    );
+
+    const removeReceipt = yield* prepare(
+      "DELETE FROM receipts WHERE request_id=?"
+    );
+
+    const addReceipt = yield* prepare(
+      "INSERT INTO receipts(request_id,original,build) VALUES(?,?,?)"
+    );
+
+    const stepOf = yield* prepare(
+      "UPDATE snapshot_operations SET step=? WHERE id=? AND status='building' AND step<>?"
     );
 
     const finishJob = yield* prepare(
-      "UPDATE snapshot_operations SET status=?,error=? WHERE id=? AND status='building'"
+      "UPDATE snapshot_operations SET status=?,error=?,step=?,effective=NULL,expires_at=? WHERE id=? AND status='building'"
+    );
+
+    const forget = yield* prepare(
+      `DELETE FROM receipts WHERE request_id IN (
+         SELECT request_id FROM snapshot_operations o CROSS JOIN receipts r ON r.build=o.id
+         WHERE expires_at<=? ORDER BY expires_at LIMIT 32
+       )`
     );
 
     const publish = yield* prepare(
@@ -490,6 +589,13 @@ export const open = (
     const upsertBoot = yield* prepare(
       "INSERT INTO hosts (id, boot) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET boot = excluded.boot"
     );
+
+    const { key: fingerprintKey, digest } = yield* readKey;
+    const checkKey = yield* prepare("SELECT digest FROM build_key");
+
+    if (checkKey.get()?.["digest"] !== digest) {
+      return yield* keyFailure();
+    }
 
     const holderOf = (wanted: readonly Lease[]): Operation | undefined =>
       selectOperations
@@ -657,6 +763,10 @@ export const open = (
 
       const operation: SnapshotOperation = {
         ...job,
+        step:
+          job.status === "building"
+            ? buildStep(job.step, builder, output)
+            : job.step,
         ...(error === null ? {} : { error }),
         cleanupPending:
           job.status !== "building" &&
@@ -681,6 +791,100 @@ export const open = (
       })
     );
 
+    const receipt = (requestId: string) => {
+      const found = selectReceipt.get(
+        requestId,
+        clock.currentTimeMillisUnsafe()
+      );
+
+      if (found === undefined) {
+        return;
+      }
+
+      return {
+        original: Schema.decodeUnknownSync(Schema.String)(found["original"]),
+        operation: work(found).operation,
+      };
+    };
+
+    const sourceChanged = (source: Source) => {
+      if (source.type === "snapshot") {
+        const { name, copy } = source;
+
+        if (
+          named(name)?.current !== copy ||
+          copyOf(selectCopy.get(copy)).state !== "ready"
+        ) {
+          return new Conflict({
+            id: name,
+            message: `snapshot ${name} changed during placement; try again`,
+          });
+        }
+      }
+
+      return undefined;
+    };
+
+    const recordReceipt = (
+      { requestId, original }: BuildIdentity,
+      id: string
+    ) => {
+      removeReceipt.run(requestId);
+      addReceipt.run(requestId, original, id);
+
+      return work(selectJob.get(id)).operation;
+    };
+
+    const join = (identity: BuildIdentity, source: Source) => {
+      const { requestId, original, target, effective } = identity;
+
+      const before =
+        previous(receipt(requestId), requestId, original) ??
+        sourceChanged(source);
+
+      if (before !== undefined) {
+        return before;
+      }
+
+      const writer = named(target)?.writer;
+
+      if (writer === null || writer === undefined) {
+        return;
+      }
+
+      return selectJob.get(writer)?.["effective"] === effective
+        ? recordReceipt(identity, writer)
+        : new Conflict({
+            id: target,
+            message: `snapshot ${target} is building; follow operation ${writer} before rebuilding`,
+          });
+    };
+
+    const insert = (row: MachineRow, read: Read | undefined) => {
+      const { source } = row;
+
+      const { next, begin: first } =
+        read === undefined
+          ? { next: row, begin: undefined }
+          : applied(machineChart, row, { ...read, type: "read" }, undefined);
+
+      if (next === "removed") {
+        throw new Error("create removed its machine");
+      }
+
+      insertMachine.run(machineColumns(next));
+
+      if (source.type === "snapshot") {
+        pin.run(row.name, source.copy);
+      }
+
+      if (first !== undefined) {
+        begun(first);
+      }
+
+      return next;
+    };
+
     const store: Interface = {
       watch: (resource, name) =>
         Effect.map(PubSub.subscribe(written), (writes) =>
@@ -696,70 +900,69 @@ export const open = (
         selectMachines.all().map((raw) => rowOf(raw))
       ).pipe(Effect.withSpan("Store.machines")),
       findMachine,
-      insertMachine: Effect.fn("Store.insertMachine")((row, read, target) =>
-        inserting("machine", row.name, () => {
-          const { source } = row;
+      insertMachine: Effect.fn("Store.insertMachine")((row, read) =>
+        inserting(
+          "machine",
+          row.name,
+          () => sourceChanged(row.source) ?? insert(row, read)
+        )
+      ),
+      fingerprint: (input) =>
+        createHmac("sha256", fingerprintKey).update(input).digest("hex"),
+      matchesBuild: (id, effective) =>
+        sql(
+          "check the builder inputs",
+          () => selectJob.get(id)?.["effective"] === effective
+        ),
+      findReceipt: (requestId) =>
+        sql("read receipt", () => Option.fromNullishOr(receipt(requestId))),
+      noteBuildStep: (id, step) =>
+        sql("record build progress", () => {
+          stepOf.run(step, id, step);
+        }),
+      joinBuild: Effect.fn("Store.joinBuild")(function* (identity, source) {
+        const answer = yield* transaction(db, "join build", () =>
+          join(identity, source)
+        );
 
-          if (source.type === "snapshot") {
-            const { name, copy } = source;
+        return answer instanceof Conflict ? yield* answer : answer;
+      }),
+      acceptBuild: Effect.fn("Store.acceptBuild")((identity, row, read) =>
+        transaction(db, "accept build", () => {
+          const joined = join(identity, row.source);
 
-            if (
-              named(name)?.current !== copy ||
-              copyOf(selectCopy.get(copy)).state !== "ready"
-            ) {
-              return new Conflict({
-                id: name,
-                message: `snapshot ${name} changed during placement; try again`,
-              });
+          if (joined !== undefined) {
+            return joined;
+          }
+
+          insertJob.run(
+            row.owner,
+            identity.target,
+            DateTime.formatIso(row.createdAt),
+            identity.effective
+          );
+          insert(row, read);
+
+          return recordReceipt(identity, row.owner);
+        }).pipe(
+          Effect.flatMap((answer) => {
+            if (answer instanceof Conflict) {
+              return Effect.fail(answer);
             }
-          }
 
-          const { next, begin: first } =
-            read === undefined
-              ? { next: row, begin: undefined }
-              : applied(
-                  machineChart,
-                  row,
-                  { ...read, type: "read" },
-                  undefined
-                );
-
-          if (next === "removed") {
-            throw new Error("create removed its machine");
-          }
-
-          if (target !== undefined && row.owner !== undefined) {
-            const writer = named(target)?.writer;
-
-            if (writer !== undefined && writer !== null) {
-              return new Conflict({
-                id: target,
-                message: `snapshot ${target} is building; follow operation ${writer} before rebuilding`,
-              });
-            }
-
-            insertJob.run(row.owner, target, DateTime.formatIso(row.createdAt));
-          }
-
-          insertMachine.run(machineColumns(next));
-
-          if (source.type === "snapshot") {
-            pin.run(row.name, source.copy);
-          }
-
-          if (first !== undefined) {
-            begun(first);
-          }
-
-          return next;
-        })
+            return answer.id === row.owner
+              ? Effect.as(told("machine", row.name), answer)
+              : Effect.succeed(answer);
+          })
+        )
       ),
       advance: (resource, name, decide) =>
         advanced(resource, tables[resource], name, decide).pipe(
           Effect.withSpan("Store.advance")
         ),
       expire: Effect.fn("Store.expire")((before) =>
-        sql("expire failed machines", () => {
+        sql("expire failed machines and build receipts", () => {
+          forget.run(clock.currentTimeMillisUnsafe());
           deleteExpired.run(DateTime.formatIso(before));
         })
       ),
@@ -850,10 +1053,19 @@ export const open = (
           }
 
           if (writer !== null) {
+            const expiry = clock.currentTimeMillisUnsafe() + receiptLifetime;
+
             if (next.error === undefined) {
-              finishJob.run("published", null, writer);
+              finishJob.run("published", null, "publish", expiry, writer);
             } else {
-              finishJob.run("failed", encodeError(next.error), writer);
+              const { step } = work(selectJob.get(writer)).operation;
+              finishJob.run(
+                "failed",
+                encodeError(next.error),
+                step,
+                expiry,
+                writer
+              );
 
               if (output !== undefined) {
                 retire.run(output.name);

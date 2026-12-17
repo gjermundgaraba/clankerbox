@@ -529,6 +529,33 @@ describe("client", () => {
     );
 
     it.effect(
+      "a lost build reply carries the generated request ID for read-only recovery",
+      () =>
+        Effect.gen(function* () {
+          const stub = server();
+
+          const lost = yield* withClient({ lost: stub }, (client) =>
+            Effect.flip(client.createSnapshot(webBuild))
+          );
+
+          expect(lost).toMatchObject({ _tag: "Unavailable", readOnly: false });
+          const { requestId } = lost;
+          expect.assert(requestId !== undefined);
+          expect(lost.message).toContain(requestId);
+
+          const recovered = yield* withClient(stub, (client) =>
+            client.lookupSnapshotRequest({ requestId })
+          );
+
+          expect(recovered.id).toBe("op-1");
+          expect(stub.calls).toStrictEqual([
+            "snapshot.create",
+            "snapshot.lookup",
+          ]);
+        })
+    );
+
+    it.effect(
       "a read that can't reach the server is Unavailable and retryable",
       () =>
         Effect.gen(function* () {

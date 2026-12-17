@@ -1,5 +1,15 @@
 import { Schema } from "effect";
 
+export const RequestId = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u, {
+    message:
+      "a request ID is 1 to 128 letters, digits, '-' and '_', starting with a letter or digit",
+  })
+);
+
+/** Save this before submitting a build to recover a lost reply with lookupSnapshotRequest. */
+export const newRequestId = (): string => globalThis.crypto.randomUUID();
+
 const hostIdPattern = /^[a-z][a-z0-9-]{0,31}$/u;
 
 const hostIdRule =

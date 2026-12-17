@@ -96,6 +96,7 @@ export const operation = (
   name: "web",
   createdAt: DateTime.makeUnsafe("2026-10-01T00:00:00Z"),
   status: "published",
+  step: "publish",
   cleanupPending: false,
   ...fields,
 });
@@ -156,6 +157,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
   const bases = options.bases ?? ["ubuntu"];
   const machines = new Map<string, Machine>();
   const snapshots = new Map<string, Snapshot>();
+  const receipts = new Map<string, string>();
   const operations = new Map<string, SnapshotOperation>();
   const outputs = new Map<string, SnapshotInfo>();
   let nextMachine = 0;
@@ -385,12 +387,13 @@ export const stubServer = (options: StubServerOptions = {}) => {
     });
 
   const recordBuild = ({
+    requestId,
     name,
     source,
     cpu,
     memoryMiB,
     diskGiB,
-  }: SnapshotRequest) =>
+  }: SnapshotRequest & { readonly requestId: string }) =>
     Effect.gen(function* () {
       if (source.type === "base" && !bases.includes(source.name)) {
         return yield* notOffered(source.name);
@@ -409,6 +412,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
       });
 
       operations.set(made.id, made);
+      receipts.set(requestId, made.id);
       outputs.set(made.id, {
         platform,
         cpu,
@@ -512,6 +516,12 @@ export const stubServer = (options: StubServerOptions = {}) => {
         "listSnapshots",
         "snapshot.list",
         Effect.sync(() => [...snapshots.values()])
+      ),
+    lookupSnapshotRequest: ({ requestId }) =>
+      recording(
+        "lookupSnapshotRequest",
+        "snapshot.lookup",
+        readOperation(receipts.get(requestId) ?? "")
       ),
     getSnapshotOperation: ({ id, holdSeconds }) =>
       recording(

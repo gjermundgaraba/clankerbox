@@ -1,6 +1,7 @@
 import { Match, Predicate, Record, Schema } from "effect";
 
 const where = {
+  requestId: Schema.optionalKey(Schema.String),
   action: Schema.optionalKey(Schema.String),
   id: Schema.optionalKey(Schema.String),
   made: Schema.optionalKey(Schema.String),
@@ -156,11 +157,19 @@ export class ScriptFailed extends Schema.TaggedError<
   { httpApiStatus: 422 }
 ) {}
 
-/** The host has no room now; room can free up, so a later call may succeed. */
+/** A full host may free up. A terminal build failure needs a fresh request ID. */
 export class Capacity extends Schema.TaggedError<
   Capacity,
   { readonly brand: unique symbol }
->()("Capacity", { message: Schema.String, ...where }, { httpApiStatus: 503 }) {}
+>()(
+  "Capacity",
+  {
+    message: Schema.String,
+    terminal: Schema.optionalKey(Schema.Literal(true)),
+    ...where,
+  },
+  { httpApiStatus: 503 }
+) {}
 
 /**
  * No answer. The client makes it when the control plane gives no reply, or when a wait stops with
@@ -262,7 +271,7 @@ export const retryable = (error: ClankerboxError): boolean =>
       WrongState: () => false,
       Unsizable: () => false,
       ScriptFailed: () => false,
-      Capacity: () => true,
+      Capacity: ({ terminal }) => terminal !== true,
       Unavailable: ({ readOnly }) => readOnly,
       Internal: () => false,
     })
