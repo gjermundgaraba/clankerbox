@@ -11,7 +11,7 @@ import { archives } from "../../../src/platform/archives/archives.ts";
 import { machineName, make } from "../../../src/platform/tart/tart.ts";
 import { scriptedMac } from "../../scripted-mac.ts";
 import type { ScriptedMac } from "../../scripted-mac.ts";
-import { storage } from "../archives/store.ts";
+import { space, storage } from "../archives/store.ts";
 
 const quiet = () => undefined;
 
@@ -101,6 +101,9 @@ layer(NodeServices.layer)((it) => {
         rmSync(overlay);
         rmSync(manifest);
         writeFileSync(disk, "disk");
+        const free = yield* space(directory, 1);
+        expect(yield* Effect.flip(publish)).toMatchObject({ reason: "space" });
+        free(1_000_000);
 
         expect(
           a.spawner.calls.filter(({ args }) => args[0] === "export")

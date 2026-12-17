@@ -1,5 +1,3 @@
-import fsPromises from "node:fs/promises";
-
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { layer } from "@effect/vitest";
 import { TransferFailed } from "@gjermundgaraba/clankerbox-sdk";
@@ -11,12 +9,12 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
-import { expect, vi } from "vite-plus/test";
+import { expect } from "vite-plus/test";
 
 import { archives } from "../../src/platform/archives/archives.ts";
 import { CompletionRefused } from "../../src/platform/archives/store.ts";
 import type { Store } from "../../src/platform/archives/store.ts";
-import { storage } from "./archives/store.ts";
+import { space, storage } from "./archives/store.ts";
 
 const interrupted = Effect.fail(
   new TransferFailed({ reason: "interrupted", message: "disconnected" })
@@ -24,28 +22,6 @@ const interrupted = Effect.fail(
 
 const valid = { suffix: ".smolmachine", validate: () => Effect.void };
 const quiet = () => undefined;
-
-const space = Effect.fnUntraced(function* (dir: string, initial: number) {
-  const info = yield* Effect.promise(async () => await fsPromises.statfs(dir));
-
-  const spy = yield* Effect.acquireRelease(
-    Effect.sync(() => vi.spyOn(fsPromises, "statfs")),
-    (mock) =>
-      Effect.sync(() => {
-        mock.mockRestore();
-      })
-  );
-
-  const set = (bytes: number) => {
-    info.bsize = 1;
-    info.bavail = bytes;
-    spy.mockResolvedValue(info);
-  };
-
-  set(initial);
-
-  return set;
-});
 
 const fixture = Effect.fnUntraced(function* () {
   const dir = yield* scratch;

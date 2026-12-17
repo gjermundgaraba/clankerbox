@@ -265,6 +265,7 @@ export const make = Effect.fnUntraced(function* (
       const key = localName(output);
       const vm = check + key;
       const file = path.join(dir, `${key}.tvm`);
+      const measured = yield* storage.stage(descriptor.expanded);
       yield* fs
         .writeFileString(file, "", { flag: "wx", mode: 0o600 })
         .pipe(Effect.mapError(localError));
@@ -275,6 +276,13 @@ export const make = Effect.fnUntraced(function* (
         )
       );
       yield* transfer("export", machine.handle, file).pipe(bounded);
+      const { size } = yield* fs.stat(file).pipe(Effect.mapError(localError));
+
+      if (size === 0n) {
+        return yield* integrity();
+      }
+
+      measured(Number(size));
       yield* roundTrip(file, vm, descriptor).pipe(
         bounded,
         Effect.onError(() => Effect.ignore(discard(vm), { log: true }))

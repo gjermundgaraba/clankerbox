@@ -127,12 +127,22 @@ export const cache = Effect.fnUntraced(function* <S extends Source>(
 
   yield* reserve(0, 0, "reserve");
 
-  const stage = (bytes: number) =>
-    Effect.acquireRelease(lock.withPermit(reserve(0, bytes, "reserve")), () =>
-      Effect.sync(() => {
-        release(bytes, 0);
-      })
+  const stage = Effect.fnUntraced(function* (estimate: number) {
+    let bytes = estimate;
+    yield* Effect.acquireRelease(
+      lock.withPermit(reserve(0, bytes, "reserve")),
+      () =>
+        Effect.sync(() => {
+          release(bytes, 0);
+        })
     );
+
+    return (actual: number) => {
+      staging += actual - bytes;
+      headroom += bytes - actual;
+      bytes = actual;
+    };
+  });
 
   const check = (source: S) =>
     lock.withPermit(
