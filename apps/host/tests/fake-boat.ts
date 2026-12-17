@@ -27,6 +27,7 @@ export interface FakeBoatOptions {
   readonly id?: string | undefined;
   readonly keepsStoppedFor?: Duration.Input | undefined;
   readonly pageSize?: number | undefined;
+  readonly throttled?: () => boolean;
   readonly onCall?: ((call: string, request: FakeRequest) => void) | undefined;
 }
 
@@ -1251,6 +1252,10 @@ export const fakeBoat = (
 
       if (request.headers.authorization !== `Bearer ${apiKey}`) {
         return refused(401, "unauthorized", "a valid API key is required");
+      }
+
+      if (options.throttled?.() === true) {
+        return refused(429, "throttled", "try again later");
       }
 
       if (collection === "limits") {

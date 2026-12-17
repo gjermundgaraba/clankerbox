@@ -1,5 +1,5 @@
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect, FileSystem, Scope, Stream } from "effect";
+import { Effect, Exit, FileSystem, Scope, Stream } from "effect";
 
 import { CannotStart } from "../../runtime.ts";
 import type { Command, Execution } from "../../runtime.ts";
@@ -18,18 +18,17 @@ interface Pins {
 
 const sshKeyUser = "user";
 
-const refusedKey = /Host key verification failed/u;
+const logLimit = 4096;
+
+const refusedKey = /(?:^|\n)Host key verification failed\.\r?\n?$/u;
+
+const failed = () => new Internal({ message: "Boat's SSH connection failed" });
 
 const quoted = (word: string): string =>
   `'${word.replaceAll("'", String.raw`'\''`)}'`;
 
 const remoteCommand = ({ argv }: Command): string =>
   ["sudo", "-n", "--", ...argv].map(quoted).join(" ");
-
-interface Attempt {
-  readonly execution: Execution;
-  readonly log: string;
-}
 
 export const make = (dir: string) =>
   Effect.gen(function* () {
@@ -93,8 +92,9 @@ export const make = (dir: string) =>
     const attempt = (
       alias: string,
       pin: Pin,
-      command: Command
-    ): Effect.Effect<Attempt, Internal, Scope.Scope> =>
+      command: Command,
+      refresh?: Pins["fresh"]
+    ): Effect.Effect<Execution, Internal, Scope.Scope> =>
       Effect.gen(function* () {
         const work = yield* fs
           .makeTempDirectoryScoped({ prefix: "clankerbox-boat-ssh-" })
@@ -120,137 +120,112 @@ export const make = (dir: string) =>
           fs.writeFileString(log, "", { mode: 0o600 })
         );
 
-        const execution = yield* cli.exec(
-          "ssh",
-          [
-            "-F",
-            "/dev/null",
-            "-i",
-            identity,
-            "-o",
-            "IdentitiesOnly=yes",
-            "-o",
-            "IdentityAgent=none",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            `UserKnownHostsFile=${knownHosts}`,
-            "-o",
-            "GlobalKnownHostsFile=/dev/null",
-            "-o",
-            `HostKeyAlias=${alias}`,
-            "-o",
-            "ConnectTimeout=20",
-            "-o",
-            "ServerAliveInterval=15",
-            "-o",
-            "ServerAliveCountMax=4",
-            "-o",
-            "LogLevel=ERROR",
-            "-E",
-            log,
-            "-p",
-            String(pin.port),
-            "-l",
-            sshKeyUser,
-            "--",
-            pin.host,
-            remoteCommand(command),
-          ],
-          command,
-          `ssh to ${alias}`
-        );
-
-        return {
-          execution,
-          log,
-        };
-      });
-
-    const exec = (
-      alias: string,
-      pins: Pins,
-      command: Command
-    ): Effect.Effect<Execution, Internal, Scope.Scope> =>
-      Effect.gen(function* () {
-        const pin = yield* command.input === undefined ? pins.last : pins.fresh;
-        const first = yield* attempt(alias, pin, command);
-
-        if (command.input !== undefined) {
-          return {
-            output: first.execution.output,
-            exitCode: Effect.gen(function* () {
-              const code = yield* first.execution.exitCode;
-
-              if (
-                code === 255 &&
-                (yield* files("check ssh log", fs.stat(first.log))).size > 0n
-              ) {
-                return yield* new Internal({
-                  message: "Boat's SSH connection failed",
-                });
-              }
-
-              return code;
-            }),
-          };
-        }
-
         const scope = yield* Effect.scope;
+        const session = yield* Scope.fork(scope);
+
+        const execution = yield* cli
+          .exec(
+            "ssh",
+            [
+              "-F",
+              "/dev/null",
+              "-i",
+              identity,
+              "-o",
+              "IdentitiesOnly=yes",
+              "-o",
+              "IdentityAgent=none",
+              "-o",
+              "BatchMode=yes",
+              "-o",
+              "StrictHostKeyChecking=yes",
+              "-o",
+              `UserKnownHostsFile=${knownHosts}`,
+              "-o",
+              "GlobalKnownHostsFile=/dev/null",
+              "-o",
+              `HostKeyAlias=${alias}`,
+              "-o",
+              "ConnectTimeout=20",
+              "-o",
+              "ServerAliveInterval=15",
+              "-o",
+              "ServerAliveCountMax=4",
+              "-o",
+              "LogLevel=ERROR",
+              "-E",
+              log,
+              "-p",
+              String(pin.port),
+              "-l",
+              sshKeyUser,
+              "--",
+              pin.host,
+              remoteCommand(command),
+            ],
+            command,
+            `ssh to ${alias}`
+          )
+          .pipe(Scope.provide(session));
+
+        let answered = false;
 
         const outcome = yield* Effect.cached(
           Effect.gen(function* () {
-            const exitCode = yield* first.execution.exitCode;
+            const code = yield* execution.exitCode;
 
-            if (exitCode !== 255) {
-              return { exitCode, next: undefined };
+            const logText =
+              code === 255
+                ? yield* fs
+                    .stream(log, { bytesToRead: logLimit + 1 })
+                    .pipe(
+                      Stream.decodeText({ encoding: "latin1" }),
+                      Stream.mkString,
+                      Effect.mapError(failed)
+                    )
+                : "";
+
+            if (logText === "") {
+              return { output: Stream.empty, exitCode: Effect.succeed(code) };
             }
 
-            const said = (yield* files(
-              `read ${first.log}`,
-              fs.readFileString(first.log)
-            ).pipe(Effect.orElseSucceed(() => ""))).trim();
-
-            if (said === "") {
-              return { exitCode, next: undefined };
+            if (
+              answered ||
+              refresh === undefined ||
+              logText.length > logLimit ||
+              !refusedKey.test(logText)
+            ) {
+              return yield* failed();
             }
 
-            if (!refusedKey.test(said)) {
-              return yield* new Internal({
-                message: `ssh to ${alias}: ${said}`,
-              });
+            yield* Scope.close(session, Exit.void);
+            const next = yield* refresh;
+
+            if (next.hostKey === pin.hostKey) {
+              return yield* failed();
             }
 
-            const fresh = yield* pins.fresh;
-
-            if (fresh.hostKey === pin.hostKey) {
-              return yield* new Internal({
-                message: `ssh to ${alias} refused the host key boat answers for it: ${said}`,
-              });
-            }
-
-            const next = yield* Scope.provide(scope)(
-              attempt(alias, fresh, command)
-            );
-
-            return { exitCode, next: next.execution };
+            return yield* Scope.provide(scope)(attempt(alias, next, command));
           })
         );
 
         return {
           output: Stream.concat(
-            first.execution.output,
-            Stream.unwrap(
-              Effect.map(outcome, ({ next }) => next?.output ?? Stream.empty)
-            )
+            Stream.tap(execution.output, (chunk) =>
+              Effect.sync(() => {
+                answered ||= chunk.length > 0;
+              })
+            ),
+            Stream.unwrap(Effect.map(outcome, (next) => next.output))
           ),
-          exitCode: Effect.flatMap(outcome, ({ exitCode, next }) =>
-            next === undefined ? Effect.succeed(exitCode) : next.exitCode
-          ),
+          exitCode: Effect.flatMap(outcome, (next) => next.exitCode),
         };
       });
+
+    const exec = (alias: string, pins: Pins, command: Command) =>
+      Effect.flatMap(pins.last, (pin) =>
+        attempt(alias, pin, command, pins.fresh)
+      );
 
     return { publicKey, exec };
   });

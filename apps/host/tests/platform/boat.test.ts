@@ -317,9 +317,51 @@ describe("the boat runtime over fake boat", () => {
           const after = hostKeyOf(boat, machine.handle);
 
           expect(after).not.toBe(before);
+
+          const ran = yield* runCommand(guest, {
+            machine,
+            argv: [
+              "/bin/sh",
+              "-c",
+              "echo 'Host key verification failed.' >&2; exit 255",
+            ],
+          });
+
+          expect(ran).toMatchObject({
+            exitCode: 255,
+            output: "Host key verification failed.\n",
+          });
           expect(yield* prepare(guest, machine)).toBe(after);
         })
       ),
+    30_000
+  );
+
+  it.live(
+    "a command starts and is ended at its limit even while boat throttles every API call",
+    () => {
+      let throttled = false;
+
+      return onBoat(
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const machine = yield* made(runtime, "dev");
+            const guest = yield* enrolled(runtime, machine);
+
+            throttled = true;
+
+            const ran = yield* runCommand(guest, {
+              machine,
+              argv: ["/bin/sh", "-c", "echo started; exec sleep 60"],
+              timeoutSeconds: 2,
+            });
+
+            expect(ran).toMatchObject({ exitCode: 124, output: "started\n" });
+            expect(ran.mayStillRun).toBeUndefined();
+          }),
+        { throttled: () => throttled }
+      );
+    },
     30_000
   );
 
@@ -1130,6 +1172,51 @@ describe("each boat goal from each state boat holds", () => {
   );
 
   it.live(
+    "a command after a timed-out start reconnects only once boat has restored every file",
+    () =>
+      onBoat(({ boat, runtime }) =>
+        Effect.gen(function* () {
+          const machine = yield* made(runtime, "dev");
+          const guest = yield* enrolled(runtime, machine);
+
+          const sandbox = yield* Effect.orDie(
+            Effect.fromNullishOr(boat.sandboxes.get(machine.handle))
+          );
+
+          yield* runtime.stop(machine);
+          yield* boat.keepStoppedFor(0);
+          yield* boat.hydrateNext(Infinity);
+
+          yield* Effect.gen(function* () {
+            const starting = yield* Effect.forkChild(runtime.start(machine));
+
+            yield* TestClock.withLive(
+              Effect.repeat(
+                Effect.sync(() => sandbox.answeredHydrated),
+                {
+                  until: (done) => done === false,
+                  schedule: Schedule.spaced("20 millis"),
+                }
+              )
+            );
+            yield* TestClock.adjust("10 minutes");
+
+            expect(yield* Effect.flip(Fiber.join(starting))).toMatchObject({
+              _tag: "Internal",
+            });
+          }).pipe(Effect.provide(TestClock.layer()));
+
+          sandbox.hydratingFor = 2;
+          const ran = yield* runCommand(guest, { machine, argv: ["true"] });
+
+          expect(ran.exitCode).toBe(0);
+          expect(sandbox.answeredHydrated).toBe(true);
+        })
+      ),
+    30_000
+  );
+
+  it.live(
     "a make whose sandbox boat cancels for want of a machine answers Capacity",
     () =>
       onBoat(({ boat, runtime }) =>
@@ -1465,6 +1552,37 @@ describe("a boat step's bound", () => {
 
           expect(ended, "ended within 10 minutes").toBeDefined();
           expect(failureOf(ended)).toMatchObject({ _tag: "Internal" });
+        })
+      )
+  );
+});
+
+describe("boat SSH authorization", () => {
+  it.effect(
+    "a refusal after make or an unusable address after start means guest transport is unavailable",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let madeOnce = false;
+
+          const { runtime } = yield* scriptedBoat((route) => {
+            if (route === "POST /sandboxes/bx1/sshkey") {
+              return madeOnce
+                ? Response.json({ hostKey: "ssh-ed25519 AAAA" })
+                : new Response(null, { status: 403 });
+            }
+
+            return route.includes("/sandboxes")
+              ? sandboxIn("ready")
+              : undefined;
+          });
+
+          const failure = { _tag: "GuestUnavailable", reason: "transport" };
+          expect(yield* Effect.flip(made(runtime, "dev"))).toMatchObject(
+            failure
+          );
+          madeOnce = true;
+          expect(yield* Effect.flip(runtime.start(bx1))).toMatchObject(failure);
         })
       )
   );
