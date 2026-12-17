@@ -11,9 +11,10 @@ import {
   Clock,
 } from "effect";
 
+import type { Progress } from "../../runtime.ts";
 import type { Store } from "./store.ts";
 import { bounded, failure, localError, localName, verify } from "./transfer.ts";
-import type { Archive, Progress } from "./transfer.ts";
+import type { Archive } from "./transfer.ts";
 
 interface Holding {
   readonly source: Archive;

@@ -3,8 +3,9 @@ import { createHash } from "node:crypto";
 import { TransferFailed } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, FileSystem, Schema, Stream } from "effect";
 
+import type { Progress } from "../../runtime.ts";
 import type { Store } from "./store.ts";
-import type { Archive, Destination, Progress } from "./transfer.ts";
+import type { Archive, Destination } from "./transfer.ts";
 import { failure, localError, localName, verify } from "./transfer.ts";
 
 const RecordSchema = Schema.fromJsonString(

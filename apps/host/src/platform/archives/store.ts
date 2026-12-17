@@ -79,16 +79,19 @@ const retry = <A>(call: ReturnType<typeof request<A>>) =>
     while: (error) => error.reason === "interrupted",
   });
 
+export const httpsOrigin = (endpoint: string) => {
+  const url = URL.parse(endpoint);
+
+  return url?.protocol === "https:" && url.href === `${url.origin}/`
+    ? url.origin
+    : undefined;
+};
+
 export const connect = Effect.fnUntraced(function* (config: ArchiveConfig) {
   const { bucket: Bucket, region } = config;
-  const url = URL.parse(config.endpoint);
+  const endpoint = httpsOrigin(config.endpoint);
 
-  if (
-    !url ||
-    url.protocol !== "https:" ||
-    url.href !== `${url.origin}/` ||
-    !/^[a-z0-9][a-z0-9.-]*$/u.test(Bucket)
-  ) {
+  if (endpoint === undefined || !/^[a-z0-9][a-z0-9.-]*$/u.test(Bucket)) {
     return yield* failure("access");
   }
 
@@ -97,7 +100,7 @@ export const connect = Effect.fnUntraced(function* (config: ArchiveConfig) {
       () =>
         new S3Client({
           region,
-          endpoint: url.origin,
+          endpoint,
           credentials: {
             accessKeyId: Redacted.value(config.accessKeyId),
             secretAccessKey: Redacted.value(config.secretAccessKey),
@@ -253,7 +256,7 @@ export const connect = Effect.fnUntraced(function* (config: ArchiveConfig) {
     ).pipe(Effect.asVoid);
 
   return {
-    scope: hash(JSON.stringify([url.origin, Bucket, region])),
+    scope: hash(JSON.stringify([endpoint, Bucket, region])),
     length,
     read,
     initiate,

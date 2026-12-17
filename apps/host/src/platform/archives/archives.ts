@@ -1,17 +1,17 @@
 import { Effect, Semaphore } from "effect";
 
+import type { Progress } from "../../runtime.ts";
 import { stateReadWait, timeoutFail } from "../../runtime.ts";
 import { cache } from "./cache.ts";
 import type { Validate } from "./cache.ts";
-import { connect } from "./store.ts";
+import { connect, httpsOrigin } from "./store.ts";
 import type { ArchiveConfig, Store } from "./store.ts";
 import { bounded, failure } from "./transfer.ts";
-import type { Archive, Destination, Progress } from "./transfer.ts";
+import type { Archive, Destination } from "./transfer.ts";
 import { uploads } from "./uploads.ts";
 
-export type { ArchiveConfig } from "./store.ts";
-
-export type { Archive, Destination, Progress } from "./transfer.ts";
+export const validOrigin = (endpoint: string) =>
+  httpsOrigin(endpoint) !== undefined;
 
 export const archives = Effect.fnUntraced(function* (
   store: Store,
@@ -36,14 +36,6 @@ export const archives = Effect.fnUntraced(function* (
     target.scope === store.scope
       ? Effect.void
       : Effect.fail(failure("incompatible"));
-
-  const access = (target: Destination) =>
-    matches(target).pipe(
-      Effect.andThen(store.length(target.instance)),
-      Effect.asVoid,
-      metadata.withPermits(1),
-      quick
-    );
 
   const probe = Effect.fnUntraced(
     function* (source: Archive) {
@@ -86,7 +78,7 @@ export const archives = Effect.fnUntraced(function* (
       bounded
     );
 
-  return { scope: store.scope, probe, access, publish, acquire, remove };
+  return { scope: store.scope, probe, publish, acquire, remove };
 });
 
 export const makeArchives = Effect.fnUntraced(function* (

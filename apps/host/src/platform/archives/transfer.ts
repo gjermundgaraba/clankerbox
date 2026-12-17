@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 
 import { TransferFailed } from "@gjermundgaraba/clankerbox-sdk";
-import type { Transfer } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Stream } from "effect";
 import type { FileSystem, PlatformError } from "effect";
 
+import type { Progress } from "../../runtime.ts";
 import { timeoutFail } from "../../runtime.ts";
 
 export interface Destination {
@@ -16,8 +16,6 @@ export interface Archive extends Destination {
   readonly bytes: number;
   readonly sha256: string;
 }
-
-export type Progress = (sample: Transfer | undefined) => void;
 
 export const hash = (text: string) =>
   createHash("sha256").update(text).digest("hex");
