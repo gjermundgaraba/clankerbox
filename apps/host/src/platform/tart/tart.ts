@@ -117,7 +117,7 @@ const shutdownWait = Duration.minutes(1);
 
 const forcedStopWait = Duration.seconds(10);
 
-export const settleScript = [
+const settleScript = [
   "set -eu",
   `root=\${CLANKERBOX_ROOT-}`,
   `"$root/bin/date" -u "$1" >/dev/null`,
@@ -249,7 +249,7 @@ const refusal = (binary: string, reported: string): string =>
 
 const twoDigits = (value: number) => String(value).padStart(2, "0");
 
-export const macosDateArgument = (now: DateTime.Utc): string => {
+const macosDateArgument = (now: DateTime.Utc): string => {
   const { year, month, day, hour, minute, second } = DateTime.toPartsUtc(now);
 
   return `${[month, day, hour, minute].map(twoDigits).join("")}${year}.${twoDigits(second)}`;
