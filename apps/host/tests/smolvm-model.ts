@@ -41,6 +41,14 @@ const decodePack = Schema.decodeUnknownSync(
   )
 );
 
+const environment = Schema.decodeUnknownSync(
+  Schema.Struct({ SMOLVM_DATA_DIR: Schema.String })
+);
+
+export const dataDir = ({ env }: Call): Reply => ({
+  stdout: `${environment(env).SMOLVM_DATA_DIR}\n`,
+});
+
 const hostPort = (forward: string) => Number(forward.split(":")[0]);
 
 const inUse = (forward: string): Reply => ({
@@ -196,7 +204,9 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     return {};
   };
 
-  const smolvm = ({ args, stdin }: Call): Reply => {
+  const smolvm = (call: Call): Reply => {
+    const { args, stdin } = call;
+
     if (args[0] === "pack" && args[1] === "create") {
       return pack(args);
     }
@@ -234,6 +244,10 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     }
 
     switch (command) {
+      case "data-dir": {
+        return dataDir(call);
+      }
+
       case "status": {
         return { stdout: JSON.stringify(record(name, vm)) };
       }
@@ -330,6 +344,11 @@ export const prepared = (
       prefix: "cbx-",
     });
 
+    const disks = path.join(stateDir, "smolvm");
+
+    yield* mkdir(disks);
+    yield* write(path.join(disks, "storage.raw"), "storage");
+    yield* write(path.join(disks, "overlay.qcow2"), "overlay");
     yield* mkdir(prefix);
 
     for (const file of installed) {

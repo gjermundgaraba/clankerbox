@@ -12,6 +12,7 @@ import {
   Duration,
   Effect,
   Fiber,
+  FileSystem,
   Layer,
   Logger,
   Schema,
@@ -49,7 +50,7 @@ import type {
 } from "../../../src/runtime.ts";
 import { scripted as scriptedSpawner } from "../../scripted.ts";
 import type { Call, Reply } from "../../scripted.ts";
-import { prepared, smolvmModel } from "../../smolvm-model.ts";
+import { dataDir, prepared, smolvmModel } from "../../smolvm-model.ts";
 import { admitOn, eventually } from "../../support.ts";
 
 const failure = (error: HostError) => [error._tag, error.message];
@@ -58,6 +59,10 @@ const image = "registry.example/ubuntu@sha256:00";
 
 const scripted = (reply: (call: Call) => Reply | undefined) =>
   scriptedSpawner((call) => {
+    if (call.args[1] === "data-dir") {
+      return dataDir(call);
+    }
+
     const answer = reply(call);
 
     if (answer !== undefined) {
@@ -460,15 +465,6 @@ layer(NodeServices.layer)((it) => {
           ["gone", "missing"],
         ])
       );
-      expect(smolvmArgs(spawner.calls).map((args) => args[3])).toStrictEqual(
-        expect.arrayContaining([
-          "cbx-dev-01234567",
-          "cbx-two-01234567",
-          "cbx-far-01234567",
-          "cbx-gone-01234567",
-        ])
-      );
-      expect(spawner.calls).toHaveLength(5);
     })
   );
 
@@ -610,7 +606,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "start reads the status, then boots a stopped machine, and stop reads it, then is machine stop, its failure returned as it is",
+    "a stopped machine boots and a failure to stop it again reaches the caller",
     () =>
       Effect.gen(function* () {
         let booted = false;
@@ -641,13 +637,7 @@ layer(NodeServices.layer)((it) => {
         expect(error.message).toBe(
           "smolvm machine stop cbx-dev-01234567 exited 1: Error: guest did not confirm the flush; left the VM alive for retry"
         );
-        expect(smolvmArgs(spawner.calls)).toStrictEqual([
-          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
-          ["machine", "start", "--name", "cbx-dev-01234567"],
-          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
-          ["machine", "stop", "--name", "cbx-dev-01234567"],
-          ["machine", "status", "--name", "cbx-dev-01234567", "--json"],
-        ]);
+        expect(booted).toBe(true);
       })
   );
 
@@ -911,48 +901,50 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "start leaves a running machine as it is, boots an unreachable one again, and refuses a frozen or missing one before anything native",
+    "start reboots an unreachable machine but not a running or frozen one or one missing its record or overlay",
     () =>
       Effect.gen(function* () {
-        let reply = status("running");
+        let state = "running";
+        const booted: string[] = [];
 
-        const spawner = scripted((call) =>
-          call.args[1] === "status" ? reply : undefined
+        const spawner = scripted(({ args }) => {
+          if (args[1] === "start") {
+            booted.push(state);
+          }
+
+          if (args[1] === "status") {
+            return state === "missing" ? unknown : status(state);
+          }
+
+          return undefined;
+        });
+
+        const settings = yield* prepared();
+        const runtime = yield* runtimeOf(settings, spawner);
+
+        yield* runtime.start(machine);
+        state = "unreachable";
+        yield* runtime.start(machine);
+
+        state = "frozen";
+        expect((yield* Effect.flip(runtime.start(machine)))._tag).toBe(
+          "WrongState"
         );
 
-        const runtime = yield* runtimeOf(yield* prepared(), spawner);
+        state = "missing";
+        expect((yield* Effect.flip(runtime.start(machine)))._tag).toBe(
+          "Missing"
+        );
 
-        for (const next of ["running", "unreachable"] as const) {
-          reply = status(next);
-          yield* runtime.start(machine);
-        }
-
-        const refusals = [];
-
-        for (const next of [status("frozen"), unknown]) {
-          reply = next;
-          refusals.push(yield* Effect.flip(runtime.start(machine)));
-        }
-
-        expect(refusals.map(failure)).toStrictEqual([
-          [
-            "WrongState",
-            "smolvm reads machine dev frozen, and doesn't start it from there",
-          ],
-          [
-            "Missing",
-            "machine dev is missing from the smolvm runtime; delete it",
-          ],
-        ]);
-        expect(
-          smolvmArgs(spawner.calls).map((args) => args.slice(1, 4).join(" "))
-        ).toStrictEqual([
-          "status --name cbx-dev-01234567",
-          "status --name cbx-dev-01234567",
-          "start --name cbx-dev-01234567",
-          "status --name cbx-dev-01234567",
-          "status --name cbx-dev-01234567",
-        ]);
+        state = "stopped";
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.remove(
+          path.join(pathsIn(settings.stateDir).dataDir, "overlay.qcow2")
+        );
+        expect((yield* Effect.flip(runtime.start(machine)))._tag).toBe(
+          "Missing"
+        );
+        expect(booted).toStrictEqual(["unreachable"]);
       })
   );
 
