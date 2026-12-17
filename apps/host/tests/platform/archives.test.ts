@@ -9,6 +9,8 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
+import type { Duration } from "effect";
+import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
 import { archives } from "../../src/platform/archives/archives.ts";
@@ -103,6 +105,30 @@ layer(NodeFileSystem.layer)((it) => {
         expect(uploads.size).toBe(0);
         expect(failed.reason).toBe("incompatible");
       })
+  );
+
+  it.effect("gives upload and readback two hours together to publish", () =>
+    Effect.gen(function* () {
+      const publish = Effect.fnUntraced(function* (readback: Duration.Input) {
+        const { file, host, output, store } = yield* fixture();
+
+        const publisher = yield* host({
+          part: (...args) =>
+            Effect.andThen(TestClock.adjust("50 minutes"), store.part(...args)),
+          read: (instance) =>
+            Stream.unwrap(
+              Effect.as(TestClock.adjust(readback), store.read(instance))
+            ),
+        });
+
+        return yield* publisher.publish(output, file, quiet);
+      });
+
+      expect((yield* publish("69 minutes")).bytes).toBe(4);
+      expect((yield* Effect.flip(publish("70 minutes"))).reason).toBe(
+        "interrupted"
+      );
+    })
   );
 
   it.effect(

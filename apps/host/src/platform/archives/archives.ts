@@ -75,7 +75,7 @@ export const archives = Effect.fnUntraced(function* <
       Effect.andThen("suffix" in format ? format.validate(path) : Effect.void),
       Effect.andThen(pending.publish(output, path, progress)),
       slots.withPermits(1),
-      bounded,
+      timeoutFail("2 hours", () => failure("interrupted")),
       Effect.ensuring(
         Effect.sync(() => {
           progress(undefined);
