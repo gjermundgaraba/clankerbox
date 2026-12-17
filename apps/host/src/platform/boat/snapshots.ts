@@ -2,7 +2,7 @@ import { Conflict, Internal, Invalid } from "@gjermundgaraba/clankerbox-sdk";
 import { Duration, Effect, FileSystem, Schema } from "effect";
 
 import { Handle, missingCopy, timeoutFail } from "../../runtime.ts";
-import type { Identity, Origin, Target } from "../../runtime.ts";
+import type { Identity, Origin, Target, Sized } from "../../runtime.ts";
 import { files } from "../process.ts";
 import type { Api } from "./api.ts";
 import { bounded, untilRest } from "./http.ts";
@@ -84,6 +84,26 @@ export const snapshots = Effect.fn("Boat.snapshots")(function* (
 
   const read = (name: string) => api.saved(name).pipe(Effect.mapError(failed));
 
+  const copySource = Effect.fn("Boat.copySource")(function* (copy: Sized) {
+    const name = destination(copy);
+    const held = yield* reservation(name);
+    const found = yield* read(name);
+
+    if (
+      held === undefined ||
+      held.deleting ||
+      held.snapshotId === undefined ||
+      found?.status !== "ready" ||
+      found.name !== name ||
+      found.snapshotId !== held.snapshotId ||
+      found.sourceSandboxId !== held.source
+    ) {
+      return yield* missingCopy(traits.runtime, copy);
+    }
+
+    return name;
+  });
+
   const source = Effect.fn("Boat.source")(function* (origin: Origin) {
     if (origin._tag === "image") {
       const [name, id, ...extra] = origin.image.split("@");
@@ -115,23 +135,7 @@ export const snapshots = Effect.fn("Boat.snapshots")(function* (
       return name;
     }
 
-    const name = destination(origin.copy);
-    const held = yield* reservation(name);
-    const found = yield* read(name);
-
-    if (
-      held === undefined ||
-      held.deleting ||
-      held.snapshotId === undefined ||
-      found?.status !== "ready" ||
-      found.name !== name ||
-      found.snapshotId !== held.snapshotId ||
-      found.sourceSandboxId !== held.source
-    ) {
-      return yield* missingCopy(traits.runtime, origin.copy);
-    }
-
-    return name;
+    return yield* copySource(origin.copy);
   });
 
   const save = Effect.fn("Boat.save")(function* (
@@ -218,5 +222,5 @@ export const snapshots = Effect.fn("Boat.snapshots")(function* (
     yield* forget(name);
   }, bounded("delete saved snapshot"));
 
-  return { source, save, remove };
+  return { source, save, remove, copySource };
 });

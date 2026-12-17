@@ -12,7 +12,7 @@ import {
   NotFound,
   NotOffered,
   retryable,
-  Superseded,
+  Busy,
   Unavailable,
 } from "../src/index.ts";
 
@@ -31,9 +31,9 @@ describe("errors", () => {
     expect(retryable(new Internal({ message }))).toBe(false);
   });
 
-  it("a taken name and a superseded request are not retryable", () => {
+  it("a taken name and a competing request are not retryable", () => {
     expect(retryable(new Conflict({ message: "m" }))).toBe(false);
-    expect(retryable(new Superseded({ message: "m", by: "stopped" }))).toBe(
+    expect(retryable(new Busy({ message: "m", operationId: "op" }))).toBe(
       false
     );
   });

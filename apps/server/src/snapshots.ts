@@ -6,13 +6,12 @@ import type {
   SnapshotOperation,
   Declared,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { Context, Effect, Layer, Option } from "effect";
+import { Context, Effect, Layer } from "effect";
 import type { Duration, Scope } from "effect";
 
 import type { BuildRequest } from "./builds.ts";
 import { Copies } from "./copies.ts";
 import { copyChart } from "./copy-chart.ts";
-import { hold } from "./driver.ts";
 import { machineChart } from "./machine-chart.ts";
 import { Machines } from "./machines.ts";
 import { forPending, Store } from "./store.ts";
@@ -23,13 +22,6 @@ export interface Interface {
   readonly get: (
     name: string
   ) => Effect.Effect<Snapshot, Declared<"getSnapshot">>;
-  readonly operation: (
-    id: string,
-    holdSeconds?: number
-  ) => Effect.Effect<SnapshotOperation, Declared<"getSnapshotOperation">>;
-  readonly lookup: (
-    requestId: string
-  ) => Effect.Effect<SnapshotOperation, Declared<"lookupSnapshotRequest">>;
   readonly create: (
     request: BuildRequest
   ) => Effect.Effect<SnapshotOperation, Answered<"createSnapshot">>;
@@ -167,20 +159,6 @@ export const make = (settings: {
         );
       }),
       create: machines.makeBuilder,
-      lookup: Effect.fn("Snapshots.lookup")(function* (requestId) {
-        const receipt = yield* Effect.fromOption(
-          yield* store.findReceipt(requestId),
-          () =>
-            new NotFound({
-              id: requestId,
-              message: `no receipt for request ${
-                requestId
-              }; it may still have run`,
-            })
-        );
-
-        return receipt.operation;
-      }),
       delete: (name) =>
         Effect.as(
           store.advanceSnapshot(name, () => ({
@@ -191,27 +169,6 @@ export const make = (settings: {
           })),
           null
         ),
-      operation: Effect.fn("Snapshots.operation")(function* (id, holdSeconds) {
-        const read = store.findSnapshotOperation(id);
-        yield* hold(
-          store,
-          "snapshotOperation",
-          id,
-          read,
-          (op) => op.status !== "building",
-          holdSeconds
-        );
-        const op = yield* read;
-
-        if (Option.isNone(op)) {
-          return yield* new NotFound({
-            id,
-            message: `no snapshot operation ${id}`,
-          });
-        }
-
-        return op.value;
-      }),
     } satisfies Interface;
   });
 

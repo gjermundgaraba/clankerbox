@@ -1355,7 +1355,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* finished(host, makes("dev"));
         yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
 
-        const reading = host.fake.holdNext("sizes");
+        const resizingNative = host.fake.holdNext("resize");
 
         const resizing = yield* Effect.forkChild(
           finished(
@@ -1369,6 +1369,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           )
         );
 
+        yield* resizingNative.entered;
+        const reading = host.fake.holdNext("sizes");
+        yield* resizingNative.release;
         yield* reading.entered;
         host.fake.resizedTo("dev", { cpu: 2, memoryMiB: 4096 });
         yield* reading.release;
@@ -1420,30 +1423,36 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const unreadable = new Internal({ message: "no answer" });
         const to = initialSizes;
 
-        host.fake.failNext("sizes", unreadable);
+        const resize = Effect.fnUntraced(function* (
+          sequence: number,
+          fails?: Internal
+        ) {
+          const step = host.fake.holdNext(
+            "resize",
+            fails === undefined ? {} : { fails }
+          );
 
-        const given = yield* finished(
-          host,
-          { _tag: "resize", machine: ref("dev"), to },
-          3
-        );
+          const resizing = yield* Effect.forkChild(
+            finished(
+              host,
+              { _tag: "resize", machine: ref("dev"), to },
+              sequence
+            )
+          );
 
-        host.fake.failNext("resize", new Internal({ message: "refused" }));
-        host.fake.failNext("sizes", unreadable);
+          yield* step.entered;
+          host.fake.failNext("sizes", unreadable);
+          yield* step.release;
 
-        const refused = yield* finished(
-          host,
-          { _tag: "resize", machine: ref("dev"), to },
-          4
-        );
+          return yield* Fiber.join(resizing);
+        });
+
+        const given = yield* resize(3);
+        const refused = yield* resize(4, new Internal({ message: "refused" }));
 
         expect(given.outcome.sizes).toStrictEqual(initialSizes);
         expect(refused.status).toBe("failed");
-        expect(refused.outcome.sizes).toStrictEqual({
-          cpu: 1,
-          memoryMiB: 1024,
-          diskGiB: 10,
-        });
+        expect(refused.outcome.sizes).toStrictEqual(initialSizes);
       })
   );
 

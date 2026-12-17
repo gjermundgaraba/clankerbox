@@ -204,6 +204,63 @@ const holds = (wanted: Lease, held: readonly Lease[]): boolean =>
 
 layer(NodeServices.layer)((it) => {
   it.effect(
+    "a command survives restart and deletion for seven days after completion, not submission",
+    () =>
+      Effect.gen(function* () {
+        const stateDir = yield* stateIn;
+        const id = "stop-id";
+        const requestId = "stop-request";
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* store.insertMachine(
+              row("dev", { state: "made.settled", prepared: true })
+            );
+            yield* store.submit(
+              { id, requestId, original: "input" },
+              {
+                command: "stop",
+                name: "dev",
+                event: { type: "ask", desired: "stopped" },
+              }
+            );
+          })
+        );
+        yield* TestClock.adjust("8 days");
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* store.expire(yield* DateTime.now);
+            expect(
+              Option.getOrThrow(yield* store.findReceipt(requestId)).operation
+                .status
+            ).toBe("pending");
+            yield* store.advance("machine", "dev", (machine) => ({
+              next: { ...machine, state: "made.settled" },
+              finish: false,
+            }));
+            yield* removing(store, "dev");
+          })
+        );
+        yield* TestClock.adjust("167 hours");
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            expect(
+              Option.getOrThrow(yield* store.findReceipt(requestId)).operation
+            ).toMatchObject({
+              id,
+              status: "succeeded",
+              machine: { id: "dev", state: "stopped" },
+            });
+            yield* TestClock.adjust("1 hour");
+            expect(yield* store.findCommand(id)).toStrictEqual(Option.none());
+            yield* store.expire(yield* DateTime.now);
+            expect(yield* store.findReceipt(requestId)).toStrictEqual(
+              Option.none()
+            );
+          })
+        );
+      })
+  );
+  it.effect(
     "build receipts last seven days from failure, not submission or cleanup",
     () =>
       Effect.gen(function* () {

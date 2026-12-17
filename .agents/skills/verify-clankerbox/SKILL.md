@@ -137,7 +137,10 @@ launch a new run. A control plane that is down answers `Unavailable`, exit 1.
 - Flags go before `--`, and the guest's argv after it.
 - Assert on `--json`: the result, or `{"error":{"tag":...,"retryable":...}}`
   with exit 1. Check tags and fields, not wording.
-- `--no-wait` answers once the request is recorded. `get --json` shows `phase`.
+- `--no-wait` prints the operation ID. For a machine change, use
+  `operation get "$op" --json` to read `machine.id` and `machine.phase`.
+  If you lost the reply, use `operation lookup "$request" --json` with the
+  request ID from stderr or supplied with `--request-id`.
 - Under the fake, setup scripts run **on this machine**, as you, with
   `CLANKERBOX_ROOT` as the guest's root and your own `HOME`. Only touch paths
   under `$CLANKERBOX_ROOT`.

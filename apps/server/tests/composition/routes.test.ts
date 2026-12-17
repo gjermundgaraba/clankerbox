@@ -56,7 +56,12 @@ const post = (
   });
 
 const createRaw = (url: string, headers?: Record<string, string>) =>
-  post(url, "createMachine", spec, headers);
+  post(
+    url,
+    "createMachine",
+    { ...spec, requestId: crypto.randomUUID() },
+    headers
+  );
 
 const decodeInvalid = Schema.decodeUnknownSync(Schema.fromJsonString(Invalid));
 
@@ -88,15 +93,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const hosts = yield* client.listHosts();
         yield* seed(client);
-        const made = yield* client.createMachine(spec);
-        const stopped = yield* client.stopMachine({ id: made.id });
+        const { machine: made } = yield* client.createMachine(spec);
+        const { machine: stopped } = yield* client.stopMachine({ id: made.id });
 
-        const resized = yield* client.resizeMachine({
+        const { machine: resized } = yield* client.resizeMachine({
           id: made.id,
           ...doubled,
         });
 
-        const started = yield* client.startMachine({ id: made.id });
+        const { machine: started } = yield* client.startMachine({
+          id: made.id,
+        });
+
         const listed = yield* client.listMachines();
 
         yield* client.deleteMachine({ id: made.id });
@@ -190,7 +198,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         yield* seed(client);
-        const made = yield* client.createMachine(spec);
+        const { machine: made } = yield* client.createMachine(spec);
         expect(made.state).toBe("running");
         expect(served.hosts[0]!.fake.machines.has(made.id)).toBe(true);
       })
@@ -209,7 +217,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const before = yield* client.getCapacity();
 
         yield* seed(client);
-        const made = yield* client.createMachine(spec);
+        const { machine: made } = yield* client.createMachine(spec);
 
         const after = yield* client.getCapacity();
 
@@ -220,7 +228,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const unread = yield* client.getCapacity();
         const hosts = yield* client.listHosts();
-        const placed = yield* client.createMachine(spec);
+        const { machine: placed } = yield* client.createMachine(spec);
 
         expect(before).toStrictEqual({
           usage: [
@@ -275,7 +283,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const client = yield* clientOf(url);
         yield* seed(client);
-        const { id } = yield* client.createMachine(spec);
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(spec);
+
         const calls = [...hosts[0]!.fake.calls];
 
         const answers = yield* Effect.forEach(

@@ -763,14 +763,16 @@ export const fakeRuntime = (options: FakeOptions) => {
             ? undefined
             : {
                 admit: (activation: Activation) =>
-                  Effect.andThen(
-                    Effect.sync(() => activations.push(activation)),
-                    call(
-                      "admit",
-                      activation.machine,
-                      admit(activation, states, options.ramBudgetMib)
-                    )
-                  ),
+                  activation.action === "checkClone"
+                    ? admit(activation, states, options.ramBudgetMib)
+                    : Effect.andThen(
+                        Effect.sync(() => activations.push(activation)),
+                        call(
+                          "admit",
+                          activation.machine,
+                          admit(activation, states, options.ramBudgetMib)
+                        )
+                      ),
               },
         traits,
         find: (machine) =>
@@ -784,6 +786,10 @@ export const fakeRuntime = (options: FakeOptions) => {
               : Effect.fail(failure);
           }),
         derivedCopyHandle,
+        checkCopy: (copy) =>
+          copies.has(copy.handle)
+            ? Effect.void
+            : missingCopy(traits.runtime, copy),
         observe,
         capacity,
         make: (machine, origin) => {

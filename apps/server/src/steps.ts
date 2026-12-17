@@ -31,7 +31,7 @@ export const refOf = (row: MachineRow): MachineRef => ({
   ...(row.endpoint === undefined ? {} : { port: row.endpoint.port }),
 });
 
-const copyRefOf = (record: CopyRow): CopyRef => ({
+export const copyRefOf = (record: CopyRow): CopyRef => ({
   ...identityOf(record),
   cpu: record.cpu,
   memoryMiB: record.memoryMiB,
@@ -46,7 +46,7 @@ export const hasEndpoint = (
 export const mayHoldVm = (row: MachineRow): boolean =>
   machineChart.stageOf(row.state) !== "undone";
 
-const others = (store: Store, found: MachineRow) =>
+export const others = (store: Store, found: MachineRow) =>
   Effect.map(store.machines, (rows) => {
     const onHost = rows.filter(
       (row) => row.host === found.host && row.name !== found.name

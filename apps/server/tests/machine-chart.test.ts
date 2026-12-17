@@ -267,7 +267,7 @@ const decidedBy = (from: Leaf, input: Input): Leaf => {
   if (
     seen === "stopped" &&
     input.desired === "running" &&
-    (from === "made.settled" || (prepared && !owing))
+    (from === "made.settled" || from === "made.lost" || (prepared && !owing))
   ) {
     return "made.failed";
   }
@@ -1261,29 +1261,6 @@ describe("the chart", () => {
       ["running", "made.settled"],
       ["stopped", "made.stepping.stopping"],
     ]);
-  });
-
-  it("takes the sizes a read gives on every leaf, and writes nothing else", () => {
-    expect(
-      machineChart.leaves.filter((state) => {
-        const row = rowAt(state);
-
-        const { next, begin, finish } = go(row, {
-          type: "sized",
-          sizes: { cpu: 4, memoryMiB: 3072, diskGiB: 7 },
-        });
-
-        return (
-          next === "removed" ||
-          next.state !== state ||
-          next.cpu !== 4 ||
-          next.memoryMiB !== 3072 ||
-          next.diskGiB !== 7 ||
-          begin !== undefined ||
-          finish
-        );
-      })
-    ).toStrictEqual([]);
   });
 
   it.each(factsWritten)("%s", (_, row, event, written, kind) => {

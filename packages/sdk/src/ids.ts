@@ -7,7 +7,7 @@ export const RequestId = Schema.String.check(
   })
 );
 
-/** Save this before submitting a build to recover a lost reply with lookupSnapshotRequest. */
+/** Save this before submitting a build or machine change to recover a lost reply with lookupRequest. */
 export const newRequestId = (): string => globalThis.crypto.randomUUID();
 
 const hostIdPattern = /^[a-z][a-z0-9-]{0,31}$/u;

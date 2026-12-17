@@ -493,6 +493,16 @@ export const make = (
 
     const storedAt = (native: string) => path.join(paths.store, native);
 
+    const packOf = Effect.fnUntraced(function* (copy: Target) {
+      const pack = path.join(storedAt(copy.handle), `${packStub}${packSuffix}`);
+
+      if (!(yield* files(`couldn't check ${pack}`, fs.exists(pack)))) {
+        return yield* missingCopy(traits.runtime, copy);
+      }
+
+      return pack;
+    });
+
     // A stop whose VMM outlives its SIGKILL succeeds, saying so on stderr, and the
     // stopped record keeps that PID until a start finds it gone:
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/config.rs#L1315-L1321
@@ -758,6 +768,7 @@ export const make = (
         );
       }),
       derivedCopyHandle: copyName,
+      checkCopy: (copy) => Effect.asVoid(packOf(copy)),
       observe: Effect.fn("Smolvm.observe")(observe),
       capacity: Effect.fn("Smolvm.capacity")((machines) =>
         Effect.map(inUse(machines, holdingRam), ({ running, unread }) =>
@@ -785,15 +796,7 @@ export const make = (
         if (origin._tag === "image") {
           yield* created(native, ["--image", origin.image], machine, port);
         } else {
-          const pack = path.join(
-            storedAt(origin.copy.handle),
-            `${packStub}${packSuffix}`
-          );
-
-          if (!(yield* files(`couldn't check ${pack}`, fs.exists(pack)))) {
-            return yield* missingCopy(traits.runtime, origin.copy);
-          }
-
+          const pack = yield* packOf(origin.copy);
           yield* created(native, ["--from", pack], machine, port);
         }
 

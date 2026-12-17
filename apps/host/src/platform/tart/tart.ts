@@ -790,6 +790,11 @@ export const make = (
       });
     };
 
+    const checkCopy = (copy: Target) =>
+      Effect.flatMap(home.countsAsVm(copy.handle), (present) =>
+        present ? Effect.void : missingCopy(traits.runtime, copy)
+      );
+
     const made = (machine: Identity & Sizes, origin: Origin) =>
       Effect.gen(function* () {
         if (origin._tag === "image") {
@@ -798,9 +803,7 @@ export const make = (
 
         const { copy } = origin;
 
-        if (!(yield* home.countsAsVm(copy.handle))) {
-          return yield* missingCopy(traits.runtime, copy);
-        }
+        yield* checkCopy(copy);
 
         return yield* cloneInto(
           copy.handle,
@@ -863,6 +866,7 @@ export const make = (
         return undefined;
       }),
       derivedCopyHandle: copyVm,
+      checkCopy,
       observe: Effect.fn("Tart.observe")(states),
       capacity: Effect.fn("Tart.capacity")((machines) =>
         Effect.gen(function* () {

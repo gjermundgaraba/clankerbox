@@ -35,6 +35,7 @@ const post = async (path: string, body: Schema.Json) => {
 };
 
 const create = {
+  requestId: "create",
   snapshot: "web",
   cpu: 2,
   memoryMiB: 1024,
@@ -130,7 +131,7 @@ describe("api", () => {
   it("the reads refuse undeclared fields with InvalidInput", async () => {
     for (const [path, body] of [
       ["getMachine", { id: "dev", extra: 1 }],
-      ["getSnapshotOperation", { id: "op-1", extra: 1 }],
+      ["getOperation", { id: "op-1", extra: 1 }],
       ["getSnapshot", { id: "web", extra: 1 }],
       ["listHosts", { extra: 1 }],
       ["getCapacity", { extra: 1 }],

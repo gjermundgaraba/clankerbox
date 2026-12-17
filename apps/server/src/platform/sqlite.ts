@@ -4,6 +4,9 @@ import type { StatementSync } from "node:sqlite";
 
 import {
   Conflict,
+  MachineOperation,
+  Busy,
+  Unsizable,
   Internal,
   HostError,
   NotFound,
@@ -26,8 +29,9 @@ import {
 } from "effect";
 import type { Scope } from "effect";
 
-import { buildStep, previous } from "../builds.ts";
+import { buildStep, previous, isBuild } from "../builds.ts";
 import { applied } from "../chart.ts";
+import { commandOn, outcomeOf } from "../commands.ts";
 import { copyChart } from "../copy-chart.ts";
 import type { MachineRow, Read } from "../machine-chart.ts";
 import { machineChart } from "../machine-chart.ts";
@@ -55,7 +59,7 @@ import type {
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_78;
+export const applicationId = 0x63_62_78_79;
 
 const receiptLifetime = Duration.toMillis(Duration.days(7));
 const keyBytes = 32;
@@ -126,10 +130,22 @@ const schema = `CREATE TABLE machines (
     error TEXT
   ) STRICT;
   CREATE TABLE build_key(digest TEXT NOT NULL) STRICT;
+  CREATE TABLE machine_commands(
+    id TEXT PRIMARY KEY,
+    machine TEXT NOT NULL,
+    command TEXT NOT NULL,
+    outcome TEXT,
+    expires_at INTEGER,
+    CHECK ((expires_at IS NULL) = (outcome IS NULL))
+  ) STRICT;
+  CREATE UNIQUE INDEX active_command ON machine_commands(machine) WHERE outcome IS NULL;
+  CREATE INDEX command_expiry ON machine_commands(expires_at) WHERE expires_at IS NOT NULL;
   CREATE TABLE receipts(
     request_id TEXT PRIMARY KEY,
     original TEXT NOT NULL,
-    build TEXT NOT NULL REFERENCES snapshot_operations(id)
+    build TEXT REFERENCES snapshot_operations(id),
+    command TEXT UNIQUE REFERENCES machine_commands(id) ON DELETE CASCADE,
+    CHECK ((build IS NULL) <> (command IS NULL))
   ) STRICT;
   CREATE INDEX receipts_for_build ON receipts(build);
   CREATE INDEX expiring ON snapshot_operations(expires_at) WHERE expires_at IS NOT NULL;
@@ -313,6 +329,19 @@ const decodeSnapshotOperation = Schema.decodeUnknownSync(
     step: SnapshotOperation.fields.step,
     error: Schema.NullOr(errorColumn),
   })
+);
+
+const decodeCommand = Schema.decodeUnknownSync(
+  Schema.Struct({
+    id: Schema.String,
+    command: MachineOperation.fields.command,
+    machine: Schema.String,
+    outcome: Schema.NullOr(Schema.fromJsonString(MachineOperation)),
+  })
+);
+
+const encodeOutcome = Schema.encodeSync(
+  Schema.fromJsonString(MachineOperation)
 );
 
 const idOf = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }));
@@ -531,8 +560,31 @@ export const open = (
     );
 
     const selectReceipt = yield* prepare(
-      `SELECT original, o.* FROM receipts JOIN snapshot_operations o ON o.id=build
-       WHERE request_id=? AND (expires_at IS NULL OR expires_at>?)`
+      "SELECT original,build,command FROM receipts WHERE request_id=?"
+    );
+
+    const selectCommand = yield* prepare(
+      "SELECT * FROM machine_commands WHERE id=? AND (expires_at IS NULL OR expires_at>?)"
+    );
+
+    const currentCommand = yield* prepare(
+      "SELECT * FROM machine_commands WHERE machine=? AND outcome IS NULL"
+    );
+
+    const startCommand = yield* prepare(
+      "INSERT INTO machine_commands(id,machine,command) VALUES(?,?,?)"
+    );
+
+    const finishCommand = yield* prepare(
+      "UPDATE machine_commands SET outcome=?,expires_at=? WHERE id=?"
+    );
+
+    const commandReceipt = yield* prepare(
+      "INSERT INTO receipts(request_id,original,command) VALUES(?,?,?)"
+    );
+
+    const forgetCommands = yield* prepare(
+      "DELETE FROM machine_commands WHERE id IN (SELECT id FROM machine_commands WHERE expires_at<=? ORDER BY expires_at LIMIT 32)"
     );
 
     const removeReceipt = yield* prepare(
@@ -615,11 +667,32 @@ export const open = (
       insertOperation.run(operationColumns({ ...operation, sequence: last }));
     };
 
+    const complete = (name: string, next: MachineRow | "removed") => {
+      const raw = currentCommand.get(name);
+
+      if (raw === undefined) {
+        return;
+      }
+
+      const { id, command } = decodeCommand(raw);
+      const row = next === "removed" ? rowOf(selectMachine.get(name)) : next;
+      const result = outcomeOf(id, command, row, next === "removed");
+
+      if (result.status !== "pending") {
+        finishCommand.run(
+          encodeOutcome(result),
+          clock.currentTimeMillisUnsafe() + receiptLifetime,
+          id
+        );
+      }
+    };
+
     const tables: Tables = {
       machine: {
         select: selectMachine,
         update: (row) => {
           updateMachine.run(machineColumns(row));
+          complete(row.name, row);
 
           if (
             row.source.type === "snapshot" &&
@@ -711,6 +784,10 @@ export const open = (
         }
 
         if (next === "removed") {
+          if (resource === "machine") {
+            complete(name, "removed");
+          }
+
           table.remove.run(name);
         } else if (next !== row) {
           table.update(next);
@@ -791,20 +868,51 @@ export const open = (
       })
     );
 
-    const receipt = (requestId: string) => {
-      const found = selectReceipt.get(
-        requestId,
-        clock.currentTimeMillisUnsafe()
+    const commandById = (id: string) => {
+      const raw = selectCommand.get(id, clock.currentTimeMillisUnsafe());
+
+      if (raw === undefined) {
+        return;
+      }
+
+      const { outcome, command, machine } = decodeCommand(raw);
+
+      return (
+        outcome ??
+        outcomeOf(id, command, rowOf(selectMachine.get(machine)), false)
       );
+    };
+
+    const receipt = (requestId: string) => {
+      const found = selectReceipt.get(requestId);
 
       if (found === undefined) {
         return;
       }
 
-      return {
-        original: Schema.decodeUnknownSync(Schema.String)(found["original"]),
-        operation: work(found).operation,
-      };
+      const { original, command, build } = Schema.decodeUnknownSync(
+        Schema.Struct({
+          original: Schema.String,
+          command: Schema.NullOr(Schema.String),
+          build: Schema.NullOr(Schema.String),
+        })
+      )(found);
+
+      if (command !== null) {
+        const operation = commandById(command);
+
+        return operation === undefined ? undefined : { original, operation };
+      }
+
+      const raw = selectJob.get(build);
+
+      const expiry = Schema.decodeUnknownSync(Schema.NullOr(Schema.Int))(
+        raw?.["expires_at"]
+      );
+
+      return expiry !== null && expiry <= clock.currentTimeMillisUnsafe()
+        ? undefined
+        : { original, operation: work(raw).operation };
     };
 
     const sourceChanged = (source: Source) => {
@@ -836,10 +944,10 @@ export const open = (
     };
 
     const join = (identity: BuildIdentity, source: Source) => {
-      const { requestId, original, target, effective } = identity;
+      const { requestId, target, effective } = identity;
 
       const before =
-        previous(receipt(requestId), requestId, original) ??
+        previous(receipt(requestId), identity, isBuild) ??
         sourceChanged(source);
 
       if (before !== undefined) {
@@ -907,6 +1015,95 @@ export const open = (
           () => sourceChanged(row.source) ?? insert(row, read)
         )
       ),
+      findCommand: (id) =>
+        sql("read command", () => Option.fromNullishOr(commandById(id))),
+      submit: Effect.fn("Store.submit")(function* (identity, submission) {
+        const { requestId, original, id } = identity;
+        const { command } = submission;
+
+        const name =
+          submission.command === "create"
+            ? submission.row.name
+            : submission.name;
+
+        const result = yield* transaction(db, "record machine command", () => {
+          const prior = previous(
+            receipt(requestId),
+            identity,
+            (op): op is MachineOperation => "command" in op
+          );
+
+          if (prior !== undefined) {
+            return prior;
+          }
+
+          let next: MachineRow | "removed";
+
+          if (submission.command === "create") {
+            const changedSource = sourceChanged(submission.row.source);
+
+            if (changedSource !== undefined) {
+              return changedSource;
+            }
+
+            next = insert(submission.row, submission.read);
+          } else {
+            const raw = selectMachine.get(name);
+
+            const decision = commandOn(
+              submission,
+              raw === undefined ? undefined : rowOf(raw),
+              Schema.decodeUnknownSync(Schema.UndefinedOr(Schema.String))(
+                currentCommand.get(name)?.["id"]
+              )
+            );
+
+            if (
+              decision instanceof NotFound ||
+              decision instanceof Busy ||
+              decision instanceof Unsizable
+            ) {
+              return decision;
+            }
+
+            next = decision;
+          }
+
+          removeReceipt.run(requestId);
+          startCommand.run(id, name, command);
+          commandReceipt.run(requestId, original, id);
+
+          if (next === "removed") {
+            complete(name, next);
+            deleteMachine.run(name);
+          } else if (command !== "create") {
+            tables.machine.update(next);
+          }
+
+          return commandById(id);
+        });
+
+        if (result === undefined) {
+          return yield* new Internal({
+            message: "Missing command after acceptance",
+          });
+        }
+
+        if (
+          result instanceof Conflict ||
+          result instanceof NotFound ||
+          result instanceof Busy ||
+          result instanceof Unsizable
+        ) {
+          return yield* result;
+        }
+
+        if (result.id === id) {
+          yield* told("machine", name);
+        }
+
+        return result;
+      }),
       fingerprint: (input) =>
         createHmac("sha256", fingerprintKey).update(input).digest("hex"),
       matchesBuild: (id, effective) =>
@@ -961,8 +1158,9 @@ export const open = (
           Effect.withSpan("Store.advance")
         ),
       expire: Effect.fn("Store.expire")((before) =>
-        sql("expire failed machines and build receipts", () => {
+        sql("expire failed machines and operation receipts", () => {
           forget.run(clock.currentTimeMillisUnsafe());
+          forgetCommands.run(clock.currentTimeMillisUnsafe());
           deleteExpired.run(DateTime.formatIso(before));
         })
       ),

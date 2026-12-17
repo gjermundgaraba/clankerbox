@@ -55,7 +55,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const [undone] = yield* served.store.machines;
 
-        const replaced = yield* served.client.createMachine(request);
+        const { machine: replaced } =
+          yield* served.client.createMachine(request);
 
         yield* land;
 
@@ -81,9 +82,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const served = yield* onFixed();
 
-      const { id: old } = yield* served.client.createMachine(request);
+      const {
+        machine: { id: old },
+      } = yield* served.client.createMachine(request);
+
       yield* served.client.deleteMachine({ id: old });
-      const { id: dev } = yield* served.client.createMachine(request);
+
+      const {
+        machine: { id: dev },
+      } = yield* served.client.createMachine(request);
+
       yield* eventually(
         Effect.sync(() => callsTo(served.host, "marked")),
         (lists) => lists.length >= 2
@@ -103,7 +111,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const client = yield* clientOf(first.url);
         yield* seed(client);
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: dev });
 
         yield* eventually(first.store.machines, (rows) => rows.length === 1);
@@ -118,7 +129,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* Effect.addFinalizer(() => second.crash);
         yield* seed(other);
         planned.host.fake.calls.length = 0;
-        const { id: own } = yield* other.createMachine(request);
+
+        const {
+          machine: { id: own },
+        } = yield* other.createMachine(request);
+
         yield* other.deleteMachine({ id: own });
         yield* Effect.sleep(Duration.seconds(1));
 
@@ -141,7 +156,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const original = yield* clientOf(first.url);
         yield* seed(original);
         planned.host.fake.calls.length = 0;
-        const { id: dev } = yield* original.createMachine(request);
+
+        const {
+          machine: { id: dev },
+        } = yield* original.createMachine(request);
+
         yield* first.crash;
 
         cpSync(planned.stateDir, aside, { recursive: true });
@@ -152,7 +171,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* seed(otherClient);
         planned.host.fake.calls.length = 0;
-        const { id: own } = yield* otherClient.createMachine(request);
+
+        const {
+          machine: { id: own },
+        } = yield* otherClient.createMachine(request);
+
         yield* otherClient.deleteMachine({ id: own });
         yield* Effect.sleep(Duration.seconds(1));
         yield* other.crash;
@@ -186,16 +209,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const original = yield* clientOf(first.url);
         yield* seed(original);
         planned.host.fake.calls.length = 0;
-        const { id: old } = yield* original.createMachine(request);
+
+        const {
+          machine: { id: old },
+        } = yield* original.createMachine(request);
+
         yield* first.crash;
 
         cpSync(planned.stateDir, backup, { recursive: true });
 
         const second = yield* planned.start();
 
-        const { id: newer } = yield* (yield* clientOf(
-          second.url
-        )).createMachine(request);
+        const {
+          machine: { id: newer },
+        } = yield* (yield* clientOf(second.url)).createMachine(request);
 
         yield* second.crash;
 
@@ -206,7 +233,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const client = yield* clientOf(restored.url);
 
         yield* Effect.addFinalizer(() => restored.crash);
-        const { id: gone } = yield* client.createMachine(request);
+
+        const {
+          machine: { id: gone },
+        } = yield* client.createMachine(request);
+
         yield* client.deleteMachine({ id: gone });
         yield* Effect.sleep(Duration.seconds(1));
 

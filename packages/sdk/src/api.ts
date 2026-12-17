@@ -3,6 +3,8 @@ import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import { Duration, Schema } from "effect";
 
 import {
+  Busy,
+  Capacity,
   Conflict,
   Internal,
   Invalid,
@@ -24,6 +26,8 @@ import {
   Host,
   ListFilter,
   Machine,
+  MachineOperation,
+  OperationResult,
   ResizeRequest,
   Snapshot,
   SnapshotOperation,
@@ -83,7 +87,11 @@ const listing = [Invalid, Internal] as const;
 
 const reading = [Invalid, NotFound, Internal] as const;
 
+const changing = [...reading, Busy, Conflict, Unsizable] as const;
+const machineId = Schema.Struct({ id: Name, requestId: RequestId });
+
 const creating = [
+  Capacity,
   Invalid,
   Unsizable,
   Conflict,
@@ -111,43 +119,43 @@ export const Http = ActionHttp.make(
     }),
     Action.make("createMachine", {
       ...write,
-      error: creating,
+      error: [...creating, Busy] as const,
       description:
         "Clone the current snapshot into a machine with a generated ID and prepare it. A failed create removes the VM and keeps the failure for inspection.",
-      input: CreateRequest,
-      success: Machine,
+      input: Schema.Struct({ ...CreateRequest.fields, requestId: RequestId }),
+      success: MachineOperation,
     }),
     Action.make("startMachine", {
       ...write,
-      error: reading,
+      error: changing,
       description:
         "Ask for a machine to run: start it, booting it fresh from its disk, and prepare it again, also when it runs already.",
-      input: ById,
-      success: Machine,
+      input: machineId,
+      success: MachineOperation,
     }),
     Action.make("stopMachine", {
       ...write,
-      error: reading,
+      error: changing,
       description:
-        "Ask for a machine to stay stopped: a power-off that keeps its disk and ends its processes; a start boots it fresh. A start under way is cut short; a machine still being made is made first, and its create answers Superseded.",
-      input: ById,
-      success: Machine,
+        "Ask for a machine to stay stopped: a power-off that keeps its disk and ends its processes; a start boots it fresh. Competing lifecycle changes are refused as Busy.",
+      input: machineId,
+      success: MachineOperation,
     }),
     Action.make("resizeMachine", {
       ...write,
-      error: [Invalid, NotFound, NotMade, Unsizable, Internal] as const,
+      error: changing,
       description:
-        "Grow a machine without shrinking CPU, memory or disk. A running machine stops first, losing memory and processes, then starts again unless asked to stay stopped.",
-      input: ResizeRequest,
-      success: Machine,
+        "Grow a machine without shrinking CPU, memory or disk. A running machine stops first, losing memory and processes, then starts again. A stopped machine stays stopped.",
+      input: Schema.Struct({ ...ResizeRequest.fields, requestId: RequestId }),
+      success: MachineOperation,
     }),
     Action.make("deleteMachine", {
       ...write,
-      error: reading,
+      error: changing,
       description:
-        "Delete a machine and everything native it owns, whatever it is doing, and answer its row as the delete recorded it, or null when the delete removed the row at once, as it does a failed create's.",
-      input: ById,
-      success: Schema.NullOr(Machine),
+        "Delete the machine and its disk. A competing lifecycle change returns Busy.",
+      input: machineId,
+      success: MachineOperation,
     }),
     Action.make("execMachine", {
       ...write,
@@ -172,20 +180,20 @@ export const Http = ActionHttp.make(
       input: Schema.Struct({ ...SnapshotRequest.fields, requestId: RequestId }),
       success: SnapshotOperation,
     }),
-    Action.make("lookupSnapshotRequest", {
+    Action.make("lookupRequest", {
       ...read,
       error: reading,
       description:
-        "Read the operation accepted for this request without submitting another build. A missing receipt does not prove nothing ran.",
+        "Read the operation accepted for this request without repeating a machine change or snapshot build. A missing receipt does not prove nothing ran.",
       input: Schema.Struct({ requestId: RequestId }),
-      success: SnapshotOperation,
+      success: OperationResult,
     }),
-    Action.make("getSnapshotOperation", {
+    Action.make("getOperation", {
       ...read,
       error: reading,
-      description: "Read a snapshot build by operation ID.",
+      description: "Read a machine change or snapshot build by operation ID.",
       input: Schema.Struct({ id: Schema.String, ...held }),
-      success: SnapshotOperation,
+      success: OperationResult,
     }),
     Action.make("listSnapshots", {
       ...read,

@@ -76,7 +76,6 @@ const events = {
   adopted: types<Reach & { readonly instance: string }>(),
   reported: types<Done | NotDone>(),
   lost: types<{ readonly error: HostError }>(),
-  sized: types<{ readonly sizes: Sizes }>(),
 };
 
 export type MachineEvent = InferEvents<typeof events>;
@@ -164,11 +163,17 @@ const decided = ({ context, event }: On<"read">) => {
   }
 
   if (seen === "missing") {
-    return { target: "#machine.made.lost" } as const;
+    return {
+      target: "#machine.made.lost",
+      context: { resize: undefined },
+    } as const;
   }
 
   if (resize !== undefined) {
-    return { target: "#machine.made.stepping.resizing" } as const;
+    return {
+      target: "#machine.made.stepping.resizing",
+      context: { desired: seen === "stopped" ? "stopped" : desired },
+    } as const;
   }
 
   if (desired === "stopped") {
@@ -238,7 +243,7 @@ const noticed = (atRest: boolean) => (args: On<"read">) => {
 };
 
 const fromLost = (args: On<"read">) => {
-  const next = noticed(false)(args);
+  const next = noticed(true)(args);
 
   return next?.target === "#machine.made.lost" ? { target: next.target } : next;
 };
@@ -255,7 +260,6 @@ export const machine = setup({
   context: ({ input }) => input,
   initial: "making",
   on: {
-    sized: ({ event }) => ({ context: event.sizes }),
     adopted: ({ context, event }) =>
       event.instance === context.instance
         ? { context: reached(context, event) }

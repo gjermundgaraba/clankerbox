@@ -29,6 +29,8 @@ import {
 } from "../src/index.ts";
 import type {
   SnapshotOperation,
+  MachineOperation,
+  OperationResult,
   SnapshotRequest,
   SnapshotInfo,
   CapacityReport,
@@ -153,10 +155,13 @@ const noMachine = (id: string) =>
 const noSnapshot = (id: string) =>
   new NotFound({ message: `no snapshot ${id}`, id });
 
+const unfinished = (phase: Phase) => (isResting(phase) ? "failed" : "pending");
+
 export const stubServer = (options: StubServerOptions = {}) => {
   const bases = options.bases ?? ["ubuntu"];
   const machines = new Map<string, Machine>();
   const snapshots = new Map<string, Snapshot>();
+  const commands = new Map<string, MachineOperation>();
   const receipts = new Map<string, string>();
   const operations = new Map<string, SnapshotOperation>();
   const outputs = new Map<string, SnapshotInfo>();
@@ -327,7 +332,11 @@ export const stubServer = (options: StubServerOptions = {}) => {
         ? Effect.sync(() => {
             machines.delete(id);
 
-            return null;
+            return {
+              ...found,
+              desired: "deleted" as const,
+              phase: "settled" as const,
+            };
           })
         : asked(id, "deleted")
     );
@@ -456,6 +465,63 @@ export const stubServer = (options: StubServerOptions = {}) => {
     platform: "linux",
   };
 
+  const accepted = <E>(
+    command: MachineOperation["command"],
+    requestId: string,
+    work: Effect.Effect<Machine, E>
+  ) =>
+    Effect.map(work, (row): MachineOperation => {
+      const id = `command-${commands.size + 1}`;
+      const answer = { id, command, status: "pending", machine: row } as const;
+      commands.set(id, answer);
+      receipts.set(requestId, id);
+
+      return answer;
+    });
+
+  const readResult = (
+    id: string,
+    holdSeconds?: number
+  ): Effect.Effect<OperationResult, NotFound> => {
+    const op = commands.get(id);
+
+    if (op === undefined) {
+      return holding(
+        holdSeconds,
+        operations.get(id),
+        readOperation(id),
+        ({ status }) => status !== "building",
+        ({ status }) => status
+      );
+    }
+
+    return Effect.map(
+      holding(
+        holdSeconds,
+        machines.get(op.machine.id),
+        readMachine(op.machine.id),
+        ({ phase }) => isResting(phase),
+        ({ phase }) => phase
+      ).pipe(
+        Effect.catchTag("NotFound", (error) =>
+          op.command === "delete"
+            ? Effect.succeed({
+                ...op.machine,
+                phase: "settled" as const,
+                state: "missing" as const,
+              })
+            : Effect.fail(error)
+        )
+      ),
+      (row): MachineOperation => ({
+        ...op,
+        machine: row,
+        status: row.phase === "settled" ? "succeeded" : unfinished(row.phase),
+        ...(row.error === undefined ? {} : { error: row.error }),
+      })
+    );
+  };
+
   const app = Action.implement(Http.actions, {
     listMachines: ({ labels }) =>
       recording(
@@ -479,33 +545,49 @@ export const stubServer = (options: StubServerOptions = {}) => {
           ({ phase }) => phase
         )
       ),
-    createMachine: (request) =>
+    createMachine: ({ requestId, ...request }) =>
       recording(
         "createMachine",
         "machine.create",
-        Effect.andThen(
-          Effect.sync(() => creates.push(request)),
-          recordCreate(request)
+        accepted(
+          "create",
+          requestId,
+          Effect.andThen(
+            Effect.sync(() => creates.push(request)),
+            recordCreate(request)
+          )
         )
       ),
-    startMachine: ({ id }) =>
-      recording("startMachine", "machine.start", asked(id, "running")),
-    stopMachine: ({ id }) =>
-      recording("stopMachine", "machine.stop", asked(id, "stopped")),
-    resizeMachine: ({ id, ...sizes }) =>
+    startMachine: ({ id, requestId }) =>
+      recording(
+        "startMachine",
+        "machine.start",
+        accepted("start", requestId, asked(id, "running"))
+      ),
+    stopMachine: ({ id, requestId }) =>
+      recording(
+        "stopMachine",
+        "machine.stop",
+        accepted("stop", requestId, asked(id, "stopped"))
+      ),
+    resizeMachine: ({ id, requestId, ...sizes }) =>
       recording(
         "resizeMachine",
         "machine.resize",
-        Effect.map(findMade(id), (found) =>
-          writeMachine({
-            ...found,
-            ...sizes,
-            phase: "observing",
-          })
+        accepted(
+          "resize",
+          requestId,
+          Effect.map(findMade(id), (found) =>
+            writeMachine({ ...found, ...sizes, phase: "observing" })
+          )
         )
       ),
-    deleteMachine: ({ id }) =>
-      recording("deleteMachine", "machine.delete", deleted(id)),
+    deleteMachine: ({ id, requestId }) =>
+      recording(
+        "deleteMachine",
+        "machine.delete",
+        accepted("delete", requestId, deleted(id))
+      ),
     execMachine: (request) =>
       recording("execMachine", "machine.exec", recordExec(request)),
 
@@ -517,23 +599,17 @@ export const stubServer = (options: StubServerOptions = {}) => {
         "snapshot.list",
         Effect.sync(() => [...snapshots.values()])
       ),
-    lookupSnapshotRequest: ({ requestId }) =>
+    lookupRequest: ({ requestId }) =>
       recording(
-        "lookupSnapshotRequest",
-        "snapshot.lookup",
-        readOperation(receipts.get(requestId) ?? "")
+        "lookupRequest",
+        "request.lookup",
+        readResult(receipts.get(requestId) ?? "")
       ),
-    getSnapshotOperation: ({ id, holdSeconds }) =>
+    getOperation: ({ id, holdSeconds }) =>
       recording(
-        "getSnapshotOperation",
-        "snapshot.operation",
-        holding(
-          holdSeconds,
-          operations.get(id),
-          readOperation(id),
-          ({ status }) => status !== "building",
-          ({ status }) => status
-        )
+        "getOperation",
+        commands.has(id) ? "machine.operation" : "snapshot.operation",
+        readResult(id, holdSeconds)
       ),
     getSnapshot: ({ id }) =>
       recording(

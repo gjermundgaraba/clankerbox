@@ -103,7 +103,7 @@ describe("loopback", () => {
 
         expect(error._tag).toBe("Unavailable");
         expect(retryable(error)).toBe(false);
-        expect(error.message).toContain("may have run: read dev");
+        expect(error.message).toContain("may have run: look up request ");
       })
   );
 
@@ -165,7 +165,7 @@ describe("loopback", () => {
           readOnly: false,
         });
         expect(mutation.message).toMatch(
-          /^no reply from the control plane to startMachine dev \(.+\); the action may have run: read dev to see$/u
+          /^no reply from the control plane to startMachine dev \(.+\); the action may have run: look up request [a-z0-9-]+$/u
         );
       }).pipe(Effect.scoped)
   );
@@ -191,7 +191,7 @@ describe("loopback", () => {
           );
           expect(error.message, `${status}`).toBe(
             status === 503
-              ? "no reply from the control plane to stopMachine dev (HTTP 503); the action may have run: read dev to see"
+              ? `no reply from the control plane to stopMachine dev (HTTP 503); the action may have run: look up request ${error.requestId}`
               : `the control plane answered stopMachine dev unexpectedly: StatusCode error (${status} POST ${url}/api/stopMachine)`
           );
         }

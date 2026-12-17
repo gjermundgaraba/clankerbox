@@ -1,11 +1,13 @@
-import { Http } from "@gjermundgaraba/clankerbox-sdk";
+import { Http, NotFound } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 
+import { hold } from "../driver.ts";
 import { Hosts, listed } from "../hosts.ts";
 import { Machines } from "../machines.ts";
 import { Snapshots } from "../snapshots.ts";
+import { Store } from "../store.ts";
 
 const app = Action.implement(
   Http.actions,
@@ -13,21 +15,77 @@ const app = Action.implement(
     const machines = yield* Machines;
     const snapshots = yield* Snapshots;
     const hosts = yield* Hosts;
+    const store = yield* Store;
 
     return {
       listMachines: machines.list,
       getMachine: ({ id, holdSeconds }) => machines.get(id, holdSeconds),
       createMachine: (request) => machines.create(request),
-      startMachine: ({ id }) => machines.start(id),
-      stopMachine: ({ id }) => machines.stop(id),
+      startMachine: machines.start,
+      stopMachine: machines.stop,
       resizeMachine: machines.resize,
-      deleteMachine: ({ id }) => machines.delete(id),
+      deleteMachine: machines.delete,
       createSnapshot: snapshots.create,
-      lookupSnapshotRequest: ({ requestId }) => snapshots.lookup(requestId),
+      lookupRequest: Effect.fn("lookupRequest")(function* ({ requestId }) {
+        const receipt = yield* Effect.fromOption(
+          yield* store.findReceipt(requestId),
+          () =>
+            new NotFound({
+              id: requestId,
+              message: `no receipt for request ${requestId}; it may still have run`,
+            })
+        );
+
+        return receipt.operation;
+      }),
       listSnapshots: () => snapshots.list,
       getSnapshot: ({ id }) => snapshots.get(id),
-      getSnapshotOperation: ({ id, holdSeconds }) =>
-        snapshots.operation(id, holdSeconds),
+      getOperation: Effect.fn("getOperation")(function* ({ id, holdSeconds }) {
+        const command = store.findCommand(id);
+        const first = yield* command;
+
+        const missing = () =>
+          new NotFound({ id, message: `no operation ${id}` });
+
+        if (Option.isSome(first)) {
+          if (holdSeconds === undefined || first.value.status !== "pending") {
+            return first.value;
+          }
+
+          yield* hold(
+            store,
+            "machine",
+            first.value.machine.id,
+            command,
+            (op) => op.status !== "pending",
+            holdSeconds
+          );
+
+          const result = yield* Effect.fromOption(yield* command, missing);
+
+          if (result.status !== "pending") {
+            return result;
+          }
+
+          const current = yield* Effect.option(machines.get(result.machine.id));
+
+          return Option.isSome(current) && current.value.phase === "waiting"
+            ? { ...result, machine: current.value }
+            : result;
+        }
+
+        const build = store.findSnapshotOperation(id);
+        yield* hold(
+          store,
+          "snapshotOperation",
+          id,
+          build,
+          (op) => op.status !== "building",
+          holdSeconds
+        );
+
+        return yield* Effect.fromOption(yield* build, missing);
+      }),
       deleteSnapshot: ({ id }) => snapshots.delete(id),
       listHosts: () =>
         Effect.map(hosts.reachAll, (reached) => reached.map(listed)),

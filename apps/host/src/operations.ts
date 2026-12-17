@@ -1,5 +1,7 @@
 import type {
   ExecCommand,
+  Clone,
+  CopyRef,
   MachineRef,
   MachineState,
   Operation,
@@ -13,6 +15,7 @@ import type {
 import { sizeRefusal, isId } from "@clankerbox/host-contract/traits";
 import {
   Conflict,
+  Unsizable,
   ScriptFailed,
   Internal,
   NotOffered,
@@ -21,6 +24,7 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Executed,
+  Capacity,
   HostError,
   Invalid,
   Missing,
@@ -81,6 +85,9 @@ export interface Interface {
   readonly wait: (id: string) => Effect.Effect<Report>;
   readonly cancel: (id: string) => Effect.Effect<void>;
   readonly collect: (id: string) => Effect.Effect<void>;
+  readonly checkClone: (
+    clone: Clone
+  ) => Effect.Effect<null, Internal | Capacity | Missing | Unsizable>;
   readonly read: (
     machines: readonly Ref[]
   ) => Effect.Effect<Observed, Internal>;
@@ -391,6 +398,64 @@ export const make = (
         );
       });
 
+    const room = Effect.fnUntraced(function* (
+      action: Booting | "checkClone",
+      machine: MachineRef,
+      machines: readonly MachineRef[]
+    ) {
+      const { admission } = runtime;
+
+      if (admission !== undefined) {
+        yield* Effect.flatMap(
+          heldBy(machines.filter(({ name }) => name !== machine.name)),
+          (held) =>
+            admission.admit({
+              action,
+              machine,
+              machines: [
+                ...held.filter((other) => other.machine.name !== machine.name),
+                { _tag: "booting", machine },
+              ],
+            })
+        ).pipe(
+          inTime(
+            `${action} ${machine.name}: the ${traits.runtime} runtime's admission check`
+          )
+        );
+      }
+    });
+
+    const sizeFor = (machine: MachineRef, copy?: CopyRef) => {
+      if (
+        copy !== undefined &&
+        (machine.memoryMiB < copy.memoryMiB || machine.diskGiB < copy.diskGiB)
+      ) {
+        return new Unsizable({
+          message: `this snapshot needs at least ${copy.memoryMiB} MiB of RAM and ${copy.diskGiB} GiB of disk`,
+        });
+      }
+
+      return runtime.checkSize(machine);
+    };
+
+    const checkClone = Effect.fn("Operations.checkClone")(function* ({
+      machine,
+      copy,
+      machines,
+    }: Clone) {
+      const refusal = sizeFor(machine, copy);
+
+      if (refusal !== undefined) {
+        return yield* refusal;
+      }
+
+      const handle = yield* copyHandle(copy);
+      yield* runtime.checkCopy(sizedOf(copy, handle));
+      yield* room("checkClone", machine, machines);
+
+      return null;
+    });
+
     const admitted = (
       action: Booting,
       machine: MachineRef,
@@ -400,29 +465,7 @@ export const make = (
         Effect.gen(function* () {
           yield* reaches.checkPort(action, machine);
 
-          const { admission } = runtime;
-
-          if (admission !== undefined) {
-            yield* Effect.flatMap(
-              heldBy(machines.filter(({ name }) => name !== machine.name)),
-              (held) =>
-                admission.admit({
-                  action,
-                  machine,
-                  machines: [
-                    ...held.filter(
-                      (other) => other.machine.name !== machine.name
-                    ),
-                    { _tag: "booting", machine },
-                  ],
-                })
-            ).pipe(
-              inTime(
-                `${action} ${machine.name}: the ${traits.runtime} runtime's admission check`
-              )
-            );
-          }
-
+          yield* room(action, machine, machines);
           yield* Effect.acquireRelease(
             Effect.sync(() => booting.set(machine.name, machine)),
             () => Effect.sync(() => booting.delete(machine.name))
@@ -579,6 +622,14 @@ export const make = (
         })
       );
 
+    const allocation = (machine: Sized, known: Sizes = machine) =>
+      runtime.sizes(machine).pipe(
+        inTime(
+          `the ${traits.runtime} runtime's read of ${machine.name}'s sizes`
+        ),
+        Effect.map((read) => sizedBy(known, read))
+      );
+
     const resized = (progress: Progress, step: Resize) =>
       Effect.gen(function* () {
         const { name } = step.machine;
@@ -598,6 +649,15 @@ export const make = (
           return yield* missing(traits.runtime, machine);
         }
 
+        const before = yield* allocation(machine);
+        const shrinking = sizeRefusal(traits, name, before, to);
+
+        if (shrinking !== undefined) {
+          progress.outcome = { ...progress.outcome, sizes: before };
+
+          return yield* shrinking;
+        }
+
         if (seen === "running") {
           yield* beforeLeaving(
             machine,
@@ -611,21 +671,15 @@ export const make = (
         const result = yield* Effect.exit(runtime.resize(machine, to));
 
         const given = Exit.isSuccess(result);
-        const known = given ? to : machine;
+        const known = given ? to : before;
 
-        const sizes = yield* runtime.sizes(machine).pipe(
-          inTime(`the ${traits.runtime} runtime's read of ${name}'s sizes`),
-          Effect.map((read) => sizedBy(known, read)),
+        const sizes = yield* allocation(machine, known).pipe(
           Effect.catch((error) =>
             Effect.as(
               Effect.logWarning(
                 `resize ${name}: couldn't read its sizes back, so the host keeps ${given ? "those asked" : "those it had"}: ${error.message}`
               ),
-              {
-                cpu: known.cpu,
-                memoryMiB: known.memoryMiB,
-                diskGiB: known.diskGiB,
-              }
+              known
             )
           )
         );
@@ -643,7 +697,10 @@ export const make = (
       Effect.gen(function* () {
         const { machine, source, machines, authorizedKeys, taken } = step;
 
-        const refusal = runtime.checkSize(machine);
+        const refusal = sizeFor(
+          machine,
+          source._tag === "copy" ? source.copy : undefined
+        );
 
         if (refusal !== undefined) {
           return yield* refusal;
@@ -1170,20 +1227,14 @@ export const make = (
     return {
       boot,
       baseSources,
+      checkClone,
       run,
       wait,
       cancel,
       collect,
       read: reading,
       sizes: (machine) =>
-        Effect.flatMap(machineTarget(machine), (target) =>
-          runtime.sizes(target).pipe(
-            inTime(
-              `the ${traits.runtime} runtime's read of ${machine.name}'s sizes`
-            ),
-            Effect.map((read) => sizedBy(machine, read))
-          )
-        ),
+        Effect.flatMap(machineTarget(machine), (target) => allocation(target)),
       capacity: (machines) =>
         Effect.flatMap(heldBy(machines), runtime.capacity).pipe(
           inTime(`the ${traits.runtime} runtime`)

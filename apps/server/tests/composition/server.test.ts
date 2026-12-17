@@ -92,7 +92,10 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             async () => await fetch(new URL("/favicon.ico", served.url))
           );
 
-          const { id: dev } = yield* client.createMachine(request);
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
+
           yield* Effect.forkChild(Effect.exit(client.stopMachine({ id: dev })));
           yield* stopping.entered;
 
@@ -136,7 +139,10 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           yield* seed(client);
           const stopping = firstHost(served).fake.holdNext("stop");
 
-          const { id: dev } = yield* client.createMachine(request);
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
+
           yield* Effect.forkChild(Effect.exit(client.stopMachine({ id: dev })));
           yield* stopping.entered;
 
@@ -193,7 +199,10 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const client = yield* clientOf(served.url);
 
           yield* seed(client);
-          const { id: dev } = yield* client.createMachine(request);
+
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
 
           const exec = yield* connection(served.url);
 
@@ -238,7 +247,10 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const client = yield* clientOf(url);
 
           yield* seed(client);
-          const { id: dev } = yield* client.createMachine(request);
+
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
 
           const exec = yield* Effect.forkChild(
             Effect.flip(
@@ -272,7 +284,10 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           yield* seed(client);
           const stopping = firstHost(served).fake.holdNext("stop");
 
-          const { id: dev } = yield* client.createMachine(request);
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
+
           yield* Effect.forkChild(Effect.exit(client.stopMachine({ id: dev })));
           yield* stopping.entered;
 
@@ -304,7 +319,9 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           yield* seed(client);
           const stopping = firstHost(planned).fake.holdNext("stop");
 
-          const { id: dev } = yield* client.createMachine(request);
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
 
           const wait = yield* Effect.forkChild(client.stopMachine({ id: dev }));
 
@@ -317,7 +334,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           yield* Effect.addFinalizer(() => second.crash);
           yield* stopping.release;
 
-          expect(yield* Fiber.join(wait)).toMatchObject({
+          expect((yield* Fiber.join(wait)).machine).toMatchObject({
             state: "stopped",
             phase: "settled",
           });

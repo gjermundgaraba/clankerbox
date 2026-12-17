@@ -90,8 +90,9 @@ describe("commands", () => {
           );
 
           expect(code).toBe(1);
-          expect(decodeJsonError(stdout).error).toStrictEqual({
+          expect(decodeJsonError(stdout).error).toMatchObject({
             message: "RAM budget is full",
+            operationId: "command-1",
             tag: "Capacity",
             retryable: true,
             action: "createMachine",
@@ -133,52 +134,6 @@ describe("commands", () => {
             id: "m-1",
             made: "m-1",
           });
-        })
-    );
-
-    it.effect(
-      "a Superseded error's later request is in --json, and it isn't retryable",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-          const stub = server({ snapshots: [snapshot("web")] });
-
-          stub.script("m-1", ["gone"]);
-
-          const { code, stdout } = yield* cli(
-            [...create, "--json", "--config", config],
-            { server: stub }
-          );
-
-          expect(code).toBe(1);
-          expect(decodeJsonError(stdout).error).toMatchObject({
-            tag: "Superseded",
-            by: "deleted",
-            retryable: false,
-            id: "m-1",
-          });
-        })
-    );
-
-    it.effect(
-      "a stop that a later start overtook is Superseded by what the machine was then asked to be",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-          const stub = server({ machines: [machine("dev")] });
-
-          stub.script("dev", [{ desired: "running", phase: "settled" }]);
-
-          const { code, stderr } = yield* cli(
-            ["stop", "dev", "--config", config],
-            { server: stub }
-          );
-
-          expect(code).toBe(1);
-          expect(stderr).toContain("Superseded");
-          expect(stderr).toContain("running");
         })
     );
 
@@ -251,10 +206,10 @@ describe("commands", () => {
 
           expect(made.code).toBe(0);
           expect(JSON.parse(made.stdout)).toMatchObject({
-            id: "m-1",
-            phase: "observing",
+            id: "command-1",
+            machine: { id: "m-1", phase: "observing" },
           });
-          expect(removed).toMatchObject({ code: 0, stdout: "m-1" });
+          expect(removed).toMatchObject({ code: 0, stdout: "command-2" });
           expect(stub.calls).toStrictEqual([
             "machine.create",
             "machine.delete",

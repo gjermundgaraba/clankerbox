@@ -7,7 +7,7 @@ import {
   Unsizable,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { HostError, Reading } from "@gjermundgaraba/clankerbox-sdk";
+import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Array as Arr,
   Duration,
@@ -209,7 +209,7 @@ const sandboxType = (machine: Target, sandbox: Sandbox | undefined) =>
 const reading = (
   resource: string,
   window: { readonly limit: number; readonly used: number } | null | undefined
-): Reading[] =>
+) =>
   window === undefined || window === null
     ? []
     : [{ resource, used: window.used, limit: window.limit }];
@@ -599,6 +599,20 @@ export const make = (
         }
       });
 
+    const capacity = api.limits.pipe(
+      Effect.map((now) => [
+        {
+          resource: "activeSandboxes",
+          used: now.activeSandboxes,
+          limit: now.maxActiveSandboxes,
+        },
+        ...reading("startsPerMinute", now.starts?.minute),
+        ...reading("startsPerHour", now.starts?.hour),
+        ...reading("startsPerDay", now.starts?.day),
+      ]),
+      Effect.mapError(internal("couldn't read the account's limits"))
+    );
+
     const runtime: Found = {
       traits,
       version: "api v1",
@@ -622,6 +636,16 @@ export const make = (
           Effect.mapError(internal(`couldn't search for ${machine.name}`))
         ),
       derivedCopyHandle: destination,
+      checkCopy: Effect.fn("Boat.checkCopy")(function* (copy) {
+        yield* saved.copySource(copy);
+        const full = (yield* capacity).find(({ used, limit }) => used >= limit);
+
+        if (full !== undefined) {
+          return yield* new Capacity({
+            message: `Boat has reached the account limit for ${full.resource} (${full.limit}); free capacity or wait for the limit to reset`,
+          });
+        }
+      }),
       observe: (machines) => {
         const [only] = machines;
 
@@ -651,20 +675,7 @@ export const make = (
         );
       },
 
-      capacity: () =>
-        api.limits.pipe(
-          Effect.map((now) => [
-            {
-              resource: "activeSandboxes",
-              used: now.activeSandboxes,
-              limit: now.maxActiveSandboxes,
-            },
-            ...reading("startsPerMinute", now.starts?.minute),
-            ...reading("startsPerHour", now.starts?.hour),
-            ...reading("startsPerDay", now.starts?.day),
-          ]),
-          Effect.mapError(internal("couldn't read the account's limits"))
-        ),
+      capacity: () => capacity,
       make: (machine, origin) =>
         Effect.gen(function* () {
           const type = yield* typeFor(machine, machine.name);

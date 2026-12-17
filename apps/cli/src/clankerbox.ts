@@ -13,14 +13,12 @@ import {
   start,
   stop,
 } from "./machines/commands.ts";
+import { operation, lookupRequest, getOperation } from "./operations.ts";
 import {
   createSnapshot,
-  getSnapshotOperation,
-  lookupSnapshotRequest,
   deleteSnapshot,
   getSnapshot,
   listSnapshots,
-  operation,
   snapshot,
 } from "./snapshots.ts";
 import { ssh, sshKnownHosts, sshProxy } from "./ssh.ts";
@@ -34,8 +32,8 @@ export const actionCommands = {
   resizeMachine: resize,
   deleteMachine,
   createSnapshot,
-  getSnapshotOperation,
-  lookupSnapshotRequest,
+  getOperation,
+  lookupRequest,
   listSnapshots,
   getSnapshot,
   deleteSnapshot,

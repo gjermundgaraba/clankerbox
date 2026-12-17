@@ -32,6 +32,7 @@ const app = (config: Served) =>
             boot: operations.boot,
           });
         },
+        checkClone: operations.checkClone,
         readMachines: ({ machines }) =>
           Effect.map(operations.read(machines), (observed) =>
             machines.map(({ name }) => ({

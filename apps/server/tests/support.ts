@@ -99,7 +99,7 @@ export const seed = Effect.fnUntraced(function* (
 ) {
   const { id } = yield* client.createSnapshot(spec);
   yield* eventually(
-    client.getSnapshotOperation({ id }),
+    client.getOperation({ id }),
     (op) => op.status === "published" && !op.cleanupPending
   );
 });
@@ -113,7 +113,8 @@ export const createWithLogin = Effect.fnUntraced(function* (
     setup: { script: `#!/bin/sh\n${hostKeySetup}`, timeoutSeconds: 30 },
   });
 
-  return yield* client.createMachine({ ...request, snapshot: "keyed" });
+  return (yield* client.createMachine({ ...request, snapshot: "keyed" }))
+    .machine;
 });
 
 export const at = ({ state, desired, phase }: Machine) => [

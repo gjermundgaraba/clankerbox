@@ -167,7 +167,23 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const started = yield* run(["start", id]);
         const listed = yield* run(["machines"]);
         const got = yield* run(["get", id]);
-        const removed = yield* run(["delete", id]);
+
+        const removed = yield* run([
+          "delete",
+          id,
+          "--request-id",
+          "retire",
+          "--no-wait",
+        ]);
+
+        const followed = yield* run([
+          "operation",
+          "follow",
+          removed.stdout,
+          "--json",
+        ]);
+
+        const receipt = yield* run(["operation", "lookup", "retire", "--json"]);
         const again = yield* run(["delete", id]);
         const after = yield* run(["machines"]);
 
@@ -182,7 +198,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             ["PHASE", "settled"],
           ])
         );
-        expect(removed).toMatchObject({ code: 0, stdout: id });
+        expect(removed.code).toBe(0);
+        expect(JSON.parse(followed.stdout)).toMatchObject({
+          id: removed.stdout,
+          status: "succeeded",
+          command: "delete",
+          machine: { id, state: "missing" },
+        });
+        expect(receipt.stdout).toBe(followed.stdout);
         expect(again.stderr).toContain("already gone");
         expect(after).toMatchObject({
           code: 0,
@@ -245,8 +268,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const listed = yield* run(["machines"]);
         const capacity = yield* run(["capacity", "--json"]);
 
-        expect(big).toMatchObject({ code: 0, stderr: "" });
-        expect(small).toMatchObject({ code: 0, stderr: "" });
+        expect(big).toMatchObject({
+          code: 0,
+        });
+        expect(small).toMatchObject({
+          code: 0,
+        });
         expect(yield* decodeJson(MachineJson, json.stdout)).toMatchObject({
           id: small.stdout,
           state: "running",
@@ -554,7 +581,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "with every host full a create fails as a retryable Capacity, its row says so, and capacity shows the limit",
+    "with every host full a create fails as a retryable Capacity without a machine, and capacity shows the limit",
     () =>
       Effect.gen(function* () {
         const { run, build } = yield* setUp({
@@ -566,20 +593,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const second = yield* run([...create, "--json"]);
         const { error } = decodeJsonError(second.stdout);
 
-        const id = yield* madeId(error);
-
-        const held = yield* run(["get", id, "--json"]);
+        expect(error).not.toHaveProperty("made");
+        expect(error).not.toHaveProperty("operationId");
         const capacity = yield* run(["capacity", "--json"]);
 
         expect(first).toMatchObject({ code: 0 });
         expect(error).toMatchObject({
           tag: "Capacity",
           retryable: true,
-        });
-        expect(yield* decodeJson(MachineJson, held.stdout)).toMatchObject({
-          state: "missing",
-          phase: "failed",
-          error: { _tag: "Capacity" },
         });
         expect(
           (yield* decodeJson(CapacityJson, capacity.stdout)).usage

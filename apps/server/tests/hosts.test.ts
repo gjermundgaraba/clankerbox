@@ -152,7 +152,11 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const client = yield* clientOf(served.url);
 
           yield* seed(client);
-          const { id: dev } = yield* client.createMachine(request);
+
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
+
           yield* patched(served.store, dev, { host: "flaky" });
 
           for (const _ of [1, 2]) {
@@ -391,7 +395,11 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             const report = yield* client.getCapacity();
 
             yield* seed(client);
-            const { id: dev } = yield* client.createMachine(request);
+
+            const {
+              machine: { id: dev },
+            } = yield* client.createMachine(request);
+
             yield* patched(served.store, dev, { host: "paged" });
 
             const exec = yield* Effect.flip(
@@ -440,7 +448,11 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const client = yield* clientOf(served.url);
 
           yield* seed(client);
-          const { id: dev } = yield* client.createMachine(request);
+
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
+
           yield* patched(served.store, dev, { host: "stopping" });
 
           const exec = yield* Effect.flip(
@@ -467,8 +479,14 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const ran = path.join(host.dir, "ran");
 
           yield* seed(client);
-          const { id: dev } = yield* client.createMachine(request);
-          const { id: other } = yield* client.createMachine(request);
+
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
+
+          const {
+            machine: { id: other },
+          } = yield* client.createMachine(request);
 
           const cut = yield* Effect.forkChild(
             Effect.flip(
@@ -556,7 +574,11 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const client = yield* clientOf(served.url);
 
           yield* seed(client);
-          const { id: dev } = yield* client.createMachine(request);
+
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
+
           yield* patched(served.store, dev, { host: "ending" });
 
           const executed = yield* client.execMachine({
@@ -591,7 +613,11 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const client = yield* clientOf(served.url);
 
           yield* seed(client);
-          const { id: dev } = yield* client.createMachine(request);
+
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
+
           yield* patched(served.store, dev, { host: "gone" });
 
           const report = yield* client.getCapacity();
@@ -676,7 +702,11 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const client = yield* clientOf(served.url);
 
           yield* seed(client);
-          const { id: dev } = yield* client.createMachine(request);
+
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
+
           yield* patched(served.store, dev, { host: "old" });
 
           const report = yield* client.getCapacity();

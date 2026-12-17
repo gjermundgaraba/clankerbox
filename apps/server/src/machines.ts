@@ -1,5 +1,5 @@
 import type { MachineState, Report } from "@clankerbox/host-contract";
-import { newId, sizeRefusal } from "@clankerbox/host-contract/traits";
+import { newId } from "@clankerbox/host-contract/traits";
 import {
   Internal,
   Conflict,
@@ -24,7 +24,8 @@ import type {
   ExecRequest,
   ListFilter,
   Machine,
-  ResizeRequest,
+  MachineOperation,
+  actionsByName,
   SnapshotSource,
   SnapshotOperation,
   Sizes,
@@ -41,7 +42,12 @@ import {
 } from "effect";
 import type { Duration, Scope } from "effect";
 
-import { effectiveBuild, originalRequest, previous } from "./builds.ts";
+import {
+  effectiveBuild,
+  originalRequest,
+  previous,
+  isBuild,
+} from "./builds.ts";
 import type { BuildRequest } from "./builds.ts";
 import { advancing } from "./chart.ts";
 import type { CopyRow } from "./copy-chart.ts";
@@ -61,10 +67,14 @@ import type { MachineEvent, MachineRow, Move, Wish } from "./machine-chart.ts";
 import { machineOf, readStates, stateIn, stateOf } from "./machine-view.ts";
 import { collect, cutShort, poll, unreported } from "./operations.ts";
 import { placing } from "./placement.ts";
-import { machineStep, refOf } from "./steps.ts";
+import { machineStep, refOf, others, copyRefOf } from "./steps.ts";
 import type { Build } from "./steps.ts";
 import { notFound, readUntil, Store } from "./store.ts";
-import type { Interface as StoreInterface, OperationOn } from "./store.ts";
+import type {
+  Interface as StoreInterface,
+  OperationOn,
+  Submission,
+} from "./store.ts";
 
 export interface Settings {
   readonly recheck: Duration.Duration;
@@ -72,6 +82,13 @@ export interface Settings {
   readonly authorizedKeys: string;
   readonly hookTimeoutSeconds: number;
 }
+
+type Request<N extends keyof typeof actionsByName> =
+  (typeof actionsByName)[N]["input"]["Type"];
+
+type Change<
+  N extends "startMachine" | "stopMachine" | "resizeMachine" | "deleteMachine",
+> = (input: Request<N>) => Effect.Effect<MachineOperation, Declared<N>>;
 
 export interface Interface {
   readonly list: (
@@ -82,8 +99,8 @@ export interface Interface {
     holdSeconds?: number
   ) => Effect.Effect<Machine, Declared<"getMachine">>;
   readonly create: (
-    request: CreateRequest
-  ) => Effect.Effect<Machine, Answered<"createMachine">>;
+    request: Request<"createMachine">
+  ) => Effect.Effect<MachineOperation, Answered<"createMachine">>;
   readonly makeBuilder: (
     request: BuildRequest
   ) => Effect.Effect<SnapshotOperation, Answered<"createSnapshot">>;
@@ -93,18 +110,10 @@ export interface Interface {
   readonly discardBuilder: (
     id: string
   ) => Effect.Effect<void, NotFound | Internal>;
-  readonly start: (
-    id: string
-  ) => Effect.Effect<Machine, Declared<"startMachine">>;
-  readonly stop: (
-    id: string
-  ) => Effect.Effect<Machine, Declared<"stopMachine">>;
-  readonly resize: (
-    request: ResizeRequest
-  ) => Effect.Effect<Machine, Declared<"resizeMachine">>;
-  readonly delete: (
-    id: string
-  ) => Effect.Effect<Machine | null, Declared<"deleteMachine">>;
+  readonly start: Change<"startMachine">;
+  readonly stop: Change<"stopMachine">;
+  readonly resize: Change<"resizeMachine">;
+  readonly delete: Change<"deleteMachine">;
   readonly exec: (
     request: ExecRequest
   ) => Effect.Effect<Executed, Answered<"execMachine">>;
@@ -333,19 +342,40 @@ export const make = (
         return true;
       });
 
-    const sizesRead = (found: MachineRow) =>
-      hosts
-        .call(found.host, (api) => api.readSizes({ machine: refOf(found) }))
-        .pipe(
-          Effect.matchEffect({
-            onFailure: ({ message }) =>
-              Effect.logWarning(
-                `couldn't read the sizes of ${found.name}, so it keeps those it has: ${message}`
-              ),
-            onSuccess: (sizes) =>
-              Effect.asVoid(applying(found.name, { type: "sized", sizes })),
-          })
-        );
+    const recoveredResize = Effect.fnUntraced(function* (
+      found: MachineRow,
+      to: Sizes,
+      error: Internal
+    ) {
+      const sizes = Option.getOrUndefined(
+        yield* Effect.option(
+          hosts.call(found.host, (api) =>
+            api.readSizes({ machine: refOf(found) })
+          )
+        )
+      );
+
+      if (
+        sizes !== undefined &&
+        sizes.cpu === to.cpu &&
+        sizes.diskGiB === to.diskGiB &&
+        sizes.memoryMiB === to.memoryMiB
+      ) {
+        return yield* stored(found.name, {
+          type: "reported",
+          status: "done",
+          outcome: { sizes },
+          at: yield* DateTime.now,
+        });
+      }
+
+      return yield* stored(found.name, {
+        type: "reported",
+        status: "failed",
+        outcome: sizes === undefined ? {} : { sizes },
+        error,
+      });
+    });
 
     const following = (
       found: MachineRow,
@@ -411,7 +441,13 @@ export const make = (
               `machine ${name}'s ${op.kind} is gone from host ${op.host}`
             );
 
-            const written = yield* stored(name, {
+            if (op.kind === "resize") {
+              yield* recoveredResize(found, op.to, unreported(op, heard.why));
+
+              return yield* collect(hosts, op);
+            }
+
+            yield* stored(name, {
               type: "lost",
               error:
                 found.owner === undefined
@@ -425,10 +461,6 @@ export const make = (
                             } could not be confirmed; check the host`,
                     }),
             });
-
-            if (written && op.kind === "resize") {
-              yield* sizesRead(found);
-            }
 
             return yield* collect(hosts, op);
           }
@@ -577,16 +609,18 @@ export const make = (
         source: { type: "snapshot", name, copy: held.name } as const,
         platform: held.platform,
         host: checkHost(name, held, sizes),
+        copy: copyRefOf(held),
         untried: [],
       };
     });
 
     const plan = Effect.fnUntraced(function* (
-      { source, host, untried }: Effect.Success<ReturnType<typeof resolve>>,
+      resolved: Effect.Success<ReturnType<typeof resolve>>,
       sizes: Sizes,
       owner?: string,
       labels?: CreateRequest["labels"]
     ) {
+      const { source, host, untried } = resolved;
       const info = yield* host;
       const name = `${owner === undefined ? "machine" : "builder"}-${newId()}`;
 
@@ -617,6 +651,40 @@ export const make = (
         unasked: undefined,
       };
 
+      if (owner === undefined && "copy" in resolved) {
+        const { machines } = yield* others(store, created);
+        const { copy } = resolved;
+        yield* hosts
+          .call(info.id, (api) =>
+            api.checkClone({ copy, machines, machine: refOf(created) })
+          )
+          .pipe(
+            Effect.catchTags({
+              Missing: () => {
+                const error = new NotBuilt({
+                  snapshot: source.name,
+                  message: `snapshot ${source.name} is missing from its host; rebuild it`,
+                });
+
+                return Effect.andThen(
+                  advancing(store, copyChart)(copy.name, {
+                    type: "missing",
+                    host: info.id,
+                    error,
+                  }),
+                  Effect.fail(error)
+                );
+              },
+              Incompatible: ({ message }) =>
+                Effect.fail(new Action.Unavailable({ message })),
+              Unanswered: ({ message }) =>
+                Effect.fail(new Action.Unavailable({ message })),
+              Unsent: ({ message }) =>
+                Effect.fail(new Action.Unavailable({ message })),
+            })
+          );
+      }
+
       const first = {
         id: newId(),
         boot: info.boot,
@@ -634,28 +702,76 @@ export const make = (
       return drive(name);
     };
 
+    const submit = (
+      requestId: string,
+      original: string,
+      submission: Submission
+    ) => {
+      const id = newId();
+
+      return store.submit({ id, requestId, original }, submission).pipe(
+        Effect.tap((accepted) =>
+          accepted.id === id ? drive(accepted.machine.id) : Effect.void
+        ),
+        Effect.uninterruptible
+      );
+    };
+
     const create = Effect.fn("Machines.create")(function* ({
+      requestId,
       snapshot,
       labels,
       ...sizes
-    }: CreateRequest) {
-      const resolved = yield* resolve(
-        { type: "snapshot", name: snapshot },
-        sizes
+    }: Request<"createMachine">) {
+      const original = store.fingerprint(
+        JSON.stringify([
+          "create",
+          snapshot,
+          sizes.cpu,
+          sizes.memoryMiB,
+          sizes.diskGiB,
+          labels === undefined
+            ? null
+            : Object.keys(labels)
+                .toSorted()
+                .map((key) => [key, labels[key]]),
+        ])
       );
 
-      const { created, first, untried } = yield* plan(
-        resolved,
-        sizes,
-        undefined,
-        labels
+      const lookup = Effect.gen(function* () {
+        const prior = previous(
+          Option.getOrUndefined(yield* store.findReceipt(requestId)),
+          { requestId, original },
+          (op): op is MachineOperation => "command" in op
+        );
+
+        return prior instanceof Conflict ? yield* prior : prior;
+      });
+
+      const prior = yield* lookup;
+
+      if (prior !== undefined) {
+        return prior;
+      }
+
+      const placement = yield* Effect.result(
+        Effect.flatMap(
+          resolve({ type: "snapshot", name: snapshot }, sizes),
+          (resolved) => plan(resolved, sizes, undefined, labels)
+        )
       );
 
-      return yield* store.insertMachine(created, first).pipe(
-        Effect.tap(() => dispatch(created.name, { build: undefined, untried })),
-        Effect.map((made) => machineOf(made)),
-        Effect.uninterruptible
-      );
+      if (Result.isFailure(placement)) {
+        return (yield* lookup) ?? (yield* placement.failure);
+      }
+
+      const { created, first } = placement.success;
+
+      return yield* submit(requestId, original, {
+        command: "create",
+        row: created,
+        read: first,
+      });
     });
 
     const makeBuilder = Effect.fn("Machines.makeBuilder")(function* (
@@ -668,8 +784,8 @@ export const make = (
       const lookup = Effect.flatMap(store.findReceipt(requestId), (found) => {
         const prior = previous(
           Option.getOrUndefined(found),
-          requestId,
-          original
+          { requestId, original },
+          isBuild
         );
 
         return prior instanceof Conflict
@@ -789,32 +905,24 @@ export const make = (
           );
       });
 
-    const resize = (request: ResizeRequest) =>
-      Effect.gen(function* () {
-        const { id, ...sizes } = request;
-        const found = yield* row(id);
-        const info = hosts.known(found.host);
-
-        if (
-          info !== undefined &&
-          machineChart.stageOf(found.state) === "made"
-        ) {
-          const refusal = sizeRefusal(info.traits, id, found, sizes);
-
-          if (refusal !== undefined) {
-            return yield* refusal;
-          }
-        }
-
-        const { next, moved } = yield* recorded(id, {
-          type: "resize",
-          sizes,
-        });
-
-        return moved || machineChart.stageOf(next.state) === "deleting"
-          ? machineOf(next)
-          : yield* unmade(next);
-      });
+    const change = (
+      command: "start" | "stop" | "resize" | "delete",
+      { id: name, requestId }: Request<"startMachine">,
+      event: Extract<MachineEvent, { type: "ask" | "delete" | "resize" }>
+    ) =>
+      submit(
+        requestId,
+        store.fingerprint(
+          JSON.stringify([
+            command,
+            name,
+            event.type === "resize"
+              ? [event.sizes.cpu, event.sizes.memoryMiB, event.sizes.diskGiB]
+              : null,
+          ])
+        ),
+        { command, name, event }
+      );
 
     const read = (id: string) =>
       Effect.flatMap(row(id), (found) =>
@@ -895,18 +1003,13 @@ export const make = (
       ),
       create,
       makeBuilder,
-      start: Effect.fn("Machines.start")((id) =>
-        Effect.andThen(visible(id), asked(id, "running"))
-      ),
-      stop: Effect.fn("Machines.stop")((id) =>
-        Effect.andThen(visible(id), asked(id, "stopped"))
-      ),
-      resize: Effect.fn("Machines.resize")((request) =>
-        Effect.andThen(visible(request.id), resize(request))
-      ),
-      delete: Effect.fn("Machines.delete")((id) =>
-        Effect.andThen(visible(id), remove(id))
-      ),
+      start: (input) =>
+        change("start", input, { type: "ask", desired: "running" }),
+      stop: (input) =>
+        change("stop", input, { type: "ask", desired: "stopped" }),
+      resize: ({ id, requestId, ...sizes }) =>
+        change("resize", { id, requestId }, { type: "resize", sizes }),
+      delete: (input) => change("delete", input, { type: "delete" }),
       exec: Effect.fn("Machines.exec")(exec),
       capacity: capacity(store, hosts).pipe(
         Effect.withSpan("Machines.capacity")
