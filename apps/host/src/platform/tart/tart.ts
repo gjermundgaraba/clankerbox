@@ -693,11 +693,15 @@ export const make = (
         }
       });
 
-    const inactive = (vm: string) =>
+    const inactive = (vm: string, includeRuns = false) =>
       Effect.gen(function* () {
         const { stdout } = yield* processList;
 
         if (
+          (includeRuns &&
+            tartRuns(stdout, settings.binary).some((process) =>
+              names(process, vm)
+            )) ||
           stdout
             .split("\n")
             .some(
@@ -852,7 +856,7 @@ export const make = (
         reported,
         run,
         call,
-        inactive
+        (vm) => inactive(vm, true)
       );
 
       return {

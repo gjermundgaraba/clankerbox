@@ -91,16 +91,27 @@ export const make = Effect.fnUntraced(function* (
       Effect.mapError(() => failure("interrupted"))
     );
 
-  const discard = (vm: string) =>
-    inactive(vm).pipe(
-      Effect.andThen(
-        call(["delete", vm], `delete ${vm}`, [0, 2]).pipe(
-          inTime("Tart import removal"),
-          Effect.mapError(access),
-          Effect.asVoid
-        )
-      )
-    );
+  const discard = Effect.fnUntraced(function* (vm: string) {
+    yield* inactive(vm);
+
+    const { exitCode } = yield* call(
+      ["delete", vm],
+      `delete ${vm}`,
+      [0, 2]
+    ).pipe(inTime("Tart import removal"), Effect.mapError(access));
+
+    if (exitCode === 2) {
+      if (
+        yield* fs.exists(home.runLock(vm)).pipe(Effect.mapError(localError))
+      ) {
+        return yield* access();
+      }
+
+      yield* fs
+        .remove(home.directory(vm), { recursive: true, force: true })
+        .pipe(Effect.mapError(localError));
+    }
+  });
 
   const remove = (key: string) =>
     Effect.andThen(discard(cache + key), unlink(ready(key)));

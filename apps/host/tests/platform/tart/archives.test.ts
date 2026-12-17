@@ -271,9 +271,24 @@ layer(NodeServices.layer)((it) => {
           b.elsewhere.clear();
         }
 
+        b.hooks.delete = () => ({ exitCode: 2 });
+        expect(yield* Effect.flip(open(b))).toMatchObject({ reason: "access" });
+        expect(b.vms.has(source)).toBe(true);
+        delete b.hooks.delete;
+
+        rmSync(path.join(b.dirOf(source), "config.json"));
+        b.elsewhere.add({
+          name: "tart",
+          args: `tart run --no-graphics ${source}`,
+        });
+        expect(yield* Effect.flip(open(b))).toMatchObject({
+          reason: "interrupted",
+        });
+        expect(existsSync(b.dirOf(source))).toBe(true);
+        b.elsewhere.clear();
         const restarted = yield* open(b);
         expect(readdirSync(staged)).toStrictEqual([]);
-        expect(b.vms.has(source)).toBe(false);
+        expect(existsSync(b.dirOf(source))).toBe(false);
         yield* restarted.shared.make(
           { ...machine, name: "next" },
           copy,
