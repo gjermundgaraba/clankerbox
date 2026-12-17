@@ -143,6 +143,8 @@ export interface Activation {
 export interface Command {
   readonly argv: readonly string[];
   readonly stdin?: string | undefined;
+  readonly input?: Stream.Stream<Uint8Array> | undefined;
+  readonly beforeDispatch?: Effect.Effect<void> | undefined;
 }
 
 export interface Execution {
@@ -225,6 +227,9 @@ export interface Interface {
   readonly start: (
     machine: Target
   ) => Effect.Effect<void, RoomError | StateError>;
+  readonly settle?: Effect.Effect<
+    Command & { readonly argv: readonly [string, ...string[]] }
+  >;
   readonly stop: (machine: Target) => Effect.Effect<void, RuntimeError>;
   readonly delete: (
     machine: Identity & { readonly handle: Handle | undefined }

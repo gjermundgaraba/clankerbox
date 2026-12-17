@@ -117,8 +117,6 @@ const shutdownWait = Duration.minutes(1);
 
 const forcedStopWait = Duration.seconds(10);
 
-const settleWait = Duration.seconds(30);
-
 export const settleScript = [
   "set -eu",
   `root=\${CLANKERBOX_ROOT-}`,
@@ -535,33 +533,6 @@ export const make = (
       );
     };
 
-    const settled = (machine: Target) =>
-      Effect.gen(function* () {
-        const vm = machine.handle;
-        const stamp = macosDateArgument(yield* DateTime.now);
-
-        yield* expect(
-          yield* tartExec(vm, [
-            "sudo",
-            "-n",
-            "/bin/sh",
-            "-c",
-            settleScript,
-            "clankerbox-settle",
-            stamp,
-          ]),
-          `tart exec ${vm} setting the guest's clock and resolvers`
-        );
-      }).pipe(
-        timeoutFail(
-          settleWait,
-          () =>
-            new Internal({
-              message: `${machine.name}'s guest didn't take the host's clock and resolvers within ${Duration.format(settleWait)}`,
-            })
-        )
-      );
-
     const halted = (vm: string, wait: Duration.Duration) =>
       running(vm).pipe(
         Effect.repeat({
@@ -641,11 +612,8 @@ export const make = (
         yield* started(vm, since);
       });
 
-    const booted = (machine: Target) =>
-      Effect.andThen(launch(machine), ready(machine));
-
     const boot = (machine: Target) =>
-      Effect.andThen(booted(machine), settled(machine));
+      Effect.andThen(launch(machine), ready(machine));
 
     const stop = (machine: Target) =>
       Effect.gen(function* () {
@@ -945,12 +913,17 @@ export const make = (
           if (observed === "stopped") {
             yield* boot(machine);
           }
-
-          if (observed === "running") {
-            yield* settled(machine);
-          }
         })
       ),
+      settle: Effect.map(DateTime.now, (now) => ({
+        argv: [
+          "/bin/sh",
+          "-c",
+          settleScript,
+          "clankerbox-settle",
+          macosDateArgument(now),
+        ] as const,
+      })),
       stop: Effect.fn("Tart.stop")(stop),
       delete: Effect.fn("Tart.delete")((machine) =>
         machine.handle === undefined ? Effect.void : removed(machine.handle)
@@ -1008,13 +981,13 @@ export const make = (
           )
         )
       ),
-      exec: Effect.fn("Tart.exec")((machine, { argv, stdin }) => {
+      exec: Effect.fn("Tart.exec")((machine, command) => {
         const vm = machine.handle;
 
         return inGuest.exec(
           settings.binary,
-          ["exec", "-i", vm, "sudo", "-n", "--", ...argv],
-          stdin,
+          ["exec", "-i", vm, "sudo", "-n", "--", ...command.argv],
+          command,
           `tart exec ${vm}`
         );
       }),

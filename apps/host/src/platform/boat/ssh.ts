@@ -108,7 +108,9 @@ export const make = (dir: string) =>
           );
 
         const knownHosts = `${work}/known_hosts`;
-        const log = `${work}/ssh.log`;
+
+        const log =
+          command.input === undefined ? `${work}/ssh.log` : "/dev/null";
 
         yield* files(
           `write ${knownHosts}`,
@@ -154,7 +156,7 @@ export const make = (dir: string) =>
             pin.host,
             remoteCommand(command),
           ],
-          command.stdin,
+          command,
           `ssh to ${alias}`
         );
 
@@ -170,6 +172,10 @@ export const make = (dir: string) =>
       command: Command
     ): Effect.Effect<Execution, Internal, Scope.Scope> =>
       Effect.gen(function* () {
+        if (command.input !== undefined) {
+          return (yield* attempt(alias, yield* pins.fresh, command)).execution;
+        }
+
         const scope = yield* Effect.scope;
         const pin = yield* pins.last;
         const first = yield* attempt(alias, pin, command);
