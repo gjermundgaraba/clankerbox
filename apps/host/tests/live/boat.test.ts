@@ -4,6 +4,7 @@ import path from "node:path";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
+import { version } from "@gjermundgaraba/clankerbox-sdk";
 import {
   read,
   scratch,
@@ -14,8 +15,9 @@ import { Hex } from "effect/encoding";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
+import { connected, provisioner } from "../../src/connection.ts";
 import { runCommand } from "../../src/exec.ts";
-import { identify, prepare, prepareBase } from "../../src/guest.ts";
+import { newIdentity, prepare, prepareBase, rotate } from "../../src/guest.ts";
 import * as Api from "../../src/platform/boat/api.ts";
 import type { BoatType, Sandbox, SshKey } from "../../src/platform/boat/api.ts";
 import * as Boat from "../../src/platform/boat/boat.ts";
@@ -527,14 +529,16 @@ describe.runIf(live)("boat, against the real account", () => {
           }).pipe(Effect.orDie)
         );
 
-        const context = yield* Layer.build(
+        const connect = Layer.build(
           Boat.layer(settings(dir), {
             id: host,
             stateDir: path.join(dir, "state"),
           })
-        );
+        ).pipe(Effect.map(Context.get(Runtime)));
 
-        const runtime = Context.get(context, Runtime);
+        const runtime = yield* connect;
+        const guest = connected(runtime);
+        const provision = yield* provisioner(runtime);
 
         expect(runtime.checkSize(initialSizes)).toBeUndefined();
 
@@ -542,12 +546,6 @@ describe.runIf(live)("boat, against the real account", () => {
           Effect.map(
             boat.sshKey(machine.handle, identity.publicKey),
             ({ hostKey }) => hostKey.split(" ").slice(0, 2).join(" ")
-          );
-
-        const whoami = (machine: Target) =>
-          Effect.map(
-            runCommand(runtime, { machine, argv: ["whoami"], user: "admin" }),
-            ({ output }) => output.trim()
           );
 
         const source = {
@@ -566,24 +564,48 @@ describe.runIf(live)("boat, against the real account", () => {
 
         note("sandbox", made.handle);
 
-        yield* prepareBase(runtime, ci);
-        yield* identify(runtime, ci);
+        yield* provision(ci);
+        yield* prepareBase(guest, ci);
+        yield* rotate(guest, ci);
 
-        const started = yield* prepare(runtime, ci);
-
-        yield* finding(
-          `after the base script and the identity script, the start script's host key ${started === (yield* providerKey(ci)) ? "equals" : "differs from"} the one /sshkey answers, and the guest runs commands as ${yield* whoami(ci)}`
-        );
+        const started = yield* prepare(guest, ci, "builder");
         expect(started).toBe(yield* providerKey(ci));
-        expect(yield* whoami(ci)).toBe("admin");
+
+        const platform = yield* runCommand(guest, {
+          machine: ci,
+          argv: ["uname", "-srm"],
+        });
+
+        expect(platform.exitCode).toBe(0);
+        expect(platform.output.trim()).toMatch(
+          /^Linux [^ ]+ (?:x86_64|aarch64)$/u
+        );
+        yield* finding(
+          `Boat ${runtime.version}, ${platform.output.trim()}: verified guest ${version} on ${ci.name} (${ci.instance}); the start script's host key matches /sshkey`
+        );
+
+        const reconnected = yield* Effect.scoped(
+          Effect.flatMap(connect, (fresh) =>
+            runCommand(connected(fresh), {
+              machine: ci,
+              argv: ["whoami"],
+              user: "admin",
+            })
+          )
+        );
+
+        expect(reconnected).toMatchObject({ exitCode: 0, output: "admin\n" });
+        yield* finding(
+          "a fresh host connection verified the same guest and ran whoami as admin"
+        );
 
         yield* runtime.stop(ci);
         yield* runtime.start(ci);
 
-        const warm = yield* prepare(runtime, ci);
+        const warm = yield* prepare(guest, ci, "builder");
 
         yield* finding(
-          `a stop then a start kept the host key: ${warm === started}`
+          `the guest verified after stop and start; kept the host key: ${warm === started}`
         );
 
         yield* runtime.stop(ci);
@@ -594,7 +616,7 @@ describe.runIf(live)("boat, against the real account", () => {
 
         yield* runtime.start(ci);
 
-        const cold = yield* prepare(runtime, ci);
+        const cold = yield* prepare(guest, ci, "builder");
 
         yield* finding(
           `a stopped resize to default reads ${resized.cpu} vCPUs and ${resized.memoryMiB} MiB; the start after it gave ${cold === started ? "the same" : "a new"} host key, which ${cold === (yield* providerKey(ci)) ? "equals" : "differs from"} /sshkey's`
@@ -633,9 +655,32 @@ describe.runIf(live)("boat, against the real account", () => {
 
         note("sandbox", created.handle);
 
-        yield* identify(runtime, copy);
+        const marker = `/tmp/cbx-refused-${nonce()}`;
 
-        const copyKey = yield* prepare(runtime, copy);
+        const refused = yield* Effect.flip(
+          runCommand(guest, { machine: copy, argv: ["touch", marker] })
+        );
+
+        expect(refused).toMatchObject({
+          _tag: "GuestUnavailable",
+          reason: "identity",
+        });
+
+        yield* provision(copy);
+        yield* rotate(guest, copy);
+        yield* newIdentity(guest, copy);
+
+        const copyKey = yield* prepare(guest, copy);
+
+        const absent = yield* runCommand(guest, {
+          machine: copy,
+          argv: ["test", "!", "-e", marker],
+        });
+
+        expect(absent.exitCode).toBe(0);
+        yield* finding(
+          `the inherited builder identity was refused without running touch; verified guest ${version} on ${copy.name} (${copy.instance}) after enrollment`
+        );
 
         yield* finding(
           `the new machine's start script key ${copyKey === (yield* providerKey(copy)) ? "equals" : "differs from"} /sshkey's, ${copyKey === started ? "the same as" : "unlike"} its source's`
@@ -705,6 +750,8 @@ describe.runIf(live)("boat, against the real account", () => {
           Effect.ignore(runtime.delete(machine))
         );
 
+        const provision = yield* provisioner(runtime);
+        yield* provision(machine);
         expect(yield* endsACutCommand(runtime, machine, finding)).toStrictEqual(
           ended
         );

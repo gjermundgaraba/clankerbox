@@ -33,8 +33,9 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
+import { connected, provisioner } from "../../src/connection.ts";
 import { runCommand } from "../../src/exec.ts";
-import { identify, prepare, prepareBase, runSetup } from "../../src/guest.ts";
+import { prepare, prepareBase, rotate, runSetup } from "../../src/guest.ts";
 import * as BoatApi from "../../src/platform/boat/api.ts";
 import {
   BoatSettings,
@@ -114,6 +115,19 @@ const made = (runtime: Interface, name: string) =>
     return { ...machine, handle };
   });
 
+const enrolled = Effect.fnUntraced(function* (
+  runtime: Interface,
+  machine: Target
+) {
+  const provision = yield* provisioner(runtime).pipe(
+    Effect.provide(NodeServices.layer)
+  );
+
+  yield* provision(machine);
+
+  return connected(runtime);
+});
+
 const rootOf = (boat: FakeBoat, handle: string) =>
   boat.sandboxes.get(handle)?.root ?? "";
 
@@ -154,8 +168,10 @@ describe("the boat runtime over fake boat", () => {
           const token = "cbx-setup-5b1d07e3";
           const script = `#!/bin/sh\necho ${token} >"$HOME/setup-ran"\n`;
 
-          yield* prepareBase(runtime, machine);
-          yield* runSetup(runtime, machine, { script }, undefined);
+          const guest = yield* enrolled(runtime, machine);
+          yield* prepareBase(guest, machine);
+          yield* rotate(guest, machine);
+          yield* runSetup(guest, machine, { script }, undefined);
 
           expect(
             readFileSync(
@@ -295,15 +311,13 @@ describe("the boat runtime over fake boat", () => {
           const machine = yield* made(runtime, "dev");
           const before = hostKeyOf(boat, machine.handle);
 
-          yield* identify(runtime, machine);
+          const guest = yield* enrolled(runtime, machine);
+          yield* rotate(guest, machine);
 
           const after = hostKeyOf(boat, machine.handle);
 
           expect(after).not.toBe(before);
-          expect(yield* prepare(runtime, machine)).toBe(after);
-          expect(
-            boat.calls.filter((line) => line.includes("/sshkey 200"))
-          ).toHaveLength(2);
+          expect(yield* prepare(guest, machine)).toBe(after);
         })
       ),
     30_000
@@ -315,6 +329,7 @@ describe("the boat runtime over fake boat", () => {
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
           const machine = yield* made(runtime, "dev");
+          const guest = yield* enrolled(runtime, machine);
           const key = hostKeyOf(boat, machine.handle);
           const warm = boat.calls.length;
 
@@ -343,7 +358,7 @@ describe("the boat runtime over fake boat", () => {
           expect(startsSince(boat, cold)).toBe(1);
           expect(hostKeyOf(boat, machine.handle)).not.toBe(key);
 
-          const ran = yield* runCommand(runtime, {
+          const ran = yield* runCommand(guest, {
             machine,
             argv: ["/bin/sh", "-c", "echo cold"],
           });
@@ -501,17 +516,22 @@ describe("the boat runtime over fake boat", () => {
         Effect.gen(function* () {
           const source = yield* made(runtime, "dev");
 
-          yield* runCommand(runtime, {
+          const guest = yield* enrolled(runtime, source);
+
+          yield* runCommand(guest, {
             machine: source,
             argv: ["/bin/sh", "-c", 'echo kept >"$CLANKERBOX_ROOT/marker"'],
           });
           yield* runtime.stop(source);
 
           const refused = yield* Effect.flip(
-            runCommand(runtime, { machine: source, argv: ["true"] })
+            runCommand(guest, { machine: source, argv: ["true"] })
           );
 
-          expect(refused.message).toContain("Connection refused");
+          expect(refused).toMatchObject({
+            _tag: "GuestUnavailable",
+            reason: "transport",
+          });
 
           const build = { name: "build", instance: instanceOf("build") };
           const handle = yield* runtime.publish(source, build);
@@ -559,12 +579,11 @@ describe("the boat runtime over fake boat", () => {
             copy: { ...build, ...initialSizes, handle },
           } as const;
 
-          const name = "working";
           const from = boat.calls.length;
 
           const machine = {
-            name,
-            instance: instanceOf(name),
+            name: source.name,
+            instance: instanceOf("working"),
             ...grownSizes,
           };
 
@@ -574,6 +593,22 @@ describe("the boat runtime over fake boat", () => {
           expect(
             yield* restarted.sizes({ ...machine, handle: copy.handle })
           ).toStrictEqual(grownSizes);
+
+          const inherited = yield* Effect.flip(
+            runCommand(connected(restarted), {
+              machine: { ...machine, handle: copy.handle },
+              argv: [
+                "/bin/sh",
+                "-c",
+                'echo overwritten >"$CLANKERBOX_ROOT/marker"',
+              ],
+            })
+          );
+
+          expect(inherited).toMatchObject({
+            _tag: "GuestUnavailable",
+            reason: "identity",
+          });
           expect(
             readFileSync(path.join(rootOf(boat, copy.handle), "marker"), "utf8")
           ).toBe("kept\n");
