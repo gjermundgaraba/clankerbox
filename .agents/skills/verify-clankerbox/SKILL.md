@@ -170,7 +170,7 @@ fixed; the next recheck that reads it finds it stopped, and the row rests
 make the machine anyway 5 seconds later, as `landed <machine>` on fixed. The
 failed make's undo searches for the machine well within that and finds nothing,
 so the row rests undone with its instance retired, and the host's sweep deletes
-the machine at the first recheck after it lands, logging `sweep: deleting machine <instance> (<handle>), which the control plane retired` in
+the machine at the first recheck after it lands, logging `sweep: deleted machine <instance> (<handle>), which landed at fixed after its delete` in
 `host-<id>.log`, and `delete <instance>` in `runtime-calls.txt` on fixed.
 `fault.sh <run> quota <id> on|off` has the host's fake refuse every make for
 want of room until it is off, which a create reads as `Capacity`.
