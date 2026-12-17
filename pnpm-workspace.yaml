@@ -6,6 +6,7 @@ packages:
 catalogMode: prefer
 saveExact: true
 catalog:
+  "@aws-sdk/client-s3": 3.1191.0
   "@effect/platform-node": 4.2.0
   "@clanker-stuff/oxlint-config": 0.6.1
   "@effect/tsgo": 0.74.4
