@@ -157,6 +157,25 @@ export class ScriptFailed extends Schema.TaggedError<
   { httpApiStatus: 422 }
 ) {}
 
+export class TransferFailed extends Schema.TaggedError<
+  TransferFailed,
+  { readonly brand: unique symbol }
+>()(
+  "TransferFailed",
+  {
+    message: Schema.String,
+    reason: Schema.Literals([
+      "access",
+      "incompatible",
+      "space",
+      "interrupted",
+      "integrity",
+    ]),
+    ...where,
+  },
+  { httpApiStatus: 422 }
+) {}
+
 /** A full host may free up. A terminal failure needs a fresh request ID. */
 export class Capacity extends Schema.TaggedError<
   Capacity,
@@ -220,6 +239,7 @@ export const hostErrors = [
   Unsizable,
   ScriptFailed,
   Capacity,
+  TransferFailed,
   Unavailable,
   Internal,
 ] as const;
@@ -270,6 +290,7 @@ export const retryable = (error: ClankerboxError): boolean =>
       WrongState: () => false,
       Unsizable: () => false,
       ScriptFailed: () => false,
+      TransferFailed: () => false,
       Capacity: ({ terminal }) => terminal !== true,
       Unavailable: ({ readOnly }) => readOnly,
       Internal: () => false,

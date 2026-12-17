@@ -229,11 +229,21 @@ export const Snapshot = Schema.Struct({
 
 export type Snapshot = typeof Snapshot.Type;
 
+/** Bytes transferred in the current phase. */
+export const Transfer = Schema.Struct({
+  phase: Schema.Literals(["upload", "verify", "download"]),
+  done: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  total: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+export type Transfer = typeof Transfer.Type;
+
 /** Follow by ID, independent of later changes to the name. Publication need not wait for cleanup. */
 export const SnapshotOperation = Schema.Struct({
   id: Schema.String,
   name: Name,
   createdAt: Schema.DateTimeUtcFromString,
+  transfer: Schema.optionalKey(Transfer),
   status: Schema.Literals(["building", "published", "failed"]),
   step: Schema.Literals([
     "make",
@@ -254,6 +264,7 @@ export const MachineOperation = Schema.Struct({
   id: Schema.String,
   command: Schema.Literals(["create", "start", "stop", "resize", "delete"]),
   machine: Machine,
+  transfer: Schema.optionalKey(Transfer),
   status: Schema.Literals(["pending", "succeeded", "failed"]),
   error: Schema.optionalKey(HostError),
 }).annotate({ identifier: "MachineOperation" });

@@ -13,6 +13,7 @@ import {
   NotFound,
   NotMade,
   NotOffered,
+  TransferFailed,
   Unconfirmed,
   Unsizable,
   WrongState,
@@ -92,6 +93,7 @@ const machineId = Schema.Struct({ id: Name, requestId: RequestId });
 
 const creating = [
   Capacity,
+  TransferFailed,
   Invalid,
   Unsizable,
   Conflict,
