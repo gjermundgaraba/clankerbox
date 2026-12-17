@@ -14,62 +14,20 @@ import { expect } from "vite-plus/test";
 import { archives } from "../../src/platform/archives/archives.ts";
 import { CompletionRefused } from "../../src/platform/archives/store.ts";
 import type { Store } from "../../src/platform/archives/store.ts";
+import { storage } from "./archives/store.ts";
 
 const interrupted = Effect.fail(
   new TransferFailed({ reason: "interrupted", message: "disconnected" })
 );
 
-const valid = () => Effect.void;
+const valid = { suffix: ".smolmachine", validate: () => Effect.void };
 const quiet = () => undefined;
 
-const storage = Effect.fnUntraced(function* () {
+const fixture = Effect.fnUntraced(function* () {
   const dir = yield* scratch;
   const file = `${dir}/source`;
   yield* write(file, "pack");
-  const objects = new Map<string, Uint8Array>();
-  const uploads = new Map<string, Uint8Array>();
-
-  const store: Store = {
-    scope: "tenant",
-    initiate: (instance) =>
-      Effect.sync(() => {
-        const id = `upload-${instance}`;
-        uploads.set(id, new Uint8Array());
-
-        return id;
-      }),
-    part: (_, id, _part, chunk) =>
-      Effect.sync(() => {
-        uploads.set(id, chunk);
-
-        return "etag";
-      }),
-    complete: (instance, id) =>
-      Effect.sync(() => {
-        objects.set(instance, uploads.get(id) ?? new Uint8Array());
-        uploads.delete(id);
-      }),
-    abort: (_, id) =>
-      Effect.sync(() => {
-        uploads.delete(id);
-      }),
-    abandoned: (instance) =>
-      Effect.sync(() => {
-        uploads.delete(`upload-${instance}`);
-
-        return undefined;
-      }),
-    length: (instance) => Effect.sync(() => objects.get(instance)?.length),
-    read: (instance) =>
-      Stream.suspend(() =>
-        Stream.succeed(objects.get(instance) ?? new Uint8Array())
-      ),
-    remove: (instance) =>
-      Effect.sync(() => {
-        objects.delete(instance);
-      }),
-  };
-
+  const { store, objects, uploads } = storage();
   const output = { instance: "new", scope: store.scope };
 
   const host = (changes: Partial<Store> = {}) =>
@@ -83,7 +41,7 @@ layer(NodeFileSystem.layer)((it) => {
     "only confirms retirement after the one outstanding completion lands, even across reboots",
     () =>
       Effect.gen(function* () {
-        const { file, objects, store, host, output } = yield* storage();
+        const { file, objects, store, host, output } = yield* fixture();
         const lost = yield* host({ complete: () => interrupted });
         yield* Effect.flip(lost.publish(output, file, quiet));
 
@@ -105,7 +63,7 @@ layer(NodeFileSystem.layer)((it) => {
     "aborts only the reserved upload after a lost initiation or part, or explicit completion refusal",
     () =>
       Effect.gen(function* () {
-        const { file, uploads, store, host, output } = yield* storage();
+        const { file, uploads, store, host, output } = yield* fixture();
         const unrelated = yield* store.initiate("newer");
 
         for (const broken of [
@@ -129,7 +87,7 @@ layer(NodeFileSystem.layer)((it) => {
     "refuses an archive above the multipart limit before opening an upload",
     () =>
       Effect.gen(function* () {
-        const { host, file, output, store, uploads } = yield* storage();
+        const { host, file, output, store, uploads } = yield* fixture();
         const fs = yield* FileSystem.FileSystem;
         yield* fs.truncate(file, 167_772_160_001);
 
@@ -151,7 +109,7 @@ layer(NodeFileSystem.layer)((it) => {
     "requires verified stored bytes to publish and refuses cleanup in a different scope",
     () =>
       Effect.gen(function* () {
-        const { file, objects, host, output } = yield* storage();
+        const { file, objects, host, output } = yield* fixture();
 
         const publisher = yield* host({
           read: () => Stream.succeed(Buffer.from("fail")),
@@ -174,7 +132,7 @@ layer(NodeFileSystem.layer)((it) => {
     "one cold fetch survives its first waiter, shares progress, and holds space until consumption ends",
     () =>
       Effect.gen(function* () {
-        const { file, host, output } = yield* storage();
+        const { file, host, output } = yield* fixture();
         const publisher = yield* host();
         const source = yield* publisher.publish(output, file, quiet);
 
@@ -254,7 +212,7 @@ layer(NodeFileSystem.layer)((it) => {
     "evicts the least recently used idle archive rather than the oldest download",
     () =>
       Effect.gen(function* () {
-        const { store, dir, output, file } = yield* storage();
+        const { store, dir, output, file } = yield* fixture();
         const reader = yield* archives(store, dir, 8, valid);
 
         const use = Effect.fnUntraced(function* (instance: string) {
@@ -282,7 +240,7 @@ layer(NodeFileSystem.layer)((it) => {
     "rejects damaged cache entries, partial streams, and incompatible native archives without exposing a file",
     () =>
       Effect.gen(function* () {
-        const { file, host, output, dir, store } = yield* storage();
+        const { file, host, output, dir, store } = yield* fixture();
         const fs = yield* FileSystem.FileSystem;
         const publisher = yield* host();
         const source = yield* publisher.publish(output, file, quiet);
@@ -309,14 +267,16 @@ layer(NodeFileSystem.layer)((it) => {
         );
         expect(yield* fs.readDirectory(folder)).toStrictEqual([]);
 
-        const incompatible = yield* archives(store, dir, 4, () =>
-          Effect.fail(
-            new TransferFailed({
-              reason: "incompatible",
-              message: "unknown format",
-            })
-          )
-        );
+        const incompatible = yield* archives(store, dir, 4, {
+          ...valid,
+          validate: () =>
+            Effect.fail(
+              new TransferFailed({
+                reason: "incompatible",
+                message: "unknown format",
+              })
+            ),
+        });
 
         expect(
           (yield* Effect.flip(incompatible.acquire(source, quiet))).reason
