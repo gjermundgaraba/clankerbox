@@ -72,9 +72,7 @@ export const archives = Effect.fnUntraced(function* <
 
   const publish = (output: Destination, path: string, progress: Progress) =>
     matches(output).pipe(
-      Effect.andThen(
-        "validate" in format ? format.validate(path) : Effect.void
-      ),
+      Effect.andThen("suffix" in format ? format.validate(path) : Effect.void),
       Effect.andThen(pending.publish(output, path, progress)),
       slots.withPermits(1),
       bounded,

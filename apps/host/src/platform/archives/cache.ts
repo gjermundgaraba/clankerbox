@@ -1,4 +1,4 @@
-import { statfs } from "node:fs/promises";
+import fsPromises from "node:fs/promises";
 
 import type { Transfer, TransferFailed } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Exit, FileSystem, Fiber, Semaphore } from "effect";
@@ -19,10 +19,11 @@ interface Holding {
   readonly bytes: number;
   readonly listeners: Set<Progress>;
   sample: Transfer | undefined;
-  ready: boolean;
+  local: boolean;
 }
 
-interface Active extends Holding {
+interface Active {
+  readonly hold: Holding;
   readonly fiber: Fiber.Fiber<string, TransferFailed>;
 }
 
@@ -36,7 +37,8 @@ export const cache = Effect.fnUntraced(function* <S extends Source>(
   const fs = yield* FileSystem.FileSystem;
   const scope = yield* Effect.scope;
   const lock = yield* Semaphore.make(1);
-  const storage = "suffix" in format ? files(fs, dir, format) : format;
+  const isFile = "suffix" in format;
+  const storage = isFile ? files(fs, dir, format) : format;
   const entries = yield* storage.inventory;
 
   const idle = new Map(
@@ -46,45 +48,39 @@ export const cache = Effect.fnUntraced(function* <S extends Source>(
   );
 
   const held = new Map<string, Active>();
-  let staged = 0;
+  let staging = 0;
+  let headroom = Infinity;
 
   const available = Effect.tryPromise({
     try: async () => {
-      const { bavail, bsize } = await statfs(storage.dir);
+      const { bavail, bsize } = await fsPromises.statfs(storage.dir);
 
       return bavail * bsize;
     },
     catch: () => failure("access"),
   });
 
-  const expanded = (bytes: number) => ("suffix" in format ? 0 : bytes);
+  const peak = (source: S) =>
+    source.bytes + (isFile ? 0 : storage.bytes(source));
 
-  const pending = () => {
-    let bytes = staged;
+  const checkFree = (bytes: number) =>
+    Effect.flatMap(available, (free) =>
+      free < bytes ? Effect.fail(failure("space")) : Effect.void
+    );
 
-    for (const hold of held.values()) {
-      if (hold.sample?.phase === "download") {
-        bytes += hold.source.bytes - hold.sample.done + expanded(hold.bytes);
-      }
-    }
-
-    return bytes;
+  const release = (bytes: number, retained: number) => {
+    staging -= bytes;
+    headroom = staging === 0 ? Infinity : headroom + bytes - retained;
   };
-
-  const checkFree = Effect.gen(function* () {
-    if ((yield* available) < pending()) {
-      return yield* failure("space");
-    }
-  });
 
   const reserve = Effect.fnUntraced(function* (
     bytes: number,
-    staging: number,
+    temporary: number,
     mode: "probe" | "reserve"
   ) {
     let total = bytes;
 
-    for (const hold of held.values()) {
+    for (const { hold } of held.values()) {
       total += hold.bytes;
     }
 
@@ -95,9 +91,9 @@ export const cache = Effect.fnUntraced(function* <S extends Source>(
     }
 
     let free = yield* available;
-    const needed = pending() + staging;
+    const room = () => Math.min(free, headroom);
 
-    if (total > budget || needed > free + reclaimable) {
+    if (total > budget || temporary > room() + reclaimable) {
       return yield* failure("space");
     }
 
@@ -106,54 +102,46 @@ export const cache = Effect.fnUntraced(function* <S extends Source>(
     }
 
     for (const [key, size] of idle) {
-      if (total + reclaimable <= budget && free >= needed) {
+      if (total + reclaimable <= budget && room() >= temporary) {
         break;
       }
 
+      const before = room();
       yield* storage.remove(key);
       idle.delete(key);
       reclaimable -= size;
-
-      if (free < needed) {
-        free = yield* available;
-      }
+      const after = yield* available;
+      headroom = Math.max(headroom, before + (after - free));
+      free = after;
     }
 
-    if (free < needed) {
+    if (room() < temporary) {
       return yield* failure("space");
+    }
+
+    if (temporary > 0) {
+      staging += temporary;
+      headroom = room() - temporary;
     }
   });
 
   yield* reserve(0, 0, "reserve");
 
   const stage = (bytes: number) =>
-    Effect.acquireRelease(
-      lock.withPermits(1)(
-        Effect.gen(function* () {
-          yield* reserve(0, bytes, "reserve");
-          staged += bytes;
-        })
-      ),
-      () =>
-        Effect.sync(() => {
-          staged -= bytes;
-        })
+    Effect.acquireRelease(lock.withPermit(reserve(0, bytes, "reserve")), () =>
+      Effect.sync(() => {
+        release(bytes, 0);
+      })
     );
 
-  const cold = (source: S, mode: "probe" | "reserve") => {
-    const bytes = storage.bytes(source);
-
-    return reserve(bytes, source.bytes + expanded(bytes), mode);
-  };
-
   const check = (source: S) =>
-    lock.withPermits(1)(
+    lock.withPermit(
       Effect.suspend(() => {
         const key = localName(source);
 
         return idle.has(key) || held.has(key)
           ? Effect.void
-          : cold(source, "probe");
+          : reserve(storage.bytes(source), peak(source), "probe");
       })
     );
 
@@ -169,34 +157,80 @@ export const cache = Effect.fnUntraced(function* <S extends Source>(
     yield* verify(source, store.read(source.instance), progress, file);
   }, Effect.scoped);
 
-  const load = Effect.fnUntraced(
-    function* (source: S, cached: boolean, tmp: string, progress: Progress) {
-      if (cached) {
-        return yield* storage.reuse(source, progress);
+  const phase = <A>(work: Effect.Effect<A, TransferFailed>) =>
+    bounded(slots.withPermit(work));
+
+  const load = (source: S, hold: Holding) => {
+    const cached = hold.local;
+    const key = localName(source);
+    const tmp = `${storage.dir}/${key}.partial${isFile ? format.suffix : ""}`;
+
+    const progress: Progress = (sample) => {
+      hold.sample = sample;
+
+      for (const notify of hold.listeners) {
+        notify(sample);
       }
+    };
 
-      yield* checkFree;
-      yield* download(source, tmp, progress);
+    const receive = Effect.andThen(
+      checkFree(peak(source)),
+      download(source, tmp, progress)
+    );
 
-      if (!("suffix" in format)) {
-        yield* checkFree;
-      }
+    const install = Effect.suspend(() => {
+      hold.local = true;
 
-      return yield* storage.install(source, tmp);
-    },
-    slots.withPermits(1),
-    bounded
-  );
+      return storage.install(source, tmp);
+    });
+
+    const fetch = isFile
+      ? phase(Effect.andThen(receive, install))
+      : Effect.andThen(
+          phase(receive),
+          phase(Effect.andThen(checkFree(hold.bytes), install))
+        );
+
+    const work = cached ? phase(storage.reuse(source, progress)) : fetch;
+
+    return work.pipe(
+      Effect.onExit(
+        Effect.fnUntraced(function* (exit) {
+          progress(undefined);
+
+          if (Exit.isFailure(exit) && hold.local) {
+            yield* storage.remove(key);
+            hold.local = false;
+          }
+
+          if (!cached) {
+            yield* fs
+              .remove(tmp, { force: true })
+              .pipe(Effect.mapError(localError));
+          }
+        })
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (!cached) {
+            release(peak(source), hold.local ? hold.bytes : 0);
+          }
+        })
+      )
+    );
+  };
 
   const start = Effect.fnUntraced(function* (source: S) {
     const key = localName(source);
     const active = held.get(key);
 
     if (active) {
+      const original = active.hold.source;
+
       if (
-        active.source.sha256 !== source.sha256 ||
-        active.source.bytes !== source.bytes ||
-        active.source.compatibility !== source.compatibility
+        original.sha256 !== source.sha256 ||
+        original.bytes !== source.bytes ||
+        original.compatibility !== source.compatibility
       ) {
         return yield* failure("integrity");
       }
@@ -205,69 +239,32 @@ export const cache = Effect.fnUntraced(function* <S extends Source>(
     }
 
     const cached = idle.has(key);
+    const bytes = storage.bytes(source);
 
     if (!cached) {
-      yield* cold(source, "reserve");
+      yield* reserve(bytes, peak(source), "reserve");
     }
 
     idle.delete(key);
 
-    const progress: Progress = (sample) => {
-      const entry = held.get(key);
-
-      if (!entry) {
-        return;
-      }
-
-      entry.sample = sample;
-
-      for (const notify of entry.listeners) {
-        notify(sample);
-      }
-    };
-
-    const tmp = `${storage.dir}/${key}.partial${"suffix" in format ? format.suffix : ""}`;
-
-    const fiber = yield* Effect.forkIn(
-      load(source, cached, tmp, progress).pipe(
-        Effect.onExit(
-          Effect.fnUntraced(function* (exit) {
-            progress(undefined);
-            const entry = held.get(key);
-
-            if (entry) {
-              entry.ready = Exit.isSuccess(exit);
-            }
-
-            if (Exit.isFailure(exit)) {
-              yield* storage.remove(key);
-            }
-
-            if (!cached) {
-              yield* fs
-                .remove(tmp, { force: true })
-                .pipe(Effect.mapError(localError));
-            }
-          })
-        )
-      ),
-      scope
-    );
-
-    const holding: Active = {
+    const hold: Holding = {
       source,
-      bytes: storage.bytes(source),
-      ready: cached,
+      bytes,
+      local: cached,
       listeners: new Set(),
-      fiber,
       sample: cached
         ? undefined
         : { phase: "download", done: 0, total: source.bytes },
     };
 
-    held.set(key, holding);
+    const fiber = yield* Effect.forkIn(load(source, hold), scope, {
+      startImmediately: true,
+    });
 
-    return holding;
+    const entry = { hold, fiber };
+    held.set(key, entry);
+
+    return entry;
   });
 
   const acquire = Effect.fnUntraced(function* (source: S, progress: Progress) {
@@ -276,9 +273,9 @@ export const cache = Effect.fnUntraced(function* <S extends Source>(
     };
 
     const active = yield* Effect.acquireRelease(
-      lock.withPermits(1)(
+      lock.withPermit(
         start(source).pipe(
-          Effect.tap((hold) =>
+          Effect.tap(({ hold }) =>
             Effect.sync(() => {
               hold.listeners.add(listener);
               listener(hold.sample);
@@ -286,17 +283,17 @@ export const cache = Effect.fnUntraced(function* <S extends Source>(
           )
         )
       ),
-      (hold) =>
-        lock.withPermits(1)(
+      ({ hold, fiber }) =>
+        lock.withPermit(
           Effect.gen(function* () {
             hold.listeners.delete(listener);
 
             if (hold.listeners.size === 0) {
-              yield* Fiber.interrupt(hold.fiber);
+              yield* Fiber.interrupt(fiber);
               const key = localName(source);
               held.delete(key);
 
-              if (hold.ready) {
+              if (hold.local) {
                 idle.set(key, hold.bytes);
               }
             }

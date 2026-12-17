@@ -1,3 +1,5 @@
+import fsPromises from "node:fs/promises";
+
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { layer } from "@effect/vitest";
 import { TransferFailed } from "@gjermundgaraba/clankerbox-sdk";
@@ -9,7 +11,7 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
-import { expect } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 
 import { archives } from "../../src/platform/archives/archives.ts";
 import { CompletionRefused } from "../../src/platform/archives/store.ts";
@@ -22,6 +24,28 @@ const interrupted = Effect.fail(
 
 const valid = { suffix: ".smolmachine", validate: () => Effect.void };
 const quiet = () => undefined;
+
+const space = Effect.fnUntraced(function* (dir: string, initial: number) {
+  const info = yield* Effect.promise(async () => await fsPromises.statfs(dir));
+
+  const spy = yield* Effect.acquireRelease(
+    Effect.sync(() => vi.spyOn(fsPromises, "statfs")),
+    (mock) =>
+      Effect.sync(() => {
+        mock.mockRestore();
+      })
+  );
+
+  const set = (bytes: number) => {
+    info.bsize = 1;
+    info.bavail = bytes;
+    spy.mockResolvedValue(info);
+  };
+
+  set(initial);
+
+  return set;
+});
 
 const fixture = Effect.fnUntraced(function* () {
   const dir = yield* scratch;
@@ -205,6 +229,114 @@ layer(NodeFileSystem.layer)((it) => {
         expect(yield* exists(path)).toBe(true);
         yield* Effect.scoped(reader.acquire(next, quiet));
         expect(yield* exists(path)).toBe(false);
+      })
+  );
+
+  it.effect(
+    "checks the space actually freed by eviction and checks again after the download",
+    () =>
+      Effect.gen(function* () {
+        const { store, dir, output, file, host } = yield* fixture();
+        const publisher = yield* host();
+        const source = yield* publisher.publish(output, file, quiet);
+
+        const oversized = yield* publisher.publish(
+          { ...output, instance: "oversized" },
+          file,
+          quiet
+        );
+
+        const free = yield* space(dir, 10);
+        const files = new Set(["old"]);
+
+        const reader = yield* archives(
+          {
+            ...store,
+            read: (instance) =>
+              Stream.suspend(() => {
+                free(7);
+
+                return store.read(instance);
+              }),
+          },
+          dir,
+          8,
+          {
+            dir,
+            inventory: Effect.succeed([{ key: "old", bytes: 8, time: 0 }]),
+            bytes: ({ instance }) => (instance === oversized.instance ? 9 : 8),
+            install: () => Effect.succeed("new"),
+            reuse: () => Effect.succeed("old"),
+            remove: (key) =>
+              Effect.sync(() => {
+                files.delete(key);
+              }),
+          }
+        );
+
+        expect((yield* Effect.flip(reader.probe(oversized))).reason).toBe(
+          "space"
+        );
+        const use = Effect.scoped(reader.acquire(source, quiet));
+        expect((yield* Effect.flip(use)).reason).toBe("space");
+        expect(files.size).toBe(0);
+        free(12);
+        expect((yield* Effect.flip(use)).reason).toBe("space");
+      })
+  );
+
+  it.effect(
+    "overlapping downloads reserve their imports once and keep each reservation until installation ends",
+    () =>
+      Effect.gen(function* () {
+        const { store, dir, output, file } = yield* fixture();
+        const free = yield* space(dir, 24);
+        const importing = yield* Deferred.make<undefined>();
+
+        const reader = yield* archives(store, dir, 16, {
+          dir,
+          inventory: Effect.succeed([]),
+          bytes: () => 8,
+          install: ({ instance }) =>
+            Effect.gen(function* () {
+              if (instance === output.instance) {
+                free(16);
+                yield* Deferred.succeed(importing, undefined);
+
+                return yield* Effect.never;
+              }
+
+              return instance;
+            }),
+          reuse: ({ instance }) => Effect.succeed(instance),
+          remove: () => Effect.void,
+        });
+
+        const a = yield* reader.publish(output, file, quiet);
+
+        const b = yield* reader.publish(
+          { ...output, instance: "b" },
+          file,
+          quiet
+        );
+
+        const first = yield* reader
+          .acquire(a, quiet)
+          .pipe(Effect.scoped, Effect.forkChild);
+
+        yield* Deferred.await(importing);
+        expect(
+          (yield* Effect.flip(Effect.scoped(reader.stage(13)))).reason
+        ).toBe("space");
+        expect(yield* Effect.scoped(reader.acquire(b, quiet))).toBe("b");
+        yield* Fiber.interrupt(first);
+        yield* Effect.scoped(reader.stage(16));
+        const fs = yield* FileSystem.FileSystem;
+        expect(
+          (yield* fs.readDirectory(dir)).filter((name) =>
+            name.endsWith(".partial")
+          )
+        ).toStrictEqual([]);
       })
   );
 
