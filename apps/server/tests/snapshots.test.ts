@@ -613,7 +613,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(unconfirmed).toMatchObject({
           status: "failed",
           step: "preparation",
-          error: { _tag: "Internal" },
+          error: { _tag: "GuestUnavailable", reason: "transport" },
         });
         host.fake.failNext("publish", new Internal({ message: provider }));
         const save = yield* Effect.flip(client.createSnapshot(web));
