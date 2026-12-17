@@ -54,6 +54,12 @@ const load = (contents: Schema.Json, ephemeral = linuxDefault) =>
     return { file, loaded: loadConfig(file, ephemeral) };
   });
 
+const configured = (archives: Schema.Json) =>
+  load({
+    ...config,
+    runtime: { smolvm: { ...config.runtime.smolvm, archives } },
+  });
+
 layer(NodeServices.layer)((it) => {
   it.effect(
     "a host config resolves its state dir against its own directory and defaults the machine ports",
@@ -71,6 +77,46 @@ layer(NodeServices.layer)((it) => {
           machinePorts: { first: 10_000, last: 19_999 },
           runtime: { name: "smolvm", settings: { prefix: "/opt/smolvm" } },
         });
+      })
+  );
+
+  it.effect(
+    "shared snapshot credentials come only from files beside the config, over a private HTTPS origin",
+    () =>
+      Effect.gen(function* () {
+        const settings = {
+          endpoint: "https://store.test",
+          bucket: "private",
+          region: "test",
+          cacheBytes: 10,
+          accessKeyIdFile: "id",
+          secretAccessKeyFile: "key",
+        };
+
+        const { file, loaded } = yield* configured(settings);
+        expect((yield* loaded).runtime.settings).toMatchObject({
+          archives: {
+            accessKeyIdFile: path.resolve(file, "../id"),
+            secretAccessKeyFile: path.resolve(file, "../key"),
+          },
+        });
+
+        for (const invalid of [
+          { endpoint: "http://store.test" },
+          { endpoint: "https://user:do-not-print@store.test" },
+          { endpoint: "https://store.test/?do-not-print" },
+          { secretAccessKey: "do-not-print" },
+          { cacheBytes: 0 },
+        ]) {
+          const { loaded: failed } = yield* configured({
+            ...settings,
+            ...invalid,
+          });
+
+          expect((yield* Effect.flip(failed)).message).not.toContain(
+            "do-not-print"
+          );
+        }
       })
   );
 

@@ -743,19 +743,19 @@ export const make = (
     // A create from a pack takes the sizes, network and ports a create from an image does, the
     // pack's own sizes only its defaults:
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/machine_spec.rs#L1111-L1239
-    const created = (
-      native: string,
+    const created = Effect.fnUntraced(function* (
       source: readonly [flag: "--image" | "--from", value: string],
-      machine: Sizes,
+      machine: Identity & Sizes,
       port: number
-    ) =>
-      Effect.andThen(
+    ) {
+      const handle = machineName(machine);
+      yield* Effect.andThen(
         call(
           [
             "machine",
             "create",
             "--name",
-            native,
+            handle,
             ...source,
             "--cpus",
             String(machine.cpu),
@@ -769,10 +769,15 @@ export const make = (
             "--storage",
             String(machine.diskGiB),
           ],
-          `machine create ${native}`
+          `machine create ${handle}`
         ),
-        boot(native)
+        boot(handle)
       );
+
+      const { cpu, memoryMiB, diskGiB } = machine;
+
+      return { handle, sizes: { cpu, memoryMiB, diskGiB } };
+    });
 
     const updated = (native: string, to: Sizing) => {
       const flags = [
@@ -864,10 +869,8 @@ export const make = (
       make: Effect.fnUntraced(function* (machine, copy, port, progress) {
         yield* compatible(copy);
         const pack = yield* storage.acquire(copy, progress);
-        const handle = machineName(machine);
-        yield* created(handle, ["--from", pack], machine, port);
 
-        return { handle, sizes: machine };
+        return yield* created(["--from", pack], machine, port);
       }, Effect.scoped),
     });
 
@@ -915,23 +918,13 @@ export const make = (
         return handle;
       }),
       make: Effect.fn("Smolvm.make")(function* (machine, origin, port) {
-        const native = machineName(machine);
-
-        if (origin._tag === "image") {
-          yield* created(native, ["--image", origin.image], machine, port);
-        } else {
-          const pack = yield* packOf(origin.copy);
-          yield* created(native, ["--from", pack], machine, port);
-        }
-
-        return {
-          handle: native,
-          sizes: {
-            cpu: machine.cpu,
-            memoryMiB: machine.memoryMiB,
-            diskGiB: machine.diskGiB,
-          },
-        };
+        return yield* created(
+          origin._tag === "image"
+            ? ["--image", origin.image]
+            : ["--from", yield* packOf(origin.copy)],
+          machine,
+          port
+        );
       }),
       deleteCopy: Effect.fn("Smolvm.deleteCopy")((copy) =>
         removeAll(storedAt(copy.handle))

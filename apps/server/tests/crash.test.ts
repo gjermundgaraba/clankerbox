@@ -493,6 +493,58 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
+    "a completed upload whose report the publisher lost never replaces the name, and only the publisher clears its reservation",
+    () =>
+      Effect.gen(function* () {
+        const { planned, first, asking, fake, restart } = yield* killedPlane({
+          hosts: [{ id: "a" }, { id: "b" }],
+          runtime: { runtime: { shared: true } },
+        });
+
+        const host = planned.hosts[0]!;
+
+        const original = Option.getOrThrow(
+          yield* first.store.current(web.name)
+        );
+
+        const saving = fake.holdNext("upload");
+        const { id } = yield* asking.createSnapshot(web);
+        yield* saving.entered;
+
+        const output = (yield* first.store.copies).find(
+          (row) => row.build === id
+        )!;
+
+        expect(output.handle).toStrictEqual({
+          _tag: "reserved",
+          scope: "test",
+          instance: output.instance,
+        });
+
+        const operation = Option.getOrThrow(
+          yield* first.store.operationOn("copy", output.name)
+        );
+
+        yield* first.crash;
+        yield* saving.release;
+        expect((yield* host.operations.wait(operation.id)).status).toBe("done");
+        yield* restartedHost(host);
+        const second = yield* restart;
+        expect(
+          yield* second.client.followOperation({ id }).pipe(Effect.flip)
+        ).toMatchObject({ _tag: "Internal" });
+        yield* eventually(second.store.copies, (rows) => rows.length === 1);
+        expect(
+          Option.getOrThrow(yield* second.store.current(web.name)).instance
+        ).toBe(original.instance);
+        expect(callsTo(host, "upload")).toHaveLength(1);
+        expect(callsTo(host, "retire")).toStrictEqual([
+          `retire ${output.instance}`,
+        ]);
+      })
+  );
+
+  it.effect(
     "restart can dispatch an unsent builder only when all its inputs are still available",
     () =>
       Effect.gen(function* () {

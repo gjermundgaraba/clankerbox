@@ -355,7 +355,7 @@ export const make = (
         } else if (next.state === "making.due" && held !== undefined) {
           creates.set(name, { ...held, untried: held.untried.slice(1) });
         } else if (
-          next.state === "undoing.held" ||
+          (next.owner !== undefined && next.state === "undoing.held") ||
           next.state === "undone" ||
           machineChart.stageOf(next.state) === "made"
         ) {
