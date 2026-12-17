@@ -33,7 +33,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
-import { connected, provisioner } from "../../src/connection.ts";
+import { connected } from "../../src/connection.ts";
 import { runCommand } from "../../src/exec.ts";
 import { prepare, prepareBase, rotate, runSetup } from "../../src/guest.ts";
 import * as BoatApi from "../../src/platform/boat/api.ts";
@@ -52,6 +52,7 @@ import { finished, runner } from "../operations-kit.ts";
 import { runtimeContract } from "../runtime-contract.ts";
 import { initialSizes, grownSizes, largerSizes } from "../sizes.ts";
 import { stallingHttp } from "../stalling-http.ts";
+import { enrolled } from "../support.ts";
 
 const services = Layer.mergeAll(
   NodeServices.layer,
@@ -114,19 +115,6 @@ const made = (runtime: Interface, name: string) =>
 
     return { ...machine, handle };
   });
-
-const enrolled = Effect.fnUntraced(function* (
-  runtime: Interface,
-  machine: Target
-) {
-  const provision = yield* provisioner(runtime).pipe(
-    Effect.provide(NodeServices.layer)
-  );
-
-  yield* provision(machine);
-
-  return connected(runtime);
-});
 
 const rootOf = (boat: FakeBoat, handle: string) =>
   boat.sandboxes.get(handle)?.root ?? "";
