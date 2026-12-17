@@ -5,6 +5,7 @@ import {
   GuestUnavailable,
   Internal,
   Missing,
+  sshAnswersWithin,
   Unsizable,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -24,7 +25,13 @@ import type { FileSystem, Scope } from "effect";
 import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 
-import { CannotStart, Handle, missing, Runtime } from "../../runtime.ts";
+import {
+  CannotStart,
+  Handle,
+  missing,
+  Runtime,
+  timeoutFail,
+} from "../../runtime.ts";
 import type {
   Dial,
   Identity,
@@ -661,7 +668,18 @@ export const make = (
       reach: {
         _tag: "relayed",
         dial: (machine) => (input) =>
-          Stream.unwrap(Effect.map(lastPin(machine), (pin) => tcp(pin)(input))),
+          Stream.unwrap(
+            lastPin(machine).pipe(
+              timeoutFail(
+                sshAnswersWithin,
+                () =>
+                  new Internal({
+                    message: `boat didn't provide ${machine.name}'s SSH endpoint within ${Duration.format(sshAnswersWithin)}`,
+                  })
+              ),
+              Effect.map((pin) => tcp(pin)(input))
+            )
+          ),
       },
       find: (machine) =>
         searched(machine).pipe(

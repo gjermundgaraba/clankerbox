@@ -12,7 +12,7 @@ import path from "node:path";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
-import { WrongState } from "@gjermundgaraba/clankerbox-sdk";
+import { sshAnswersWithin, WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import type { Scope } from "effect";
 import {
@@ -994,6 +994,23 @@ const everyHeld: readonly Held[] = [
   "gone",
 ];
 
+const endedWithin = <A, E>(
+  effect: Effect.Effect<A, E>,
+  within: Duration.Input
+) =>
+  Effect.gen(function* () {
+    const running = yield* Effect.forkChild(effect);
+
+    yield* TestClock.adjust(within);
+
+    return running.pollUnsafe();
+  });
+
+const failureOf = <A, E>(ended: Exit.Exit<A, E> | undefined) =>
+  ended !== undefined && Exit.isFailure(ended)
+    ? Cause.squash(ended.cause)
+    : undefined;
+
 describe("each boat goal from each state boat holds", () => {
   it.live(
     "ends where the state allows, reading the sandbox as its refusals do",
@@ -1160,7 +1177,7 @@ describe("each boat goal from each state boat holds", () => {
   );
 
   it.live(
-    "a command after a timed-out start reconnects only once boat has restored every file",
+    "after a timed-out start the relay gives up at the SSH deadline and exec waits for every file",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -1192,6 +1209,17 @@ describe("each boat goal from each state boat holds", () => {
             expect(yield* Effect.flip(Fiber.join(starting))).toMatchObject({
               _tag: "Internal",
             });
+
+            if (runtime.reach._tag !== "relayed") {
+              return yield* Effect.die("boat's reach is relayed");
+            }
+
+            const dial = yield* endedWithin(
+              Stream.runDrain(runtime.reach.dial(machine)(Stream.empty)),
+              sshAnswersWithin
+            );
+
+            expect(failureOf(dial)).toMatchObject({ _tag: "Internal" });
           }).pipe(Effect.provide(TestClock.layer()));
 
           sandbox.hydratingFor = 2;
@@ -1427,23 +1455,6 @@ const bx1 = {
   instance: "a".repeat(32),
   handle: Handle.make("bx1"),
 };
-
-const endedWithin = <A, E>(
-  effect: Effect.Effect<A, E>,
-  within: Duration.Input
-) =>
-  Effect.gen(function* () {
-    const running = yield* Effect.forkChild(effect);
-
-    yield* TestClock.adjust(within);
-
-    return running.pollUnsafe();
-  });
-
-const failureOf = <A, E>(ended: Exit.Exit<A, E> | undefined) =>
-  ended !== undefined && Exit.isFailure(ended)
-    ? Cause.squash(ended.cause)
-    : undefined;
 
 describe("a boat make of sizes no type gives", () => {
   it.effect("is Unsizable, naming the types and the sizes asked", () =>
