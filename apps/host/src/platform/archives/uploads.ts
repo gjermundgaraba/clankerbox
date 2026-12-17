@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { TransferFailed } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, FileSystem, Schema, Stream } from "effect";
 
 import type { Store } from "./store.ts";
@@ -19,6 +20,9 @@ const RecordSchema = Schema.fromJsonString(
 const read = Schema.decodeUnknownEffect(RecordSchema);
 const encode = Schema.encodeEffect(RecordSchema);
 const chunkSize = 16 * 1024 * 1024;
+
+// https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html
+const maxArchiveBytes = 10_000 * chunkSize;
 
 export const uploads = Effect.fnUntraced(function* (store: Store, dir: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -73,6 +77,13 @@ export const uploads = Effect.fnUntraced(function* (store: Store, dir: string) {
       (yield* fs.stat(path).pipe(Effect.mapError(localError))).size
     );
 
+    if (bytes > maxArchiveBytes) {
+      return yield* new TransferFailed({
+        reason: "incompatible",
+        message: `Snapshot archive exceeds the multipart upload limit of ${maxArchiveBytes / 1024 ** 3} GiB. Reduce the snapshot size before publishing.`,
+      });
+    }
+
     const digest = createHash("sha256");
     let done = 0;
 
@@ -102,7 +113,16 @@ export const uploads = Effect.fnUntraced(function* (store: Store, dir: string) {
     }
 
     yield* record(file, { phase: "completing", id });
-    yield* store.complete(instance, id, tags);
+    yield* store
+      .complete(instance, id, tags)
+      .pipe(
+        Effect.catchTag("CompletionRefused", () =>
+          Effect.andThen(
+            record(file, { phase: "parts", id }),
+            Effect.fail(failure("access"))
+          )
+        )
+      );
     yield* clear(file);
 
     const archive: Archive = {

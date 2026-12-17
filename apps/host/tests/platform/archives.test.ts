@@ -12,6 +12,7 @@ import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
 import { expect } from "vite-plus/test";
 
 import { archives } from "../../src/platform/archives/archives.ts";
+import { CompletionRefused } from "../../src/platform/archives/store.ts";
 import type { Store } from "../../src/platform/archives/store.ts";
 
 const interrupted = Effect.fail(
@@ -101,7 +102,7 @@ layer(NodeFileSystem.layer)((it) => {
   );
 
   it.effect(
-    "aborts the reserved upload after losing initiation or a part without touching another output",
+    "aborts only the reserved upload after a lost initiation or part, or explicit completion refusal",
     () =>
       Effect.gen(function* () {
         const { file, uploads, store, host, output } = yield* storage();
@@ -113,6 +114,7 @@ layer(NodeFileSystem.layer)((it) => {
               Effect.andThen(store.initiate(instance), interrupted),
           },
           { part: () => interrupted },
+          { complete: () => Effect.fail(new CompletionRefused()) },
         ]) {
           const publisher = yield* host(broken);
           yield* Effect.flip(publisher.publish(output, file, quiet));
@@ -120,6 +122,28 @@ layer(NodeFileSystem.layer)((it) => {
           yield* reboot.remove(output);
           expect([...uploads.keys()]).toStrictEqual([unrelated]);
         }
+      })
+  );
+
+  it.effect(
+    "refuses an archive above the multipart limit before opening an upload",
+    () =>
+      Effect.gen(function* () {
+        const { host, file, output, store, uploads } = yield* storage();
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.truncate(file, 167_772_160_001);
+
+        const publisher = yield* host({
+          initiate: (instance) =>
+            Effect.andThen(store.initiate(instance), interrupted),
+        });
+
+        const failed = yield* Effect.flip(
+          publisher.publish(output, file, quiet)
+        );
+
+        expect(uploads.size).toBe(0);
+        expect(failed.reason).toBe("incompatible");
       })
   );
 

@@ -13,7 +13,7 @@ import {
   UploadPartCommand,
 } from "@aws-sdk/client-s3";
 import * as NodeStream from "@effect/platform-node/NodeStream";
-import { Effect, Redacted, Stream } from "effect";
+import { Data, Effect, Redacted, Stream } from "effect";
 
 import { failure, hash } from "./transfer.ts";
 
@@ -26,29 +26,52 @@ export interface ArchiveConfig {
   readonly cacheBytes: number;
 }
 
+export class CompletionRefused extends Data.TaggedError("CompletionRefused") {}
+
+const send = <A>(call: (options: { abortSignal: AbortSignal }) => Promise<A>) =>
+  Effect.tryPromise({
+    try: async (abortSignal) => await call({ abortSignal }),
+    catch: (cause) => (cause instanceof S3ServiceException ? cause : undefined),
+  });
+
+const storageFailure = (status: number | undefined) =>
+  failure(
+    status === undefined || status >= 500 || status === 429
+      ? "interrupted"
+      : "access"
+  );
+
 const request = <A>(
-  send: (options: { abortSignal: AbortSignal }) => Promise<A>,
+  call: (options: { abortSignal: AbortSignal }) => Promise<A>,
   fallback?: () => A
 ) =>
-  Effect.tryPromise({
-    try: async (abortSignal) => await send({ abortSignal }),
-    catch: (cause) =>
-      cause instanceof S3ServiceException
-        ? cause.$metadata.httpStatusCode
-        : undefined,
-  }).pipe(
-    Effect.catch((error) =>
-      error === 404 && fallback !== undefined
+  send(call).pipe(
+    Effect.catch((error) => {
+      const status = error?.$metadata.httpStatusCode;
+
+      return status === 404 && fallback !== undefined
         ? Effect.succeed(fallback())
-        : Effect.fail(
-            failure(
-              error === undefined || error >= 500 || error === 429
-                ? "interrupted"
-                : "access"
-            )
-          )
-    )
+        : Effect.fail(storageFailure(status));
+    })
   );
+
+// https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html
+const completionFailure = (error: S3ServiceException | undefined) => {
+  const status = error?.$metadata.httpStatusCode;
+
+  if (
+    error !== undefined &&
+    ((status === 400 &&
+      ["EntityTooSmall", "InvalidPart", "InvalidPartOrder"].includes(
+        error.name
+      )) ||
+      (status === 403 && error.name === "AccessDenied"))
+  ) {
+    return new CompletionRefused();
+  }
+
+  return storageFailure(status);
+};
 
 const retry = <A>(call: ReturnType<typeof request<A>>) =>
   Effect.retry(call, {
@@ -173,7 +196,7 @@ export const connect = Effect.fnUntraced(function* (config: ArchiveConfig) {
     UploadId: string,
     tags: readonly string[]
   ) =>
-    request(
+    send(
       async (options) =>
         await client.send(
           new CompleteMultipartUploadCommand({
@@ -188,7 +211,7 @@ export const connect = Effect.fnUntraced(function* (config: ArchiveConfig) {
           }),
           options
         )
-    ).pipe(Effect.asVoid);
+    ).pipe(Effect.mapError(completionFailure), Effect.asVoid);
 
   const abort = (instance: string, UploadId: string) =>
     request(
