@@ -15,7 +15,7 @@ import {
   Unsizable,
   WrongState,
 } from "./errors.ts";
-import { Name } from "./ids.ts";
+import { Name, RequestId } from "./ids.ts";
 import {
   CapacityReport,
   CreateRequest,
@@ -169,7 +169,15 @@ export const Http = ActionHttp.make(
       error: creating,
       description:
         "Build from an operator base or a named snapshot. Run optional setup on a private machine, then publish its stopped disk under the name only on success.",
-      input: SnapshotRequest,
+      input: Schema.Struct({ ...SnapshotRequest.fields, requestId: RequestId }),
+      success: SnapshotOperation,
+    }),
+    Action.make("lookupSnapshotRequest", {
+      ...read,
+      error: reading,
+      description:
+        "Read the operation accepted for this request without submitting another build. A missing receipt does not prove nothing ran.",
+      input: Schema.Struct({ requestId: RequestId }),
       success: SnapshotOperation,
     }),
     Action.make("getSnapshotOperation", {

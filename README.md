@@ -173,7 +173,7 @@ One process runs from one JSON config file:
 - For `listen` and each host connection see [Management access](#management-access). For HTTPS, `token` is the path to that host's credential relative to this config.
 - `hosts` is in placement order. A base build needs a host offering that base and platform. A build or create from an existing snapshot needs the host that holds it.
 - `draining: true` excludes the host from new base builds. It still runs existing machines and accepts clones and child builds from its snapshots.
-- `stateDir`, relative to the config, holds `server.db`. Use a fresh directory for a new installation and reuse it on restart. One process holds it at a time.
+- `stateDir`, relative to the config, holds `server.db` and the private `server.db.key` used to compare build inputs without storing scripts. Back them up and restore them together. The server refuses an incompatible database rather than migrating or resetting it. Use a fresh directory for a new installation and reuse it on restart. One process holds it at a time.
 - `authorizedKeys`, relative to the config, is a public-key file, such as an `id_ed25519.pub`, or several concatenated: each line that isn't blank is `<type> <base64> [comment]`, so a private key or any other file is refused. The control plane reads the file on startup. Each new machine gets missing keys; removing a key from this file does not revoke it from existing disks or snapshots. To rotate keys, update the file, restart the server and remove obsolete keys in the guests and images too.
 - `hookTimeout`, a whole number of seconds above 0, is how long a machine's guest hook may run before its stop or delete (see Writing a setup), 120 unless set.
 - To add a host, add its line and restart the control plane. Machines keep running through the restart, and clients need nothing.
@@ -216,9 +216,16 @@ clankerbox snapshot list
 clankerbox snapshot get web
 id=$(clankerbox create --snapshot web --cpu 2 --memory-mib 4096 --disk-gib 80 --label app=web)
 op=$(clankerbox snapshot build web.yaml --no-wait)
+clankerbox operation get "$op" --json
 clankerbox operation follow "$op"
 clankerbox snapshot delete web
 ```
+
+Concurrent builds of one name share an operation when they resolve to the same source and request the same resources, setup and effective timeout (10 minutes by default). Different inputs conflict. After publication or failure a fresh request starts a new build.
+
+**If you lose the reply**, use `clankerbox operation lookup REQUEST_ID --json`. Before sending, `snapshot build` prints a fresh request ID to stderr unless you supply one with `--request-id`. Use a unique, non-secret ID. Each request gets its own receipt even when builds share an operation. The receipt identifies the original operation for seven days after it publishes or fails. A missing receipt is not proof that nothing ran. Don't resubmit to find out.
+
+`operation get` and `operation lookup` show the latest known step, the failed step and reason on failure, and outstanding cleanup separately. A timeout or disconnect ends only your wait. If the host loses the report of a setup that may have run, check its effects before starting another build.
 
 A create copies the snapshot current when accepted, even if a replacement finishes before the machine boots. Ask for at least the memory and disk shown by `snapshot get` for that snapshot. A first build has no usable snapshot until it publishes. A failed replacement leaves the name unchanged. Deleting the name prevents an outstanding build from publishing and frees the name for reuse. A copy already in progress can finish.
 
@@ -342,7 +349,11 @@ Clients never need a host's API port. The control plane and each host refuse any
 
 ```ts
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Client, readSetup } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  Client,
+  newRequestId,
+  readSetup,
+} from "@gjermundgaraba/clankerbox-sdk";
 import * as NodeClient from "@gjermundgaraba/clankerbox-sdk/node";
 import { Console, Effect } from "effect";
 
@@ -350,7 +361,10 @@ const program = Effect.gen(function* () {
   const client = yield* Client.Client;
 
   const resources = { cpu: 2, memoryMiB: 4096, diskGiB: 80 };
+  const requestId = newRequestId();
+  yield* Console.log(requestId);
   yield* client.createSnapshot({
+    requestId,
     name: "dev",
     source: { type: "base", platform: "linux", name: "ubuntu" },
     ...resources,
@@ -380,6 +394,7 @@ program.pipe(
 - Over the wire, a control plane with no usable answer from a host answers 503 in one of two ways. effect-actions' built-in `Unavailable`, a `message` and `Retry-After: 1`, means nothing was recorded or sent, so trying again is safe. `Unconfirmed`, a `message` and no `Retry-After`, which only `execMachine` answers, means the command was sent to its host and may have run. The client reads both as `Unavailable`, `readOnly` true for the first and false for the second, so an SDK caller sees one error; a raw HTTP caller sees the two tags.
 - By default the client waits for a machine to rest or a snapshot operation to finish. `Client.make({ url, token }, { noWait: true })` skips the wait. A lost reply does not prove a mutation failed. Check the result before requesting more work.
 - `machine.boots` counts the cold boots a machine ran in that the control plane knows of, so a program that kept the count it last read knows its memory and processes are gone when the count has risen. No runtime reports a reboot in place, or a stop and start it makes by itself between two reads, so an unchanged count doesn't prove the machine's memory and processes survived. `machine.unasked` is the last change no request asked for, with when a read found it: a machine its runtime `stopped` while it was asked to run, one that `started` while asked to stay stopped, which the control plane stops again, or one `lost`. A stop is asked for, so it is never one. A machine its runtime stopped is never started again by the control plane: it rests `failed`, its `error` a `WrongState` saying nothing will start it, until a request starts it. Such a machine is intact, its disk kept, and not broken: answer `failed` with an `unasked` stop with `start`, never a delete and a create again, which loses its disk.
+- Save `newRequestId()` before sending if you need recovery after a crash. Use `client.lookupSnapshotRequest({ requestId })` to recover the operation, then `client.followSnapshotOperation({ id })` to wait. If omitted, the SDK generates an ID and includes it in build errors. While a receipt exists, the same request ID with changed input is a `Conflict`, even if the new input would join the same operation.
 - Track a build with `client.getSnapshotOperation({ id })`. Inspect the current name with `client.getSnapshot({ id: "web" })`. The operation tells you whether your build published, even if a different build has since replaced it.
 - `client.execMachine({ id, argv, user, env, stdin, timeoutSeconds })` runs a command and answers `{ exitCode, output, truncated }`, with `mayStillRun` when a timeout's end couldn't be confirmed; `stdin` is a string. The client waits as long as the command runs, or `timeoutSeconds`, the host's 15 s for the end, the 10 s the control plane waits for a step under way on the machine, and the reply timeout. `client.listMachines()` lists every machine and takes `{ labels }` to filter by labels.
 

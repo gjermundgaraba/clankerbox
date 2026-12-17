@@ -1,5 +1,5 @@
 import { Handle } from "@clankerbox/host-contract";
-import type { Step } from "@clankerbox/host-contract";
+import type { Outcome, Step } from "@clankerbox/host-contract";
 import {
   Origin,
   Platform,
@@ -160,6 +160,18 @@ export const CopyFacts = Schema.Struct({
 
 export type CopyFacts = typeof CopyFacts.Type;
 
+export interface Receipt {
+  readonly original: string;
+  readonly operation: SnapshotOperation;
+}
+
+export interface BuildIdentity {
+  readonly requestId: string;
+  readonly target: string;
+  readonly original: string;
+  readonly effective: string;
+}
+
 export interface Publication {
   readonly current: string | null;
   readonly writer: string | null;
@@ -215,9 +227,25 @@ export interface Interface {
   ) => Effect.Effect<Option.Option<MachineRow>, Internal>;
   readonly insertMachine: (
     row: MachineRow,
-    read?: Read,
-    snapshot?: string
+    read?: Read
   ) => Effect.Effect<MachineRow, Conflict | Internal>;
+  readonly fingerprint: (input: string) => string;
+  readonly matchesBuild: (
+    id: string,
+    effective: string
+  ) => Effect.Effect<boolean, Internal>;
+  readonly findReceipt: (
+    requestId: string
+  ) => Effect.Effect<Option.Option<Receipt>, Internal>;
+  readonly acceptBuild: (
+    identity: BuildIdentity,
+    row: MachineRow & { readonly owner: string },
+    read?: Read
+  ) => Effect.Effect<SnapshotOperation, Conflict | Internal>;
+  readonly noteBuildStep: (
+    id: string,
+    step: NonNullable<Outcome["buildStep"]>
+  ) => Effect.Effect<void, Internal>;
   readonly advance: <K extends Lease["resource"]>(
     resource: K,
     name: string,

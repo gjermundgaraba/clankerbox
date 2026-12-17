@@ -1,9 +1,7 @@
-import { newId } from "@clankerbox/host-contract/traits";
 import { Internal, NotFound } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Answered,
   HostError,
-  SnapshotRequest,
   Snapshot,
   SnapshotOperation,
   Declared,
@@ -11,6 +9,7 @@ import type {
 import { Context, Effect, Layer, Option } from "effect";
 import type { Duration, Scope } from "effect";
 
+import type { BuildRequest } from "./builds.ts";
 import { Copies } from "./copies.ts";
 import { copyChart } from "./copy-chart.ts";
 import { hold } from "./driver.ts";
@@ -28,8 +27,11 @@ export interface Interface {
     id: string,
     holdSeconds?: number
   ) => Effect.Effect<SnapshotOperation, Declared<"getSnapshotOperation">>;
+  readonly lookup: (
+    requestId: string
+  ) => Effect.Effect<SnapshotOperation, Declared<"lookupSnapshotRequest">>;
   readonly create: (
-    request: SnapshotRequest
+    request: BuildRequest
   ) => Effect.Effect<SnapshotOperation, Answered<"createSnapshot">>;
   readonly delete: (
     name: string
@@ -164,27 +166,20 @@ export const make = (settings: {
           () => new NotFound({ message: `no snapshot ${id}`, id })
         );
       }),
-      create: Effect.fn("Snapshots.create")(function* ({
-        name,
-        source,
-        setup,
-        ...sizes
-      }) {
-        const id = newId();
+      create: machines.makeBuilder,
+      lookup: Effect.fn("Snapshots.lookup")(function* (requestId) {
+        const receipt = yield* Effect.fromOption(
+          yield* store.findReceipt(requestId),
+          () =>
+            new NotFound({
+              id: requestId,
+              message: `no receipt for request ${
+                requestId
+              }; it may still have run`,
+            })
+        );
 
-        const createdAt = yield* machines.makeBuilder(source, sizes, {
-          owner: id,
-          target: name,
-          build: setup === undefined ? {} : { setup },
-        });
-
-        return {
-          id,
-          name,
-          createdAt,
-          status: "building" as const,
-          cleanupPending: false,
-        };
+        return receipt.operation;
       }),
       delete: (name) =>
         Effect.as(

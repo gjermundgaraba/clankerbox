@@ -1,3 +1,4 @@
+import { defaultSetupTimeoutSeconds } from "@clankerbox/host-contract";
 import { loginUser } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Executed,
@@ -163,8 +164,6 @@ const keysRunner = [
 
 const keyLines = (keys: string | undefined) =>
   keys?.split("\n").filter((line) => line.trim() !== "") ?? [];
-
-const defaultSetupTimeoutSeconds = 600;
 
 export const runSetup = (
   runtime: Runtime,

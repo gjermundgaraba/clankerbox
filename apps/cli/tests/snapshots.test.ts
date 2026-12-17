@@ -3,12 +3,13 @@ import path from "node:path";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
+import { SnapshotOperation } from "@gjermundgaraba/clankerbox-sdk";
 import { mkdir, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   hostKeySetup,
   running,
 } from "@gjermundgaraba/clankerbox-server/testing";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { expect, vi } from "vite-plus/test";
 
 import { writeConfig, cli, decodeJsonError } from "./support.ts";
@@ -57,6 +58,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const file = yield* writeSnapshot(dir, webFile(2));
         const first = yield* run(["snapshot", "build", file, "--no-wait"]);
         expect(first.code, first.stderr).toBe(0);
+        const requestId = first.stderr.split(" ").at(-1)!;
+
+        const receipt = yield* run([
+          "operation",
+          "lookup",
+          requestId,
+          "--json",
+        ]);
+
+        expect(JSON.parse(receipt.stdout)).toMatchObject({ id: first.stdout });
         const published = yield* run(["operation", "follow", first.stdout]);
         expect(published.code, published.stderr).toBe(0);
         expect(published.stdout).toContain("published");
@@ -72,11 +83,38 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           path.join(dir, "recipes", "web", "setup.sh"),
           "#!/bin/sh\necho secret-marker >&2\nexit 7\n"
         );
-        const failed = yield* run(["snapshot", "build", file, "--json"]);
+
+        const failed = yield* run([
+          "snapshot",
+          "build",
+          file,
+          "--request-id",
+          "bad-setup",
+          "--json",
+        ]);
+
         expect(failed.code).toBe(1);
         expect(failed.stdout + failed.stderr).not.toContain("secret-marker");
         expect(decodeJsonError(failed.stdout).error).toMatchObject({
           action: "createSnapshot",
+          requestId: "bad-setup",
+        });
+
+        const failedOp = yield* run([
+          "operation",
+          "lookup",
+          "bad-setup",
+          "--json",
+        ]);
+
+        const known = yield* Schema.decodeEffect(
+          Schema.fromJsonString(SnapshotOperation)
+        )(failedOp.stdout);
+
+        const detail = yield* run(["operation", "get", known.id, "--json"]);
+        expect(JSON.parse(detail.stdout)).toMatchObject({
+          status: "failed",
+          step: "setup",
         });
 
         const original = yield* run([

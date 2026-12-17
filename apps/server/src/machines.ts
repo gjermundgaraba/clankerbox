@@ -2,6 +2,7 @@ import type { MachineState, Report } from "@clankerbox/host-contract";
 import { newId, sizeRefusal } from "@clankerbox/host-contract/traits";
 import {
   Internal,
+  Conflict,
   ScriptFailed,
   Unsizable,
   Capacity,
@@ -25,12 +26,23 @@ import type {
   Machine,
   ResizeRequest,
   SnapshotSource,
+  SnapshotOperation,
   Sizes,
 } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
-import { Cause, Context, DateTime, Effect, Layer, Option } from "effect";
+import {
+  Cause,
+  Context,
+  DateTime,
+  Effect,
+  Layer,
+  Option,
+  Result,
+} from "effect";
 import type { Duration, Scope } from "effect";
 
+import { effectiveBuild, originalRequest, previous } from "./builds.ts";
+import type { BuildRequest } from "./builds.ts";
 import { advancing } from "./chart.ts";
 import { copyChart } from "./copy-chart.ts";
 import { driver, hold, recording } from "./driver.ts";
@@ -60,12 +72,6 @@ export interface Settings {
   readonly hookTimeoutSeconds: number;
 }
 
-interface Builder {
-  readonly owner: string;
-  readonly target: string;
-  readonly build: Build;
-}
-
 export interface Interface {
   readonly list: (
     filter: ListFilter
@@ -78,10 +84,8 @@ export interface Interface {
     request: CreateRequest
   ) => Effect.Effect<Machine, Answered<"createMachine">>;
   readonly makeBuilder: (
-    origin: SnapshotSource,
-    sizes: Sizes,
-    builder: Builder
-  ) => Effect.Effect<DateTime.Utc, Answered<"createSnapshot">>;
+    request: BuildRequest
+  ) => Effect.Effect<SnapshotOperation, Answered<"createSnapshot">>;
   readonly stopBuilder: (
     id: string
   ) => Effect.Effect<void, NotFound | Internal>;
@@ -340,7 +344,11 @@ export const make = (
 
         switch (heard.at) {
           case "running": {
-            const { handle, endpoint } = heard.report.outcome;
+            const { handle, endpoint, buildStep } = heard.report.outcome;
+
+            if (found.owner !== undefined && buildStep !== undefined) {
+              yield* store.noteBuildStep(found.owner, buildStep);
+            }
 
             const reach = {
               ...(handle === undefined ? {} : { handle }),
@@ -392,7 +400,12 @@ export const make = (
                 found.owner === undefined
                   ? unreported(op, heard.why)
                   : new Internal({
-                      message: `builder ${op.kind} could not be confirmed; build again`,
+                      message:
+                        op.kind === "make"
+                          ? "builder creation or setup could not be confirmed after interruption; setup will not be replayed. Check its effects before rebuilding"
+                          : `builder ${
+                              op.kind
+                            } could not be confirmed; check the host`,
                     }),
             });
 
@@ -535,23 +548,18 @@ export const make = (
       };
     });
 
-    const born = Effect.fnUntraced(function* (
+    const plan = Effect.fnUntraced(function* (
       origin: SnapshotSource,
       sizes: Sizes,
-      {
-        labels,
-        builder,
-      }: {
-        readonly labels?: CreateRequest["labels"];
-        readonly builder?: Builder;
-      }
+      owner?: string,
+      labels?: CreateRequest["labels"]
     ) {
       const { info, source, untried } = yield* resolve(origin, sizes);
-      const name = `${builder === undefined ? "machine" : "builder"}-${newId()}`;
+      const name = `${owner === undefined ? "machine" : "builder"}-${newId()}`;
 
       const created: MachineRow = {
         name,
-        owner: builder?.owner,
+        owner,
         source,
         instance: newId(),
         createdAt: yield* DateTime.now,
@@ -584,20 +592,95 @@ export const make = (
         stoppedUnasked: stoppedUnasked(name),
       } as const;
 
-      return yield* Effect.uninterruptible(
-        Effect.gen(function* () {
-          const started = yield* store.insertMachine(
-            created,
-            first,
-            builder?.target
-          );
+      return { created, first, untried };
+    });
 
-          creates.set(name, { build: builder?.build, untried });
-          yield* drive(name);
+    const dispatch = (name: string, held: CreateHeldInMemory) => {
+      creates.set(name, held);
 
-          return started;
-        })
+      return drive(name);
+    };
+
+    const create = Effect.fn("Machines.create")(function* ({
+      snapshot,
+      labels,
+      ...sizes
+    }: CreateRequest) {
+      const { created, first, untried } = yield* plan(
+        { type: "snapshot", name: snapshot },
+        sizes,
+        undefined,
+        labels
       );
+
+      return yield* store.insertMachine(created, first).pipe(
+        Effect.tap(() => dispatch(created.name, { build: undefined, untried })),
+        Effect.map((made) => machineOf(made)),
+        Effect.uninterruptible
+      );
+    });
+
+    const makeBuilder = Effect.fn("Machines.makeBuilder")(function* (
+      request: BuildRequest
+    ) {
+      const { requestId, name: target, source, setup, ...sizes } = request;
+
+      const original = originalRequest(request, store.fingerprint);
+
+      const lookup = Effect.flatMap(store.findReceipt(requestId), (found) => {
+        const prior = previous(
+          Option.getOrUndefined(found),
+          requestId,
+          original
+        );
+
+        return prior instanceof Conflict
+          ? Effect.fail(prior)
+          : Effect.succeed(prior);
+      });
+
+      const accepted = yield* lookup;
+
+      if (accepted !== undefined) {
+        return accepted;
+      }
+
+      const owner = newId();
+      const placement = yield* Effect.result(plan(source, sizes, owner));
+
+      if (Result.isFailure(placement)) {
+        const raced = yield* lookup;
+
+        return raced ?? (yield* placement.failure);
+      }
+
+      const { created, first, untried } = placement.success;
+
+      const identity = {
+        requestId,
+        target,
+        original,
+        effective: effectiveBuild(
+          created,
+          setup,
+          settings.authorizedKeys,
+          store.fingerprint
+        ),
+      };
+
+      return yield* store
+        .acceptBuild(identity, { ...created, owner }, first)
+        .pipe(
+          Effect.tap(({ id }) =>
+            id === owner
+              ? dispatch(created.name, {
+                  untried,
+                  build: setup === undefined ? {} : { setup },
+                })
+              : Effect.void
+          ),
+          Effect.uninterruptible
+        );
     });
 
     const asked = (name: string, desired: Wish) =>
@@ -611,12 +694,6 @@ export const make = (
           ? machineOf(next)
           : yield* absent(next);
       });
-
-    const create: Interface["create"] = ({ snapshot, labels, ...sizes }) =>
-      Effect.map(
-        born({ type: "snapshot", name: snapshot }, sizes, { labels }),
-        (created) => machineOf(created)
-      );
 
     const stepless = (name: string) =>
       readUntil(
@@ -762,13 +839,8 @@ export const make = (
           read(id)
         )
       ),
-      create: Effect.fn("Machines.create")(create),
-      makeBuilder: Effect.fn("Machines.makeBuilder")((origin, sizes, builder) =>
-        Effect.map(
-          born(origin, sizes, { builder }),
-          ({ createdAt }) => createdAt
-        )
-      ),
+      create,
+      makeBuilder,
       start: Effect.fn("Machines.start")((id) =>
         Effect.andThen(visible(id), asked(id, "running"))
       ),

@@ -16,6 +16,7 @@ import {
 import {
   createSnapshot,
   getSnapshotOperation,
+  lookupSnapshotRequest,
   deleteSnapshot,
   getSnapshot,
   listSnapshots,
@@ -34,6 +35,7 @@ export const actionCommands = {
   deleteMachine,
   createSnapshot,
   getSnapshotOperation,
+  lookupSnapshotRequest,
   listSnapshots,
   getSnapshot,
   deleteSnapshot,

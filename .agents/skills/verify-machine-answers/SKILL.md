@@ -199,7 +199,7 @@ Each model part stands for this code:
 | `Phase`, `IsStep`                | `machine-chart.ts` `machineChart.phaseOf`, a leaf's `step`                 |
 | `Wants`                          | `machine-chart.ts` `wants`, for a cut and for a failure                    |
 | `Decide`                         | `machine-chart.ts` `read`; `machines.ts` `looking`; `store.advance`        |
-| `Create`                         | `apps/server/src/machines.ts` `born`, `store.insertMachine`                |
+| `Create`                         | `apps/server/src/machines.ts` `plan`, `store.insertMachine`, `store.acceptBuild`                |
 | `Request`                        | `machine-chart.ts` `ask`, `delete`; `machines.ts` `asked`; `driver.ts` `recording` |
 | `Read`                           | `machine-view.ts` `stateOf`                                                |
 | `Send`, `Cut`                    | `apps/server/src/operations.ts` `poll`                                     |

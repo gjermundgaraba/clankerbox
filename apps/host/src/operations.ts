@@ -173,7 +173,11 @@ const ended = (
       : Effect.logInfo(`${name} failed, operation ${id}: ${oneLine(error)}`);
   });
 
-const privateStep = (step: Step, work: Effect.Effect<void, HostError>) => {
+const privateStep = (
+  step: Step,
+  progress: Progress,
+  work: Effect.Effect<void, HostError>
+) => {
   if (
     step._tag !== "publish" &&
     (step._tag !== "make" || step.builder === undefined)
@@ -192,18 +196,16 @@ const privateStep = (step: Step, work: Effect.Effect<void, HostError>) => {
   return work.pipe(
     Effect.catchDefect(() => Effect.fail(failed())),
     Effect.mapError((error) => {
-      if (error._tag === "Internal") {
-        return failed();
-      }
+      const script = progress.outcome.buildStep;
 
-      if (error._tag === "ScriptFailed" && error.script !== "setup") {
+      if (script !== undefined) {
         return new ScriptFailed({
-          script: "preparation",
-          message: "Builder preparation failed",
+          script,
+          message: `Builder ${script} failed`,
         });
       }
 
-      return error;
+      return error._tag === "Internal" ? failed() : error;
     })
   );
 };
@@ -661,6 +663,8 @@ export const make = (
         yield* relayed(progress, ref, port, new Set(taken));
 
         if (step.builder !== undefined) {
+          progress.outcome = { ...progress.outcome, buildStep: "preparation" };
+
           if (source._tag === "base") {
             yield* prepareBase(runtime, ref);
           }
@@ -670,6 +674,7 @@ export const make = (
         }
 
         if (step.builder?.setup !== undefined) {
+          progress.outcome = { ...progress.outcome, buildStep: "setup" };
           yield* runSetup(runtime, ref, step.builder.setup, authorizedKeys);
         } else if (authorizedKeys !== undefined) {
           yield* addMissingKeys(runtime, ref, authorizedKeys);
@@ -970,6 +975,7 @@ export const make = (
                 Effect.onExit(
                   privateStep(
                     step,
+                    progress,
                     before === undefined
                       ? work
                       : Effect.andThen(

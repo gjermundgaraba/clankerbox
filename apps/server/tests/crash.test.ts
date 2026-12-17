@@ -6,8 +6,7 @@ import { DateTime, Duration, Effect, Logger, Option, Schedule } from "effect";
 import { expect, vi } from "vite-plus/test";
 
 import { machineChart } from "../src/machine-chart.ts";
-import { open } from "../src/platform/sqlite.ts";
-import { freshBoot, facts } from "./chart-rows.ts";
+import { freshBoot } from "./chart-rows.ts";
 import { doubled, expanded } from "./resources.ts";
 import {
   applying,
@@ -383,68 +382,89 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(callsTo(host, "publish")).toStrictEqual([]);
         yield* first.crash;
         pending.mockRestore();
+        const saving = host.fake.holdNext("publish");
         const second = yield* planned.start();
-        yield* Effect.addFinalizer(() => second.crash);
-        const client = yield* clientOf(second.url);
+        yield* saving.entered;
+        vi.spyOn(second.store, "advanceSnapshot").mockReturnValue(Effect.never);
+        yield* saving.release;
+        yield* eventually(second.store.findSnapshotOperation(id), (op) =>
+          Option.exists(op, (build) => build.step === "publish")
+        );
+        yield* second.crash;
+        yield* host.dispose;
+        const third = yield* planned.start();
+        yield* Effect.addFinalizer(() => third.crash);
+        const client = yield* clientOf(third.url);
+        expect(yield* client.followSnapshotOperation({ id })).toMatchObject({
+          status: "published",
+          cleanupPending: true,
+        });
+        yield* third.crash;
+        const back = yield* restartedHost(host);
+        const fourth = yield* planned.start();
+        yield* Effect.addFinalizer(() => fourth.crash);
+        const resumed = yield* clientOf(fourth.url);
 
         const operation = yield* eventually(
-          client.getSnapshotOperation({ id }),
+          resumed.getSnapshotOperation({ id }),
           (op) => op.status !== "building" && !op.cleanupPending
         );
 
         expect(operation.status).toBe("published");
         expect(callsTo(host, "publish")).toHaveLength(1);
+        expect(back.fake.machines.size).toBe(0);
+        expect(yield* fourth.store.machines).toStrictEqual([]);
+        expect(yield* fourth.store.copies).toHaveLength(1);
       })
   );
 
   it.effect(
-    "a builder recorded but never sent cannot be made after restart without its setup",
+    "restart can dispatch an unsent builder only when all its inputs are still available",
     () =>
       Effect.gen(function* () {
         const planned = yield* plane();
         const host = planned.hosts[0]!;
-        const owner = "interrupted";
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const store = yield* open({ stateDir: planned.stateDir });
+        const first = yield* planned.start();
+        const asking = yield* clientOf(first.url, { noWait: true });
 
-            const builder = facts({
-              host: host.id,
-              owner,
-              name: "builder",
-              source: {
-                type: "base",
-                name: "ubuntu",
-                binding: host.operations.baseSources["ubuntu"]!,
-              },
-            });
+        const blocked = vi
+          .spyOn(host.operations, "wait")
+          .mockReturnValue(Effect.never);
 
-            yield* store.insertMachine(
-              { ...builder, state: "making.due" },
-              {
-                id: "unsent",
-                boot: freshBoot(host.operations.boot),
-                seen: "unknown",
-                at: builder.createdAt,
-                stoppedUnasked: new Internal({ message: "stopped unasked" }),
-              },
-              "web"
-            );
-          })
-        );
-        const started = yield* planned.start();
-        yield* Effect.addFinalizer(() => started.crash);
-        const client = yield* clientOf(started.url);
+        const lost = yield* asking.createSnapshot({
+          ...web,
+          setup: { script: "exit 0" },
+        });
 
-        const operation = yield* eventually(
-          client.getSnapshotOperation({ id: owner }),
-          (op) => op.status !== "building" && !op.cleanupPending
-        );
+        const resumable = yield* asking.createSnapshot({
+          ...web,
+          name: "plain",
+        });
 
-        expect(operation.status).toBe("failed");
-        expect(host.fake.calls).not.toContain("create builder");
-        expect(yield* started.store.machines).toStrictEqual([]);
-        expect(yield* client.listSnapshots()).toStrictEqual([]);
+        yield* first.crash;
+        blocked.mockRestore();
+        expect(callsTo(host, "create")).toStrictEqual([]);
+        const second = yield* planned.start();
+        yield* Effect.addFinalizer(() => second.crash);
+        const client = yield* clientOf(second.url);
+
+        for (const { id, status } of [
+          { id: lost.id, status: "failed" },
+          { id: resumable.id, status: "published" },
+        ]) {
+          const done = yield* eventually(
+            client.getSnapshotOperation({ id }),
+            (op) => op.status !== "building" && !op.cleanupPending
+          );
+
+          expect(done.status).toBe(status);
+        }
+
+        expect(callsTo(host, "create")).toHaveLength(1);
+        expect(yield* second.store.machines).toStrictEqual([]);
+        expect(
+          (yield* client.listSnapshots()).map(({ name }) => name)
+        ).toStrictEqual(["plain"]);
       })
   );
 

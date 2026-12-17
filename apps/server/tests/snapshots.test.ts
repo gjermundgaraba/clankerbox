@@ -2,8 +2,9 @@ import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { Internal } from "@gjermundgaraba/clankerbox-sdk";
-import type { Client, SnapshotRequest } from "@gjermundgaraba/clankerbox-sdk";
+import { Client, Internal, newRequestId } from "@gjermundgaraba/clankerbox-sdk";
+import type { SnapshotRequest } from "@gjermundgaraba/clankerbox-sdk";
+import { http } from "@gjermundgaraba/clankerbox-sdk/node";
 import {
   exists,
   read,
@@ -12,7 +13,18 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
-import { Duration, Effect, Fiber, Logger, Option, References } from "effect";
+import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import {
+  Duration,
+  Deferred,
+  Effect,
+  Fiber,
+  Logger,
+  Option,
+  References,
+  Schedule,
+} from "effect";
+import { HttpClient } from "effect/http";
 import { expect } from "vite-plus/test";
 
 import { doubled, standard } from "./resources.ts";
@@ -37,6 +49,31 @@ const marked = (marker: string) => ({
   script: `#!/bin/sh\necho ${marker} >>"$CLANKERBOX_ROOT/marker"\n`,
 });
 
+const slowSetup = (dir: string) => {
+  const runs = path.join(dir, "runs");
+  const go = path.join(dir, "go");
+
+  const script = [
+    "#!/bin/sh",
+    `echo run >> "${runs}"`,
+    `while [ ! -e "${go}" ]; do sleep 0.05; done`,
+  ].join("\n");
+
+  return { runs, go, script };
+};
+
+const inSetup = (
+  readOperation: ReturnType<Client.Interface["getSnapshotOperation"]>
+) =>
+  readOperation.pipe(
+    Effect.repeat({
+      until: (op) => op.step === "setup",
+      schedule: Schedule.spaced("100 millis").pipe(
+        Schedule.upTo({ duration: Duration.seconds(12) })
+      ),
+    })
+  );
+
 const cleaned = (client: Client.Interface, id: string) =>
   eventually(
     client.getSnapshotOperation({ id }),
@@ -44,6 +81,106 @@ const cleaned = (client: Client.Interface, id: string) =>
   );
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
+  it.effect(
+    "two requests race for the last slot, lose a reply and restart mid-setup without a second execution",
+    () =>
+      Effect.gen(function* () {
+        const plan = yield* plane({
+          runtime: { runtime: { ramBudgetMib: standard.memoryMiB } },
+        });
+
+        const host = firstHost(plan);
+        const first = yield* plan.start();
+        const client = yield* clientOf(first.url, { noWait: true });
+        const { runs, go, script } = slowSetup(plan.dir);
+        const build = { ...web, requestId: newRequestId(), setup: { script } };
+
+        const explicit = {
+          ...build,
+          requestId: newRequestId(),
+          setup: { script, timeoutSeconds: 600 },
+        };
+
+        const transport = yield* HttpClient.HttpClient.pipe(
+          Effect.provide(http)
+        );
+
+        const replied = yield* Deferred.make<undefined>();
+
+        const cut = yield* Client.make({
+          url: first.url,
+          token: callerToken,
+        }).pipe(
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.tap(transport, () =>
+              Effect.andThen(Deferred.succeed(replied, undefined), Effect.never)
+            )
+          )
+        );
+
+        const lost = yield* Effect.forkChild(cut.createSnapshot(build));
+        const { id } = yield* client.createSnapshot(explicit);
+        yield* Deferred.await(replied);
+
+        const receipt = yield* inSetup(
+          client.lookupSnapshotRequest({ requestId: build.requestId })
+        );
+
+        expect(receipt).toMatchObject({
+          id,
+          status: "building",
+          step: "setup",
+        });
+        yield* Fiber.interrupt(lost);
+        yield* first.crash;
+        const second = yield* plan.start();
+        yield* Effect.addFinalizer(() => second.crash);
+        const asking = yield* clientOf(second.url, { noWait: true });
+        expect(
+          (yield* asking.createSnapshot({
+            ...build,
+            requestId: newRequestId(),
+          })).id
+        ).toBe(id);
+
+        for (const changed of [
+          { ...explicit, requestId: build.requestId },
+          {
+            ...build,
+            requestId: newRequestId(),
+            setup: { script: `${script}\n` },
+          },
+          {
+            ...build,
+            requestId: newRequestId(),
+            setup: { script, timeoutSeconds: 59 },
+          },
+        ]) {
+          expect(
+            (yield* Effect.flip(asking.createSnapshot(changed)))._tag
+          ).toBe("Conflict");
+        }
+
+        yield* write(go, "");
+        const result = yield* cleaned(asking, id);
+        expect(result.status).toBe("published");
+
+        for (const recipe of [build, explicit]) {
+          expect(
+            yield* asking.lookupSnapshotRequest({ requestId: recipe.requestId })
+          ).toStrictEqual(result);
+          expect(yield* asking.createSnapshot(recipe)).toStrictEqual(result);
+        }
+
+        expect(yield* read(runs)).toBe("run\n");
+        expect(callsTo(host, "create")).toHaveLength(1);
+        expect(callsTo(host, "publish")).toHaveLength(1);
+        expect(host.fake.machines.size).toBe(0);
+        expect(yield* second.store.machines).toStrictEqual([]);
+      })
+  );
+
   it.effect(
     "a first build is visible but not clonable; deleting it revokes its save even when the name is reused before the report",
     () =>
@@ -192,10 +329,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const machine = yield* Effect.forkChild(client.createMachine(request));
         yield* copying.entered;
         const building = host.fake.holdNext("create");
-        const derived = yield* Effect.forkChild(client.createSnapshot(child));
+        const recipe = { ...child, requestId: newRequestId() };
+        const derived = yield* Effect.forkChild(client.createSnapshot(recipe));
         yield* building.entered;
         yield* saving.release;
         yield* client.followSnapshotOperation({ id: replacement.id });
+        expect((yield* Effect.flip(asking.createSnapshot(child)))._tag).toBe(
+          "Conflict"
+        );
         expect(
           (yield* Effect.flip(
             client.createMachine({ ...request, snapshot: old!.name })
@@ -209,7 +350,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* write(marker(id), "edited");
         expect(callsTo(host, "deleteCopy")).toStrictEqual([]);
         yield* building.release;
-        yield* Fiber.join(derived);
+        const built = yield* Fiber.join(derived);
         yield* eventually(store.copies, (rows) => rows.length === 2);
         expect(callsTo(host, "deleteCopy")).toStrictEqual([
           `deleteCopy ${old?.name}`,
@@ -219,6 +360,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect((yield* Effect.flip(client.createMachine(request)))._tag).toBe(
           "NotBuilt"
         );
+
+        expect((yield* client.createSnapshot(recipe)).id).toBe(built.id);
+        expect(
+          (yield* Effect.flip(client.createSnapshot({ ...recipe, cpu: 4 })))
+            ._tag
+        ).toBe("Conflict");
 
         const copy = yield* client.createMachine({
           ...request,
@@ -293,6 +440,56 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
+    "losing the host report after setup ran fails that build without repeating setup or replacing the current disk",
+    () =>
+      Effect.gen(function* () {
+        const plan = yield* plane({ recheck: Duration.millis(100) });
+        const host = firstHost(plan);
+        const first = yield* plan.start();
+        yield* seed(yield* clientOf(first.url), {
+          ...web,
+          setup: marked("old"),
+        });
+        const asking = yield* clientOf(first.url, { noWait: true });
+        const { runs, go, script } = slowSetup(plan.dir);
+
+        const recipe = { ...web, requestId: newRequestId(), setup: { script } };
+
+        const { id } = yield* asking.createSnapshot(recipe);
+        expect((yield* inSetup(asking.getSnapshotOperation({ id }))).step).toBe(
+          "setup"
+        );
+        const [builder] = yield* first.store.machines;
+
+        const step = Option.getOrThrow(
+          yield* first.store.operationOn("machine", builder!.name)
+        );
+
+        yield* first.crash;
+        yield* write(go, "");
+        expect((yield* host.operations.wait(step.id)).status).toBe("done");
+        yield* restartedHost(host);
+        const second = yield* plan.start();
+        yield* Effect.addFinalizer(() => second.crash);
+        const client = yield* clientOf(second.url);
+        const failed = yield* cleaned(client, id);
+        expect(failed).toMatchObject({
+          status: "failed",
+          step: "setup",
+          error: { _tag: "Internal" },
+        });
+        expect((yield* Effect.flip(client.createSnapshot(recipe))).id).toBe(id);
+        expect(yield* read(runs)).toBe("run\n");
+        expect(yield* second.store.machines).toStrictEqual([]);
+        expect(host.fake.machines.size).toBe(0);
+        const made = yield* client.createMachine(request);
+        expect(yield* read(path.join(host.fake.root(made.id)!, "marker"))).toBe(
+          "old\n"
+        );
+      })
+  );
+
+  it.effect(
     "a lost save report after restart never causes a second save or reclaims the current disk",
     () =>
       Effect.gen(function* () {
@@ -325,7 +522,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* Effect.addFinalizer(() => second.crash);
         const client = yield* clientOf(second.url);
         const failed = yield* cleaned(client, replacement.id);
-        expect(failed.status).toBe("failed");
+        expect(failed).toMatchObject({ status: "failed", step: "save" });
         expect(JSON.stringify(failed)).not.toContain(reserved.name);
         yield* eventually(second.store.copies, (rows) => rows.length === 1);
         expect(callsTo(host, "publish")).toHaveLength(1);
@@ -377,7 +574,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         const ended = yield* cleaned(client, failed.id);
-        expect(ended.status).toBe("failed");
+        expect(ended).toMatchObject({ status: "failed", step: "setup" });
         expect(ended.error).toMatchObject({
           _tag: "ScriptFailed",
           script: "setup",

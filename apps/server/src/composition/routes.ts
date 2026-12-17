@@ -23,6 +23,7 @@ const app = Action.implement(
       resizeMachine: machines.resize,
       deleteMachine: ({ id }) => machines.delete(id),
       createSnapshot: snapshots.create,
+      lookupSnapshotRequest: ({ requestId }) => snapshots.lookup(requestId),
       listSnapshots: () => snapshots.list,
       getSnapshot: ({ id }) => snapshots.get(id),
       getSnapshotOperation: ({ id, holdSeconds }) =>

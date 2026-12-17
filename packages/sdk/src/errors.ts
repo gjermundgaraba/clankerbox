@@ -1,6 +1,7 @@
 import { Match, Predicate, Record, Schema } from "effect";
 
 const where = {
+  requestId: Schema.optionalKey(Schema.String),
   action: Schema.optionalKey(Schema.String),
   id: Schema.optionalKey(Schema.String),
   made: Schema.optionalKey(Schema.String),
