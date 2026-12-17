@@ -892,12 +892,6 @@ export const open = (
 
       const operation: SnapshotOperation = {
         ...job,
-        ...(job.status === "building" && builder !== undefined
-          ? transferring(
-              output === undefined ? "machine" : "copy",
-              output?.name ?? builder.name
-            )
-          : {}),
         step:
           job.status === "building"
             ? buildStep(job.step, builder, output)
@@ -915,6 +909,22 @@ export const open = (
         output,
         retire:
           output !== undefined && disposable.get(id, output.name) !== undefined,
+      };
+    };
+
+    const snapshotOperation = (raw: unknown): SnapshotOperation => {
+      const { operation, builder, output } = work(raw);
+
+      if (operation.status !== "building" || builder === undefined) {
+        return operation;
+      }
+
+      return {
+        ...operation,
+        ...transferring(
+          output === undefined ? "machine" : "copy",
+          output?.name ?? builder.name
+        ),
       };
     };
 
@@ -972,7 +982,7 @@ export const open = (
 
       return expiry !== null && expiry <= clock.currentTimeMillisUnsafe()
         ? undefined
-        : { original, operation: work(raw).operation };
+        : { original, operation: snapshotOperation(raw) };
     };
 
     const sourceChanged = (source: Source) => {
@@ -1000,7 +1010,7 @@ export const open = (
       removeReceipt.run(requestId);
       addReceipt.run(requestId, original, id);
 
-      return work(selectJob.get(id)).operation;
+      return snapshotOperation(selectJob.get(id));
     };
 
     const join = (identity: BuildIdentity, source: Source) => {
@@ -1289,10 +1299,7 @@ export const open = (
         }),
       findSnapshotOperation: (id) =>
         sql("read snapshot operation", () =>
-          Option.map(
-            Option.fromNullishOr(selectJob.get(id)),
-            (raw) => work(raw).operation
-          )
+          Option.map(Option.fromNullishOr(selectJob.get(id)), snapshotOperation)
         ),
       pending: (after) =>
         sql("read pending snapshots", () =>
