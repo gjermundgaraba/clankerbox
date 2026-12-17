@@ -200,6 +200,22 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
         expect((yield* asking.createMachine(input)).status).toBe("failed");
         expect(b.fake.machines.has(op.machine.id)).toBe(false);
+        a.fake.failNext("admit", full);
+        b.fake.failNext("probe", denied);
+        const fallback = { ...request, requestId: newRequestId() };
+        const inaccessible = { _tag: "TransferFailed", reason: "access" };
+        expect(
+          yield* Effect.flip(client.createMachine(fallback))
+        ).toMatchObject(inaccessible);
+        expect(yield* asking.createMachine(fallback)).toMatchObject({
+          status: "failed",
+          error: inaccessible,
+        });
+        a.fake.failNext("admit", full);
+        b.fake.failNext("admit", full);
+        expect(yield* Effect.flip(client.createMachine(request))).toMatchObject(
+          { _tag: "Capacity", terminal: true }
+        );
         a.fake.failNext("download", denied);
         expect(yield* Effect.flip(client.createMachine(request))).toMatchObject(
           { _tag: "TransferFailed", reason: "access" }

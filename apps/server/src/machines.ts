@@ -68,7 +68,7 @@ import {
   toldNewReach,
   wants,
 } from "./machine-chart.ts";
-import type { MachineEvent, MachineRow, Move } from "./machine-chart.ts";
+import type { MachineEvent, MachineRow, Fallback } from "./machine-chart.ts";
 import { machineOf, readStates, stateIn, stateOf } from "./machine-view.ts";
 import { collect, cutShort, poll, unreported } from "./operations.ts";
 import { placing } from "./placement.ts";
@@ -263,7 +263,7 @@ const reportedBy = (
   op: OperationOn<"machine">,
   { status, outcome, error }: Report,
   at: DateTime.Utc,
-  move: Move | undefined
+  fallback: Fallback | undefined
 ): MachineEvent => {
   if (status === "failed" || status === "cancelled") {
     return {
@@ -279,7 +279,7 @@ const reportedBy = (
     status: "done",
     outcome,
     at,
-    ...(move === undefined ? {} : { move }),
+    ...(fallback === undefined ? {} : { fallback }),
   };
 };
 
@@ -447,7 +447,7 @@ export const make = (
       );
     });
 
-    const movedOn = Effect.fnUntraced(function* (found: MachineRow) {
+    const fallbackFor = Effect.fnUntraced(function* (found: MachineRow) {
       const untried = creates.get(found.name)?.untried ?? [];
       const [first] = untried;
 
@@ -476,7 +476,7 @@ export const make = (
         return;
       }
 
-      const next = yield* Effect.option(
+      const next = yield* Effect.result(
         placeCopy(
           source.name,
           pinned.value,
@@ -486,11 +486,16 @@ export const make = (
         )
       );
 
-      if (Option.isNone(next)) {
-        return;
+      if (Result.isFailure(next)) {
+        const { failure: error } = next;
+
+        return error._tag === "TransferFailed" &&
+          error.reason !== "incompatible"
+          ? error
+          : undefined;
       }
 
-      const { info } = next.value;
+      const { info } = next.success;
 
       return { host: info.id, instance, runtime: info.traits.runtime };
     });
@@ -504,10 +509,10 @@ export const make = (
             if (
               event.type === "reported" &&
               event.status === "done" &&
-              event.move !== undefined &&
+              event.fallback !== undefined &&
               !canPlace(record.owner)
             ) {
-              const { move: _move, ...ended } = event;
+              const { fallback: _fallback, ...ended } = event;
 
               return applied(machineChart, record, ended, op);
             }
@@ -613,16 +618,16 @@ export const make = (
           case "ended": {
             const { report } = heard;
 
-            const move =
+            const fallback =
               op.kind === "remove" && report.status === "done"
-                ? yield* movedOn(found)
+                ? yield* fallbackFor(found)
                 : undefined;
 
             const at = yield* DateTime.now;
 
             const written = yield* stored(
               name,
-              reportedBy(found, op, report, at, move)
+              reportedBy(found, op, report, at, fallback)
             );
 
             if (

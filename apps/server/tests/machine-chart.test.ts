@@ -1194,7 +1194,13 @@ describe("the chart", () => {
     } as const;
 
     expect(
-      after(row, { type: "reported", status: "done", outcome: {}, at, move })
+      after(row, {
+        type: "reported",
+        status: "done",
+        outcome: {},
+        at,
+        fallback: move,
+      })
     ).toStrictEqual({
       ...row,
       ...move,
