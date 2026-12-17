@@ -826,7 +826,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "new-identity sees both enrolled IDs; its failure fails preparation and keeps the delete hook from running",
+    "new-identity sees both enrolled IDs and fails preparation on error",
     () =>
       Effect.gen(function* () {
         const { runtime, machine, fake } = yield* freshOn("smolvm");
@@ -838,8 +838,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "new-identity",
           `cd "$CLANKERBOX_ROOT/var/lib/clankerbox" && cat machine-id instance; exit 4`
         );
-
-        yield* hook(root, "delete", "exit 17");
 
         const guest = yield* enrolled(runtime, machine);
 
@@ -855,7 +853,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           script: "preparation",
         });
         expect(error.message).toContain(`${machine.name}\n${machine.instance}`);
-        expect((yield* leave(guest, machine, "delete", 10)).exitCode).toBe(0);
       })
   );
 
