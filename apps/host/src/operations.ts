@@ -189,7 +189,7 @@ const privateStep = (
     new Internal({
       message:
         step._tag === "make"
-          ? "The host could not confirm builder creation or guest execution"
+          ? "The host could not prepare the builder"
           : "The host could not save the snapshot",
     });
 
