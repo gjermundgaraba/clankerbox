@@ -189,7 +189,7 @@ const privateStep = (
     new Internal({
       message:
         step._tag === "make"
-          ? "The host could not prepare the builder"
+          ? "The host could not confirm builder creation or guest execution"
           : "The host could not save the snapshot",
     });
 
@@ -198,14 +198,16 @@ const privateStep = (
     Effect.mapError((error) => {
       const script = progress.outcome.buildStep;
 
-      if (script !== undefined) {
+      if (script !== undefined && error._tag === "ScriptFailed") {
         return new ScriptFailed({
           script,
           message: `Builder ${script} failed`,
         });
       }
 
-      return error._tag === "Internal" ? failed() : error;
+      return error._tag === "Internal" || script !== undefined
+        ? failed()
+        : error;
     })
   );
 };

@@ -189,7 +189,8 @@ const madeMachine = (
 const failure = (
   found: MachineRow,
   op: OperationOn<"machine">,
-  error: Report["error"]
+  error: Report["error"],
+  step?: Report["outcome"]["buildStep"]
 ) => {
   if (error?._tag === "Missing" && error.copy !== undefined) {
     return new NotBuilt({
@@ -204,7 +205,9 @@ const failure = (
 
   if (error?._tag === "Capacity") {
     return new Capacity({
-      message: `host lacks capacity for builder ${op.kind}; free resources and retry`,
+      message:
+        "the builder host has no room; free resources and start a new build with a fresh request ID",
+      terminal: true,
     });
   }
 
@@ -218,6 +221,15 @@ const failure = (
           script: "preparation",
           message: "builder preparation failed; check the source image",
         });
+  }
+
+  if (step !== undefined) {
+    return new Internal({
+      message:
+        step === "setup"
+          ? "setup could not be confirmed; it will not be replayed. Check its effects before rebuilding"
+          : "builder preparation could not be confirmed; check guest access on the host",
+    });
   }
 
   if (error?._tag === "Unsizable") {
@@ -281,7 +293,7 @@ export const make = (
           type: "reported",
           status,
           outcome,
-          error: failure(found, op, error),
+          error: failure(found, op, error, outcome.buildStep),
         };
       }
 
@@ -343,13 +355,17 @@ export const make = (
       Effect.gen(function* () {
         const { name } = found;
 
+        if (found.owner !== undefined && heard.at !== "lost") {
+          const { buildStep } = heard.report.outcome;
+
+          if (buildStep !== undefined && heard.report.status !== "done") {
+            yield* store.noteBuildStep(found.owner, buildStep);
+          }
+        }
+
         switch (heard.at) {
           case "running": {
-            const { handle, endpoint, buildStep } = heard.report.outcome;
-
-            if (found.owner !== undefined && buildStep !== undefined) {
-              yield* store.noteBuildStep(found.owner, buildStep);
-            }
+            const { handle, endpoint } = heard.report.outcome;
 
             const reach = {
               ...(handle === undefined ? {} : { handle }),

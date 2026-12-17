@@ -221,7 +221,7 @@ clankerbox operation follow "$op"
 clankerbox snapshot delete web
 ```
 
-Concurrent builds of one name share an operation when they resolve to the same source and request the same resources, setup and effective timeout (10 minutes by default). Different inputs conflict. After publication or failure a fresh request starts a new build.
+Concurrent builds of one name share an operation when they resolve to the same source and request the same resources, setup and effective timeout (10 minutes by default). Different inputs conflict. After publication or failure a fresh request starts a new build. If a build fails with `Capacity`, free up room and use a new request ID. The original ID still identifies the failed build.
 
 **If you lose the reply**, use `clankerbox operation lookup REQUEST_ID --json`. Before sending, `snapshot build` prints a fresh request ID to stderr unless you supply one with `--request-id`. Use a unique, non-secret ID. Each request gets its own receipt even when builds share an operation. The receipt identifies the original operation for seven days after it publishes or fails. A missing receipt is not proof that nothing ran. Don't resubmit to find out.
 

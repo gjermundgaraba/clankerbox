@@ -1,6 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, layer } from "@effect/vitest";
-import { Capacity, Internal, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  Capacity,
+  Internal,
+  Unsizable,
+  newRequestId,
+  retryable,
+} from "@gjermundgaraba/clankerbox-sdk";
 import { Effect } from "effect";
 
 import {
@@ -106,15 +112,28 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "Capacity"
         );
         second.fake.failNext("admit", new Capacity({ message: "no room" }));
-        expect(
-          (yield* Effect.flip(
-            client.createSnapshot({
-              ...web,
-              name: "child",
-              source: { type: "snapshot", name: web.name },
-            })
-          ))._tag
-        ).toBe("Capacity");
+
+        const recipe = {
+          ...web,
+          name: "child",
+          source: { type: "snapshot", name: web.name },
+          requestId: newRequestId(),
+        } as const;
+
+        const full = yield* Effect.flip(client.createSnapshot(recipe));
+        expect(full._tag).toBe("Capacity");
+        expect(retryable(full)).toBe(false);
+        expect((yield* Effect.flip(client.createSnapshot(recipe))).id).toBe(
+          full.id
+        );
+
+        const fresh = yield* client.createSnapshot({
+          ...recipe,
+          requestId: newRequestId(),
+        });
+
+        expect(fresh.status).toBe("published");
+        expect(fresh.id).not.toBe(full.id);
         expect(callsTo(first, "create")).toStrictEqual([]);
       })
   );

@@ -85,10 +85,6 @@ export const buildStep = (
     return output.state === "ready" ? "publish" : "save";
   }
 
-  if (builder?.error?._tag === "ScriptFailed") {
-    return builder.error.script === "setup" ? "setup" : "preparation";
-  }
-
   return builder?.desired === "stopped" || builder?.prepared === true
     ? "stop"
     : step;

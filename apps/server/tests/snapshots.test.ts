@@ -596,6 +596,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const scriptPath = (yield* read(file)).trim();
         expect(scriptPath).toMatch(/\/dev\/shm\/clankerbox-setup\./u);
         expect(yield* exists(scriptPath)).toBe(false);
+        host.fake.failNext("exec", new Internal({ message: provider }));
+        const interrupted = yield* asking.createSnapshot(web);
+        const unconfirmed = yield* cleaned(client, interrupted.id);
+        expect(unconfirmed).toMatchObject({
+          status: "failed",
+          step: "preparation",
+          error: { _tag: "Internal" },
+        });
         host.fake.failNext("publish", new Internal({ message: provider }));
         const save = yield* Effect.flip(client.createSnapshot(web));
         const made = yield* client.createMachine(request);
@@ -618,6 +626,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           texts,
           error,
           ended,
+          unconfirmed,
           save,
           yield* client.listSnapshots(),
         ]);
