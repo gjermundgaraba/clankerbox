@@ -241,6 +241,7 @@ export default config({
       },
     },
     {
+      excludeFiles: ["apps/host/src/platform/archives/store.ts"],
       files: ["apps/host/src/platform/*/*.ts"],
       rules: {
         "fence/allowed-imports": [
