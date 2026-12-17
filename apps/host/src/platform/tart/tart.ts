@@ -22,7 +22,7 @@ import {
   Schedule,
   Schema,
 } from "effect";
-import type { Path } from "effect";
+import type { Path, Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
 import {
@@ -45,12 +45,19 @@ import type {
   Observed,
   Sizes,
   Sizing,
+  SharedCopies,
   Target,
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
 import { allotted, inUse } from "../../usage.ts";
+import {
+  ArchiveSettings,
+  openArchives,
+  bounded,
+} from "../archives/archives.ts";
 import { cliIn, expect, files } from "../process.ts";
 import * as Home from "./home.ts";
+import * as Imports from "./imports.ts";
 import * as Launchd from "./launchd.ts";
 import * as Locks from "./locks.ts";
 import { names, tartRuns } from "./runs.ts";
@@ -58,6 +65,7 @@ import { diskGiBOf, traits } from "./traits.ts";
 
 export const TartSettings = Schema.Struct({
   binary: Schema.String,
+  archives: Schema.optionalKey(ArchiveSettings),
 });
 
 export interface Settings {
@@ -260,11 +268,15 @@ const ended = (job: Launchd.Job | undefined, target: string): string => {
 };
 
 export const make = (
-  settings: Settings
+  settings: Settings,
+  open?: Imports.Open
 ): Effect.Effect<
   Interface,
   HostError | CannotStart,
-  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+  | ChildProcessSpawner.ChildProcessSpawner
+  | FileSystem.FileSystem
+  | Path.Path
+  | Scope.Scope
 > =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -396,7 +408,7 @@ export const make = (
     );
 
     const processList = Effect.flatMap(
-      run("/bin/ps", ["-axo", "pid=,ucomm=,args="], "ps"),
+      run("/bin/ps", ["-axww", "-o", "pid=,ucomm=,args="], "ps"),
       (ran) => expect(ran, "ps")
     );
 
@@ -680,20 +692,25 @@ export const make = (
         }
       });
 
-    const noPendingClone = (vm: string) =>
+    const inactive = (vm: string, includeRuns = false) =>
       Effect.gen(function* () {
         const { stdout } = yield* processList;
 
         if (
+          (includeRuns &&
+            tartRuns(stdout, settings.binary).some((process) =>
+              names(process, vm)
+            )) ||
           stdout
             .split("\n")
             .some(
               (line) =>
-                line.includes(" clone ") && line.trimEnd().endsWith(` ${vm}`)
+                / (?:clone|export|import) .+/u.exec(line)?.[0].includes(vm) ===
+                true
             )
         ) {
           return yield* new Internal({
-            message: `A Tart clone into ${vm} is still running`,
+            message: `A Tart command using ${vm} is still running`,
           });
         }
       });
@@ -702,7 +719,7 @@ export const make = (
       Effect.gen(function* () {
         const { target, plist: file, log } = job(vm);
 
-        yield* noPendingClone(vm);
+        yield* inactive(vm);
         yield* deleteVm(vm);
 
         yield* launchctl(["bootout", target], `bootout ${vm}`, [0, 3]);
@@ -774,21 +791,18 @@ export const make = (
     const clone = (from: string, into: string) =>
       Effect.asVoid(call(["clone", from, into], `clone ${from} ${into}`));
 
-    const cloneInto = (
-      from: string,
+    const launchClone = Effect.fnUntraced(function* (
       machine: Identity & Sizes,
       sizes: readonly string[]
-    ) => {
+    ) {
       const made = { ...machine, handle: vmOf(machine) };
+      yield* set(made, machine, ["--random-serial", ...sizes]);
+      yield* boot(made);
 
-      return Effect.gen(function* () {
-        yield* clone(from, made.handle);
-        yield* set(made, machine, ["--random-serial", ...sizes]);
-        yield* boot(made);
+      const { cpu, memoryMiB, diskGiB } = machine;
 
-        return made.handle;
-      });
-    };
+      return { handle: made.handle, sizes: { cpu, memoryMiB, diskGiB } };
+    });
 
     const checkCopy = (copy: Target) =>
       Effect.flatMap(home.countsAsVm(copy.handle), (present) =>
@@ -797,19 +811,19 @@ export const make = (
 
     const made = (machine: Identity & Sizes, origin: Origin) =>
       Effect.gen(function* () {
-        if (origin._tag === "image") {
-          return yield* cloneInto(origin.image, machine, sizeFlags(machine));
+        if (origin._tag === "copy") {
+          yield* checkCopy(origin.copy);
+          yield* clone(origin.copy.handle, vmOf(machine));
+
+          return yield* launchClone(
+            machine,
+            sizeFlags(changes(origin.copy, machine))
+          );
         }
 
-        const { copy } = origin;
+        yield* clone(origin.image, vmOf(machine));
 
-        yield* checkCopy(copy);
-
-        return yield* cloneInto(
-          copy.handle,
-          machine,
-          sizeFlags(changes(copy, machine))
-        );
+        return yield* launchClone(machine, sizeFlags(machine));
       });
 
     yield* files(
@@ -817,7 +831,44 @@ export const make = (
       fs.makeDirectory(jobs, { recursive: true, mode: 0o700 })
     );
 
+    const share = Effect.fnUntraced(function* (connect: Imports.Open) {
+      const { storage, source, publish } = yield* Imports.make(
+        connect,
+        settings.hostId,
+        home,
+        reported,
+        run,
+        call,
+        (vm) => inactive(vm, true)
+      );
+
+      return {
+        scope: storage.scope,
+        remove: storage.remove,
+        probe: (copy) => Effect.flatMap(source(copy), storage.probe),
+        publish,
+        make: Effect.fnUntraced(function* (machine, copy, _port, progress) {
+          yield* storage.acquire(yield* source(copy), progress).pipe(
+            Effect.flatMap((vm) => clone(vm, vmOf(machine)).pipe(bounded)),
+            Effect.scoped
+          );
+
+          return yield* launchClone(machine, sizeFlags(machine)).pipe(
+            Effect.catchTag("Capacity", () =>
+              Effect.fail(
+                new Internal({
+                  message: `Apple's limit of ${vmLimit} running macOS VMs refused ${machine.name}. Stop a VM on this Mac and retry.`,
+                })
+              )
+            ),
+            bounded
+          );
+        }),
+      } satisfies SharedCopies;
+    });
+
     return {
+      ...(open === undefined ? {} : { shared: yield* share(open) }),
       version: reported,
       checkSize,
       reach: {
@@ -849,7 +900,7 @@ export const make = (
       find: Effect.fn("Tart.find")(function* (machine) {
         const handle = vmOf(machine);
 
-        yield* noPendingClone(handle);
+        yield* inactive(handle);
 
         if (yield* home.countsAsVm(handle)) {
           return handle;
@@ -882,16 +933,7 @@ export const make = (
           ];
         })
       ),
-      make: Effect.fn("Tart.make")((machine, origin) =>
-        Effect.map(made(machine, origin), (handle) => ({
-          handle,
-          sizes: {
-            cpu: machine.cpu,
-            memoryMiB: machine.memoryMiB,
-            diskGiB: machine.diskGiB,
-          },
-        }))
-      ),
+      make: Effect.fn("Tart.make")(made),
       start: Effect.fn("Tart.start")((machine) =>
         Effect.gen(function* () {
           const observed = yield* state(machine.handle);
@@ -960,7 +1002,7 @@ export const make = (
       }),
       deleteCopy: Effect.fn("Tart.deleteCopy")((copy) =>
         Effect.andThen(
-          noPendingClone(copy.handle),
+          inactive(copy.handle),
           Effect.asVoid(
             call(["delete", copy.handle], `delete ${copy.handle}`, [0, 2])
           )
@@ -980,7 +1022,7 @@ export const make = (
   });
 
 export const layer = (
-  settings: typeof TartSettings.Type,
+  { binary, archives }: typeof TartSettings.Type,
   config: Pick<HostSettings, "id" | "stateDir">
 ): Layer.Layer<
   Runtime,
@@ -989,11 +1031,16 @@ export const layer = (
 > =>
   Layer.effect(
     Runtime,
-    make({
-      binary: settings.binary,
-      hostId: config.id,
-      stateDir: config.stateDir,
-      uid: process.getuid?.(),
-      tartHome: process.env["TART_HOME"],
-    })
+    make(
+      {
+        binary,
+        hostId: config.id,
+        stateDir: config.stateDir,
+        uid: process.getuid?.(),
+        tartHome: process.env["TART_HOME"],
+      },
+      archives === undefined
+        ? undefined
+        : (local) => openArchives(archives, config.stateDir, local)
+    )
   );

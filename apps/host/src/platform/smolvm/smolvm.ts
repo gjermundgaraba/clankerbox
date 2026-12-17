@@ -13,7 +13,6 @@ import {
   FileSystem,
   Layer,
   Predicate,
-  Redacted,
   Schedule,
   Schema,
   Semaphore,
@@ -45,7 +44,7 @@ import type {
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
 import { inUse } from "../../usage.ts";
-import { makeArchives, validOrigin } from "../archives/archives.ts";
+import { ArchiveSettings, openArchives } from "../archives/archives.ts";
 import type { Archives } from "../archives/archives.ts";
 import { cliIn, expect, failure, files, searchPath } from "../process.ts";
 import * as Acl from "./acl.ts";
@@ -64,22 +63,7 @@ const Size = Schema.Int.check(Schema.isGreaterThan(0));
 
 export const SmolvmSettings = Schema.Struct({
   prefix: Schema.String,
-  archives: Schema.optionalKey(
-    Schema.Struct({
-      endpoint: Schema.String.check(
-        Schema.makeFilter(
-          (value: string) =>
-            validOrigin(value) ||
-            "an HTTPS origin without a path or credentials"
-        )
-      ),
-      region: Schema.NonEmptyString,
-      bucket: Schema.NonEmptyString,
-      cacheBytes: Size,
-      accessKeyIdFile: Schema.NonEmptyString,
-      secretAccessKeyFile: Schema.NonEmptyString,
-    })
-  ),
+  archives: Schema.optionalKey(ArchiveSettings),
 });
 
 const mib = 1024 * 1024;
@@ -990,46 +974,6 @@ export const make = (
     } satisfies Interface;
   });
 
-const refused = () =>
-  new CannotStart({
-    message:
-      "Cannot read the archive credentials; supply nonempty access key ID and secret access key files",
-  });
-
-const openArchives = Effect.fnUntraced(function* (
-  settings: NonNullable<typeof SmolvmSettings.Type.archives>,
-  stateDir: string
-) {
-  const fs = yield* FileSystem.FileSystem;
-
-  const credential = Effect.fnUntraced(function* (file: string) {
-    const text = (yield* fs
-      .readFileString(file)
-      .pipe(Effect.mapError(refused))).trim();
-
-    if (!text) {
-      return yield* refused();
-    }
-
-    return Redacted.make(text);
-  });
-
-  const { endpoint, region, bucket, cacheBytes } = settings;
-
-  return yield* makeArchives(
-    {
-      endpoint,
-      region,
-      bucket,
-      cacheBytes,
-      accessKeyId: yield* credential(settings.accessKeyIdFile),
-      secretAccessKey: yield* credential(settings.secretAccessKeyFile),
-    },
-    stateDir,
-    validatePack(fs)
-  );
-});
-
 export const layer = (
   settings: typeof SmolvmSettings.Type,
   config: Pick<HostSettings, "stateDir" | "publishAddress">,
@@ -1058,7 +1002,10 @@ export const layer = (
         },
         settings.archives === undefined
           ? undefined
-          : yield* openArchives(settings.archives, config.stateDir)
+          : yield* openArchives(settings.archives, config.stateDir, {
+              suffix: packSuffix,
+              validate: validatePack(yield* FileSystem.FileSystem),
+            })
       );
     })
   );

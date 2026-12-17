@@ -8,6 +8,8 @@ import type { FileSystem } from "effect";
 import { files } from "../process.ts";
 
 export interface Home {
+  readonly root: string;
+  readonly vms: string;
   readonly directory: (vm: string) => string;
   readonly runLock: (vm: string) => string;
   readonly countsAsVm: (vm: string) => Effect.Effect<boolean, Internal>;
@@ -36,6 +38,8 @@ export const make = (
   const directory = (vm: string) => path.join(vms, vm);
 
   return {
+    root: home,
+    vms,
     directory,
     // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L48
     runLock: (vm) => path.join(directory(vm), "config.json"),

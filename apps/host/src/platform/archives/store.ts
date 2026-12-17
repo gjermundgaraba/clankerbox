@@ -17,13 +17,12 @@ import { Data, Effect, Redacted, Stream } from "effect";
 
 import { failure, hash } from "./transfer.ts";
 
-export interface ArchiveConfig {
+interface ArchiveConfig {
   readonly endpoint: string;
   readonly bucket: string;
   readonly region: string;
   readonly accessKeyId: Redacted.Redacted;
   readonly secretAccessKey: Redacted.Redacted;
-  readonly cacheBytes: number;
 }
 
 export class CompletionRefused extends Data.TaggedError("CompletionRefused") {}

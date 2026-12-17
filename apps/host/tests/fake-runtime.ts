@@ -803,7 +803,7 @@ export const fakeRuntime = (options: FakeOptions) => {
             instance,
             scope,
             format: "fake",
-            compatibility: "linux",
+            compatibility: traits.platform,
             bytes: 2,
             sha256: "0".repeat(64),
           } as const;

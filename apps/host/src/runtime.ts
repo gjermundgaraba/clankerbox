@@ -196,7 +196,7 @@ export interface SharedCopies {
     copy: Verified,
     port: number,
     progress: Progress
-  ) => Effect.Effect<Made, TransferFailed | Internal>;
+  ) => Effect.Effect<Made, TransferFailed | Internal | Unsizable>;
 }
 
 export interface Interface {
