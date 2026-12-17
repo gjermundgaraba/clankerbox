@@ -1,7 +1,12 @@
+import type { Report } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { accepts } from "@gjermundgaraba/clankerbox-host/testing";
-import { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  GuestUnavailable,
+  Internal,
+  retryable,
+} from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime, Duration, Effect, Logger, Option, Schedule } from "effect";
 import { expect, vi } from "vite-plus/test";
 
@@ -89,6 +94,69 @@ const unsent = (
   });
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
+  it.effect(
+    "restart preserves guest refusals on start and setup receipts without private builder details",
+    () =>
+      Effect.gen(function* () {
+        const { planned, client, restart } = yield* killedPlane();
+        const { operations } = planned.hosts[0]!;
+        const { machine } = yield* client.createMachine(request);
+        const wait = vi.spyOn(operations, "wait");
+
+        const refuse = (
+          error: GuestUnavailable,
+          outcome: Report["outcome"] = {}
+        ) =>
+          wait.mockImplementationOnce((id) =>
+            Effect.succeed({
+              id,
+              boot: operations.boot,
+              status: "failed",
+              outcome,
+              error,
+            })
+          );
+
+        refuse(
+          new GuestUnavailable({
+            reason: "version",
+            message: "raw guest output",
+          })
+        );
+
+        const start = yield* Effect.flip(
+          client.startMachine({ id: machine.id, requestId: "start" })
+        );
+
+        expect(retryable(start)).toBe(false);
+        refuse(
+          new GuestUnavailable({ reason: "identity", id: "private-builder" }),
+          { buildStep: "setup" }
+        );
+        yield* Effect.flip(
+          client.createSnapshot({
+            ...web,
+            requestId: "setup",
+            setup: { script: "exit 0" },
+          })
+        );
+
+        const { client: back } = yield* restart;
+        const command = yield* back.lookupRequest({ requestId: "start" });
+        const build = yield* back.lookupRequest({ requestId: "setup" });
+
+        expect(command).toMatchObject({
+          status: "failed",
+          command: "start",
+          error: new GuestUnavailable({ reason: "version" }),
+        });
+        expect(build).toMatchObject({ status: "failed", step: "setup" });
+        expect(build.error).toStrictEqual(
+          new GuestUnavailable({ reason: "identity" })
+        );
+      })
+  );
+
   it.effect(
     "a control plane killed mid-create finishes the create when it comes back",
     () =>
