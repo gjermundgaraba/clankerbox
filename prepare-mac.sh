@@ -31,7 +31,7 @@ echo "Tart 2.42.0 ready in ~/.cbx-1015-tools. No changes to your existing Tart."
 missing=0
 soft=/usr/local/bin/softnet
 if [ -e "$soft" ] || [ -L "$soft" ]; then
-  if [ -u "$soft" ] && [ "$(stat -Lf '%u' "$soft")" = 0 ] && "$soft" --version | grep -Eq '(^| v?)0\.25\.0$'; then
+  if [ -u "$soft" ] && [ "$(stat -Lf '%u' "$soft")" = 0 ] && "$soft" --version | grep -Eq '(^| v?)0\.25\.0(-[0-9a-f]{7,40})?$'; then
     echo "Softnet 0.25.0 ready."
   else
     echo "Existing /usr/local/bin/softnet is not setuid root 0.25.0. Stop here; don't replace it."
@@ -50,7 +50,7 @@ if [ "$1" = b ]; then
   if ! command -v garage >/dev/null; then
     echo "For local storage on B only: brew install garage"
     missing=1
-  elif ! garage --version | grep -Eq '(^| v?)2\.6\.0([[:space:]]|$)'; then
+  elif ! garage --version | grep -Eq '(^| (cargo:)?v?)2\.6\.0([[:space:]]|$)'; then
     echo "Existing Garage is not 2.6.0. Stop here; don't replace it."
     exit 1
   else
