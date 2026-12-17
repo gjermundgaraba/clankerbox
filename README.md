@@ -19,9 +19,9 @@ clankerbox gives people and coding agents persistent development machines. Build
 | A host restarts | Its VMs stay up. A step it held ends, and the control plane decides afresh from the VM's state. An `exec` through it fails `Unavailable` once the host's stop has ended its command in the guest, as a cut exec's is ended, and a request that reaches the host while it stops fails `Unavailable` at once, with nothing sent to its runtime; no connection holds the stop, one whose request never finishes arriving included. A create it held is undone. A smolvm host that starts, or whose create's boot is cut short or fails, removes the VM smolvm runs to seed an image for a machine's first boot when the smolvm call that ran it has ended. |
 | A snapshot build fails | The last successful snapshot stays available. Follow the build by operation ID to distinguish its result from the current name. |
 | A create fails | The control plane removes the VM, retrying on each recheck. A failed machine record remains for a day after removal unless you delete it sooner. |
-| A host has no room | A build from a base may move only after a definite capacity refusal. A machine needs room on the host holding its snapshot. The host checks the native disk and admission before acceptance and checks again before cloning. A full host refuses immediately, without queuing. After a terminal capacity failure, free resources and use a fresh request ID. |
+| A host has no room | The control plane looks for a host with access to the source and room for the requested size. It never queues a create. Only a definite capacity refusal before work begins permits another placement. After a terminal capacity failure, free resources and use a fresh request ID. |
 
-Machines stay on the host that made them.
+Machines stay on the host that made them. [Shared smolvm snapshots](#share-smolvm-snapshots) let another host create new machines, not take over existing ones.
 
 The control plane is one instance over one SQLite file. Back up its state directory: it is the only record of what exists.
 
@@ -31,7 +31,7 @@ The npm packages are `@gjermundgaraba/clankerbox` (the CLI), `@gjermundgaraba/cl
 
 ## Install
 
-Each package needs the Node release in `.node-version` or later. The CLI bundles everything it runs. The control plane and the host bundle the SDK, the host contract and the serving package, and install `effect`, `@effect/platform-node` and `@gjermundgaraba/effect-actions` from npm, the control plane `xstate` too, with what those depend on. The SDK takes `effect`, `@effect/platform-node` and `@gjermundgaraba/effect-actions` as peers, from the program that uses it.
+Each package needs the Node release in `.node-version` or later. The CLI bundles everything it runs. The control plane and the host bundle the SDK, the host contract and the serving package, and install `effect`, `@effect/platform-node` and `@gjermundgaraba/effect-actions` from npm, plus `xstate` on the control plane and `@aws-sdk/client-s3` on the host. The SDK takes `effect`, `@effect/platform-node` and `@gjermundgaraba/effect-actions` as peers, from the program that uses it.
 
 ```sh
 npm install --global @gjermundgaraba/clankerbox          # where you run commands
@@ -121,7 +121,7 @@ A host process runs one runtime from one JSON config file:
 - `listen` sets [management access](#management-access). Machines publish SSH on `publish.address`, defaulting to the listener IP. For a socket or wildcard listener, set `publish.address` to an IP clients can reach, not `0.0.0.0` or `::`.
 - `stateDir`, relative to the config, holds the runtime's files. On smolvm it is at most 52 bytes and outside every home directory, such as `/srv/clankerbox/smolvm`.
 - `bases` maps names clients ask for to images, pinned by digest. Use the same digest on hosts offering the same base name. The reference images are smolvm's `ubuntu` above and Tart's `macos`, `ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9`, Cirrus's Xcode 27.2 on macOS 27, whose 140 GB ASIF disk takes a `diskGiB` of 130 or more: 130 GiB is the disk it already holds, which the host leaves as it is, as the 140 GB that GiB rounds up to falls below the bytes the ASIF disk holds, which Tart refuses as a shrink.
-- `runtime` names the host's one runtime, with its settings: `{ "smolvm": {prefix} }`, smolvm's install, `{ "tart": {binary} }`, the `tart` executable of a versioned install, or `{ "boat": {apiKeyFile, api?, environment?} }`, a boat account (see below).
+- `runtime` names the host's one runtime, with its settings: `{ "smolvm": {prefix, archives?} }`, smolvm's install, `{ "tart": {binary} }`, the `tart` executable of a versioned install, or `{ "boat": {apiKeyFile, api?, environment?} }`, a boat account (see below).
 - A smolvm host admits machines up to its RAM budget: physical RAM less smolvm's own reserve for the host, 6% of it, but at least 8 GiB and at most a quarter. That is at most 94% of it, below `smolvm.slice`'s cap of 97% (see Install), which leaves room for each VM's own memory beside its guest's.
 - `machinePorts: {first, last}`, optional, is the range machines' SSH ports come from, 10000–19999 by default; `listen.port` lies outside it. A host refuses to start with machine ports in its box's ephemeral ports: on Linux the box's own `net.ipv4.ip_local_port_range`, read as the host starts, or the default 32768–60999 where it can't be read, and 49152–65535 on macOS. A Linux box set to hand out every port from 1024 up, as `1024 65535`, leaves machines only the privileged ports below 1024: narrow its range first, as with `sysctl -w net.ipv4.ip_local_port_range="32768 60999"`, and keep it across a boot with the line `net.ipv4.ip_local_port_range = 32768 60999` in a file under `/etc/sysctl.d/`. A smolvm machine's VM publishes its own port at each boot, so its host can't hold the port while the machine is stopped: a `start` whose port another program has taken since answers `Capacity`, naming the port, and records nothing on the VM: free the port and ask again. A program that takes it in the moment between the host's check and the boot fails the boot `Internal` with smolvm's own words instead.
 
@@ -144,6 +144,29 @@ clankerbox-host --config /etc/clankerbox/smolvm-1.json
 ```
 
 The host exits 130 on SIGINT or SIGTERM and 1 when it fails.
+
+### Share smolvm snapshots
+
+Leave `archives` out to store snapshots only on the builder's host. To create from a snapshot while that host is offline, configure the same private S3-compatible bucket on each participating Linux/amd64 host with smolvm 1.37.7. For example, set `runtime.smolvm` to:
+
+```json
+{
+  "prefix": "/opt/smolvm/1.37.7",
+  "archives": {
+    "endpoint": "https://objects.example.org",
+    "region": "garage",
+    "bucket": "clankerbox-snapshots",
+    "accessKeyIdFile": "storage.id",
+    "secretAccessKeyFile": "storage.key",
+    "cacheBytes": 21474836480
+  }
+}
+```
+
+- Use an HTTPS origin without a path. Give this installation exclusive use of an unversioned bucket. Allow the hosts to read, write and delete objects and to list, complete and abort multipart uploads. Expire abandoned multipart uploads, not completed objects. Each pack contains guest data.
+- Keep the two credential files private to the host user. Paths are relative to the host config. The control plane and guests need no bucket credentials.
+- A build uploads one stopped pack and reads it back to verify length and SHA-256 before publication. Allow for that extra read. Keep the original storage settings and host state until pending uploads and cleanup finish. Losing a save reply doesn't prove the object won't arrive.
+- On first use a host downloads and verifies the exact pack. Concurrent creates share the download. Set `cacheBytes` large enough for the largest pack. This budget covers disposable archives, not machine disks or extracted smolvm files. Don't remove those files: stopped machines may still need them.
 
 ## Run the control plane
 
@@ -171,7 +194,7 @@ One process runs from one JSON config file:
 ```
 
 - For `listen` and each host connection see [Management access](#management-access). For HTTPS, `token` is the path to that host's credential relative to this config.
-- `hosts` is in placement order. A base build needs a host offering that base and platform. A build or create from an existing snapshot needs the host that holds it.
+- `hosts` is in placement order. A base build needs a host offering that base and platform. A local snapshot needs its original host. A shared snapshot can supply a machine or child build on any compatible host with access to the same store.
 - `draining: true` excludes the host from new base builds. It still runs existing machines and accepts clones and child builds from its snapshots.
 - `stateDir`, relative to the config, holds `server.db` and the private `server.db.key` used to compare build inputs without storing scripts. Back them up and restore them together. The server refuses an incompatible database rather than migrating or resetting it. Use a fresh directory for a new installation and reuse it on restart. One process holds it at a time.
 - `authorizedKeys`, relative to the config, is a public-key file, such as an `id_ed25519.pub`, or several concatenated: each line that isn't blank is `<type> <base64> [comment]`, so a private key or any other file is refused. The control plane reads the file on startup. Each new machine gets missing keys; removing a key from this file does not revoke it from existing disks or snapshots. To rotate keys, update the file, restart the server and remove obsolete keys in the guests and images too.
@@ -226,6 +249,8 @@ Concurrent builds of one name share an operation when they resolve to the same s
 **If you lose the reply**, use `clankerbox operation lookup REQUEST_ID --json`. Before sending, `snapshot build`, `create`, `start`, `stop`, `resize` and `delete` print a fresh request ID to stderr unless you supply one with `--request-id`. Use a unique, non-secret ID. Each request gets its own receipt even when builds share an operation. The receipt identifies the original operation for seven days after it finishes. A missing receipt is not proof that nothing ran. Don't resubmit to find out.
 
 For a build, `operation get` and `operation lookup` show the latest known step, the failed step and reason on failure, and outstanding cleanup separately. A timeout or disconnect ends only your wait. If the host loses the report of a setup that may have run, check its effects before starting another build.
+
+For a shared snapshot, `clankerbox operation get "$op" --json` and the SDK's `getOperation` can show `transfer` with the phase, bytes done and total. Short transfers may finish between reports. If you see `TransferFailed`, check storage access, compatibility, free space and integrity before trying again. A transfer error never selects a different snapshot or reruns setup.
 
 A create copies the snapshot current when accepted, even if a replacement finishes before the machine boots. Ask for at least the memory and disk shown by `snapshot get` for that snapshot. A first build has no usable snapshot until it publishes. A failed replacement leaves the name unchanged. Deleting the name prevents an outstanding build from publishing and frees the name for reuse. A copy already in progress can finish.
 
