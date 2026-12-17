@@ -111,21 +111,22 @@ export const compatibility = (
 
   const supported = Effect.fnUntraced(
     function* (hardwareModel: string) {
-      if (
-        (yield* read("/usr/bin/uname", ["-m"])) !== "arm64" ||
-        !(
-          Number(
-            (yield* read("/usr/bin/sw_vers", ["-productVersion"])).split(".")[0]
-          ) >= 26
-        ) ||
-        (yield* read("/usr/bin/osascript", [
-          "-l",
-          "JavaScript",
-          "-e",
-          hardwareProbe,
-          hardwareModel,
-        ])) !== "supported"
-      ) {
+      const arch = yield* read("/usr/bin/uname", ["-m"]);
+      const os = yield* read("/usr/bin/sw_vers", ["-productVersion"]);
+
+      if (arch !== "arm64" || !(Number(os.split(".")[0]) >= 26)) {
+        return yield* incompatible();
+      }
+
+      const answer = yield* read("/usr/bin/osascript", [
+        "-l",
+        "JavaScript",
+        "-e",
+        hardwareProbe,
+        hardwareModel,
+      ]);
+
+      if (answer !== "supported") {
         return yield* incompatible();
       }
     },
@@ -164,21 +165,17 @@ export const inspect = Effect.fnUntraced(function* (
   dir: string,
   info: string,
   release: string
-): Effect.fn.Return<typeof Descriptor.Type, TransferFailed> {
-  const { Disk } = yield* stopped(info).pipe(Effect.mapError(incompatible));
+) {
+  const { Disk } = yield* stopped(info);
 
-  const entries = yield* fs
-    .readDirectory(dir)
-    .pipe(Effect.mapError(incompatible));
+  const entries = yield* fs.readDirectory(dir);
 
   if (entries.some((name) => !files.has(name))) {
     return yield* incompatible();
   }
 
   const size = Effect.fnUntraced(function* (name: string) {
-    const stat = yield* fs
-      .lstat(path.join(dir, name))
-      .pipe(Effect.mapError(incompatible));
+    const stat = yield* fs.lstat(path.join(dir, name));
 
     if (stat.type !== "File" || stat.size === 0n) {
       return yield* incompatible();
@@ -193,14 +190,13 @@ export const inspect = Effect.fnUntraced(function* (
 
   const { macAddress: _macAddress, ...config } = yield* fs
     .readFileString(path.join(dir, "config.json"))
-    .pipe(Effect.flatMap(configuration), Effect.mapError(incompatible));
+    .pipe(Effect.flatMap(configuration));
 
   const digest = Effect.fnUntraced(function* (name: string) {
     const sha = createHash("sha256");
-    yield* fs.stream(path.join(dir, name), { chunkSize: 4 * 1024 * 1024 }).pipe(
-      Stream.runForEach((chunk) => Effect.sync(() => sha.update(chunk))),
-      Effect.mapError(incompatible)
-    );
+    yield* fs
+      .stream(path.join(dir, name), { chunkSize: 4 * 1024 * 1024 })
+      .pipe(Stream.runForEach((chunk) => Effect.sync(() => sha.update(chunk))));
 
     return sha.digest("hex");
   });
@@ -217,4 +213,4 @@ export const inspect = Effect.fnUntraced(function* (
     disk: yield* digest("disk.img"),
     nvram: yield* digest("nvram.bin"),
   };
-});
+}, Effect.mapError(incompatible));

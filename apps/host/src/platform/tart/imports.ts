@@ -109,7 +109,7 @@ export const make = Effect.fnUntraced(function* (
     yield* fs
       .makeDirectory(dir, { recursive: true, mode: 0o700 })
       .pipe(Effect.mapError(localError));
-    yield* inactive(dir);
+    yield* inactive(`${dir}/`);
 
     const names = yield* fs.readDirectory(home.vms).pipe(
       Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])),

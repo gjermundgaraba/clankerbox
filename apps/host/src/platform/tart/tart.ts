@@ -31,6 +31,7 @@ import {
   CannotStart,
   changes,
   Handle,
+  inTime,
   missing,
   missingCopy,
   Runtime,
@@ -281,9 +282,7 @@ export const make = (
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const home = Home.make(fs, settings.tartHome);
-
     const env = environment(settings);
-
     const { run } = yield* cliIn(env);
     const inGuest = yield* cliIn(env, { detached: false });
     const jobs = jobsDir(settings.stateDir);
@@ -703,7 +702,8 @@ export const make = (
             .split("\n")
             .some(
               (line) =>
-                / (?:clone|export|import) /u.test(line) && line.includes(vm)
+                / (?:clone|export|import) .+/u.exec(line)?.[0].includes(vm) ===
+                true
             )
         ) {
           return yield* new Internal({
@@ -788,23 +788,18 @@ export const make = (
     const clone = (from: string, into: string) =>
       Effect.asVoid(call(["clone", from, into], `clone ${from} ${into}`));
 
-    const cloneInto = (
-      from: string,
+    const launchClone = Effect.fnUntraced(function* (
       machine: Identity & Sizes,
       sizes: readonly string[]
-    ) => {
+    ) {
       const made = { ...machine, handle: vmOf(machine) };
+      yield* set(made, machine, ["--random-serial", ...sizes]);
+      yield* boot(made);
 
-      return Effect.gen(function* () {
-        yield* clone(from, made.handle);
-        yield* set(made, machine, ["--random-serial", ...sizes]);
-        yield* boot(made);
+      const { cpu, memoryMiB, diskGiB } = machine;
 
-        const { cpu, memoryMiB, diskGiB } = machine;
-
-        return { handle: made.handle, sizes: { cpu, memoryMiB, diskGiB } };
-      });
-    };
+      return { handle: made.handle, sizes: { cpu, memoryMiB, diskGiB } };
+    });
 
     const checkCopy = (copy: Target) =>
       Effect.flatMap(home.countsAsVm(copy.handle), (present) =>
@@ -813,19 +808,19 @@ export const make = (
 
     const made = (machine: Identity & Sizes, origin: Origin) =>
       Effect.gen(function* () {
-        if (origin._tag === "image") {
-          return yield* cloneInto(origin.image, machine, sizeFlags(machine));
+        if (origin._tag === "copy") {
+          yield* checkCopy(origin.copy);
+          yield* clone(origin.copy.handle, vmOf(machine));
+
+          return yield* launchClone(
+            machine,
+            sizeFlags(changes(origin.copy, machine))
+          );
         }
 
-        const { copy } = origin;
+        yield* clone(origin.image, vmOf(machine));
 
-        yield* checkCopy(copy);
-
-        return yield* cloneInto(
-          copy.handle,
-          machine,
-          sizeFlags(changes(copy, machine))
-        );
+        return yield* launchClone(machine, sizeFlags(machine));
       });
 
     yield* files(
@@ -866,13 +861,16 @@ export const make = (
         probe: (copy) => Effect.flatMap(source(copy), storage.probe),
         publish: (machine, output, progress) =>
           Effect.andThen(
-            requireStopped(machine),
+            requireStopped(machine).pipe(inTime("Tart builder state")),
             publish(machine, output, progress)
           ),
         make: Effect.fnUntraced(function* (machine, copy, _port, progress) {
-          const vm = yield* storage.acquire(yield* source(copy), progress);
+          yield* storage.acquire(yield* source(copy), progress).pipe(
+            Effect.flatMap((vm) => clone(vm, vmOf(machine)).pipe(bounded)),
+            Effect.scoped
+          );
 
-          return yield* cloneInto(vm, machine, sizeFlags(machine)).pipe(
+          return yield* launchClone(machine, sizeFlags(machine)).pipe(
             Effect.catchTag("Capacity", () =>
               Effect.fail(
                 new Internal({
@@ -882,7 +880,7 @@ export const make = (
             ),
             bounded
           );
-        }, Effect.scoped),
+        }),
       } satisfies SharedCopies;
     });
 
