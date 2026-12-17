@@ -762,7 +762,6 @@ export const fakeRuntime = (options: FakeOptions) => {
 
       const shared: SharedCopies = {
         scope: "test",
-        access: () => Effect.void,
         probe: ({ instance }) =>
           call(
             "probe",

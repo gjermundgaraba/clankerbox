@@ -185,7 +185,6 @@ export type Progress = (sample: Transfer | undefined) => void;
 export interface SharedCopies {
   readonly scope: string;
   readonly probe: (copy: Verified) => Effect.Effect<void, TransferFailed>;
-  readonly access: (copy: Verified) => Effect.Effect<void, TransferFailed>;
   readonly remove: (copy: CopyStorage) => Effect.Effect<void, TransferFailed>;
   readonly publish: (
     machine: Target,

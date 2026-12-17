@@ -3,7 +3,6 @@ import type {
   Clone,
   CopyRef,
   CopyDestination,
-  Verified,
   MachineRef,
   MachineState,
   Operation,
@@ -88,9 +87,6 @@ export interface Interface {
   readonly wait: (id: string) => Effect.Effect<Report>;
   readonly cancel: (id: string) => Effect.Effect<void>;
   readonly collect: (id: string) => Effect.Effect<void>;
-  readonly checkRemoval: (
-    copy: Verified
-  ) => Effect.Effect<null, TransferFailed>;
   readonly checkClone: (
     clone: Clone
   ) => Effect.Effect<
@@ -385,13 +381,6 @@ export const make = (
           targetOf(copy, yield* copyHandle(copy))
         );
       });
-
-    const checkRemoval: Interface["checkRemoval"] = (copy) =>
-      runtime.shared !== undefined &&
-      copy.scope === runtime.shared.scope &&
-      isId(copy.instance)
-        ? Effect.as(runtime.shared.access(copy), null)
-        : Effect.fail(incompatible());
 
     const heldOf = (machine: MachineRef) =>
       found(machine).pipe(
@@ -1303,7 +1292,6 @@ export const make = (
       boot,
       baseSources,
       checkClone,
-      checkRemoval,
       run,
       wait,
       cancel,

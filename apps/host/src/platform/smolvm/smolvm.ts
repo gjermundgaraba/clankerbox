@@ -45,7 +45,7 @@ import type {
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
 import { inUse } from "../../usage.ts";
-import { makeArchives } from "../archives/archives.ts";
+import { makeArchives, validOrigin } from "../archives/archives.ts";
 import type { Archives } from "../archives/archives.ts";
 import { cliIn, expect, failure, files, searchPath } from "../process.ts";
 import * as Acl from "./acl.ts";
@@ -67,14 +67,11 @@ export const SmolvmSettings = Schema.Struct({
   archives: Schema.optionalKey(
     Schema.Struct({
       endpoint: Schema.String.check(
-        Schema.makeFilter((value: string) => {
-          const url = URL.parse(value);
-
-          return (
-            (url?.protocol === "https:" && url.href === `${url.origin}/`) ||
+        Schema.makeFilter(
+          (value: string) =>
+            validOrigin(value) ||
             "an HTTPS origin without a path or credentials"
-          );
-        })
+        )
       ),
       region: Schema.NonEmptyString,
       bucket: Schema.NonEmptyString,
@@ -843,7 +840,6 @@ export const make = (
     const share = (storage: Archives): SharedCopies => ({
       scope: storage.scope,
       probe: (copy) => Effect.andThen(compatible(copy), storage.probe(copy)),
-      access: storage.access,
       remove: storage.remove,
       publish: Effect.fnUntraced(function* (machine, output, progress) {
         yield* requireStopped(machine);

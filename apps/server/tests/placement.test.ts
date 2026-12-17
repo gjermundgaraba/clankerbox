@@ -124,6 +124,44 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
+    "placement probes later hosts only after refusal, keeps its pin after deletion and retries a denied retirement elsewhere",
+    () =>
+      Effect.gen(function* () {
+        const { client, host, hosts, store, url } = yield* withClient({
+          ...shared,
+          hosts: [...shared.hosts, { id: "c" }],
+          recheck: Duration.millis(100),
+        });
+
+        yield* seed(client);
+        const b = hosts[1]!;
+        const silent = b.fake.holdNext("probe", { fails: denied });
+
+        const refusing = host.fake.holdNext("admit", {
+          fails: new Capacity({ message: "Full" }),
+        });
+
+        const asking = yield* clientOf(url, { noWait: true });
+
+        const pending = yield* asking
+          .createMachine(request)
+          .pipe(Effect.timeout("5 seconds"));
+
+        yield* refusing.entered;
+        host.fake.failNext("retire", denied);
+        yield* client.deleteSnapshot({ id: "web" });
+        yield* refusing.release;
+        yield* silent.entered;
+        yield* silent.release;
+        const made = yield* client.followOperation({ id: pending.id });
+        expect(made.status).toBe("succeeded");
+        expect(hosts[2]!.fake.machines.has(pending.machine.id)).toBe(true);
+        yield* eventually(store.copies, (rows) => rows.length === 0);
+        expect(callsTo(b, "retire")).toHaveLength(1);
+      })
+  );
+
+  it.effect(
     "a shared create moves on refusal alone; a failed undo ends placement even after cleanup recovers",
     () =>
       Effect.gen(function* () {
@@ -167,9 +205,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           { _tag: "TransferFailed", reason: "access" }
         );
         expect(b.fake.machines.size).toBe(0);
-        a.fake.failNext("admit", full);
-        const moved = yield* client.createMachine(request);
-        expect(b.fake.machines.has(moved.machine.id)).toBe(true);
         a.fake.failNext(
           "probe",
           new TransferFailed({ reason: "space", message: "Too large" })

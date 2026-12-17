@@ -1,8 +1,8 @@
-import type { Report, Verified } from "@clankerbox/host-contract";
+import type { Report } from "@clankerbox/host-contract";
 import { newId } from "@clankerbox/host-contract/traits";
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import type { Conflict } from "@gjermundgaraba/clankerbox-sdk";
-import { Context, DateTime, Effect, Layer } from "effect";
+import { Context, DateTime, Effect, Layer, Option } from "effect";
 import type { Scope, Duration } from "effect";
 
 import { advancing } from "./chart.ts";
@@ -10,7 +10,7 @@ import { copyChart } from "./copy-chart.ts";
 import type { CopyEvent, CopyRow } from "./copy-chart.ts";
 import { driver, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
-import { Hosts, Unsent, probeConcurrency } from "./hosts.ts";
+import { Hosts, Unsent } from "./hosts.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { collect, poll } from "./operations.ts";
 import { copyStep } from "./steps.ts";
@@ -90,6 +90,8 @@ export const make = (settings: {
 
     const applying = advancing(store, copyChart);
 
+    const refused = new Map<string, string>();
+
     const following = (
       record: CopyRow,
       op: OperationOn<"copy">,
@@ -111,35 +113,50 @@ export const make = (settings: {
                 }),
               }
         );
+
+        if (
+          record.handle?._tag === "verified" &&
+          op.kind === "deleteCopy" &&
+          heard.at === "ended"
+        ) {
+          if (heard.report.status === "failed") {
+            refused.set(record.name, op.host);
+          } else if (heard.report.status === "done") {
+            refused.delete(record.name);
+          }
+        }
+
         yield* collect(hosts, op);
       });
 
-    const remover = Effect.fnUntraced(function* (
-      copy: Verified,
-      publisher: string
-    ) {
-      const candidates = yield* Effect.forEach(
-        hosts.members,
-        ({ id }) =>
-          Effect.option(
-            Effect.gen(function* () {
-              const info = yield* hosts.read(id);
-              yield* hosts.call(id, (api) => api.checkRemoval(copy));
+    const executor = Effect.fnUntraced(function* ({
+      name,
+      host,
+      handle,
+    }: CopyRow) {
+      if (handle?._tag !== "verified") {
+        return yield* hosts.read(host);
+      }
 
-              return info;
-            })
-          ),
-        { concurrency: probeConcurrency }
-      );
+      const { members } = hosts;
+      const after = refused.get(name);
+      const start = members.findIndex(({ id }) => id === after) + 1;
 
-      for (const candidate of candidates) {
-        if (candidate._tag === "Some") {
-          return candidate.value;
+      const ordered =
+        start === 0
+          ? members
+          : [...members.slice(start), ...members.slice(0, start)];
+
+      for (const member of ordered) {
+        const info = yield* Effect.option(hosts.read(member.id));
+
+        if (Option.isSome(info) && info.value.storageScope === handle.scope) {
+          return info.value;
         }
       }
 
       return yield* new Unsent({
-        host: publisher,
+        host,
         message: "No host can access this snapshot for removal",
       });
     });
@@ -150,11 +167,7 @@ export const make = (settings: {
       store,
       looking: (record) =>
         Effect.gen(function* () {
-          const { handle } = record;
-
-          const { boot, id, storageScope } = yield* handle?._tag === "verified"
-            ? remover(handle, record.host)
-            : hosts.read(record.host);
+          const { boot, id, storageScope } = yield* executor(record);
 
           return yield* applying(record.name, {
             type: "read",

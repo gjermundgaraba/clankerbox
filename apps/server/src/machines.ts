@@ -61,7 +61,7 @@ import { driver, hold, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
-import { answering, Hosts, probeConcurrency } from "./hosts.ts";
+import { answering, Hosts } from "./hosts.ts";
 import {
   desiredOf,
   machineChart,
@@ -258,6 +258,31 @@ const failure = (
   });
 };
 
+const reportedBy = (
+  found: MachineRow,
+  op: OperationOn<"machine">,
+  { status, outcome, error }: Report,
+  at: DateTime.Utc,
+  move: Move | undefined
+): MachineEvent => {
+  if (status === "failed" || status === "cancelled") {
+    return {
+      type: "reported",
+      status,
+      outcome,
+      error: failure(found, op, error, outcome.buildStep),
+    };
+  }
+
+  return {
+    type: "reported",
+    status: "done",
+    outcome,
+    at,
+    ...(move === undefined ? {} : { move }),
+  };
+};
+
 export const make = (
   settings: Settings
 ): Effect.Effect<Interface, Internal, Store | Hosts | Scope.Scope> =>
@@ -283,44 +308,192 @@ export const make = (
 
     const applying = advancing(store, machineChart);
 
-    const movedOn = (found: MachineRow): Move | undefined => {
-      const [next] = creates.get(found.name)?.untried ?? [];
-      const info = next === undefined ? undefined : hosts.known(next);
+    const candidates = hosts.members.map(({ id }) => id);
 
-      return info === undefined || !movesOn(found.error)
-        ? undefined
-        : {
-            host: info.id,
-            instance: newId(),
-            runtime: info.traits.runtime,
-          };
-    };
+    const checkHost = Effect.fnUntraced(function* (
+      host: string,
+      name: string,
+      held: CopyRow,
+      machine: MachineRef,
+      builder: boolean
+    ) {
+      const info = yield* answering(hosts, host, machine);
+      const copy = copyRefOf(held);
 
-    const reportedBy = (
-      found: MachineRow,
-      op: OperationOn<"machine">,
-      { status, outcome, error }: Report,
-      at: DateTime.Utc
-    ): MachineEvent => {
-      if (status === "failed" || status === "cancelled") {
+      if (
+        copy.storage !== undefined &&
+        (copy.storage.scope !== info.storageScope ||
+          info.traits.platform !== held.platform)
+      ) {
+        return yield* new TransferFailed({
+          reason: "incompatible",
+          message: "This host cannot read the snapshot",
+        });
+      }
+
+      if (info.traits.platform !== held.platform) {
+        return yield* new NotBuilt({
+          snapshot: name,
+          message: `snapshot ${name} requires ${held.platform}; check host ${held.host}'s configuration`,
+        });
+      }
+
+      if (info.unsizable !== undefined) {
+        return yield* info.unsizable;
+      }
+
+      if (!builder || copy.storage !== undefined) {
+        const { machines, taken } = yield* others(store, {
+          host,
+          name: machine.name,
+        });
+
+        yield* hosts
+          .call(host, (api) =>
+            api.checkClone({ copy, machines, taken, machine })
+          )
+          .pipe(
+            Effect.catchTag(
+              ["Incompatible", "Unanswered", "Unsent"],
+              ({ message }) => new Action.Unavailable({ message })
+            ),
+            Effect.catchTag(
+              "Missing",
+              (): Effect.Effect<
+                never,
+                TransferFailed | Internal | NotBuilt
+              > => {
+                if (copy.storage !== undefined) {
+                  return Effect.fail(
+                    new TransferFailed({
+                      reason: "access",
+                      message: "The host cannot access the snapshot",
+                    })
+                  );
+                }
+
+                const error = new NotBuilt({
+                  snapshot: name,
+                  message: `snapshot ${name} is missing from its host; rebuild it`,
+                });
+
+                return Effect.andThen(
+                  advancing(store, copyChart)(copy.name, {
+                    type: "missing",
+                    host,
+                    error,
+                  }),
+                  Effect.fail(error)
+                );
+              }
+            )
+          );
+      }
+
+      return info;
+    });
+
+    const placeCopy = Effect.fnUntraced(function* (
+      name: string,
+      held: CopyRow,
+      machine: MachineRef,
+      builder: boolean,
+      remaining: readonly string[]
+    ) {
+      if (
+        machine.memoryMiB < held.memoryMiB ||
+        machine.diskGiB < held.diskGiB
+      ) {
+        return yield* new Unsizable({
+          message: `snapshot ${name} needs at least ${held.memoryMiB} MiB of RAM and ${held.diskGiB} GiB of disk`,
+        });
+      }
+
+      if (held.handle?._tag !== "verified") {
         return {
-          type: "reported",
-          status,
-          outcome,
-          error: failure(found, op, error, outcome.buildStep),
+          info: yield* checkHost(held.host, name, held, machine, builder),
+          untried: [],
         };
       }
 
-      const move = op.kind === "remove" ? movedOn(found) : undefined;
+      const errors: Array<Effect.Error<ReturnType<typeof checkHost>>> = [];
 
-      return {
-        type: "reported",
-        status: "done",
-        outcome,
-        at,
-        ...(move === undefined ? {} : { move }),
-      };
-    };
+      for (const [index, id] of remaining.entries()) {
+        const check = yield* Effect.result(
+          checkHost(id, name, held, machine, builder)
+        );
+
+        if (Result.isSuccess(check)) {
+          return { info: check.success, untried: remaining.slice(index + 1) };
+        }
+
+        errors.push(check.failure);
+      }
+
+      return yield* (
+        errors.find(
+          (error) =>
+            error._tag === "TransferFailed" && error.reason !== "incompatible"
+        ) ??
+        errors.find(
+          (error) => error._tag === "Unavailable" || error._tag === "Internal"
+        ) ??
+        errors.find((error) => error._tag === "Capacity") ??
+        errors.find((error) => error._tag === "Unsizable") ??
+        new TransferFailed({
+          reason: "incompatible",
+          message: "No host supports this snapshot",
+        })
+      );
+    });
+
+    const movedOn = Effect.fnUntraced(function* (found: MachineRow) {
+      const untried = creates.get(found.name)?.untried ?? [];
+      const [first] = untried;
+
+      if (
+        !movesOn(found.error) ||
+        found.state !== "undoing.sent" ||
+        first === undefined
+      ) {
+        return;
+      }
+
+      const { source, name, cpu, memoryMiB, diskGiB } = found;
+      const instance = newId();
+
+      if (source.type === "base") {
+        const info = hosts.known(first);
+
+        return info === undefined
+          ? undefined
+          : { host: info.id, instance, runtime: info.traits.runtime };
+      }
+
+      const pinned = yield* store.findCopy(source.copy);
+
+      if (Option.isNone(pinned) || pinned.value.handle?._tag !== "verified") {
+        return;
+      }
+
+      const next = yield* Effect.option(
+        placeCopy(
+          source.name,
+          pinned.value,
+          { name, instance, cpu, memoryMiB, diskGiB },
+          found.owner !== undefined,
+          untried
+        )
+      );
+
+      if (Option.isNone(next)) {
+        return;
+      }
+
+      const { info } = next.value;
+
+      return { host: info.id, instance, runtime: info.traits.runtime };
+    });
 
     const stored = (name: string, event: MachineEvent) =>
       Effect.gen(function* () {
@@ -353,9 +526,12 @@ export const make = (
         if (next === "removed") {
           creates.delete(name);
         } else if (next.state === "making.due" && held !== undefined) {
-          creates.set(name, { ...held, untried: held.untried.slice(1) });
+          creates.set(name, {
+            ...held,
+            untried: held.untried.slice(held.untried.indexOf(next.host) + 1),
+          });
         } else if (
-          (next.owner !== undefined && next.state === "undoing.held") ||
+          next.state === "undoing.held" ||
           next.state === "undone" ||
           machineChart.stageOf(next.state) === "made"
         ) {
@@ -437,11 +613,16 @@ export const make = (
           case "ended": {
             const { report } = heard;
 
+            const move =
+              op.kind === "remove" && report.status === "done"
+                ? yield* movedOn(found)
+                : undefined;
+
             const at = yield* DateTime.now;
 
             const written = yield* stored(
               name,
-              reportedBy(found, op, report, at)
+              reportedBy(found, op, report, at, move)
             );
 
             if (
@@ -559,146 +740,6 @@ export const make = (
 
     const requested = recording("machine", applying, drive);
 
-    const checkHost = Effect.fnUntraced(function* (
-      host: string,
-      name: string,
-      held: CopyRow,
-      machine: MachineRef,
-      builder: boolean
-    ) {
-      const info = yield* answering(hosts, host, machine);
-      const copy = copyRefOf(held);
-
-      if (
-        copy.storage !== undefined &&
-        (copy.storage.scope !== info.storageScope ||
-          info.traits.platform !== held.platform)
-      ) {
-        return yield* new TransferFailed({
-          reason: "incompatible",
-          message: "This host cannot read the snapshot",
-        });
-      }
-
-      if (info.traits.platform !== held.platform) {
-        return yield* new NotBuilt({
-          snapshot: name,
-          message: `snapshot ${name} requires ${held.platform}; check host ${held.host}'s configuration`,
-        });
-      }
-
-      if (info.unsizable !== undefined) {
-        return yield* info.unsizable;
-      }
-
-      if (!builder || copy.storage !== undefined) {
-        const { machines, taken } = yield* others(store, {
-          host,
-          name: machine.name,
-        });
-
-        yield* hosts
-          .call(host, (api) =>
-            api.checkClone({ copy, machines, taken, machine })
-          )
-          .pipe(
-            Effect.catchTag(
-              ["Incompatible", "Unanswered", "Unsent"],
-              ({ message }) => new Action.Unavailable({ message })
-            ),
-            Effect.catchTag(
-              "Missing",
-              (): Effect.Effect<
-                never,
-                TransferFailed | Internal | NotBuilt
-              > => {
-                if (copy.storage !== undefined) {
-                  return Effect.fail(
-                    new TransferFailed({
-                      reason: "access",
-                      message: "The host cannot access the snapshot",
-                    })
-                  );
-                }
-
-                const error = new NotBuilt({
-                  snapshot: name,
-                  message: `snapshot ${name} is missing from its host; rebuild it`,
-                });
-
-                return Effect.andThen(
-                  advancing(store, copyChart)(copy.name, {
-                    type: "missing",
-                    host,
-                    error,
-                  }),
-                  Effect.fail(error)
-                );
-              }
-            )
-          );
-      }
-
-      return info;
-    });
-
-    const placeCopy = Effect.fnUntraced(function* (
-      name: string,
-      held: CopyRow,
-      machine: MachineRef,
-      builder: boolean
-    ) {
-      if (
-        machine.memoryMiB < held.memoryMiB ||
-        machine.diskGiB < held.diskGiB
-      ) {
-        return yield* new Unsizable({
-          message: `snapshot ${name} needs at least ${held.memoryMiB} MiB of RAM and ${held.diskGiB} GiB of disk`,
-        });
-      }
-
-      if (held.handle?._tag !== "verified") {
-        return {
-          info: yield* checkHost(held.host, name, held, machine, builder),
-          untried: [],
-        };
-      }
-
-      const checks = yield* Effect.forEach(
-        hosts.members,
-        ({ id }) => Effect.result(checkHost(id, name, held, machine, builder)),
-        { concurrency: probeConcurrency }
-      );
-
-      const [info, ...othersWithRoom] = checks
-        .filter(Result.isSuccess)
-        .map((check) => check.success);
-
-      if (info !== undefined) {
-        return { info, untried: othersWithRoom.map((other) => other.id) };
-      }
-
-      const errors = checks
-        .filter(Result.isFailure)
-        .map((check) => check.failure);
-
-      return yield* (
-        errors.find(
-          (error) =>
-            error._tag === "TransferFailed" && error.reason !== "incompatible"
-        ) ??
-        errors.find(
-          (error) => error._tag === "Unavailable" || error._tag === "Internal"
-        ) ??
-        errors.find((error) => error._tag === "Capacity") ??
-        errors.find((error) => error._tag === "Unsizable") ??
-        new TransferFailed({
-          reason: "incompatible",
-          message: "No host supports this snapshot",
-        })
-      );
-    });
-
     const resolve = Effect.fnUntraced(function* (
       origin: SnapshotSource,
       sizes: Sizes
@@ -730,7 +771,7 @@ export const make = (
         source: { type: "snapshot", name, copy: held.name } as const,
         platform: held.platform,
         place: (machine: MachineRef, builder: boolean) =>
-          placeCopy(name, held, machine, builder),
+          placeCopy(name, held, machine, builder, candidates),
       };
     });
 

@@ -250,14 +250,6 @@ export const HostHttp = ActionHttp.make(
       input: Schema.Struct({ sizes: Schema.optionalKey(Sizes) }),
       success: HostInfo,
     }),
-    Action.make("checkRemoval", {
-      ...read,
-      error: [Invalid, TransferFailed] as const,
-      description:
-        "Check access to a shared copy before assigning its removal.",
-      input: Verified,
-      success: Schema.Null,
-    }),
     Action.make("checkClone", {
       ...read,
       error: [

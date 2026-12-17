@@ -35,7 +35,6 @@ const app = (config: Served) =>
             boot: operations.boot,
           });
         },
-        checkRemoval: operations.checkRemoval,
         checkClone: operations.checkClone,
         readMachines: ({ machines }) =>
           Effect.map(operations.read(machines), (observed) =>
