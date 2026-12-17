@@ -31,7 +31,6 @@ import {
   CannotStart,
   changes,
   Handle,
-  inTime,
   missing,
   missingCopy,
   Runtime,
@@ -693,11 +692,15 @@ export const make = (
         }
       });
 
-    const inactive = (vm: string) =>
+    const inactive = (vm: string, includeRuns = false) =>
       Effect.gen(function* () {
         const { stdout } = yield* processList;
 
         if (
+          (includeRuns &&
+            tartRuns(stdout, settings.binary).some((process) =>
+              names(process, vm)
+            )) ||
           stdout
             .split("\n")
             .some(
@@ -828,22 +831,6 @@ export const make = (
       fs.makeDirectory(jobs, { recursive: true, mode: 0o700 })
     );
 
-    const requireStopped = Effect.fnUntraced(function* (machine: Target) {
-      const observed = yield* state(machine.handle);
-
-      if (observed === "missing") {
-        return yield* missing(traits.runtime, machine);
-      }
-
-      if (observed !== "stopped") {
-        return yield* new WrongState({
-          message: `Tart reads machine ${machine.name} ${observed}, and publishes only a stopped builder`,
-          machine: machine.name,
-          state: observed,
-        });
-      }
-    });
-
     const share = Effect.fnUntraced(function* (connect: Imports.Open) {
       const { storage, source, publish } = yield* Imports.make(
         connect,
@@ -852,18 +839,14 @@ export const make = (
         reported,
         run,
         call,
-        inactive
+        (vm) => inactive(vm, true)
       );
 
       return {
         scope: storage.scope,
         remove: storage.remove,
         probe: (copy) => Effect.flatMap(source(copy), storage.probe),
-        publish: (machine, output, progress) =>
-          Effect.andThen(
-            requireStopped(machine).pipe(inTime("Tart builder state")),
-            publish(machine, output, progress)
-          ),
+        publish,
         make: Effect.fnUntraced(function* (machine, copy, _port, progress) {
           yield* storage.acquire(yield* source(copy), progress).pipe(
             Effect.flatMap((vm) => clone(vm, vmOf(machine)).pipe(bounded)),
@@ -974,7 +957,20 @@ export const make = (
       ),
 
       publish: Effect.fn("Tart.publish")(function* (machine, copy) {
-        yield* requireStopped(machine);
+        const observed = yield* state(machine.handle);
+
+        if (observed === "missing") {
+          return yield* missing(traits.runtime, machine);
+        }
+
+        if (observed !== "stopped") {
+          return yield* new WrongState({
+            message: `Tart reads machine ${machine.name} ${observed}, and publishes only a stopped builder`,
+            machine: machine.name,
+            state: observed,
+          });
+        }
+
         const handle = copyVm(copy);
         yield* clone(machine.handle, handle);
 

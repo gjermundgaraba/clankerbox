@@ -1,5 +1,3 @@
-import fsPromises from "node:fs/promises";
-
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { layer } from "@effect/vitest";
 import { TransferFailed } from "@gjermundgaraba/clankerbox-sdk";
@@ -11,12 +9,12 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
-import { expect, vi } from "vite-plus/test";
+import { expect } from "vite-plus/test";
 
 import { archives } from "../../src/platform/archives/archives.ts";
 import { CompletionRefused } from "../../src/platform/archives/store.ts";
 import type { Store } from "../../src/platform/archives/store.ts";
-import { storage } from "./archives/store.ts";
+import { space, storage } from "./archives/store.ts";
 
 const interrupted = Effect.fail(
   new TransferFailed({ reason: "interrupted", message: "disconnected" })
@@ -24,28 +22,6 @@ const interrupted = Effect.fail(
 
 const valid = { suffix: ".smolmachine", validate: () => Effect.void };
 const quiet = () => undefined;
-
-const space = Effect.fnUntraced(function* (dir: string, initial: number) {
-  const info = yield* Effect.promise(async () => await fsPromises.statfs(dir));
-
-  const spy = yield* Effect.acquireRelease(
-    Effect.sync(() => vi.spyOn(fsPromises, "statfs")),
-    (mock) =>
-      Effect.sync(() => {
-        mock.mockRestore();
-      })
-  );
-
-  const set = (bytes: number) => {
-    info.bsize = 1;
-    info.bavail = bytes;
-    spy.mockResolvedValue(info);
-  };
-
-  set(initial);
-
-  return set;
-});
 
 const fixture = Effect.fnUntraced(function* () {
   const dir = yield* scratch;
@@ -153,7 +129,7 @@ layer(NodeFileSystem.layer)((it) => {
   );
 
   it.effect(
-    "one cold fetch survives its first waiter, shares progress, and holds space until consumption ends",
+    "one fetch survives a cancelled cold and warm waiter, shares progress and holds space through use",
     () =>
       Effect.gen(function* () {
         const { file, host, output } = yield* fixture();
@@ -183,27 +159,27 @@ layer(NodeFileSystem.layer)((it) => {
             }),
         });
 
-        const wait = Effect.fnUntraced(function* () {
-          const halfway = yield* Deferred.make<undefined>();
+        const wait = Effect.fnUntraced(function* (done: number) {
+          const reached = yield* Deferred.make<undefined>();
           const samples: Array<Transfer | undefined> = [];
 
           const fiber = yield* reader
             .acquire(source, (sample) => {
               samples.push(sample);
 
-              if (sample?.done === 2) {
-                Deferred.doneUnsafe(halfway, Effect.undefined);
+              if (sample?.done === done) {
+                Deferred.doneUnsafe(reached, Effect.undefined);
               }
             })
             .pipe(Effect.scoped, Effect.forkChild);
 
-          yield* Deferred.await(halfway);
+          yield* Deferred.await(reached);
 
           return { fiber, samples };
         });
 
-        const first = yield* wait();
-        const second = yield* wait();
+        const first = yield* wait(2);
+        const second = yield* wait(2);
         yield* Fiber.interrupt(first.fiber);
         expect((yield* Effect.flip(reader.probe(next))).reason).toBe("space");
         yield* Deferred.succeed(resume, undefined);
@@ -215,6 +191,8 @@ layer(NodeFileSystem.layer)((it) => {
           total: 4,
         });
         expect(second.samples.at(-1)).toBeUndefined();
+        const warm = yield* wait(0);
+        yield* Fiber.interrupt(warm.fiber);
         yield* Effect.scoped(
           Effect.gen(function* () {
             yield* reader.acquire(source, quiet);

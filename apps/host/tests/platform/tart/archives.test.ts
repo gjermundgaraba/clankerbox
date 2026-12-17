@@ -11,7 +11,7 @@ import { archives } from "../../../src/platform/archives/archives.ts";
 import { machineName, make } from "../../../src/platform/tart/tart.ts";
 import { scriptedMac } from "../../scripted-mac.ts";
 import type { ScriptedMac } from "../../scripted-mac.ts";
-import { storage } from "../archives/store.ts";
+import { space, storage } from "../archives/store.ts";
 
 const quiet = () => undefined;
 
@@ -101,6 +101,9 @@ layer(NodeServices.layer)((it) => {
         rmSync(overlay);
         rmSync(manifest);
         writeFileSync(disk, "disk");
+        const free = yield* space(directory, 1);
+        expect(yield* Effect.flip(publish)).toMatchObject({ reason: "space" });
+        free(1_000_000);
 
         expect(
           a.spawner.calls.filter(({ args }) => args[0] === "export")
@@ -268,9 +271,24 @@ layer(NodeServices.layer)((it) => {
           b.elsewhere.clear();
         }
 
+        b.hooks.delete = () => ({ exitCode: 2 });
+        expect(yield* Effect.flip(open(b))).toMatchObject({ reason: "access" });
+        expect(b.vms.has(source)).toBe(true);
+        delete b.hooks.delete;
+
+        rmSync(path.join(b.dirOf(source), "config.json"));
+        b.elsewhere.add({
+          name: "tart",
+          args: `tart run --no-graphics ${source}`,
+        });
+        expect(yield* Effect.flip(open(b))).toMatchObject({
+          reason: "interrupted",
+        });
+        expect(existsSync(b.dirOf(source))).toBe(true);
+        b.elsewhere.clear();
         const restarted = yield* open(b);
         expect(readdirSync(staged)).toStrictEqual([]);
-        expect(b.vms.has(source)).toBe(false);
+        expect(existsSync(b.dirOf(source))).toBe(false);
         yield* restarted.shared.make(
           { ...machine, name: "next" },
           copy,

@@ -1,6 +1,34 @@
+import fsPromises from "node:fs/promises";
+
 import { Effect, Stream } from "effect";
+import { vi } from "vite-plus/test";
 
 import type { Store } from "../../../src/platform/archives/store.ts";
+
+export const space = Effect.fnUntraced(function* (
+  dir: string,
+  initial: number
+) {
+  const info = yield* Effect.promise(async () => await fsPromises.statfs(dir));
+
+  const spy = yield* Effect.acquireRelease(
+    Effect.sync(() => vi.spyOn(fsPromises, "statfs")),
+    (mock) =>
+      Effect.sync(() => {
+        mock.mockRestore();
+      })
+  );
+
+  const set = (bytes: number) => {
+    info.bsize = 1;
+    info.bavail = bytes;
+    spy.mockResolvedValue(info);
+  };
+
+  set(initial);
+
+  return set;
+});
 
 export const storage = () => {
   const objects = new Map<string, Uint8Array>();

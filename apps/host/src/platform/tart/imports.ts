@@ -76,7 +76,7 @@ export const make = Effect.fnUntraced(function* (
   idle: (name: string) => Effect.Effect<void, Internal>
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const { source, supported } = Tvm.compatibility(run, release);
+  const { source, supported } = yield* Tvm.compatibility(run, release);
   const dir = path.resolve(home.root, `.clankerbox-${host}`);
   const cache = `cbx-${host}-import-`;
   const check = `cbx-${host}-check-`;
@@ -91,16 +91,27 @@ export const make = Effect.fnUntraced(function* (
       Effect.mapError(() => failure("interrupted"))
     );
 
-  const discard = (vm: string) =>
-    inactive(vm).pipe(
-      Effect.andThen(
-        call(["delete", vm], `delete ${vm}`, [0, 2]).pipe(
-          inTime("Tart import removal"),
-          Effect.mapError(access),
-          Effect.asVoid
-        )
-      )
-    );
+  const discard = Effect.fnUntraced(function* (vm: string) {
+    yield* inactive(vm);
+
+    const { exitCode } = yield* call(
+      ["delete", vm],
+      `delete ${vm}`,
+      [0, 2]
+    ).pipe(inTime("Tart import removal"), Effect.mapError(access));
+
+    if (exitCode === 2) {
+      if (
+        yield* fs.exists(home.runLock(vm)).pipe(Effect.mapError(localError))
+      ) {
+        return yield* access();
+      }
+
+      yield* fs
+        .remove(home.directory(vm), { recursive: true, force: true })
+        .pipe(Effect.mapError(localError));
+    }
+  });
 
   const remove = (key: string) =>
     Effect.andThen(discard(cache + key), unlink(ready(key)));
@@ -265,6 +276,7 @@ export const make = Effect.fnUntraced(function* (
       const key = localName(output);
       const vm = check + key;
       const file = path.join(dir, `${key}.tvm`);
+      const measured = yield* storage.stage(descriptor.expanded);
       yield* fs
         .writeFileString(file, "", { flag: "wx", mode: 0o600 })
         .pipe(Effect.mapError(localError));
@@ -275,6 +287,13 @@ export const make = Effect.fnUntraced(function* (
         )
       );
       yield* transfer("export", machine.handle, file).pipe(bounded);
+      const { size } = yield* fs.stat(file).pipe(Effect.mapError(localError));
+
+      if (size === 0n) {
+        return yield* integrity();
+      }
+
+      measured(Number(size));
       yield* roundTrip(file, vm, descriptor).pipe(
         bounded,
         Effect.onError(() => Effect.ignore(discard(vm), { log: true }))
