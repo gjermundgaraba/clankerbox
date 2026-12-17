@@ -1,4 +1,9 @@
-import type { CopyRef, MachineRef, Ref, Step } from "@clankerbox/host-contract";
+import type {
+  CopyDestination,
+  CopyRef,
+  MachineRef,
+  Step,
+} from "@clankerbox/host-contract";
 import type { Internal, Setup } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Option } from "effect";
 
@@ -9,15 +14,25 @@ import type { MachineRow } from "./machine-chart.ts";
 import { Unsendable } from "./operations.ts";
 import type { OperationOn, Peer, Interface as Store } from "./store.ts";
 
-export const identityOf = ({
-  name,
-  instance,
-  handle,
-}: Peer | CopyRow): Ref => ({
+export const identityOf = ({ name, instance, handle }: Peer) => ({
   name,
   instance,
   ...(handle === undefined ? {} : { handle }),
 });
+
+const destinationOf = ({
+  name,
+  instance,
+  handle,
+}: CopyRow): CopyDestination => {
+  if (handle === undefined) {
+    return { name, instance };
+  }
+
+  return handle._tag === "local"
+    ? { name, instance, handle: handle.value }
+    : { name, instance, storage: handle };
+};
 
 export const refOf = (row: Peer): MachineRef => ({
   ...identityOf(row),
@@ -28,7 +43,7 @@ export const refOf = (row: Peer): MachineRef => ({
 });
 
 export const copyRefOf = (record: CopyRow): CopyRef => ({
-  ...identityOf(record),
+  ...destinationOf(record),
   cpu: record.cpu,
   memoryMiB: record.memoryMiB,
   diskGiB: record.diskGiB,
@@ -42,7 +57,10 @@ export const charged = (row: Peer): MachineRef => ({
   memoryMiB: row.reservedMiB ?? row.memoryMiB,
 });
 
-export const others = (store: Store, found: MachineRow) =>
+export const others = (
+  store: Store,
+  found: Pick<MachineRow, "name" | "host">
+) =>
   Effect.map(store.peers(found.host, found.name), (rows) => {
     const machines = rows.filter(mayHoldVm).map(charged);
 
@@ -171,7 +189,7 @@ export const copyStep = (
   Effect.gen(function* () {
     switch (op.kind) {
       case "deleteCopy": {
-        return { _tag: "deleteCopy", copy: identityOf(record) };
+        return { _tag: "deleteCopy", copy: destinationOf(record) };
       }
 
       case "publish": {
@@ -191,7 +209,7 @@ export const copyStep = (
 
         return {
           _tag: "publish",
-          copy: identityOf(record),
+          copy: destinationOf(record),
           machine: refOf(builder.value),
         };
       }

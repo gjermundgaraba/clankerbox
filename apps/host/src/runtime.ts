@@ -1,5 +1,8 @@
 import type {
   Handle,
+  Reserved,
+  Verified,
+  CopyStorage,
   MachineRef,
   MachineState,
   Ref,
@@ -8,6 +11,8 @@ import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import { Internal, Missing, readTimeout } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Capacity,
+  Transfer,
+  TransferFailed,
   Conflict,
   Invalid,
   Reading,
@@ -175,7 +180,28 @@ export interface Admission {
   readonly admit: (activation: Activation) => Effect.Effect<void, RoomError>;
 }
 
+export type Progress = (sample: Transfer | undefined) => void;
+
+export interface SharedCopies {
+  readonly scope: string;
+  readonly probe: (copy: Verified) => Effect.Effect<void, TransferFailed>;
+  readonly access: (copy: Verified) => Effect.Effect<void, TransferFailed>;
+  readonly remove: (copy: CopyStorage) => Effect.Effect<void, TransferFailed>;
+  readonly publish: (
+    machine: Target,
+    output: Reserved,
+    progress: Progress
+  ) => Effect.Effect<Verified, TransferFailed | StateError | Internal>;
+  readonly make: (
+    machine: Identity & Sizes,
+    copy: Verified,
+    port: number,
+    progress: Progress
+  ) => Effect.Effect<Made, TransferFailed | Internal>;
+}
+
 export interface Interface {
+  readonly shared?: SharedCopies;
   readonly traits: RuntimeTraits;
   readonly version: string;
   readonly reach: Reach;

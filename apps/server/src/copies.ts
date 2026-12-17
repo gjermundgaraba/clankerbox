@@ -1,4 +1,4 @@
-import type { Report } from "@clankerbox/host-contract";
+import type { Report, Verified } from "@clankerbox/host-contract";
 import { newId } from "@clankerbox/host-contract/traits";
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import type { Conflict } from "@gjermundgaraba/clankerbox-sdk";
@@ -10,7 +10,7 @@ import { copyChart } from "./copy-chart.ts";
 import type { CopyEvent, CopyRow } from "./copy-chart.ts";
 import { driver, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
-import { Hosts } from "./hosts.ts";
+import { Hosts, Unsent, probeConcurrency } from "./hosts.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { collect, poll } from "./operations.ts";
 import { copyStep } from "./steps.ts";
@@ -30,20 +30,49 @@ export class Copies extends Context.Service<Copies, Interface>()(
 ) {}
 
 const reportedBy = (
+  row: CopyRow,
   op: OperationOn<"copy">,
   { status, outcome, error }: Report
 ): CopyEvent => {
-  const made = outcome.handle === undefined ? {} : { handle: outcome.handle };
+  const reserved = row.handle;
+
+  const local =
+    outcome.handle === undefined
+      ? undefined
+      : ({ _tag: "local", value: outcome.handle } as const);
+
+  const handle = outcome.storage ?? local;
+
+  if (op.kind === "publish" && status === "done") {
+    const matches =
+      reserved?._tag === "reserved"
+        ? outcome.storage?.scope === reserved.scope &&
+          outcome.storage.instance === row.instance
+        : outcome.storage === undefined && outcome.handle !== undefined;
+
+    if (!matches) {
+      return {
+        type: "lost",
+        error: new Internal({
+          message: "Save returned no matching verified snapshot",
+        }),
+      };
+    }
+  }
+
+  const made = handle === undefined ? {} : { handle };
 
   return status === "failed" || status === "cancelled"
     ? {
         type: "reported",
         status,
-        error: new Internal({
-          message: `snapshot ${op.kind} failed (${error?._tag ?? status}); check the host`,
-        }),
+        error:
+          error?._tag === "TransferFailed"
+            ? error
+            : new Internal({
+                message: `snapshot ${op.kind} failed (${error?._tag ?? status}); check the host`,
+              }),
         cleared: outcome.cleared === true,
-        ...made,
       }
     : {
         type: "reported",
@@ -74,7 +103,7 @@ export const make = (settings: {
         yield* applying(
           record.name,
           heard.at === "ended"
-            ? reportedBy(op, heard.report)
+            ? reportedBy(record, op, heard.report)
             : {
                 type: "lost",
                 error: new Internal({
@@ -85,17 +114,53 @@ export const make = (settings: {
         yield* collect(hosts, op);
       });
 
+    const remover = Effect.fnUntraced(function* (
+      copy: Verified,
+      publisher: string
+    ) {
+      const candidates = yield* Effect.forEach(
+        hosts.members,
+        ({ id }) =>
+          Effect.option(
+            Effect.gen(function* () {
+              const info = yield* hosts.read(id);
+              yield* hosts.call(id, (api) => api.checkRemoval(copy));
+
+              return info;
+            })
+          ),
+        { concurrency: probeConcurrency }
+      );
+
+      for (const candidate of candidates) {
+        if (candidate._tag === "Some") {
+          return candidate.value;
+        }
+      }
+
+      return yield* new Unsent({
+        host: publisher,
+        message: "No host can access this snapshot for removal",
+      });
+    });
+
     const { drive } = yield* driver(settings.recheck, {
       chart: copyChart,
       find: store.findCopy,
       store,
       looking: (record) =>
         Effect.gen(function* () {
-          const { boot } = yield* hosts.read(record.host);
+          const { handle } = record;
+
+          const { boot, id, storageScope } = yield* handle?._tag === "verified"
+            ? remover(handle, record.host)
+            : hosts.read(record.host);
 
           return yield* applying(record.name, {
             type: "read",
             boot,
+            executor: id,
+            ...(storageScope === undefined ? {} : { scope: storageScope }),
             id: newId(),
           });
         }),

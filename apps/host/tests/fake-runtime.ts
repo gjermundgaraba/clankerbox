@@ -15,6 +15,7 @@ import {
   Capacity,
   Internal,
   RuntimeName,
+  TransferFailed,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Reading } from "@gjermundgaraba/clankerbox-sdk";
 import {
@@ -49,6 +50,7 @@ import type {
   Made,
   Observed,
   Interface,
+  SharedCopies,
   RoomError,
   RuntimeError,
   Sizes,
@@ -70,6 +72,10 @@ export type Operation =
   | "delete"
   | "exec"
   | "publish"
+  | "upload"
+  | "download"
+  | "probe"
+  | "retire"
   | "deleteCopy";
 
 export interface Preset {
@@ -144,6 +150,7 @@ export const presets = {
 export type FakeRuntimeName = keyof typeof presets;
 
 export interface FakeOptions {
+  readonly shared?: boolean;
   readonly checkSize?: Interface["checkSize"];
   readonly dir: string;
   readonly as?: FakeRuntimeName | undefined;
@@ -317,6 +324,7 @@ type Injections = { readonly [O in Operation]: Array<Injection<O>> };
 
 type Calls = Omit<Interface, "admission"> &
   Admission &
+  Record<"upload" | "download" | "probe" | "retire", SharedCopies["probe"]> &
   Record<"create", Interface["make"]>;
 
 type FailureOf<O extends Operation> = Calls[O] extends (
@@ -375,6 +383,10 @@ export const fakeRuntime = (options: FakeOptions) => {
 
   const injections: Injections = {
     admit: [],
+    upload: [],
+    download: [],
+    probe: [],
+    retire: [],
     capacity: [],
     create: [],
     start: [],
@@ -745,7 +757,74 @@ export const fakeRuntime = (options: FakeOptions) => {
           return madeOf(machine, root);
         });
 
+      const archive = (instance: string) =>
+        path.join(path.dirname(options.dir), "archives", instance);
+
+      const shared: SharedCopies = {
+        scope: "test",
+        access: () => Effect.void,
+        probe: ({ instance }) =>
+          call(
+            "probe",
+            { name: instance },
+            Effect.tryPromise({
+              try: async () => {
+                await access(archive(instance));
+              },
+              catch: () =>
+                new TransferFailed({ reason: "access", message: "No archive" }),
+            })
+          ),
+        remove: ({ instance }) =>
+          call(
+            "retire",
+            { name: instance },
+            uninterruptibleWrite(async () => {
+              await rm(archive(instance), { recursive: true, force: true });
+            })
+          ),
+        publish: Effect.fnUntraced(function* (
+          machine,
+          { scope, instance },
+          progress
+        ) {
+          const root = yield* rootOf(machine);
+          progress({ phase: "upload", done: 1, total: 2 });
+          yield* call(
+            "upload",
+            { name: instance },
+            uninterruptibleWrite(async () => {
+              await cp(root, archive(instance), { recursive: true });
+            })
+          );
+          progress(undefined);
+
+          return {
+            _tag: "verified",
+            instance,
+            scope,
+            format: "fake",
+            compatibility: "linux",
+            bytes: 2,
+            sha256: "0".repeat(64),
+          } as const;
+        }),
+        make: Effect.fnUntraced(function* (
+          machine,
+          { instance },
+          _port,
+          progress
+        ) {
+          progress({ phase: "download", done: 1, total: 2 });
+          yield* call("download", machine, Effect.void);
+          progress(undefined);
+
+          return yield* copyInto(archive(instance), machine);
+        }),
+      };
+
       const runtime = Runtime.of({
+        ...(options.shared === true ? { shared } : {}),
         version: "fake",
         checkSize: options.checkSize ?? (() => undefined),
         reach: relayed

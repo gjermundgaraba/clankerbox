@@ -24,6 +24,9 @@ const app = (config: Served) =>
 
           return Effect.succeed({
             id: config.id,
+            ...(runtime.shared === undefined
+              ? {}
+              : { storageScope: runtime.shared.scope }),
             traits: runtime.traits,
             version,
             runtimeVersion: runtime.version,
@@ -32,6 +35,7 @@ const app = (config: Served) =>
             boot: operations.boot,
           });
         },
+        checkRemoval: operations.checkRemoval,
         checkClone: operations.checkClone,
         readMachines: ({ machines }) =>
           Effect.map(operations.read(machines), (observed) =>

@@ -561,6 +561,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const bodies = {
           readHost: {},
+          checkRemoval: {
+            _tag: "verified",
+            scope: "test",
+            instance: "1",
+            format: "image",
+            compatibility: "linux",
+            bytes: 1,
+            sha256: "a".repeat(64),
+          },
           checkClone: { machine: ref, copy: dev, machines: [], taken: [] },
           readMachines: {
             machines: [{ name: dev.name, instance: dev.instance }],
@@ -628,6 +637,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const bodies = {
           readHost: {},
+          checkRemoval: {
+            _tag: "verified",
+            scope: "test",
+            instance: "1",
+            format: "image",
+            compatibility: "linux",
+            bytes: 1,
+            sha256: "a".repeat(64),
+          },
           checkClone: { machine: ref, copy: dev, machines: [], taken: [] },
           readMachines: {
             machines: [{ name: dev.name, instance: dev.instance }],

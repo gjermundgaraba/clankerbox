@@ -30,7 +30,7 @@ export interface Resource<
     readonly activityOf: (state: R["state"]) => Activity;
   };
   readonly find: (name: string) => Effect.Effect<Option.Option<R>, Internal>;
-  readonly store: Pick<Store, "operationOn" | "watch">;
+  readonly store: Pick<Store, "operationOn" | "watch" | "noteTransfer">;
   readonly looking: (
     row: R,
     sweepAtRest: number | undefined
@@ -122,7 +122,14 @@ const polledFor = <
         return;
       }
 
-      case "running":
+      case "running": {
+        if (op.kind === "make" || op.kind === "publish") {
+          yield* resource.store.noteTransfer(op.id, polled.report.transfer);
+        }
+
+        return yield* resource.following(found, op, polled);
+      }
+
       case "ended":
       case "lost": {
         yield* resource.following(found, op, polled);

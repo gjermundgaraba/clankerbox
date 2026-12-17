@@ -100,6 +100,7 @@ const harness = (start: Row | undefined, swept = false) =>
             return Option.fromUndefinedOr(seen);
           }),
         store: {
+          noteTransfer: () => Effect.void,
           operationOn: (resource, name) =>
             Effect.map(
               hooks.operationOn?.(resource, name) ??

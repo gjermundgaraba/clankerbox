@@ -1,4 +1,4 @@
-import { Handle } from "@clankerbox/host-contract";
+import { Handle, CopyStorage } from "@clankerbox/host-contract";
 import type { Outcome, Step } from "@clankerbox/host-contract";
 import {
   Origin,
@@ -16,6 +16,7 @@ import type {
   Conflict,
   Busy,
   Unsizable,
+  Transfer,
   OperationResult,
   MachineOperation,
   Internal,
@@ -130,12 +131,12 @@ const made = {
   memoryMiB: Schema.Int,
   diskGiB: Schema.Int,
   host: Schema.String,
-  handle: UndefinedFromNull(Handle),
   error: UndefinedFromNull(Schema.fromJsonString(HostError)),
 };
 
 export const Facts = Schema.Struct({
   ...made,
+  handle: UndefinedFromNull(Handle),
   runtime: RuntimeName,
   labels: UndefinedFromNull(Schema.fromJsonString(Labels)),
   endpoint: UndefinedFromNull(Schema.fromJsonString(SshEndpoint)),
@@ -171,6 +172,14 @@ export type ShownPhase = "publishing" | "ready" | "failed" | "deleting";
 
 export const CopyFacts = Schema.Struct({
   ...made,
+  handle: UndefinedFromNull(
+    Schema.fromJsonString(
+      Schema.Union([
+        Schema.TaggedStruct("local", { value: Handle }),
+        CopyStorage,
+      ])
+    )
+  ),
   origin: Schema.fromJsonString(Origin),
   machine: Schema.String,
   build: Schema.String,
@@ -246,7 +255,8 @@ export interface Decision<R, O extends Operation> {
 
 export type Decide<R, K extends Lease["resource"]> = (
   row: R,
-  op: OperationOn<K> | undefined
+  op: OperationOn<K> | undefined,
+  canPlace: (owner: string | undefined) => boolean
 ) => Decision<R, OperationOn<K>>;
 
 export type AdvanceOf<R, K extends Lease["resource"]> = (
@@ -299,6 +309,10 @@ export interface Interface {
     row: MachineRow & { readonly owner: string },
     read?: Read
   ) => Effect.Effect<SnapshotOperation, Conflict | Internal>;
+  readonly noteTransfer: (
+    id: string,
+    sample: Transfer | undefined
+  ) => Effect.Effect<void, Internal>;
   readonly noteBuildStep: (
     id: string,
     step: NonNullable<Outcome["buildStep"]>

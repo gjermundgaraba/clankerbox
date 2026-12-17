@@ -354,7 +354,9 @@ describe("the chart", () => {
   });
 
   it("a ready copy its host no longer holds fails with what the host said, and one on another host is kept", () => {
-    const ready = rowAt("ready", { handle: Handle.make("ckpt-1") });
+    const ready = rowAt("ready", {
+      handle: { _tag: "local", value: Handle.make("ckpt-1") },
+    });
 
     expect(after(ready, vanished)).toMatchObject({
       state: "unavailable",
@@ -416,7 +418,7 @@ describe("a delete", () => {
   });
 
   it("during a publication keeps the handle the publication reported, so the delete removes what it made", () => {
-    const handle = Handle.make("copy-made");
+    const handle = { _tag: "local", value: Handle.make("copy-made") } as const;
 
     expect(
       applied(
@@ -478,7 +480,7 @@ describe("a delete", () => {
 
 describe("a publication", () => {
   it("stores its handle in the write that finishes its operation, so its machine's lease holds until a row has the handle", () => {
-    const handle = Handle.make("copy-made");
+    const handle = { _tag: "local", value: Handle.make("copy-made") } as const;
 
     expect(
       applied(

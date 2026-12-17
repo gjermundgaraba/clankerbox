@@ -539,7 +539,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  for (const id of [0, 0x63_62_78_77]) {
+  for (const id of [0, 0x63_62_78_7a]) {
     it.effect(
       `a database with application ID ${id} is refused without erasing it`,
       () =>

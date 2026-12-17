@@ -1,8 +1,13 @@
-import type { MachineState, Report } from "@clankerbox/host-contract";
+import type {
+  MachineRef,
+  MachineState,
+  Report,
+} from "@clankerbox/host-contract";
 import { newId } from "@clankerbox/host-contract/traits";
 import {
   Internal,
   Conflict,
+  TransferFailed,
   ScriptFailed,
   Unsizable,
   Capacity,
@@ -49,14 +54,14 @@ import {
   isBuild,
 } from "./builds.ts";
 import type { BuildRequest } from "./builds.ts";
-import { advancing } from "./chart.ts";
+import { advancing, applied } from "./chart.ts";
 import type { CopyRow } from "./copy-chart.ts";
 import { copyChart } from "./copy-chart.ts";
 import { driver, hold, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
-import { answering, Hosts } from "./hosts.ts";
+import { answering, Hosts, probeConcurrency } from "./hosts.ts";
 import {
   desiredOf,
   machineChart,
@@ -208,7 +213,7 @@ const failure = (
     });
   }
 
-  if (found.owner === undefined) {
+  if (found.owner === undefined || error?._tag === "TransferFailed") {
     return error ?? cutShort(op);
   }
 
@@ -319,7 +324,24 @@ export const make = (
 
     const stored = (name: string, event: MachineEvent) =>
       Effect.gen(function* () {
-        const answer = yield* applying(name, event);
+        const answer = yield* store.advance(
+          "machine",
+          name,
+          (record, op, canPlace) => {
+            if (
+              event.type === "reported" &&
+              event.status === "done" &&
+              event.move !== undefined &&
+              !canPlace(record.owner)
+            ) {
+              const { move: _move, ...ended } = event;
+
+              return applied(machineChart, record, ended, op);
+            }
+
+            return applied(machineChart, record, event, op);
+          }
+        );
 
         if (answer.at !== "written") {
           return false;
@@ -333,6 +355,7 @@ export const make = (
         } else if (next.state === "making.due" && held !== undefined) {
           creates.set(name, { ...held, untried: held.untried.slice(1) });
         } else if (
+          next.state === "undoing.held" ||
           next.state === "undone" ||
           machineChart.stageOf(next.state) === "made"
         ) {
@@ -537,11 +560,25 @@ export const make = (
     const requested = recording("machine", applying, drive);
 
     const checkHost = Effect.fnUntraced(function* (
+      host: string,
       name: string,
       held: CopyRow,
-      sizes: Sizes
+      machine: MachineRef,
+      builder: boolean
     ) {
-      const info = yield* answering(hosts, held.host, sizes);
+      const info = yield* answering(hosts, host, machine);
+      const copy = copyRefOf(held);
+
+      if (
+        copy.storage !== undefined &&
+        (copy.storage.scope !== info.storageScope ||
+          info.traits.platform !== held.platform)
+      ) {
+        return yield* new TransferFailed({
+          reason: "incompatible",
+          message: "This host cannot read the snapshot",
+        });
+      }
 
       if (info.traits.platform !== held.platform) {
         return yield* new NotBuilt({
@@ -554,13 +591,112 @@ export const make = (
         return yield* info.unsizable;
       }
 
-      if (sizes.memoryMiB < held.memoryMiB || sizes.diskGiB < held.diskGiB) {
+      if (!builder || copy.storage !== undefined) {
+        const { machines, taken } = yield* others(store, {
+          host,
+          name: machine.name,
+        });
+
+        yield* hosts
+          .call(host, (api) =>
+            api.checkClone({ copy, machines, taken, machine })
+          )
+          .pipe(
+            Effect.catchTag(
+              ["Incompatible", "Unanswered", "Unsent"],
+              ({ message }) => new Action.Unavailable({ message })
+            ),
+            Effect.catchTag(
+              "Missing",
+              (): Effect.Effect<
+                never,
+                TransferFailed | Internal | NotBuilt
+              > => {
+                if (copy.storage !== undefined) {
+                  return Effect.fail(
+                    new TransferFailed({
+                      reason: "access",
+                      message: "The host cannot access the snapshot",
+                    })
+                  );
+                }
+
+                const error = new NotBuilt({
+                  snapshot: name,
+                  message: `snapshot ${name} is missing from its host; rebuild it`,
+                });
+
+                return Effect.andThen(
+                  advancing(store, copyChart)(copy.name, {
+                    type: "missing",
+                    host,
+                    error,
+                  }),
+                  Effect.fail(error)
+                );
+              }
+            )
+          );
+      }
+
+      return info;
+    });
+
+    const placeCopy = Effect.fnUntraced(function* (
+      name: string,
+      held: CopyRow,
+      machine: MachineRef,
+      builder: boolean
+    ) {
+      if (
+        machine.memoryMiB < held.memoryMiB ||
+        machine.diskGiB < held.diskGiB
+      ) {
         return yield* new Unsizable({
           message: `snapshot ${name} needs at least ${held.memoryMiB} MiB of RAM and ${held.diskGiB} GiB of disk`,
         });
       }
 
-      return info;
+      if (held.handle?._tag !== "verified") {
+        return {
+          info: yield* checkHost(held.host, name, held, machine, builder),
+          untried: [],
+        };
+      }
+
+      const checks = yield* Effect.forEach(
+        hosts.members,
+        ({ id }) => Effect.result(checkHost(id, name, held, machine, builder)),
+        { concurrency: probeConcurrency }
+      );
+
+      const [info, ...othersWithRoom] = checks
+        .filter(Result.isSuccess)
+        .map((check) => check.success);
+
+      if (info !== undefined) {
+        return { info, untried: othersWithRoom.map((other) => other.id) };
+      }
+
+      const errors = checks
+        .filter(Result.isFailure)
+        .map((check) => check.failure);
+
+      return yield* (
+        errors.find(
+          (error) =>
+            error._tag === "TransferFailed" && error.reason !== "incompatible"
+        ) ??
+        errors.find(
+          (error) => error._tag === "Unavailable" || error._tag === "Internal"
+        ) ??
+        errors.find((error) => error._tag === "Capacity") ??
+        errors.find((error) => error._tag === "Unsizable") ??
+        new TransferFailed({
+          reason: "incompatible",
+          message: "No host supports this snapshot",
+        })
+      );
     });
 
     const resolve = Effect.fnUntraced(function* (
@@ -577,8 +713,7 @@ export const make = (
         return {
           source,
           platform: origin.platform,
-          host: Effect.succeed(info),
-          untried,
+          place: () => Effect.succeed({ info, untried }),
         };
       }
 
@@ -594,9 +729,8 @@ export const make = (
       return {
         source: { type: "snapshot", name, copy: held.name } as const,
         platform: held.platform,
-        host: checkHost(name, held, sizes),
-        copy: copyRefOf(held),
-        untried: [],
+        place: (machine: MachineRef, builder: boolean) =>
+          placeCopy(name, held, machine, builder),
       };
     });
 
@@ -606,15 +740,21 @@ export const make = (
       owner?: string,
       labels?: CreateRequest["labels"]
     ) {
-      const { source, host, untried } = resolved;
-      const info = yield* host;
+      const { source } = resolved;
       const name = `${owner === undefined ? "machine" : "builder"}-${newId()}`;
+
+      const instance = newId();
+
+      const { info, untried } = yield* resolved.place(
+        { ...sizes, name, instance },
+        owner !== undefined
+      );
 
       const created: MachineRow = {
         name,
         owner,
         source,
-        instance: newId(),
+        instance,
         createdAt: yield* DateTime.now,
         runtime: info.traits.runtime,
         platform: info.traits.platform,
@@ -638,40 +778,6 @@ export const make = (
         unasked: undefined,
       };
 
-      if (owner === undefined && "copy" in resolved) {
-        const { machines, taken } = yield* others(store, created);
-        const { copy } = resolved;
-        yield* hosts
-          .call(info.id, (api) =>
-            api.checkClone({ copy, machines, taken, machine: refOf(created) })
-          )
-          .pipe(
-            Effect.catchTags({
-              Missing: () => {
-                const error = new NotBuilt({
-                  snapshot: source.name,
-                  message: `snapshot ${source.name} is missing from its host; rebuild it`,
-                });
-
-                return Effect.andThen(
-                  advancing(store, copyChart)(copy.name, {
-                    type: "missing",
-                    host: info.id,
-                    error,
-                  }),
-                  Effect.fail(error)
-                );
-              },
-              Incompatible: ({ message }) =>
-                Effect.fail(new Action.Unavailable({ message })),
-              Unanswered: ({ message }) =>
-                Effect.fail(new Action.Unavailable({ message })),
-              Unsent: ({ message }) =>
-                Effect.fail(new Action.Unavailable({ message })),
-            })
-          );
-      }
-
       const first = {
         id: newId(),
         boot: info.boot,
@@ -692,14 +798,21 @@ export const make = (
     const submit = (
       requestId: string,
       original: string,
-      submission: Submission
+      submission: Submission,
+      untried: readonly string[] = []
     ) => {
       const id = newId();
 
       return store.submit({ id, requestId, original }, submission).pipe(
-        Effect.tap((accepted) =>
-          accepted.id === id ? drive(accepted.machine.id) : Effect.void
-        ),
+        Effect.tap((accepted) => {
+          if (accepted.id !== id) {
+            return Effect.void;
+          }
+
+          return untried.length === 0
+            ? drive(accepted.machine.id)
+            : dispatch(accepted.machine.id, { untried, build: undefined });
+        }),
         Effect.uninterruptible
       );
     };
@@ -752,13 +865,18 @@ export const make = (
         return (yield* lookup) ?? (yield* placement.failure);
       }
 
-      const { created, first } = placement.success;
+      const { created, first, untried } = placement.success;
 
-      return yield* submit(requestId, original, {
-        command: "create",
-        row: created,
-        read: first,
-      });
+      return yield* submit(
+        requestId,
+        original,
+        {
+          command: "create",
+          row: created,
+          read: first,
+        },
+        untried
+      );
     });
 
     const makeBuilder = Effect.fn("Machines.makeBuilder")(function* (

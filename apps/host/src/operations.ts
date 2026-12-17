@@ -2,6 +2,8 @@ import type {
   ExecCommand,
   Clone,
   CopyRef,
+  CopyDestination,
+  Verified,
   MachineRef,
   MachineState,
   Operation,
@@ -15,6 +17,7 @@ import type {
 import { sizeRefusal, isId } from "@clankerbox/host-contract/traits";
 import {
   Conflict,
+  TransferFailed,
   Unsizable,
   ScriptFailed,
   Internal,
@@ -85,9 +88,15 @@ export interface Interface {
   readonly wait: (id: string) => Effect.Effect<Report>;
   readonly cancel: (id: string) => Effect.Effect<void>;
   readonly collect: (id: string) => Effect.Effect<void>;
+  readonly checkRemoval: (
+    copy: Verified
+  ) => Effect.Effect<null, TransferFailed>;
   readonly checkClone: (
     clone: Clone
-  ) => Effect.Effect<null, Internal | Capacity | Missing | Unsizable>;
+  ) => Effect.Effect<
+    null,
+    Internal | Capacity | Missing | Unsizable | TransferFailed
+  >;
   readonly read: (
     machines: readonly Ref[]
   ) => Effect.Effect<Observed, Internal>;
@@ -131,8 +140,19 @@ const surviving = <A, E>(what: string, work: Effect.Effect<A, E>) =>
 interface Progress {
   status: Report["status"];
   outcome: Outcome;
+  transfer: Report["transfer"];
   error: HostError | undefined;
 }
+
+const tracking = (progress: Progress) => (sample: Report["transfer"]) => {
+  progress.transfer = sample;
+};
+
+const incompatible = () =>
+  new TransferFailed({
+    reason: "incompatible",
+    message: "The snapshot does not match this host's storage",
+  });
 
 interface Entry {
   readonly scope: Resource;
@@ -342,10 +362,36 @@ export const make = (
           : Effect.succeed(sizedOf(machine, handle))
       );
 
-    const copyDeleted = (copy: Ref) =>
-      Effect.flatMap(copyHandle(copy), (handle) =>
-        runtime.deleteCopy(targetOf(copy, handle))
-      );
+    const shared = (copy: CopyDestination) => {
+      const { storage } = copy;
+
+      return runtime.shared !== undefined &&
+        storage !== undefined &&
+        isId(copy.instance) &&
+        storage.instance === copy.instance &&
+        storage.scope === runtime.shared.scope &&
+        copy.handle === undefined
+        ? Effect.succeed(runtime.shared)
+        : Effect.fail(incompatible());
+    };
+
+    const copyDeleted = (copy: CopyDestination) =>
+      Effect.gen(function* () {
+        if (copy.storage !== undefined) {
+          return yield* (yield* shared(copy)).remove(copy.storage);
+        }
+
+        return yield* runtime.deleteCopy(
+          targetOf(copy, yield* copyHandle(copy))
+        );
+      });
+
+    const checkRemoval: Interface["checkRemoval"] = (copy) =>
+      runtime.shared !== undefined &&
+      copy.scope === runtime.shared.scope &&
+      isId(copy.instance)
+        ? Effect.as(runtime.shared.access(copy), null)
+        : Effect.fail(incompatible());
 
     const heldOf = (machine: MachineRef) =>
       found(machine).pipe(
@@ -439,8 +485,17 @@ export const make = (
         return yield* refusal;
       }
 
-      const handle = yield* copyHandle(copy);
-      yield* runtime.checkCopy(sizedOf(copy, handle));
+      if (copy.storage === undefined) {
+        const handle = yield* copyHandle(copy);
+        yield* runtime.checkCopy(sizedOf(copy, handle));
+      } else {
+        if (copy.storage._tag !== "verified") {
+          return yield* incompatible();
+        }
+
+        yield* (yield* shared(copy)).probe(copy.storage);
+      }
+
       yield* room("checkClone", machine, machines);
       yield* reaches.available(unavailablePorts(taken));
 
@@ -724,13 +779,27 @@ export const make = (
           return yield* refusal;
         }
 
-        const origin = yield* originOf(source);
-
         const { handle, sizes } = yield* Effect.scoped(
-          Effect.andThen(
-            admitted("createMachine", machine, machines),
-            runtime.make(machine, origin, port)
-          )
+          Effect.gen(function* () {
+            yield* admitted("createMachine", machine, machines);
+
+            if (source._tag === "copy" && source.copy.storage !== undefined) {
+              const { storage } = source.copy;
+
+              if (storage._tag !== "verified") {
+                return yield* incompatible();
+              }
+
+              return yield* (yield* shared(source.copy)).make(
+                machine,
+                storage,
+                port,
+                tracking(progress)
+              );
+            }
+
+            return yield* runtime.make(machine, yield* originOf(source), port);
+          })
         );
 
         const ref = targetOf(machine, handle);
@@ -869,12 +938,32 @@ export const make = (
           );
 
           return Effect.gen(function* () {
-            yield* copyHandle(copy);
+            if (copy.storage === undefined) {
+              if (runtime.shared !== undefined) {
+                return yield* incompatible();
+              }
+
+              yield* copyHandle(copy);
+            }
 
             const machine = yield* Effect.tapError(
               stoppedBuilder(step.machine),
               () => cleared
             );
+
+            if (copy.storage !== undefined) {
+              if (copy.storage._tag !== "reserved") {
+                return yield* incompatible();
+              }
+
+              const storage = yield* (yield* shared(copy))
+                .publish(machine, copy.storage, tracking(progress))
+                .pipe(Effect.onError(() => discarded));
+
+              progress.outcome = { ...progress.outcome, storage };
+
+              return;
+            }
 
             const handle = yield* runtime
               .publish(machine, copy)
@@ -897,6 +986,9 @@ export const make = (
             id,
             boot,
             status: progress.status,
+            ...(progress.status === "running" && progress.transfer !== undefined
+              ? { transfer: progress.transfer }
+              : {}),
             outcome: progress.outcome,
             ...(progress.error === undefined ? {} : { error: progress.error }),
           };
@@ -994,6 +1086,7 @@ export const make = (
         const progress: Progress = {
           status: "running",
           outcome: {},
+          transfer: undefined,
           error: undefined,
         };
 
@@ -1204,6 +1297,7 @@ export const make = (
       boot,
       baseSources,
       checkClone,
+      checkRemoval,
       run,
       wait,
       cancel,

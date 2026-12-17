@@ -39,6 +39,8 @@ export class Unsent extends Data.TaggedError("Unsent")<Failed> {}
 
 export type Unreachable = Unanswered | Incompatible | Unsent;
 
+export const probeConcurrency = 8;
+
 const hostApi = (member: Member) =>
   Effect.flatMap(Client.transport(member, "host"), (options) =>
     ActionHttp.client(HostHttp, options)
@@ -363,7 +365,7 @@ export const make = (
               }),
             })
           ),
-        { concurrency: "unbounded" }
+        { concurrency: probeConcurrency }
       );
 
     return {
