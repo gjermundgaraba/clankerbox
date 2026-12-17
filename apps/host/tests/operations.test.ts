@@ -1641,6 +1641,10 @@ const identified = (host: Runner, instance = "dev-instance") =>
 
     yield* mkdir(path.dirname(file));
     yield* write(file, `${instance}\n`);
+    yield* write(
+      rootOf(host, "var/lib/clankerbox/initialized"),
+      `${instance}\n`
+    );
   });
 
 const hooksRun = (host: Runner) =>

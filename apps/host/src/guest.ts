@@ -264,6 +264,7 @@ const newIdentityScript = [
   `if [ -e "$root/etc/clankerbox/new-identity" ]; then`,
   `  "$root/etc/clankerbox/new-identity" </dev/null`,
   "fi",
+  `printf '%s\\n' "$1" >"${stateDir}/initialized"`,
 ].join("\n");
 
 export const startScript = [
@@ -331,7 +332,15 @@ export const newIdentity = (
       runtime,
       "preparation",
       machine,
-      { argv: ["/bin/sh", "-c", newIdentityScript, "clankerbox-new-identity"] },
+      {
+        argv: [
+          "/bin/sh",
+          "-c",
+          newIdentityScript,
+          "clankerbox-new-identity",
+          machine.instance,
+        ],
+      },
       preparationTimeout
     )
   );
@@ -353,7 +362,7 @@ const leaveScript = [
   "root=${CLANKERBOX_ROOT-}",
   guestPath,
   "hook=$root/etc/clankerbox/$1",
-  `if [ -e "$hook" ] && [ "$(cat "${stateDir}/instance" 2>/dev/null || true)" = "$2" ]; then exec "$hook" </dev/null; fi`,
+  `if [ -e "$hook" ] && [ "$(cat "${stateDir}/initialized" 2>/dev/null || true)" = "$2" ]; then exec "$hook" </dev/null; fi`,
   "",
 ].join("\n");
 

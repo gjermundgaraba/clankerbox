@@ -3,6 +3,7 @@ import path from "node:path";
 
 import {
   Capacity,
+  GuestUnavailable,
   formatGib,
   formatCpu,
   formatMib,
@@ -524,10 +525,7 @@ export const make = (
         }),
         timeoutFail(
           bootWait,
-          () =>
-            new Internal({
-              message: `${machine.name}'s guest agent didn't answer tart exec within ${Duration.format(bootWait)} of its start`,
-            })
+          () => new GuestUnavailable({ reason: "not-ready" })
         ),
         Effect.asVoid
       );

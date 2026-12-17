@@ -41,11 +41,6 @@ export const files = <A>(
     (error) => new Internal({ message: `${what}: ${describe(error)}` })
   );
 
-export const textInput = (
-  stdin: string | undefined
-): ChildProcess.CommandInput =>
-  stdin === undefined ? "ignore" : Stream.make(new TextEncoder().encode(stdin));
-
 const commandIn =
   (env: Readonly<Record<string, string | undefined>>, detached: boolean) =>
   (
@@ -93,7 +88,7 @@ export const cliIn = (
     const exec = (
       file: string,
       args: readonly string[],
-      { input, stdin }: Command,
+      { input }: Command,
       what: string
     ): Effect.Effect<Execution, Internal, Scope.Scope> => {
       const failed = (error: PlatformError.PlatformError) =>
@@ -101,21 +96,11 @@ export const cliIn = (
 
       return Effect.map(
         Effect.mapError(
-          spawner.spawn(
-            command(
-              file,
-              args,
-              input ?? textInput(stdin),
-              input === undefined ? "pipe" : "ignore"
-            )
-          ),
+          spawner.spawn(command(file, args, input, "ignore")),
           failed
         ),
         (handle) => ({
-          output: Stream.mapError(
-            input === undefined ? handle.all : handle.stdout,
-            failed
-          ),
+          output: Stream.mapError(handle.stdout, failed),
           exitCode: Effect.mapError(handle.exitCode, failed),
         })
       );

@@ -1,6 +1,7 @@
 import type { ExecCommand } from "@clankerbox/host-contract";
 import {
   endTimeout,
+  GuestUnavailable,
   Internal,
   Invalid,
   outputLimit,
@@ -8,23 +9,25 @@ import {
   timedOutExitCode,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type {
-  Executed,
-  GuestUnavailable,
-} from "@gjermundgaraba/clankerbox-sdk";
+import type { Executed } from "@gjermundgaraba/clankerbox-sdk";
 import { Duration, Effect, Exit, Scope, Stream } from "effect";
 import { Hex } from "effect/encoding";
 
 import { lastLines, timeoutFail } from "./runtime.ts";
-import type { Command, Execution, Target, RuntimeError } from "./runtime.ts";
+import type { Execution, Target, RuntimeError } from "./runtime.ts";
 
 export type GuestError = RuntimeError | GuestUnavailable;
 
+export interface Launcher {
+  readonly argv: readonly string[];
+  readonly stdin?: string | undefined;
+  readonly beforeDispatch?: Effect.Effect<void> | undefined;
+}
+
 export interface GuestRuntime {
-  readonly verified?: true;
   readonly exec: (
     machine: Target,
-    command: Command
+    command: Launcher
   ) => Effect.Effect<Execution, GuestError, Scope.Scope>;
 }
 
@@ -147,7 +150,7 @@ const launcher = [
 export const guestCommand = (
   { argv, env, user, stdin }: Invocation,
   mark: string
-): Command => {
+): Launcher => {
   const pairs = Object.entries(env ?? {}).map(
     ([name, value]) => `${name}=${value}`
   );
@@ -339,7 +342,7 @@ export const endScript = [
 const attached = (
   runtime: GuestRuntime,
   machine: Target,
-  command: Command,
+  command: Launcher,
   output: ReturnType<typeof keptOutput>
 ): Effect.Effect<
   { readonly exitCode: Effect.Effect<number, RuntimeError> },
@@ -456,7 +459,7 @@ const drained = <C extends Cut>(
   invocation: Invocation,
   output: ReturnType<typeof keptOutput>,
   cut: Effect.Effect<C>,
-  privateOutput = false,
+  script?: "setup" | "preparation",
   onFailure: Effect.Effect<unknown> = Effect.void
 ): Effect.Effect<Drained<C>, GuestError> =>
   Effect.suspend(() => {
@@ -467,7 +470,7 @@ const drained = <C extends Cut>(
       Effect.gen(function* () {
         const mark = minted();
         const held = yield* Scope.make();
-        let dispatched = !runtime.verified;
+        let dispatched = false;
         let exitCode: number | undefined;
 
         yield* Effect.addFinalizer(() =>
@@ -481,7 +484,7 @@ const drained = <C extends Cut>(
                 Effect.catch((error) =>
                   Effect.andThen(
                     Effect.logWarning(
-                      `couldn't end in ${machine.name} the command of an exec ${endedBy(exit, cutBy)}, which may still run there${privateOutput ? "" : `: ${error.message}`}`
+                      `couldn't end in ${machine.name} the command of an exec ${endedBy(exit, cutBy)}, which may still run there${script === "setup" ? "" : `: ${error.message}`}`
                     ),
                     Effect.sync(() => {
                       unended = error;
@@ -515,7 +518,7 @@ const drained = <C extends Cut>(
             })
         );
 
-        return yield* Effect.raceFirst(
+        const result = yield* Effect.raceFirst(
           exited,
           Effect.map(cut, (by): Drained<C> => {
             cutBy = by;
@@ -523,6 +526,12 @@ const drained = <C extends Cut>(
             return { _tag: "cut", by };
           })
         );
+
+        if (!dispatched && script !== undefined && result._tag === "cut") {
+          return yield* new GuestUnavailable({ reason: "not-ready" });
+        }
+
+        return result;
       })
     ).pipe(
       Effect.map((drain): Drained<C> =>
@@ -550,7 +559,7 @@ export const runInGuest = (
       invocation,
       output,
       limited(timeout),
-      script === "setup",
+      script,
       onFailure
     ).pipe(
       Effect.mapError((error) =>

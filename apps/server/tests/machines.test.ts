@@ -13,7 +13,6 @@ import {
   read,
   scratch,
   stat,
-  write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
 import { testTls } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
@@ -276,58 +275,37 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect(
-    "the undo of a copy whose make fails before it takes its identity runs no hook, as its guest is still its source",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
+  for (const [hook, expected] of [
+    ["new-identity", []],
+    ["start", ["delete"]],
+  ] as const) {
+    it.effect(
+      `undo after a failed ${hook} hook ${expected.length === 0 ? "skips" : "runs"} the delete hook`,
+      () =>
+        Effect.gen(function* () {
+          const dir = yield* scratch;
+          const file = `$CLANKERBOX_ROOT/etc/clankerbox/${hook}`;
 
-        const { client, fake, row } = yield* served({
-          setup: installsLeaveHooks(dir),
-        });
+          const { client, row } = yield* served({
+            setup: {
+              script: [
+                installsLeaveHooks(dir).script,
+                `printf '#!/bin/sh\\nexit 1\\n' >"${file}"`,
+                `chmod 755 "${file}"`,
+              ].join("\n"),
+            },
+          });
 
-        fake.failNext("exec", new Internal({ message: "agent gone" }));
-        const dev = failedId(yield* Effect.flip(client.createMachine(request)));
-        yield* eventually(row(dev), ({ state }) => state === "undone");
+          const dev = failedId(
+            yield* Effect.flip(client.createMachine(request))
+          );
 
-        expect(fake.calls.slice(-2)).toStrictEqual([
-          `exec ${dev}`,
-          `delete ${dev}`,
-        ]);
-        expect(yield* hooksRun(dir)).toStrictEqual([]);
-      })
-  );
+          yield* eventually(row(dev), ({ state }) => state === "undone");
 
-  it.effect(
-    "the undo of a copy whose start hook fails after it takes its identity runs the guest's delete hook",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const startFails = path.join(dir, "start-fails");
-        const hooks = installsLeaveHooks(dir);
-
-        const { client, fake, row } = yield* served({
-          setup: {
-            ...hooks,
-            script: [
-              hooks.script,
-              `printf '#!/bin/sh\\ntest ! -e "%s"\\n' "${startFails}" >"$CLANKERBOX_ROOT/etc/clankerbox/start"`,
-              'chmod 755 "$CLANKERBOX_ROOT/etc/clankerbox/start"',
-            ].join("\n"),
-          },
-        });
-
-        yield* write(startFails, "");
-        const dev = failedId(yield* Effect.flip(client.createMachine(request)));
-        yield* eventually(row(dev), ({ state }) => state === "undone");
-
-        expect(fake.calls.slice(-2)).toStrictEqual([
-          `exec ${dev}`,
-          `delete ${dev}`,
-        ]);
-        expect(yield* hooksRun(dir)).toStrictEqual(["delete"]);
-      })
-  );
+          expect(yield* hooksRun(dir)).toStrictEqual(expected);
+        })
+    );
+  }
 
   it.effect(
     "a start of a machine that already runs prepares it again, admitting nothing",

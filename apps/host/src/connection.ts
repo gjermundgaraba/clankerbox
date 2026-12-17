@@ -2,6 +2,7 @@ import { GuestUnavailable, version } from "@gjermundgaraba/clankerbox-sdk";
 import { Deferred, Effect, FileSystem, Path, Pull, Stream } from "effect";
 import { Hex } from "effect/encoding";
 
+import type { Launcher } from "./exec.ts";
 import { identityScript } from "./guest.ts";
 import { timeoutFail } from "./runtime.ts";
 import type { Command, Interface as Runtime, Target } from "./runtime.ts";
@@ -110,6 +111,7 @@ export const provisioner = Effect.fnUntraced(function* (runtime: Runtime) {
           machine.instance,
           machine.name,
         ],
+        input: Stream.empty,
       });
 
       const [system = "", existing] = text.split("\n");
@@ -224,10 +226,9 @@ const handshake = Effect.fnUntraced(
 );
 
 export const connected = (runtime: Runtime) => ({
-  verified: true as const,
   exec: Effect.fn("Guest.connect")(function* (
     machine: Target,
-    command: Command
+    command: Launcher
   ) {
     const nonce = Hex.encode(
       globalThis.crypto.getRandomValues(new Uint8Array(16))

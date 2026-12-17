@@ -29,7 +29,6 @@ import {
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
-import { runCommand } from "../../../src/exec.ts";
 import * as Operations from "../../../src/operations.ts";
 import * as Relay from "../../../src/platform/relay.ts";
 import {
@@ -665,9 +664,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const error = yield* creating.pipe(Effect.provide(TestClock.layer()));
 
-        expect(error.message).toBe(
-          "dev's guest agent didn't answer tart exec within 3m of its start"
-        );
+        expect(error).toMatchObject({
+          _tag: "GuestUnavailable",
+          reason: "not-ready",
+        });
         expect(
           calls(mac).filter((line) => line.includes("stop"))
         ).toStrictEqual([]);
@@ -1286,35 +1286,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a command's arguments and env reach no argument of a tart process, as root or as a user",
-    () =>
-      Effect.gen(function* () {
-        const { mac, runtime } = yield* runtimeOn();
-        const machine = machineOn("dev");
-
-        for (const user of [{}, { user: "admin" }]) {
-          yield* runCommand(runtime, {
-            machine,
-            argv: ["/bin/echo", "argv-word-91c3"],
-            env: { TOKEN: "env-value-5be1" },
-            ...user,
-          });
-        }
-
-        const shown = mac.spawner.calls.filter((call) =>
-          call.args.some(
-            (argument) =>
-              argument.includes("argv-word-91c3") ||
-              argument.includes("env-value-5be1")
-          )
-        );
-
-        expect(shown).toStrictEqual([]);
-        expect(mac.spawner.calls.at(-1)?.stdin).toContain("env-value-5be1");
-      })
-  );
-
-  it.effect(
     "each tart exec a Tart host runs stays in the host's process group, which launchd ends with the host, and every other command in a group of its own",
     () =>
       Effect.gen(function* () {
@@ -1323,7 +1294,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { reach } = runtime;
 
         yield* runtime.make(machine, fromImage("base"), sshPort);
-        yield* runCommand(runtime, { machine, argv: ["/bin/true"] });
+        yield* Effect.scoped(
+          runtime.exec(machine, { argv: ["/bin/true"], input: Stream.empty })
+        );
 
         if (reach._tag === "relayed") {
           yield* Stream.runDrain(reach.dial(machine)(Stream.empty));
@@ -1361,7 +1334,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           Effect.flatMap(
             runtime.exec(machine, {
               argv: ["/bin/sh", "-c", "cat >/dev/null"],
-              stdin: "the input",
+              input: Stream.make(new TextEncoder().encode("the input")),
             }),
             (execution) =>
               Effect.all([

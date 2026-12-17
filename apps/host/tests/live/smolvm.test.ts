@@ -150,6 +150,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
             Effect.gen(function* () {
               const execution = yield* runtime.exec(target(name), {
                 argv: ["sh", "-c", script],
+                input: Stream.empty,
               });
 
               const output = yield* Stream.mkString(
