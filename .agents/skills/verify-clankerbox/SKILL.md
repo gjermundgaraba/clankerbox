@@ -35,7 +35,7 @@ $S/cleanup.sh "$RUN"
 ## Launch
 
 `launch.sh [fleet] [ram-budget-mib] [hosts]` records the tree of the sources
-it builds, builds the CLI, makes a fresh run directory under `$TMPDIR`,
+it builds, builds the Rust guest and CLI, makes a fresh run directory under `$TMPDIR`,
 starts the hosts and the control plane in the background and waits until they
 serve. It prints the control plane's socket path on stderr and the run directory on
 stdout. A build that fails prints its log and the evidence directory, and a

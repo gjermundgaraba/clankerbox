@@ -142,6 +142,7 @@ A pass covers this scope, and only it:
   short may make its change or not, and reports `cancelled` only once it ended,
   which is what Tart's and smolvm's masked stops give. Outside `Drifting.cfg` a
   VM changes by itself never, and a host's restart leaves it where it is.
+  A start can fail after boot, during guest verification, leaving the VM running.
 - **`Drifting.cfg`**: one client beside the creator, a step or read that fails,
   a host restart, and nine operations, with `Drifts` and `LandsLate` set. `Drift` stops a
   running VM once, at any moment. `LandLate` makes a VM once, of a make that

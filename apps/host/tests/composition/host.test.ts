@@ -1,6 +1,5 @@
 import path from "node:path";
 
-import { Handle } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { version, versionHeader } from "@gjermundgaraba/clankerbox-sdk";
@@ -28,6 +27,8 @@ import { hostLayer } from "../../src/composition/host.ts";
 import type { HostSettings } from "../../src/settings.ts";
 import { fakeRuntime } from "../fake-runtime.ts";
 import type { FakeRuntimeName } from "../fake-runtime.ts";
+import { finished, makes, ref } from "../operations-kit.ts";
+import type { TestHost } from "../support.ts";
 import {
   connection,
   emptyAnswer,
@@ -61,14 +62,15 @@ const refused = (
     )
   ).pipe(Effect.scoped, Effect.provide(Logger.layer([])));
 
-const machineNamed = (name: string, digit: string) => ({
-  name,
-  instance: digit.repeat(32),
-  cpu: 1,
-  memoryMiB: 1024,
-  diskGiB: 10,
-  handle: Handle.make(`held-${name}`),
-});
+const running = (host: TestHost, name = "dev", digit = "1") =>
+  Effect.gen(function* () {
+    const machine = ref(name, { instance: digit.repeat(32) });
+
+    const report = yield* finished(host, makes(name, { machine }));
+    expect(report.status).toBe("done");
+
+    return { ...machine, handle: report.outcome.handle };
+  });
 
 const requestHead = (action: string, length: number) =>
   `POST /host/${action} HTTP/1.1\r\nhost: host\r\ncontent-type: application/json\r\nauthorization: Bearer ${Redacted.value(hostToken)}\r\n${versionHeader}: ${version}\r\ncontent-length: ${length}\r\n\r\n`;
@@ -118,27 +120,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           }),
         });
 
-        const handle = Handle.make("held-dev");
-
-        const machine = {
-          name: "dev",
-          instance: "1".repeat(32),
-          cpu: 1,
-          memoryMiB: 1024,
-          diskGiB: 10,
-          handle,
-        };
-
+        const machine = yield* running(host);
         const began = path.join(dir, "began");
         const termed = path.join(dir, "termed");
-
-        host.fake.hold({
-          state: "running",
-          name: machine.name,
-          root: "",
-          instance: machine.instance,
-          handle,
-        });
 
         const exec = yield* Effect.forkChild(
           Effect.promise(
@@ -186,29 +170,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const began = path.join(dir, "began");
         const ran = path.join(dir, "ran");
 
-        const held = (name: string, digit: string) => {
-          const machine = {
-            name,
-            instance: digit.repeat(32),
-            cpu: 1,
-            memoryMiB: 1024,
-            diskGiB: 10,
-            handle: Handle.make(`held-${name}`),
-          };
+        const dev = yield* running(host);
+        const other = yield* running(host, "other", "2");
 
-          host.fake.hold({
-            state: "running",
-            name,
-            root: "",
-            instance: machine.instance,
-            handle: machine.handle,
-          });
-
-          return machine;
-        };
-
-        const dev = held("dev", "1");
-        const other = held("other", "2");
+        host.fake.calls.length = 0;
 
         const answered = (action: string, body: unknown) =>
           Effect.timed(
@@ -298,15 +263,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const dir = yield* scratch;
         const host = yield* started({ dir });
         const began = path.join(dir, "began");
-        const dev = machineNamed("dev", "1");
-
-        host.fake.hold({
-          state: "running",
-          name: dev.name,
-          root: "",
-          instance: dev.instance,
-          handle: dev.handle,
-        });
+        const dev = yield* running(host);
 
         const exec = yield* connection(host.url);
         const unsent = yield* connection(host.url);
@@ -371,15 +328,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const dir = yield* scratch;
         const host = yield* started({ dir });
         const began = path.join(dir, "began");
-        const dev = machineNamed("dev", "1");
-
-        host.fake.hold({
-          state: "running",
-          name: dev.name,
-          root: "",
-          instance: dev.instance,
-          handle: dev.handle,
-        });
+        const dev = yield* running(host);
 
         const exec = yield* connection(host.url);
 
