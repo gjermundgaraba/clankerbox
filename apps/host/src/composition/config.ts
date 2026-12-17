@@ -154,7 +154,24 @@ const resolveConfig = (
       ...rest,
       listen: yield* readListener(listen, relative),
       publishAddress: published,
-      runtime,
+      runtime:
+        "archives" in runtime.settings
+          ? {
+              name: runtime.name,
+              settings: {
+                ...runtime.settings,
+                archives: {
+                  ...runtime.settings.archives,
+                  accessKeyIdFile: relative(
+                    runtime.settings.archives.accessKeyIdFile
+                  ),
+                  secretAccessKeyFile: relative(
+                    runtime.settings.archives.secretAccessKeyFile
+                  ),
+                },
+              },
+            }
+          : runtime,
       stateDir: relative(decoded.stateDir),
       bases: new Map(Object.entries(decoded.bases)),
       machinePorts,

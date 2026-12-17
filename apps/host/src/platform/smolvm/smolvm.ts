@@ -13,6 +13,7 @@ import {
   FileSystem,
   Layer,
   Predicate,
+  Redacted,
   Schedule,
   Schema,
   Semaphore,
@@ -39,20 +40,49 @@ import type {
   Observed,
   Sizes,
   Sizing,
+  SharedCopies,
   Target,
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
 import { inUse } from "../../usage.ts";
+import { makeArchives } from "../archives/archives.ts";
+import type { Archives } from "../archives/archives.ts";
 import { cliIn, expect, failure, files, searchPath } from "../process.ts";
 import * as Acl from "./acl.ts";
 import { budgeted, checkRamBudget } from "./admission.ts";
 import { aloneOnBox, boxLock } from "./one-per-box.ts";
+import {
+  compatibility,
+  format,
+  incompatible,
+  sharedVersion,
+  validatePack,
+} from "./pack.ts";
 import { traits } from "./traits.ts";
 
 const Size = Schema.Int.check(Schema.isGreaterThan(0));
 
 export const SmolvmSettings = Schema.Struct({
   prefix: Schema.String,
+  archives: Schema.optionalKey(
+    Schema.Struct({
+      endpoint: Schema.String.check(
+        Schema.makeFilter((value: string) => {
+          const url = URL.parse(value);
+
+          return (
+            (url?.protocol === "https:" && url.href === `${url.origin}/`) ||
+            "an HTTPS origin without a path or credentials"
+          );
+        })
+      ),
+      region: Schema.NonEmptyString,
+      bucket: Schema.NonEmptyString,
+      cacheBytes: Size,
+      accessKeyIdFile: Schema.NonEmptyString,
+      secretAccessKeyFile: Schema.NonEmptyString,
+    })
+  ),
 });
 
 const mib = 1024 * 1024;
@@ -315,9 +345,18 @@ export interface Probes {
   ) => Effect.Effect<string | undefined, Internal>;
 }
 
+const compatible = (copy: {
+  readonly format: string;
+  readonly compatibility: string;
+}) =>
+  copy.format === format && copy.compatibility === compatibility
+    ? Effect.void
+    : Effect.fail(incompatible());
+
 export const make = (
   settings: Settings,
-  { uid, ended, firstAclHolder }: Probes
+  { uid, ended, firstAclHolder }: Probes,
+  archives?: Archives
 ): Effect.Effect<
   Interface,
   HostError | CannotStart,
@@ -393,6 +432,20 @@ export const make = (
       return yield* new CannotStart({
         message: `${binary} reports "${reported}", and this host needs smolvm ${minimumVersion} or later`,
       });
+    }
+
+    const staging = path.join(settings.stateDir, "exports");
+
+    if (archives !== undefined) {
+      if (
+        process.platform !== "linux" ||
+        process.arch !== "x64" ||
+        version !== sharedVersion
+      ) {
+        return yield* incompatible();
+      }
+
+      yield* removeAll(staging);
     }
 
     const recordOf = (native: string) =>
@@ -780,7 +833,46 @@ export const make = (
         )
     );
 
+    const exporting = yield* Semaphore.make(1);
+
+    const share = (storage: Archives): SharedCopies => ({
+      scope: storage.scope,
+      probe: (copy) => Effect.andThen(compatible(copy), storage.probe(copy)),
+      access: storage.access,
+      remove: storage.remove,
+      publish: Effect.fnUntraced(function* (machine, output, progress) {
+        yield* requireStopped(machine);
+        const directory = path.join(staging, output.instance);
+        const pack = path.join(directory, packStub + packSuffix);
+
+        const archive = yield* Effect.andThen(
+          packed(machine, directory),
+          storage.publish(output, pack, progress)
+        ).pipe(
+          Effect.ensuring(
+            leftBehind("remove staged snapshot", removeAll(directory))
+          )
+        );
+
+        return {
+          ...archive,
+          _tag: "verified",
+          format,
+          compatibility,
+        } as const;
+      }, exporting.withPermits(1)),
+      make: Effect.fnUntraced(function* (machine, copy, port, progress) {
+        yield* compatible(copy);
+        const pack = yield* storage.acquire(copy, progress);
+        const handle = machineName(machine);
+        yield* created(handle, ["--from", pack], machine, port);
+
+        return { handle, sizes: machine };
+      }, Effect.scoped),
+    });
+
     return {
+      ...(archives === undefined ? {} : { shared: share(archives) }),
       version,
       checkSize,
       reach: { _tag: "published" },
@@ -909,6 +1001,46 @@ export const make = (
     } satisfies Interface;
   });
 
+const refused = () =>
+  new CannotStart({
+    message:
+      "Cannot read the archive credentials; supply nonempty access key ID and secret access key files",
+  });
+
+const openArchives = Effect.fnUntraced(function* (
+  settings: NonNullable<typeof SmolvmSettings.Type.archives>,
+  stateDir: string
+) {
+  const fs = yield* FileSystem.FileSystem;
+
+  const credential = Effect.fnUntraced(function* (file: string) {
+    const text = (yield* fs
+      .readFileString(file)
+      .pipe(Effect.mapError(refused))).trim();
+
+    if (!text) {
+      return yield* refused();
+    }
+
+    return Redacted.make(text);
+  });
+
+  const { endpoint, region, bucket, cacheBytes } = settings;
+
+  return yield* makeArchives(
+    {
+      endpoint,
+      region,
+      bucket,
+      cacheBytes,
+      accessKeyId: yield* credential(settings.accessKeyIdFile),
+      secretAccessKey: yield* credential(settings.secretAccessKeyFile),
+    },
+    stateDir,
+    validatePack(fs)
+  );
+});
+
 export const layer = (
   settings: typeof SmolvmSettings.Type,
   config: Pick<HostSettings, "stateDir" | "publishAddress">,
@@ -934,7 +1066,10 @@ export const layer = (
           uid: process.getuid?.(),
           ended: processEnded,
           firstAclHolder: yield* Acl.firstAclHolder,
-        }
+        },
+        settings.archives === undefined
+          ? undefined
+          : yield* openArchives(settings.archives, config.stateDir)
       );
     })
   );
