@@ -56,22 +56,16 @@ const request = <A>(
   );
 
 // https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html
-const completionFailure = (error: S3ServiceException | undefined) => {
-  const status = error?.$metadata.httpStatusCode;
-
-  if (
-    error !== undefined &&
-    ((status === 400 &&
-      ["EntityTooSmall", "InvalidPart", "InvalidPartOrder"].includes(
-        error.name
-      )) ||
-      (status === 403 && error.name === "AccessDenied"))
-  ) {
-    return new CompletionRefused();
-  }
-
-  return storageFailure(status);
-};
+const completionFailure = (error: S3ServiceException | undefined) =>
+  error !== undefined &&
+  [
+    "EntityTooSmall",
+    "InvalidPart",
+    "InvalidPartOrder",
+    "AccessDenied",
+  ].includes(error.name)
+    ? new CompletionRefused()
+    : storageFailure(error?.$metadata.httpStatusCode);
 
 const retry = <A>(call: ReturnType<typeof request<A>>) =>
   Effect.retry(call, {
