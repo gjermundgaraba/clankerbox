@@ -1,6 +1,7 @@
 import {
   endTimeout,
   Conflict,
+  Capacity,
   Executed,
   ExecRequest,
   HostError,
@@ -76,6 +77,15 @@ const hooked = {
   hook: Schema.optionalKey(Schema.Struct({ timeoutSeconds: Size })),
 };
 
+export const Clone = Schema.Struct({
+  taken: Schema.Array(Port),
+  machine: MachineRef,
+  copy: CopyRef,
+  ...otherMachinesOnHost,
+});
+
+export type Clone = typeof Clone.Type;
+
 export const Step = Schema.Union([
   Schema.TaggedStruct("make", {
     machine: MachineRef,
@@ -136,6 +146,8 @@ export const Outcome = Schema.Struct({
   hostKey: Schema.optionalKey(Schema.String),
   sizes: Schema.optionalKey(Sizes),
   prepared: Schema.optionalKey(Schema.Literal(true)),
+  stoppedForResize: Schema.optionalKey(Schema.Literal(true)),
+  reservedMiB: Schema.optionalKey(Size),
   cleared: Schema.optionalKey(Schema.Literal(true)),
 });
 
@@ -199,6 +211,14 @@ export const HostHttp = ActionHttp.make(
       description: "Read what the control plane needs to know of this host.",
       input: Schema.Struct({ sizes: Schema.optionalKey(Sizes) }),
       success: HostInfo,
+    }),
+    Action.make("checkClone", {
+      ...read,
+      error: [Invalid, Internal, Missing, Capacity, Unsizable] as const,
+      description:
+        "Check this native copy and available room without reserving resources.",
+      input: Clone,
+      success: Schema.Null,
     }),
     Action.make("readMachines", {
       ...read,

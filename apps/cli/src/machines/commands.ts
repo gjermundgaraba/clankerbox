@@ -1,5 +1,6 @@
 import {
   actionsByName,
+  MachineOperation,
   endTimeout,
   formatCpu,
   formatGib,
@@ -8,7 +9,11 @@ import {
   outputLimit,
   timedOutExitCode,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Machine } from "@gjermundgaraba/clankerbox-sdk";
+import type {
+  Machine,
+  Client,
+  ClankerboxError,
+} from "@gjermundgaraba/clankerbox-sdk";
 import {
   Config,
   ConfigProvider,
@@ -19,12 +24,15 @@ import {
   Option,
   Stdio,
   Stream,
+  Schema,
 } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 
+import type { MutationFlags } from "../command.ts";
 import {
   clientFlags,
   deleted,
+  requestFor,
   Exited,
   fail,
   labelFilterFlag,
@@ -90,6 +98,24 @@ const resources = {
   ),
 };
 
+const encodeOperation = Schema.encodeSync(MachineOperation);
+
+const changing = (
+  flags: MutationFlags,
+  call: (
+    client: Client.Interface,
+    requestId: string
+  ) => Effect.Effect<MachineOperation, ClankerboxError>,
+  text: (machine: Machine) => string
+) =>
+  printResource(flags, {
+    call: (client) =>
+      Effect.flatMap(requestFor(flags), (requestId) => call(client, requestId)),
+    encode: (op) =>
+      flags.noWait ? encodeOperation(op) : encodeMachine(op.machine),
+    text: (op) => (flags.noWait ? op.id : text(op.machine)),
+  });
+
 export const create = Command.make(
   "create",
   {
@@ -103,18 +129,19 @@ export const create = Command.make(
     label: labelFlag,
   },
   (flags) =>
-    printResource(flags, {
-      call: (client) =>
+    changing(
+      flags,
+      (client, requestId) =>
         Effect.flatMap(labelled(flags.label), (labels) =>
           client.createMachine({
             snapshot: flags.snapshot,
+            requestId,
             ...flags.resources,
             ...labels,
           })
         ),
-      encode: encodeMachine,
-      text: newId,
-    })
+      newId
+    )
 ).pipe(
   Command.withDescription(
     `${actionsByName.createMachine.description} Prints the new ID.`
@@ -130,22 +157,24 @@ export const start = Command.make(
   "start",
   { ...mutationFlags, machine: machineArgument },
   (flags) =>
-    printResource(flags, {
-      call: (client) => client.startMachine({ id: flags.machine }),
-      encode: encodeMachine,
-      text: machineState,
-    })
+    changing(
+      flags,
+      (client, requestId) =>
+        client.startMachine({ requestId, id: flags.machine }),
+      machineState
+    )
 ).pipe(Command.withDescription(actionsByName.startMachine.description));
 
 export const stop = Command.make(
   "stop",
   { ...mutationFlags, machine: machineArgument },
   (flags) =>
-    printResource(flags, {
-      call: (client) => client.stopMachine({ id: flags.machine }),
-      encode: encodeMachine,
-      text: machineState,
-    })
+    changing(
+      flags,
+      (client, requestId) =>
+        client.stopMachine({ requestId, id: flags.machine }),
+      machineState
+    )
 ).pipe(Command.withDescription(actionsByName.stopMachine.description));
 
 const sized = (machine: Machine) =>
@@ -159,12 +188,16 @@ export const resize = Command.make(
     machine: machineArgument,
   },
   (flags) =>
-    printResource(flags, {
-      call: (client) =>
-        client.resizeMachine({ id: flags.machine, ...flags.resources }),
-      encode: encodeMachine,
-      text: sized,
-    })
+    changing(
+      flags,
+      (client, requestId) =>
+        client.resizeMachine({
+          requestId,
+          id: flags.machine,
+          ...flags.resources,
+        }),
+      sized
+    )
 ).pipe(
   Command.withDescription(
     `${actionsByName.resizeMachine.description} Prints the resulting sizes.`
@@ -176,11 +209,26 @@ export const deleteMachine = Command.make(
   { ...mutationFlags, machine: machineArgument },
   (flags) =>
     withClient(flags, (client) =>
-      deleted(
-        flags.json,
-        flags.machine,
-        client.deleteMachine({ id: flags.machine })
-      )
+      Effect.gen(function* () {
+        const requestId = yield* requestFor(flags);
+
+        const answer = yield* client.deleteMachine({
+          id: flags.machine,
+          requestId,
+        });
+
+        if (flags.noWait && answer !== "absent") {
+          return yield* Console.log(
+            flags.json ? JSON.stringify(encodeOperation(answer)) : answer.id
+          );
+        }
+
+        yield* deleted(
+          flags.json,
+          flags.machine,
+          Effect.succeed(answer === "absent" ? "absent" : "deleted")
+        );
+      })
     )
 ).pipe(
   Command.withDescription(

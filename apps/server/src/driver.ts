@@ -207,8 +207,6 @@ export const recording =
       }
 
       yield* drive(name);
-
-      return { next: answer.next, moved: answer.moved };
     });
 
 const apart =

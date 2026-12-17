@@ -62,19 +62,28 @@ export const effectiveBuild = (
     ])
   );
 
-export const previous = (
+export const previous = <A extends Receipt["operation"]>(
   receipt: Receipt | undefined,
-  requestId: string,
-  original: string
-) =>
-  receipt === undefined || receipt.original === original
-    ? receipt?.operation
+  {
+    requestId,
+    original,
+  }: Pick<BuildRequest, "requestId"> & { readonly original: string },
+  isKind: (operation: Receipt["operation"]) => operation is A
+) => {
+  if (receipt === undefined) {
+    return;
+  }
+
+  return receipt.original === original && isKind(receipt.operation)
+    ? receipt.operation
     : new Conflict({
         id: requestId,
-        message: `request ${
-          requestId
-        } was accepted with different input; look it up or use a fresh ID`,
+        message: `request ${requestId} was accepted with different input; look it up or use a fresh ID`,
       });
+};
+
+export const isBuild = (op: Receipt["operation"]): op is SnapshotOperation =>
+  "step" in op;
 
 export const buildStep = (
   step: SnapshotOperation["step"],

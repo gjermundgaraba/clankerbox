@@ -62,12 +62,10 @@ const slowSetup = (dir: string) => {
   return { runs, go, script };
 };
 
-const inSetup = (
-  readOperation: ReturnType<Client.Interface["getSnapshotOperation"]>
-) =>
+const inSetup = (readOperation: ReturnType<Client.Interface["getOperation"]>) =>
   readOperation.pipe(
     Effect.repeat({
-      until: (op) => op.step === "setup",
+      until: (op) => "step" in op && op.step === "setup",
       schedule: Schedule.spaced("100 millis").pipe(
         Schedule.upTo({ duration: Duration.seconds(12) })
       ),
@@ -76,8 +74,9 @@ const inSetup = (
 
 const cleaned = (client: Client.Interface, id: string) =>
   eventually(
-    client.getSnapshotOperation({ id }),
-    (op) => op.status !== "building" && !op.cleanupPending
+    client.getOperation({ id }),
+    (op) =>
+      op.status !== "building" && "cleanupPending" in op && !op.cleanupPending
   );
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
@@ -124,7 +123,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* Deferred.await(replied);
 
         const receipt = yield* inSetup(
-          client.lookupSnapshotRequest({ requestId: build.requestId })
+          client.lookupRequest({ requestId: build.requestId })
         );
 
         expect(receipt).toMatchObject({
@@ -168,7 +167,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         for (const recipe of [build, explicit]) {
           expect(
-            yield* asking.lookupSnapshotRequest({ requestId: recipe.requestId })
+            yield* asking.lookupRequest({ requestId: recipe.requestId })
           ).toStrictEqual(result);
           expect(yield* asking.createSnapshot(recipe)).toStrictEqual(result);
         }
@@ -225,7 +224,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "Unsizable"
         );
 
-        const smaller = yield* client.createMachine({
+        const { machine: smaller } = yield* client.createMachine({
           ...request,
           memoryMiB: doubled.memoryMiB,
         });
@@ -284,9 +283,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const removing = host.fake.holdNext("delete");
         yield* saving.release;
         yield* removing.entered;
-        expect(
-          yield* client.followSnapshotOperation({ id: op.id })
-        ).toMatchObject({ status: "published", cleanupPending: true });
+        expect(yield* client.followOperation({ id: op.id })).toMatchObject({
+          status: "published",
+          cleanupPending: true,
+        });
         yield* removing.release;
         yield* cleaned(client, op.id);
         expect(yield* store.machines).toStrictEqual([]);
@@ -333,7 +333,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const derived = yield* Effect.forkChild(client.createSnapshot(recipe));
         yield* building.entered;
         yield* saving.release;
-        yield* client.followSnapshotOperation({ id: replacement.id });
+        yield* client.followOperation({ id: replacement.id });
         expect((yield* Effect.flip(asking.createSnapshot(child)))._tag).toBe(
           "Conflict"
         );
@@ -342,10 +342,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             client.createMachine({ ...request, snapshot: old!.name })
           ))._tag
         ).toBe("NotBuilt");
-        const latest = yield* client.createMachine(request);
+        const { machine: latest } = yield* client.createMachine(request);
         expect(yield* read(marker(latest.id))).toBe("new\n");
         yield* copying.release;
-        const { id } = yield* Fiber.join(machine);
+
+        const {
+          machine: { id },
+        } = yield* Fiber.join(machine);
+
         expect(yield* read(marker(id))).toBe("old\n");
         yield* write(marker(id), "edited");
         expect(callsTo(host, "deleteCopy")).toStrictEqual([]);
@@ -367,7 +371,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             ._tag
         ).toBe("Conflict");
 
-        const copy = yield* client.createMachine({
+        const { machine: copy } = yield* client.createMachine({
           ...request,
           snapshot: "child",
         });
@@ -435,7 +439,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(callsTo(host, "deleteCopy")).toStrictEqual([
           `deleteCopy ${disk!.name}`,
         ]);
-        expect((yield* client.createMachine(request)).phase).toBe("settled");
+        expect((yield* client.createMachine(request)).machine.phase).toBe(
+          "settled"
+        );
       })
   );
 
@@ -461,9 +467,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         };
 
         const { id } = yield* asking.createSnapshot(recipe);
-        expect((yield* inSetup(asking.getSnapshotOperation({ id }))).step).toBe(
-          "setup"
-        );
+        expect(yield* inSetup(asking.getOperation({ id }))).toMatchObject({
+          step: "setup",
+        });
         const [builder] = yield* first.store.machines;
 
         const step = Option.getOrThrow(
@@ -484,9 +490,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* restartedHost(host);
         const client = yield* clientOf(second.url);
         const failed = yield* cleaned(client, id);
-        expect(
-          yield* client.lookupSnapshotRequest({ requestId })
-        ).toStrictEqual(failed);
+        expect(yield* client.lookupRequest({ requestId })).toStrictEqual(
+          failed
+        );
         expect(failed).toMatchObject({
           status: "failed",
           step: "setup",
@@ -496,7 +502,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* read(runs)).toBe("run\n");
         expect(yield* second.store.machines).toStrictEqual([]);
         expect(host.fake.machines.size).toBe(0);
-        const made = yield* client.createMachine(request);
+        const { machine: made } = yield* client.createMachine(request);
         expect(yield* read(path.join(host.fake.root(made.id)!, "marker"))).toBe(
           "old\n"
         );
@@ -544,7 +550,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           `deleteCopy ${reserved.name}`,
         ]);
         expect(yield* second.store.machines).toStrictEqual([]);
-        const made = yield* client.createMachine(request);
+        const { machine: made } = yield* client.createMachine(request);
         expect(yield* read(path.join(host.fake.root(made.id)!, "marker"))).toBe(
           "old\n"
         );
@@ -584,7 +590,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         const error = yield* Effect.flip(
-          client.followSnapshotOperation({ id: failed.id })
+          client.followOperation({ id: failed.id })
         );
 
         const ended = yield* cleaned(client, failed.id);
@@ -606,7 +612,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
         host.fake.failNext("publish", new Internal({ message: provider }));
         const save = yield* Effect.flip(client.createSnapshot(web));
-        const made = yield* client.createMachine(request);
+        const { machine: made } = yield* client.createMachine(request);
         expect(yield* read(path.join(host.fake.root(made.id)!, "marker"))).toBe(
           "kept\n"
         );

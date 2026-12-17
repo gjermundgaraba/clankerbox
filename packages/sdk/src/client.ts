@@ -26,20 +26,17 @@ import {
   Internal,
   Invalid,
   located,
-  Missing,
-  Superseded,
   Unavailable,
   Unconfirmed,
 } from "./errors.ts";
 import type { ClankerboxError } from "./errors.ts";
 import { newRequestId } from "./ids.ts";
 import { version, versionHeader } from "./release.ts";
-import { secretKind, isResting } from "./resources.ts";
+import { secretKind } from "./resources.ts";
 import type {
   TokenKind,
-  Machine,
-  SnapshotOperation,
-  SnapshotRequest,
+  OperationResult,
+  MachineOperation,
 } from "./resources.ts";
 import { readToken } from "./setup.ts";
 
@@ -147,7 +144,7 @@ export type ErrorOf<N extends ServerAction> =
 
 export interface Options {
   /**
-   * How long a mutation or followSnapshotOperation may take, its reply and its wait for its machine or build to
+   * How long a mutation or followOperation may take, its reply and its wait for its machine or build to
    * rest together, unbounded by default, as a snapshot build can take hours. One that outlasts it
    * fails `Unavailable`: one whose reply hadn't come may have run, and one whose wait it cut is saved
    * and still acts on the server. Individual reads and exec calls do not use this limit.
@@ -162,53 +159,50 @@ export interface Options {
 /** A delete of a resource that is already gone is `absent`: done either way. */
 export type Deleted = "deleted" | "absent";
 
-type Reads = "getMachine" | "getSnapshotOperation";
-
-type Deletes = Extract<ServerAction, `delete${string}`>;
-
-type Waits =
+type Changes =
   | "createMachine"
   | "startMachine"
   | "stopMachine"
   | "resizeMachine"
-  | "createSnapshot"
-  | Deletes;
+  | "deleteMachine";
+
+const identified = <A>(input: A, requestId: string) => ({
+  ...input,
+  requestId,
+});
+
+type Submissions = Changes | "createSnapshot";
+
+type Payload<N extends ServerAction> = N extends Submissions
+  ? Omit<Input<N>, "requestId"> & { readonly requestId?: string }
+  : Input<N>;
 
 /**
- * For lost replies, pass a saved newRequestId() as createSnapshot's requestId, then use
- * lookupSnapshotRequest. If omitted the SDK generates it and includes it on errors.
- * One method per action, named and typed as in the contract, its input optional where each of its
- * fields is. Each request on a machine or build waits until it rests at what it asked,
- * unless `noWait`, failing also `Superseded` by a later request and with what its reads find, such as
- * an error a step leaves on the resource, and a delete answers whether it found the resource. `execMachine` waits
- * `timeoutSeconds`, `endTimeout`, `readTimeout` for a step under way on the machine and the reply
- * timeout for the answer, or for as long as the command runs when there is none.
+ * Save newRequestId() before submitting a build or lifecycle change and pass it as requestId
+ * to recover a lost reply with lookupRequest. If omitted, the SDK generates it and includes
+ * it on errors. Mutations are never retried. Unless noWait, each waits on its own operation,
+ * not the resource's current state. A failed operation fails the wait with its error.
  */
 export type Interface = {
   readonly [N in ServerAction]: (
-    ...input: N extends "createSnapshot"
-      ? [input: SnapshotRequest]
-      : Record<string, never> extends Input<N>
-        ? [input?: Input<N>]
-        : [input: Input<N>]
+    ...input: Record<string, never> extends Payload<N>
+      ? [input?: Payload<N>]
+      : [input: Payload<N>]
   ) => Effect.Effect<
-    N extends Deletes ? Deleted : Success<N>,
-    N extends Waits ? ClankerboxError : ErrorOf<N>
+    N extends "deleteSnapshot"
+      ? Deleted
+      : N extends "deleteMachine"
+        ? MachineOperation | "absent"
+        : Success<N>,
+    N extends Submissions | "deleteSnapshot" ? ClankerboxError : ErrorOf<N>
   >;
 } & {
-  /** Wait for publication by operation ID even with `noWait`, failing with the build's error. */
-  readonly followSnapshotOperation: (input: {
+  /** Wait for an operation by ID even with noWait. */
+  readonly followOperation: (input: {
     readonly id: string;
-  }) => Effect.Effect<SnapshotOperation, ClankerboxError>;
+  }) => Effect.Effect<OperationResult, ClankerboxError>;
 };
 
-/**
- * The server answers a mutation once it has recorded it, and the client waits by reading. Nothing
- * retries a mutation: one whose reply is lost is `Unavailable`, and the caller reads the resource
- * to see what happened. Only a wait's reads go on through an outage, of the server or of a
- * machine's host, for two minutes. A wait follows the machine or snapshot operation by ID.
- * A machine delete's wait ends when its row goes.
- */
 export class Client extends Context.Service<Client, Interface>()(
   "@gjermundgaraba/clankerbox-sdk/Client"
 ) {}
@@ -336,19 +330,6 @@ const settle = <A, E>(
     })
   );
 
-const deleting = <R>(
-  sent: Effect.Effect<R | null, ClankerboxError>,
-  waited: (recorded: R) => Effect.Effect<unknown, ClankerboxError> = () =>
-    Effect.void
-) =>
-  sent.pipe(
-    Effect.flatMap((recorded) =>
-      recorded === null ? Effect.void : waited(recorded)
-    ),
-    Effect.as<Deleted>("deleted"),
-    Effect.catchTag("NotFound", () => Effect.succeed<Deleted>("absent"))
-  );
-
 const outageRetry = Duration.millis(250);
 
 /** How long a wait rides out a control plane that doesn't answer before it ends `Unavailable`. */
@@ -366,87 +347,22 @@ const waitEnded = (
         readOnly: false,
       });
 
-type Verdict<A> = Option.Option<Effect.Effect<A, ClankerboxError>>;
-
-/** What a wait on a machine waits for: a wish, or a resize, which any wish but a delete lets run first. */
-export type Asked = Machine["desired"] | "resize";
-
-const awaited = (asked: Asked): string =>
-  asked === "resize" ? "its resize rested" : `it got to ${asked}`;
-
-const gone = (
-  recorded: Machine,
-  asked: Asked
-): Effect.Effect<Machine, Superseded> =>
-  asked === "deleted"
-    ? Effect.succeed(recorded)
-    : Effect.fail(
-        new Superseded({
-          message: `machine ${recorded.id} was deleted before ${awaited(asked)}`,
-          by: "deleted",
-        })
-      );
-
-const kept = (desired: Machine["desired"], asked: Asked): boolean =>
-  asked === "resize" ? desired !== "deleted" : desired === asked;
-
-export const answerOf = (
-  machine: Machine,
-  asked: Asked
-): Effect.Effect<Machine, ClankerboxError> => {
-  const { id, desired, phase, error } = machine;
-
-  if (!kept(desired, asked)) {
-    return Effect.fail(
-      new Superseded({
-        message: `a later request asked machine ${id} to be ${desired} before ${awaited(asked)}`,
-        by: desired,
-      })
-    );
-  }
-
-  if (phase === "failed") {
-    return Effect.fail(
-      error ?? new Internal({ message: `machine ${id} failed, saying nothing` })
-    );
-  }
-
-  if (phase === "lost") {
-    return Effect.fail(
-      new Missing({
-        message: `machine ${id} is missing from the ${machine.runtime} runtime; delete it`,
-        machine: id,
-      })
-    );
-  }
-
-  return Effect.succeed(machine);
-};
-
-const heard = (machine: Machine): Effect.Effect<Machine, Unavailable> =>
-  machine.phase === "waiting"
-    ? Effect.fail(
-        new Unavailable({
-          message: `machine ${machine.id}'s host can't be reached`,
-          readOnly: true,
-        })
-      )
-    : Effect.succeed(machine);
-
-const published = (row: SnapshotOperation): Verdict<SnapshotOperation> => {
-  if (row.status === "building") {
+const finished = (
+  row: OperationResult
+): Option.Option<Effect.Effect<OperationResult, ClankerboxError>> => {
+  if (row.status === "building" || row.status === "pending") {
     return Option.none();
   }
 
   return Option.some(
-    row.status === "published"
-      ? Effect.succeed(row)
-      : Effect.fail(
+    row.status === "failed"
+      ? Effect.fail(
           row.error ??
             new Internal({
-              message: `snapshot operation ${row.id} failed without a reason`,
+              message: `operation ${row.id} failed without a reason`,
             })
         )
+      : Effect.succeed(row)
   );
 };
 
@@ -493,14 +409,14 @@ const bounded = <A, E>(
         })
   );
 
-const rested = <A, B>(
-  read: Effect.Effect<A, ClankerboxError>,
-  verdict: (value: A) => Verdict<B>,
+const rested = (
+  read: Effect.Effect<OperationResult, ClankerboxError>,
   action: ServerAction,
   subject: string,
-  deadline: Deadline | undefined
-): Effect.Effect<B, ClankerboxError> => {
-  const looked: Effect.Effect<B, ClankerboxError> = read.pipe(
+  deadline: Deadline | undefined,
+  recorded?: OperationResult
+) => {
+  const looked: Effect.Effect<OperationResult, ClankerboxError> = read.pipe(
     Effect.retry({
       while: ({ _tag }) => _tag === "Unavailable",
       schedule: Schedule.spaced(outageRetry).pipe(
@@ -512,12 +428,16 @@ const rested = <A, B>(
     Effect.catchTag("Unavailable", ({ message }) =>
       Effect.fail(waitEnded(action, subject, message))
     ),
-    Effect.flatMap((value) => Option.getOrElse(verdict(value), () => looked))
+    Effect.flatMap((value) => Option.getOrElse(finished(value), () => looked))
   );
 
-  return bounded(looked, action, subject, deadline).pipe(
-    Effect.mapError((error) => located(error, { action, id: subject }))
-  );
+  const wait = bounded(looked, action, subject, deadline);
+
+  return (
+    recorded === undefined
+      ? wait
+      : Option.getOrElse(finished(recorded), () => wait)
+  ).pipe(Effect.mapError((error) => located(error, { action, id: subject })));
 };
 
 /** Connect over HTTPS, or to a local socket with the Node transport. */
@@ -589,76 +509,72 @@ export const make = (
       (...args: Args): Effect.Effect<A, E> =>
         Effect.flatMap(started, (deadline) => mutation(deadline)(...args));
 
-    const unlessNoWait = <A>(
-      recorded: A,
-      wait: Effect.Effect<A, ClankerboxError>
-    ): Effect.Effect<A, ClankerboxError> =>
-      noWait ? Effect.succeed(recorded) : wait;
-
-    const heldRead = <N extends Reads>(name: N, id: string) =>
-      call(name, { id, holdSeconds: Duration.toSeconds(longestHold) }, id, {
-        timeout: Duration.sum(longestHold, reply),
-      });
-
-    const snapshotRest = (
-      id: string,
-      action: "getSnapshotOperation" | "createSnapshot",
+    const follow = (
+      target: OperationResult | { readonly id: string },
+      action: Submissions | "getOperation",
       deadline: Deadline | undefined
-    ) =>
-      rested(
-        heldRead("getSnapshotOperation", id),
-        published,
-        action,
-        id,
-        deadline
-      );
+    ) => {
+      const { id } = target;
+      const subject = "machine" in target ? target.machine.id : id;
 
-    const machineRest = (
-      recorded: Machine,
-      asked: Asked,
-      action: ServerAction,
-      deadline: Deadline | undefined
-    ): Effect.Effect<Machine, ClankerboxError> => {
-      const { id } = recorded;
-
-      if (!kept(recorded.desired, asked)) {
-        return answerOf(recorded, asked);
-      }
-
-      return unlessNoWait(
-        recorded,
-        rested(
-          heldRead("getMachine", id).pipe(
-            Effect.flatMap(heard),
-            Effect.asSome,
-            Effect.catchTag("NotFound", () =>
-              Effect.succeed(Option.none<Machine>())
-            )
-          ),
-          Option.match({
-            onNone: () => Option.some(gone(recorded, asked)),
-            onSome: (machine) =>
-              isResting(machine.phase)
-                ? Option.some(answerOf(machine, asked))
-                : Option.none(),
-          }),
-          action,
+      return rested(
+        call(
+          "getOperation",
+          { id, holdSeconds: Duration.toSeconds(longestHold) },
           id,
-          deadline
+          { timeout: Duration.sum(longestHold, reply) }
+        ).pipe(
+          Effect.filterOrFail(
+            (row) =>
+              row.status !== "pending" || row.machine.phase !== "waiting",
+            () =>
+              new Unavailable({
+                readOnly: true,
+                message: "the machine’s host can't be reached",
+              })
+          )
+        ),
+        action,
+        subject,
+        deadline,
+        "status" in target ? target : undefined
+      ).pipe(
+        Effect.mapError((error) =>
+          located(error, {
+            operationId: id,
+            made: action === "createMachine" ? subject : undefined,
+          })
         )
       );
     };
 
-    const asking =
-      <N extends "startMachine" | "stopMachine">(
-        name: N,
-        desired: Machine["desired"]
-      ) =>
-      (deadline: Deadline | undefined) =>
-      (input: Input<N>) =>
-        Effect.flatMap(send(name, input, input.id, { deadline }), (recorded) =>
-          machineRest(recorded, desired, name, deadline)
+    const submission = <N extends Submissions>(
+      action: N,
+      identify: (input: Payload<N>, requestId: string) => Input<N>
+    ) =>
+      bounding((deadline) => (input: Payload<N>) => {
+        const requestId = input.requestId ?? newRequestId();
+        const request = identify(input, requestId);
+        const target = "id" in request ? request.id : undefined;
+        const subject = "name" in request ? request.name : target;
+
+        const matches = (op: OperationResult): op is Success<N> =>
+          Schema.is(actions[action].success)(op);
+
+        return send(action, request, subject, { deadline }).pipe(
+          Effect.filterOrElse(
+            () => noWait,
+            (recorded) =>
+              follow(recorded, action, deadline).pipe(
+                Effect.filterOrFail(
+                  matches,
+                  () => new Internal({ message: "Unexpected operation type" })
+                )
+              )
+          ),
+          Effect.mapError((error) => located(error, { requestId }))
         );
+      });
 
     const execMachine: Interface["execMachine"] = (input) =>
       send("execMachine", input, input.id, {
@@ -672,64 +588,38 @@ export const make = (
       listMachines: (input) => send("listMachines", input ?? {}),
       getMachine: (input) => send("getMachine", input, input.id),
       getSnapshot: (input) => send("getSnapshot", input, input.id),
-      lookupSnapshotRequest: (input) =>
-        send("lookupSnapshotRequest", input, input.requestId),
-      getSnapshotOperation: (input) =>
-        send("getSnapshotOperation", input, input.id),
-      followSnapshotOperation: bounding(
+      lookupRequest: (input) => send("lookupRequest", input, input.requestId),
+      getOperation: (input) => send("getOperation", input, input.id),
+      followOperation: bounding(
         (deadline) =>
           ({ id }) =>
-            snapshotRest(id, "getSnapshotOperation", deadline)
+            follow({ id }, "getOperation", deadline)
       ),
       execMachine,
-      createMachine: bounding(
-        (deadline) => (input) =>
-          Effect.flatMap(
-            send("createMachine", input, undefined, { deadline }),
-            (recorded) =>
-              Effect.mapError(
-                machineRest(recorded, "running", "createMachine", deadline),
-                (error) => located(error, { made: recorded.id })
-              )
+      createMachine: submission("createMachine", identified),
+      startMachine: submission("startMachine", identified),
+      stopMachine: submission("stopMachine", identified),
+      resizeMachine: submission("resizeMachine", identified),
+      createSnapshot: submission("createSnapshot", identified),
+      deleteMachine: (input) =>
+        submission(
+          "deleteMachine",
+          identified
+        )(input).pipe(
+          Effect.catchTag("NotFound", (error) =>
+            error.operationId === undefined
+              ? Effect.succeed("absent" as const)
+              : Effect.fail(error)
           )
-      ),
-      startMachine: bounding(asking("startMachine", "running")),
-      stopMachine: bounding(asking("stopMachine", "stopped")),
-      resizeMachine: bounding(
-        (deadline) => (input) =>
-          Effect.flatMap(
-            send("resizeMachine", input, input.id, { deadline }),
-            (recorded) =>
-              machineRest(recorded, "resize", "resizeMachine", deadline)
-          )
-      ),
-      createSnapshot: bounding((deadline) => (input) => {
-        const requestId = input.requestId ?? newRequestId();
-
-        return send("createSnapshot", { ...input, requestId }, input.name, {
-          deadline,
-        }).pipe(
-          Effect.flatMap((recorded) =>
-            unlessNoWait(
-              recorded,
-              snapshotRest(recorded.id, "createSnapshot", deadline)
-            )
-          ),
-          Effect.mapError((error) => located(error, { requestId }))
-        );
-      }),
+        ),
       deleteSnapshot: bounding(
         (deadline) =>
           ({ id }) =>
-            deleting(send("deleteSnapshot", { id }, id, { deadline }))
-      ),
-      deleteMachine: bounding(
-        (deadline) =>
-          ({ id }) =>
-            deleting(
-              send("deleteMachine", { id }, id, { deadline }),
-              (recorded) =>
-                machineRest(recorded, "deleted", "deleteMachine", deadline)
+            send("deleteSnapshot", { id }, id, { deadline }).pipe(
+              Effect.as("deleted" as const),
+              Effect.catchTag("NotFound", () =>
+                Effect.succeed("absent" as const)
+              )
             )
       ),
     } satisfies Interface;

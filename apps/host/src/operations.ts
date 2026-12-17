@@ -1,5 +1,7 @@
 import type {
   ExecCommand,
+  Clone,
+  CopyRef,
   MachineRef,
   MachineState,
   Operation,
@@ -13,6 +15,7 @@ import type {
 import { sizeRefusal, isId } from "@clankerbox/host-contract/traits";
 import {
   Conflict,
+  Unsizable,
   ScriptFailed,
   Internal,
   NotOffered,
@@ -21,6 +24,7 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Executed,
+  Capacity,
   HostError,
   Invalid,
   Missing,
@@ -81,6 +85,9 @@ export interface Interface {
   readonly wait: (id: string) => Effect.Effect<Report>;
   readonly cancel: (id: string) => Effect.Effect<void>;
   readonly collect: (id: string) => Effect.Effect<void>;
+  readonly checkClone: (
+    clone: Clone
+  ) => Effect.Effect<null, Internal | Capacity | Missing | Unsizable>;
   readonly read: (
     machines: readonly Ref[]
   ) => Effect.Effect<Observed, Internal>;
@@ -251,28 +258,6 @@ const instanceLeftBy = (step: Step): string | undefined => {
   }
 };
 
-const leftBy = (
-  step: Step
-): { readonly name: string; readonly leaving: Leaving } | undefined => {
-  switch (step._tag) {
-    case "stop":
-    case "resize": {
-      return { name: step.machine.name, leaving: "stop" };
-    }
-
-    case "remove": {
-      return { name: step.machine.name, leaving: "delete" };
-    }
-
-    case "make":
-    case "start":
-    case "publish":
-    case "deleteCopy": {
-      return undefined;
-    }
-  }
-};
-
 interface InFlight {
   readonly left: Deferred.Deferred<Leaving>;
   readonly done: Deferred.Deferred<void>;
@@ -391,6 +376,77 @@ export const make = (
         );
       });
 
+    const room = Effect.fnUntraced(function* (
+      action: Booting | "checkClone",
+      machine: MachineRef,
+      machines: readonly MachineRef[]
+    ) {
+      const { admission } = runtime;
+
+      if (admission !== undefined) {
+        yield* Effect.flatMap(
+          heldBy(machines.filter(({ name }) => name !== machine.name)),
+          (held) =>
+            admission.admit({
+              action,
+              machine,
+              machines: [
+                ...held.filter((other) => other.machine.name !== machine.name),
+                { _tag: "booting", machine },
+              ],
+            })
+        ).pipe(
+          inTime(
+            `${action} ${machine.name}: the ${traits.runtime} runtime's admission check`
+          )
+        );
+      }
+    });
+
+    const sizeFor = (machine: MachineRef, copy?: CopyRef) => {
+      if (
+        copy !== undefined &&
+        (machine.memoryMiB < copy.memoryMiB || machine.diskGiB < copy.diskGiB)
+      ) {
+        return new Unsizable({
+          message: `this snapshot needs at least ${copy.memoryMiB} MiB of RAM and ${copy.diskGiB} GiB of disk`,
+        });
+      }
+
+      return runtime.checkSize(machine);
+    };
+
+    const unavailablePorts = (taken: readonly number[]) =>
+      new Set([
+        ...taken,
+        ...[...entries.values()].flatMap(({ progress: { status, outcome } }) =>
+          (status === "running" || status === "done") &&
+          outcome.endpoint !== undefined
+            ? [outcome.endpoint.port]
+            : []
+        ),
+      ]);
+
+    const checkClone = Effect.fn("Operations.checkClone")(function* ({
+      machine,
+      copy,
+      machines,
+      taken,
+    }: Clone) {
+      const refusal = sizeFor(machine, copy);
+
+      if (refusal !== undefined) {
+        return yield* refusal;
+      }
+
+      const handle = yield* copyHandle(copy);
+      yield* runtime.checkCopy(sizedOf(copy, handle));
+      yield* room("checkClone", machine, machines);
+      yield* reaches.available(unavailablePorts(taken));
+
+      return null;
+    });
+
     const admitted = (
       action: Booting,
       machine: MachineRef,
@@ -400,29 +456,7 @@ export const make = (
         Effect.gen(function* () {
           yield* reaches.checkPort(action, machine);
 
-          const { admission } = runtime;
-
-          if (admission !== undefined) {
-            yield* Effect.flatMap(
-              heldBy(machines.filter(({ name }) => name !== machine.name)),
-              (held) =>
-                admission.admit({
-                  action,
-                  machine,
-                  machines: [
-                    ...held.filter(
-                      (other) => other.machine.name !== machine.name
-                    ),
-                    { _tag: "booting", machine },
-                  ],
-                })
-            ).pipe(
-              inTime(
-                `${action} ${machine.name}: the ${traits.runtime} runtime's admission check`
-              )
-            );
-          }
-
+          yield* room(action, machine, machines);
           yield* Effect.acquireRelease(
             Effect.sync(() => booting.set(machine.name, machine)),
             () => Effect.sync(() => booting.delete(machine.name))
@@ -512,6 +546,28 @@ export const make = (
         };
       });
 
+    const execsEnded = (name: string, leaving: Leaving) =>
+      Effect.suspend(() => {
+        const flights = [...(inFlight.get(name) ?? [])];
+
+        return flights.length === 0
+          ? Effect.void
+          : Effect.andThen(
+              Effect.logInfo(
+                `${leaving} ${name}: first ending ${flights.length === 1 ? "the exec" : `the ${flights.length} execs`} in flight in it`
+              ),
+              Effect.forEach(
+                flights,
+                ({ left, done }) =>
+                  Effect.andThen(
+                    Deferred.succeed(left, leaving),
+                    Deferred.await(done)
+                  ),
+                { concurrency: "unbounded", discard: true }
+              )
+            );
+      });
+
     const beforeLeaving = (
       machine: Target,
       leaving: Leaving,
@@ -579,6 +635,14 @@ export const make = (
         })
       );
 
+    const allocation = (machine: Sized, known: Sizes = machine) =>
+      runtime.sizes(machine).pipe(
+        inTime(
+          `the ${traits.runtime} runtime's read of ${machine.name}'s sizes`
+        ),
+        Effect.map((read) => sizedBy(known, read))
+      );
+
     const resized = (progress: Progress, step: Resize) =>
       Effect.gen(function* () {
         const { name } = step.machine;
@@ -598,7 +662,17 @@ export const make = (
           return yield* missing(traits.runtime, machine);
         }
 
+        const before = yield* allocation(machine);
+        const shrinking = sizeRefusal(traits, name, before, to);
+
+        if (shrinking !== undefined) {
+          progress.outcome = { ...progress.outcome, sizes: before };
+
+          return yield* shrinking;
+        }
+
         if (seen === "running") {
+          yield* execsEnded(name, "stop");
           yield* beforeLeaving(
             machine,
             "stop",
@@ -606,31 +680,29 @@ export const make = (
             Effect.succeed(seen)
           );
           yield* runtime.stop(machine);
+          progress.outcome = { ...progress.outcome, stoppedForResize: true };
         }
 
         const result = yield* Effect.exit(runtime.resize(machine, to));
 
         const given = Exit.isSuccess(result);
-        const known = given ? to : machine;
+        const known = given ? to : before;
 
-        const sizes = yield* runtime.sizes(machine).pipe(
-          inTime(`the ${traits.runtime} runtime's read of ${name}'s sizes`),
-          Effect.map((read) => sizedBy(known, read)),
+        const outcome = yield* allocation(machine, known).pipe(
+          Effect.map((sizes) => ({ sizes })),
           Effect.catch((error) =>
             Effect.as(
               Effect.logWarning(
                 `resize ${name}: couldn't read its sizes back, so the host keeps ${given ? "those asked" : "those it had"}: ${error.message}`
               ),
-              {
-                cpu: known.cpu,
-                memoryMiB: known.memoryMiB,
-                diskGiB: known.diskGiB,
-              }
+              given
+                ? { sizes: to }
+                : { sizes: before, reservedMiB: to.memoryMiB }
             )
           )
         );
 
-        progress.outcome = { ...progress.outcome, sizes };
+        progress.outcome = { ...progress.outcome, ...outcome };
 
         yield* result;
       });
@@ -643,7 +715,10 @@ export const make = (
       Effect.gen(function* () {
         const { machine, source, machines, authorizedKeys, taken } = step;
 
-        const refusal = runtime.checkSize(machine);
+        const refusal = sizeFor(
+          machine,
+          source._tag === "copy" ? source.copy : undefined
+        );
 
         if (refusal !== undefined) {
           return yield* refusal;
@@ -709,6 +784,9 @@ export const make = (
               return yield* missing(traits.runtime, machine);
             }
 
+            const sizes = yield* allocation(machine);
+            progress.outcome = { ...progress.outcome, sizes };
+
             const { port } = step.machine;
 
             const taken = new Set(
@@ -728,7 +806,7 @@ export const make = (
               ? started
               : withRoom(
                   "startMachine",
-                  { ...step.machine, handle: machine.handle },
+                  { ...step.machine, handle: machine.handle, ...sizes },
                   machines,
                   started
                 );
@@ -741,6 +819,7 @@ export const make = (
           const { hook } = step;
 
           return Effect.gen(function* () {
+            yield* execsEnded(step.machine.name, "stop");
             const machine = yield* machineTarget(step.machine);
 
             yield* beforeLeaving(
@@ -758,6 +837,7 @@ export const make = (
 
           return Effect.gen(function* () {
             const { name, instance } = step.machine;
+            yield* execsEnded(name, "delete");
             const handle = yield* found(step.machine);
 
             const machine =
@@ -821,29 +901,18 @@ export const make = (
             ...(progress.error === undefined ? {} : { error: progress.error }),
           };
 
-    const heldPorts = () =>
-      [...entries.values()].flatMap(({ progress: { status, outcome } }) =>
-        (status === "running" || status === "done") &&
-        outcome.endpoint !== undefined
-          ? [outcome.endpoint.port]
-          : []
-      );
-
     const claimed = (progress: Progress, step: Make) =>
-      Effect.match(
-        reaches.claim(step.machine, new Set([...step.taken, ...heldPorts()])),
-        {
-          onFailure: (error) => ({
-            work: Effect.fail<HostError>(error),
-            release: Effect.void,
-          }),
-          onSuccess: ({ port, release }) => {
-            progress.outcome = { endpoint: reaches.endpoint(port) };
+      Effect.match(reaches.claim(step.machine, unavailablePorts(step.taken)), {
+        onFailure: (error) => ({
+          work: Effect.fail<HostError>(error),
+          release: Effect.void,
+        }),
+        onSuccess: ({ port, release }) => {
+          progress.outcome = { endpoint: reaches.endpoint(port) };
 
-            return { work: made(progress, step, port), release };
-          },
-        }
-      );
+          return { work: made(progress, step, port), release };
+        },
+      });
 
     const forgetting = (id: string) =>
       Effect.suspend(() => {
@@ -917,42 +986,6 @@ export const make = (
         })
       );
 
-    const execsEnded = ({
-      name,
-      leaving,
-    }: {
-      readonly name: string;
-      readonly leaving: Leaving;
-    }) =>
-      Effect.suspend(() => {
-        const flights = [...(inFlight.get(name) ?? [])];
-
-        return flights.length === 0
-          ? Effect.void
-          : Effect.andThen(
-              Effect.logInfo(
-                `${leaving} ${name}: first ending ${flights.length === 1 ? "the exec" : `the ${flights.length} execs`} in flight in it`
-              ),
-              Effect.forEach(
-                flights,
-                ({ left, done }) =>
-                  Effect.andThen(
-                    Deferred.succeed(left, leaving),
-                    Deferred.await(done)
-                  ),
-                { concurrency: "unbounded", discard: true }
-              )
-            );
-      });
-
-    const performed = (progress: Progress, step: Exclude<Step, Make>) => {
-      const left = leftBy(step);
-
-      return left === undefined
-        ? perform(progress, step)
-        : Effect.andThen(execsEnded(left), perform(progress, step));
-    };
-
     const accept = (operation: Operation, before: string | undefined) =>
       Effect.gen(function* () {
         const { id, step, scope, sequence } = operation;
@@ -969,7 +1002,7 @@ export const make = (
             const { work, release } =
               step._tag === "make"
                 ? yield* claimed(progress, step)
-                : { work: performed(progress, step), release: Effect.void };
+                : { work: perform(progress, step), release: Effect.void };
 
             const fiber = yield* Effect.forkIn(
               apartFromItsRequest(
@@ -1170,20 +1203,14 @@ export const make = (
     return {
       boot,
       baseSources,
+      checkClone,
       run,
       wait,
       cancel,
       collect,
       read: reading,
       sizes: (machine) =>
-        Effect.flatMap(machineTarget(machine), (target) =>
-          runtime.sizes(target).pipe(
-            inTime(
-              `the ${traits.runtime} runtime's read of ${machine.name}'s sizes`
-            ),
-            Effect.map((read) => sizedBy(machine, read))
-          )
-        ),
+        Effect.flatMap(machineTarget(machine), (target) => allocation(target)),
       capacity: (machines) =>
         Effect.flatMap(heldBy(machines), runtime.capacity).pipe(
           inTime(`the ${traits.runtime} runtime`)

@@ -45,13 +45,12 @@ const breaks: readonly Break[] = [
     file: chart,
     edits: [
       [
-        `        ask: (args) => ({
-          target: "#machine.made.observing",
-          context: asked(args),
-        }),
-        resize:`,
-        `        ask: (args) => ({ context: asked(args) }),
-        resize:`,
+        `  ask: (args: On<"ask">) =>
+    ({
+      target: "#machine.made.observing",
+      context: asked(args),
+    }) as const,`,
+        `  ask: (args: On<"ask">) => ({ context: asked(args) }),`,
       ],
     ],
     violated: "RestTrue",
@@ -75,7 +74,7 @@ const breaks: readonly Break[] = [
         ...(event.status === "done" ? done : {}),`,
       ],
     ],
-    violated: "RestTrue",
+    violated: "RestConfirmed",
   },
   {
     name: "prepared-make-rests",
@@ -96,7 +95,7 @@ const breaks: readonly Break[] = [
                       prepared: event.outcome.prepared === true,`,
       ],
     ],
-    violated: "RestTrue",
+    violated: "RestConfirmed",
   },
   {
     name: "skip-undo",
@@ -142,7 +141,7 @@ const breaks: readonly Break[] = [
   }`,
       ],
     ],
-    violated: "RestTrue",
+    violated: "RestConfirmed",
   },
   {
     name: "report-enters-step",
@@ -150,26 +149,17 @@ const breaks: readonly Break[] = [
     file: chart,
     edits: [
       [
-        `({ target: "due", context: told(context, event) }) as const`,
-        `({ target: "sent", context: told(context, event) }) as const`,
+        `                    target: "#machine.made.observing",
+                    context: {
+                      ...told(context, event),
+                      prepared: event.outcome.prepared === true,`,
+        `                    target: "#machine.made.stepping.starting",
+                    context: {
+                      ...told(context, event),
+                      prepared: event.outcome.prepared === true,`,
       ],
     ],
     violated: "OpIsState",
-  },
-  {
-    name: "no-overtaken",
-    config: "MachineAnswers.cfg",
-    file: chart,
-    edits: [
-      [
-        `      event.status === "failed" &&
-      wants(kind, context.desired) &&
-      context.resize === undefined`,
-        `      event.status === "failed" &&
-      context.resize === undefined`,
-      ],
-    ],
-    violated: "nothing",
   },
   {
     name: "stop-keeps-prepared",
@@ -177,8 +167,8 @@ const breaks: readonly Break[] = [
     file: chart,
     edits: [
       [
-        `on: { reported: ended("stop", { prepared: false }) },`,
-        `on: { reported: ended("stop", {}) },`,
+        `on: { reported: ended({ prepared: false }) },`,
+        `on: { reported: ended({}) },`,
       ],
     ],
     violated: "nothing",
@@ -208,25 +198,23 @@ const breaks: readonly Break[] = [
     file: answers,
     edits: [
       [
-        `     ELSE /\\ row.op.id = 0 \\/ Shown = "waiting"
-          /\\ Shown \\in Resting \\cup {"waiting"}
-          /\\ IF row.desired # requests[k].d`,
-        `     ELSE /\\ IF row.desired # requests[k].d`,
+        `IF r.state # "absent" /\\ Phase(r) \\notin Resting`,
+        `IF FALSE`,
       ],
     ],
     violated: "AnswerTrue",
   },
   {
-    name: "superseded-names-own",
+    name: "allow-overlap",
     config: "TwoClients.cfg",
     file: answers,
     edits: [
       [
-        `THEN Finish(k, "superseded", row.desired)`,
-        `THEN Finish(k, "superseded", requests[k].d)`,
+        `ELSE IF Pending # {} \\/ Phase(row) \\notin Resting`,
+        `ELSE IF FALSE`,
       ],
     ],
-    violated: "SupersededHonest",
+    violated: "OneCommand",
   },
   {
     name: "make-never-given-up",
@@ -337,16 +325,15 @@ const breaks: readonly Break[] = [
     file: chart,
     edits: [
       [
-        `        ask: (args) => ({
-          target: "#machine.made.observing",
-          context: asked(args),
-        }),
-        resize:`,
-        `        ask: (args) =>
-          args.event.desired === args.context.desired
-            ? {}
-            : { target: "#machine.made.observing", context: asked(args) },
-        resize:`,
+        `  ask: (args: On<"ask">) =>
+    ({
+      target: "#machine.made.observing",
+      context: asked(args),
+    }) as const,`,
+        `  ask: (args: On<"ask">) =>
+    args.event.desired === args.context.desired
+      ? {}
+      : { target: "#machine.made.observing", context: asked(args) },`,
       ],
     ],
     violated: "AnswerTrue",

@@ -105,7 +105,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* Effect.addFinalizer(() => drained.crash);
         const client = yield* clientOf(drained.url);
-        const made = yield* client.createMachine(request);
+        const { machine: made } = yield* client.createMachine(request);
         expect(second.fake.machines.has(made.id)).toBe(true);
         second.fake.failNext("admit", new Capacity({ message: "no room" }));
         expect((yield* Effect.flip(client.createMachine(request)))._tag).toBe(

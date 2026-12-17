@@ -15,7 +15,7 @@ NoOp == [id |-> 0, kind |-> None, boot |-> 0]
 NoRun == [id |-> 0, kind |-> None, status |-> None, pc |-> None,
           prepared |-> FALSE]
 Absent == [state |-> "absent", desired |-> None, prepared |-> FALSE, err |-> FALSE,
-           op |-> NoOp]
+           op |-> NoOp, confirmed |-> FALSE]
 
 VARIABLES
   row,
@@ -51,8 +51,8 @@ hostVars == <<vm, hostBoot, highestSeqThisBoot, hostOperation, vmChangesPerOp,
               hostKeepsTombstone>>
 worldVars == <<faults, crashes, partitions, restarts, drops, drift, late>>
 
-Idle == [pc |-> "idle", d |-> None, res |-> None, by |-> None, vmAt |-> None,
-         other |-> FALSE, excused |-> FALSE, pre |-> "none"]
+Idle == [pc |-> "idle", d |-> None, res |-> None, vmAt |-> None,
+         excused |-> FALSE, pre |-> None]
 
 Flag(b) == IF b THEN "1" ELSE "0"
 Key(r, e) ==
@@ -68,7 +68,8 @@ Row(r, e, op) ==
   IF t.state = "gone"
   THEN Absent
   ELSE [state |-> t.state, desired |-> t.desired, prepared |-> t.prepared,
-        err |-> t.err, op |-> op]
+        err |-> t.err, op |-> op,
+        confirmed |-> e \in {"read:running", "read:stopped"} \/ (r.state = t.state /\ r.confirmed)]
 
 Phase(r) == IF r.state = "absent" THEN None ELSE PhaseOf[r.state]
 IsStep(s) == s # "gone" /\ StepOf[s] # "none"
@@ -80,25 +81,25 @@ Matches(d, v) ==
     [] d = "stopped" -> v = "stopped"
     [] d = "deleted" -> v = "missing"
 
-Shown == IF ~hostReachable /\ Phase(row) # "failed" THEN "waiting" ELSE Phase(row)
-
-Asked(k, d) == \E j \in Everyone \ {k} : requests[j].pc # "idle" /\ requests[j].d = d
+Pending == {k \in Everyone : requests[k].pc = "wait"}
 
 Orphaned == (row.state = "absent" \/ row.state = Undone) /\ vm # "missing"
 
 Landed == late = LateLanded /\ vm # "missing"
 
-DriftFalsifiesRunningAnswer(k) ==
-  drift = DriftUnread /\ requests[k].pre = None /\ requests[k].d = "running"
+Outcome(q, r) ==
+  IF r.state # "absent" /\ Phase(r) \notin Resting
+  THEN q
+  ELSE [q EXCEPT !.pc = "ready", !.vmAt = vm,
+                 !.res = CASE Phase(r) = "failed" -> "error"
+                           [] Phase(r) = "lost" -> "missing"
+                           [] OTHER -> "ok",
+                 !.excused = (drift = DriftUnread /\ q.pre = None /\ q.d = "running")
+                             \/ (Landed /\ q.d = "deleted")]
 
-LateVmFalsifiesGoneAnswer(k) == Landed /\ requests[k].d = "deleted"
-
-Finish(k, res, by) ==
-  requests' = [requests EXCEPT ![k] = [@ EXCEPT !.pc = "done", !.res = res, !.by = by,
-                                                !.vmAt = vm, !.other = Asked(k, by),
-                                                !.excused =
-                                                  \/ DriftFalsifiesRunningAnswer(k)
-                                                  \/ LateVmFalsifiesGoneAnswer(k)]]
+Complete ==
+  requests' = [k \in Everyone |-> IF k \in Pending THEN Outcome(requests[k], row')
+                                  ELSE requests[k]]
 
 Create ==
   /\ planeUp /\ row.state = "absent" /\ requests[Creator].pc = "idle"
@@ -119,42 +120,26 @@ Request(k) ==
        THEN /\ requests' = [requests EXCEPT ![k] = [@ EXCEPT !.pc = "done", !.d = d,
                                                              !.res = "notfound"]]
             /\ UNCHANGED row
-       ELSE IF row.state \in FailedCreate /\ d # "deleted"
+       ELSE IF Pending # {} \/ Phase(row) \notin Resting
+               \/ row.state = "undoing.held"
+               \/ (row.desired = "deleted" /\ d # "deleted" /\ row.state # Undone)
+       THEN /\ requests' = [requests EXCEPT ![k] = [@ EXCEPT !.pc = "done", !.d = d,
+                                                             !.res = "busy"]]
+            /\ UNCHANGED row
+       ELSE IF row.state = Undone /\ d # "deleted"
        THEN /\ requests' = [requests EXCEPT ![k] = [@ EXCEPT !.pc = "done", !.d = d,
                                                              !.res = "notfound"]]
             /\ UNCHANGED row
-       ELSE IF row.state = Undone
-       THEN /\ row' = Row(row, e, NoOp)
-            /\ requests' = [requests EXCEPT ![k] = [@ EXCEPT !.pc = "done", !.d = d,
-                                                             !.res = "ok",
-                                                             !.vmAt = vm,
-                                                             !.excused = Landed /\ d = "deleted"]]
-       ELSE IF row.desired = "deleted" /\ d # "deleted"
-       THEN /\ requests' = [requests EXCEPT ![k] = [@ EXCEPT !.pc = "done", !.d = d,
-                                                             !.res = "superseded",
-                                                             !.by = "deleted", !.vmAt = vm,
-                                                             !.other = Asked(k, "deleted")]]
-            /\ UNCHANGED row
        ELSE /\ row' = Row(row, e, row.op)
-            /\ requests' = [requests EXCEPT ![k] = [@ EXCEPT !.pc = "wait", !.d = d,
-                                                             !.pre = drift]]
+            /\ requests' = [requests EXCEPT ![k] =
+                 Outcome([Idle EXCEPT !.pc = "wait", !.d = d, !.pre = drift], row')]
   /\ UNCHANGED <<planeUp, makeAvailable, read, knownHostBoot, hostReachable,
                  deliveries, cancelsInFlight, nextOp>>
   /\ UNCHANGED hostVars /\ UNCHANGED worldVars
 
 Answer(k) ==
-  /\ planeUp /\ requests[k].pc = "wait"
-  /\ IF row.state = "absent"
-     THEN IF requests[k].d = "deleted" THEN Finish(k, "ok", None)
-          ELSE Finish(k, "superseded", "deleted")
-     ELSE /\ row.op.id = 0 \/ Shown = "waiting"
-          /\ Shown \in Resting \cup {"waiting"}
-          /\ IF row.desired # requests[k].d
-             THEN Finish(k, "superseded", row.desired)
-             ELSE IF Shown = "waiting" THEN Finish(k, "saved", None)
-             ELSE IF Shown = "failed" THEN Finish(k, "error", None)
-             ELSE IF Shown = "lost" THEN Finish(k, "missing", None)
-             ELSE Finish(k, "ok", None)
+  /\ planeUp /\ requests[k].pc = "ready"
+  /\ requests' = [requests EXCEPT ![k].pc = "done"]
   /\ UNCHANGED <<row, planeUp, makeAvailable, read, knownHostBoot,
                  hostReachable, deliveries, cancelsInFlight, nextOp>>
   /\ UNCHANGED hostVars /\ UNCHANGED worldVars
@@ -185,9 +170,10 @@ Decide ==
              /\ UNCHANGED nextOp
   /\ drift' = IF drift = DriftUnread /\ read = vm THEN DriftRead ELSE drift
   /\ UNCHANGED <<planeUp, makeAvailable, knownHostBoot, hostReachable,
-                 deliveries, cancelsInFlight, requests>>
+                 deliveries, cancelsInFlight>>
   /\ UNCHANGED hostVars
   /\ UNCHANGED <<faults, crashes, partitions, restarts, drops, late>>
+  /\ Complete
 
 CanSend(r) == r.op.kind # "make" \/ makeAvailable
 
@@ -231,9 +217,10 @@ Collect ==
            /\ UNCHANGED hostOperation
   /\ knownHostBoot' = hostBoot
   /\ UNCHANGED <<planeUp, makeAvailable, read, hostReachable, deliveries,
-                 cancelsInFlight, requests, nextOp>>
+                 cancelsInFlight, nextOp>>
   /\ UNCHANGED <<vm, hostBoot, highestSeqThisBoot, vmChangesPerOp,
                  hostKeepsTombstone>> /\ UNCHANGED worldVars
+  /\ Complete
 
 Deliver ==
   /\ hostReachable
@@ -465,9 +452,9 @@ AnswerTrue ==
     requests[k].pc = "done" /\ requests[k].res = "ok"
       => Matches(requests[k].d, requests[k].vmAt) \/ requests[k].excused
 
-SupersededHonest ==
-  \A k \in Everyone :
-    requests[k].res = "superseded" => requests[k].by # requests[k].d /\ requests[k].other
+OneCommand == Cardinality(Pending) <= 1
+
+RestConfirmed == Phase(row) = "settled" => row.confirmed
 
 RestTrue ==
   row.state # "absent" /\ Phase(row) = "settled" /\ row.op.id = 0

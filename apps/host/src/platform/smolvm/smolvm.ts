@@ -348,6 +348,9 @@ export const make = (
         fs.remove(directory, { recursive: true, force: true })
       );
 
+    const exists = (file: string) =>
+      files(`couldn't check ${file}`, fs.exists(file));
+
     if (uid !== 0) {
       return yield* new CannotStart({
         message: `a smolvm host runs as root, and this one runs as uid ${uid ?? "unknown"}`,
@@ -365,9 +368,7 @@ export const make = (
     for (const template of templates) {
       const file = path.join(settings.prefix, template);
 
-      const present = yield* Effect.forEach([file, `${file}.zst`], (form) =>
-        files(`couldn't check ${form}`, fs.exists(form))
-      );
+      const present = yield* Effect.forEach([file, `${file}.zst`], exists);
 
       if (!present.includes(true)) {
         return yield* new CannotStart({
@@ -438,6 +439,37 @@ export const make = (
         found === "missing" ? found : found.state
       );
 
+    // Launch creates either missing disk, even for a stopped record:
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/agent/manager.rs#L149-L199
+    // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/agent/manager.rs#L550-L561
+    const statusWithDisks = Effect.fnUntraced(function* (
+      native: string
+    ): Effect.fn.Return<RecordState | "missing", Internal> {
+      const recorded = yield* status(native);
+
+      if (recorded === "missing") {
+        return recorded;
+      }
+
+      const { stdout } = yield* call(
+        ["machine", "data-dir", "--name", native],
+        `machine data-dir ${native}`
+      );
+
+      for (const disk of ["storage", "overlay"]) {
+        const base = path.join(stdout.trimEnd(), disk);
+
+        if (
+          !(yield* exists(`${base}.qcow2`)) &&
+          !(yield* exists(`${base}.raw`))
+        ) {
+          return "missing";
+        }
+      }
+
+      return recorded;
+    });
+
     const state = (native: string): Effect.Effect<MachineState, Internal> =>
       Effect.map(status(native), (recorded) =>
         recorded === "missing" ? recorded : stateOf(recorded)
@@ -469,7 +501,7 @@ export const make = (
 
     const observe = (machines: readonly Target[]) =>
       observeEach(machines, (machine) =>
-        Effect.map(status(machine.handle), seenAs)
+        Effect.map(statusWithDisks(machine.handle), seenAs)
       );
 
     const holdingRam = (machines: readonly Target[]) =>
@@ -492,6 +524,16 @@ export const make = (
     });
 
     const storedAt = (native: string) => path.join(paths.store, native);
+
+    const packOf = Effect.fnUntraced(function* (copy: Target) {
+      const pack = path.join(storedAt(copy.handle), `${packStub}${packSuffix}`);
+
+      if (!(yield* exists(pack))) {
+        return yield* missingCopy(traits.runtime, copy);
+      }
+
+      return pack;
+    });
 
     // A stop whose VMM outlives its SIGKILL succeeds, saying so on stderr, and the
     // stopped record keeps that PID until a start finds it gone:
@@ -758,6 +800,7 @@ export const make = (
         );
       }),
       derivedCopyHandle: copyName,
+      checkCopy: (copy) => Effect.asVoid(packOf(copy)),
       observe: Effect.fn("Smolvm.observe")(observe),
       capacity: Effect.fn("Smolvm.capacity")((machines) =>
         Effect.map(inUse(machines, holdingRam), ({ running, unread }) =>
@@ -785,15 +828,7 @@ export const make = (
         if (origin._tag === "image") {
           yield* created(native, ["--image", origin.image], machine, port);
         } else {
-          const pack = path.join(
-            storedAt(origin.copy.handle),
-            `${packStub}${packSuffix}`
-          );
-
-          if (!(yield* files(`couldn't check ${pack}`, fs.exists(pack)))) {
-            return yield* missingCopy(traits.runtime, origin.copy);
-          }
-
+          const pack = yield* packOf(origin.copy);
           yield* created(native, ["--from", pack], machine, port);
         }
 
@@ -812,7 +847,7 @@ export const make = (
       start: Effect.fn("Smolvm.start")((machine) =>
         Effect.gen(function* () {
           const native = machine.handle;
-          const recorded = yield* status(native);
+          const recorded = yield* statusWithDisks(native);
 
           if (recorded === "running") {
             return;

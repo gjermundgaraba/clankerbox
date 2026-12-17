@@ -36,6 +36,8 @@ export interface Outcome {
   readonly hostKey?: string;
   readonly sizes?: Pick<Facts, "cpu" | "memoryMiB" | "diskGiB">;
   readonly prepared?: true;
+  readonly stoppedForResize?: true;
+  readonly reservedMiB?: number;
 }
 
 export type Reach = Pick<Outcome, "handle" | "endpoint">;
@@ -76,7 +78,6 @@ const events = {
   adopted: types<Reach & { readonly instance: string }>(),
   reported: types<Done | NotDone>(),
   lost: types<{ readonly error: HostError }>(),
-  sized: types<{ readonly sizes: Sizes }>(),
 };
 
 export type MachineEvent = InferEvents<typeof events>;
@@ -116,30 +117,46 @@ const asked = ({ context, event }: On<"ask">) => ({
   prepared: event.desired === "running" ? false : context.prepared,
 });
 
-const owed = ({ event }: On<"resize">) => ({
-  resize: event.sizes,
-  error: undefined,
-});
+const changes = {
+  ask: (args: On<"ask">) =>
+    ({
+      target: "#machine.made.observing",
+      context: asked(args),
+    }) as const,
+  resize: ({ event }: On<"resize">) =>
+    ({
+      target: "#machine.made.observing",
+      context: { resize: event.sizes, error: undefined },
+    }) as const,
+};
 
 const reached = (context: Facts, outcome: Reach) => ({
   handle: outcome.handle ?? context.handle,
   endpoint: outcome.endpoint ?? context.endpoint,
 });
 
+const reservation = (context: Facts, outcome: Outcome) => {
+  if (outcome.reservedMiB !== undefined) {
+    return Math.max(
+      context.reservedMiB ?? context.memoryMiB,
+      outcome.reservedMiB
+    );
+  }
+
+  return outcome.sizes === undefined ? context.reservedMiB : undefined;
+};
+
 const told = (context: Facts, { outcome }: On<"reported">["event"]) => ({
   ...reached(context, outcome),
   hostKey: outcome.hostKey ?? context.hostKey,
   ...outcome.sizes,
+  reservedMiB: reservation(context, outcome),
 });
 
 const ended =
-  (kind: OperationOn<"machine">["kind"], done: Pick<Facts, "prepared">) =>
+  (done: Pick<Facts, "prepared">) =>
   ({ context, event }: On<"reported">) => {
-    if (
-      event.status === "failed" &&
-      wants(kind, context.desired) &&
-      context.resize === undefined
-    ) {
+    if (event.status === "failed") {
       return {
         target: "#machine.made.failed",
         context: { ...told(context, event), error: event.error },
@@ -164,11 +181,17 @@ const decided = ({ context, event }: On<"read">) => {
   }
 
   if (seen === "missing") {
-    return { target: "#machine.made.lost" } as const;
+    return {
+      target: "#machine.made.lost",
+      context: { resize: undefined },
+    } as const;
   }
 
   if (resize !== undefined) {
-    return { target: "#machine.made.stepping.resizing" } as const;
+    return {
+      target: "#machine.made.stepping.resizing",
+      context: { desired: seen === "stopped" ? "stopped" : desired },
+    } as const;
   }
 
   if (desired === "stopped") {
@@ -238,7 +261,7 @@ const noticed = (atRest: boolean) => (args: On<"read">) => {
 };
 
 const fromLost = (args: On<"read">) => {
-  const next = noticed(false)(args);
+  const next = noticed(true)(args);
 
   return next?.target === "#machine.made.lost" ? { target: next.target } : next;
 };
@@ -255,7 +278,6 @@ export const machine = setup({
   context: ({ input }) => input,
   initial: "making",
   on: {
-    sized: ({ event }) => ({ context: event.sizes }),
     adopted: ({ context, event }) =>
       event.instance === context.instance
         ? { context: reached(context, event) }
@@ -265,7 +287,6 @@ export const machine = setup({
     making: {
       initial: "due",
       on: {
-        ask: (args) => ({ context: asked(args) }),
         delete: { target: "#machine.deleting.due" },
       },
       states: {
@@ -303,14 +324,6 @@ export const machine = setup({
     made: {
       initial: "observing",
       on: {
-        ask: (args) => ({
-          target: "#machine.made.observing",
-          context: asked(args),
-        }),
-        resize: (args) => ({
-          target: "#machine.made.observing",
-          context: owed(args),
-        }),
         delete: { target: "#machine.deleting.due" },
       },
       states: {
@@ -320,18 +333,16 @@ export const machine = setup({
         },
         settled: {
           meta: { phase: "settled", activity: "recheck" },
-          on: { read: noticed(true) },
+          on: { ...changes, read: noticed(true) },
         },
         lost: {
           meta: { phase: "lost", activity: "recheck" },
-          on: { read: fromLost },
+          on: { ...changes, read: fromLost },
         },
-        failed: { meta: { phase: "failed", activity: "none" } },
+        failed: { meta: { phase: "failed", activity: "none" }, on: changes },
         stepping: {
           initial: "starting",
           on: {
-            ask: (args) => ({ context: asked(args) }),
-            resize: (args) => ({ context: owed(args) }),
             delete: { target: "#machine.deleting.draining" },
             lost: { target: "#machine.made.observing" },
           },
@@ -341,7 +352,7 @@ export const machine = setup({
               on: {
                 reported: (args) => {
                   const { context, event } = args;
-                  const next = ended("start", { prepared: true })(args);
+                  const next = ended({ prepared: true })(args);
 
                   return {
                     ...next,
@@ -358,7 +369,7 @@ export const machine = setup({
             },
             stopping: {
               meta: { phase: "stopping", step: "stop", activity: "follow" },
-              on: { reported: ended("stop", { prepared: false }) },
+              on: { reported: ended({ prepared: false }) },
             },
             resizing: {
               meta: { phase: "resizing", step: "resize", activity: "follow" },
@@ -377,7 +388,14 @@ export const machine = setup({
                       }
                     : {
                         target: "#machine.made.observing",
-                        context: told(context, event),
+                        context: {
+                          ...told(context, event),
+                          desired:
+                            event.status === "done" &&
+                            event.outcome.stoppedForResize
+                              ? context.desired
+                              : "stopped",
+                        },
                       },
               },
             },

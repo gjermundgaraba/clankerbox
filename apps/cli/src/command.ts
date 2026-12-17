@@ -1,5 +1,7 @@
 import {
   Client,
+  RequestId,
+  newRequestId,
   clankerboxErrors,
   Invalid,
   retryable,
@@ -127,6 +129,14 @@ export const clientFlags = {
 };
 
 export const mutationFlags = {
+  requestId: Flag.String("request-id").pipe(
+    Flag.withSchema(RequestId),
+    Flag.withDescription(
+      "Supply an ID for later lookup. By default prints a fresh ID to stderr before sending."
+    ),
+    Flag.optional
+  ),
+
   ...clientFlags,
   timeout: Flag.String("timeout").pipe(
     Flag.withMetavar("DURATION"),
@@ -137,11 +147,26 @@ export const mutationFlags = {
   ),
   noWait: Flag.Boolean("no-wait").pipe(
     Flag.withDescription(
-      "Answer once the control plane has recorded the request, without waiting for it to act."
+      "Print the operation ID for clankerbox operation follow without waiting for completion."
     ),
     Flag.withDefault(false)
   ),
 };
+
+export type MutationFlags = Command.Command.Config.Infer<typeof mutationFlags>;
+
+export const requestFor = Effect.fnUntraced(function* ({
+  requestId,
+}: MutationFlags) {
+  if (Option.isSome(requestId)) {
+    return requestId.value;
+  }
+
+  const generated = newRequestId();
+  yield* Console.error(`clankerbox: request ${generated}`);
+
+  return generated;
+});
 
 export type ClientFlags = Command.Command.Config.Infer<typeof clientFlags> & {
   readonly timeout?: Option.Option<string>;

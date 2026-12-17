@@ -147,13 +147,17 @@ describe("client", () => {
             yield* client.listHosts();
             yield* client.listMachines();
             yield* client.getCapacity();
-            const { id } = yield* client.createMachine(spec);
+
+            const {
+              machine: { id },
+            } = yield* client.createMachine(spec);
+
             yield* client.getMachine({ id });
             yield* client.startMachine({ id });
             yield* client.stopMachine({ id });
             yield* client.resizeMachine({ id, ...sizes });
             const op = yield* client.createSnapshot(webBuild);
-            yield* client.getSnapshotOperation({ id: op.id });
+            yield* client.getOperation({ id: op.id });
             yield* client.listSnapshots();
             yield* client.getSnapshot({ id: "web" });
             yield* client.deleteSnapshot({ id: "web" });
@@ -428,6 +432,7 @@ describe("client", () => {
           expect(error).toStrictEqual(
             new Unavailable({
               message: "no host answered",
+              requestId: error.requestId!,
               readOnly: true,
               action: "createMachine",
             })
@@ -509,7 +514,7 @@ describe("client", () => {
 
   describe("no reply", () => {
     it.effect(
-      "a mutation whose reply is lost is Unavailable, has no generated ID, and is not retried",
+      "a lost create reply has a request ID for lookup and is not retried",
       () =>
         Effect.gen(function* () {
           const stub = server();
@@ -524,7 +529,17 @@ describe("client", () => {
           expect(error).toMatchObject({ readOnly: false });
           expect(error).not.toHaveProperty("made");
           expect(stub.held()).toStrictEqual(["m-1"]);
-          expect(stub.calls).toStrictEqual(["machine.create"]);
+          const { requestId } = error;
+          expect.assert(requestId !== undefined);
+          expect(
+            yield* withClient(stub, (client) =>
+              client.lookupRequest({ requestId })
+            )
+          ).toMatchObject({ machine: { id: "m-1" } });
+          expect(stub.calls).toStrictEqual([
+            "machine.create",
+            "request.lookup",
+          ]);
         })
     );
 
@@ -544,13 +559,13 @@ describe("client", () => {
           expect(lost.message).toContain(requestId);
 
           const recovered = yield* withClient(stub, (client) =>
-            client.lookupSnapshotRequest({ requestId })
+            client.lookupRequest({ requestId })
           );
 
           expect(recovered.id).toBe("op-1");
           expect(stub.calls).toStrictEqual([
             "snapshot.create",
-            "snapshot.lookup",
+            "request.lookup",
           ]);
         })
     );
@@ -644,7 +659,7 @@ describe("client", () => {
     );
 
     it.effect(
-      "a mutation that outlasts the reply timeout is a lost reply, with no ID to read",
+      "a mutation that outlasts the reply timeout is a lost reply with its request ID",
       () =>
         Effect.gen(function* () {
           const silent = new Silent();
@@ -662,7 +677,7 @@ describe("client", () => {
           expect(error._tag).toBe("Unavailable");
           expect(retryable(error)).toBe(false);
           expect(error.message).toContain("timed out after 50ms");
-          expect(error.message).toContain("may have run: list machines");
+          expect(error.message).toContain("may have run: look up request");
         })
     );
 
@@ -768,6 +783,52 @@ describe("client", () => {
 
   describe("the wait on a machine", () => {
     it.effect(
+      "a replay uses the saved result even if operation reads are unavailable",
+      () =>
+        Effect.gen(function* () {
+          const input = { ...spec, requestId: "replay" };
+
+          const saved = {
+            id: "operation",
+            command: "create",
+            machine: machine("dev"),
+            status: "succeeded",
+          } as const;
+
+          expect(
+            yield* withClient(server({ savedCreate: saved }), (client) =>
+              client.createMachine(input)
+            )
+          ).toStrictEqual(saved);
+
+          const failed = {
+            ...saved,
+            status: "failed",
+            error: new Internal({ message: "failed to prepare" }),
+          } as const;
+
+          const replay = server({ savedCreate: failed });
+          expect(
+            yield* withClient(replay, (client) =>
+              Effect.flip(client.createMachine(input))
+            )
+          ).toMatchObject({
+            _tag: "Internal",
+            message: failed.error.message,
+            action: "createMachine",
+            requestId: input.requestId,
+            operationId: saved.id,
+            id: "dev",
+            made: "dev",
+          });
+          expect(
+            yield* withClient(replay, (client) => client.createMachine(input), {
+              noWait: true,
+            })
+          ).toStrictEqual(failed);
+        })
+    );
+    it.effect(
       "a mutation answers with the first rest it reads, sleeping for nothing",
       () =>
         Effect.gen(function* () {
@@ -777,13 +838,16 @@ describe("client", () => {
             client.createMachine(spec)
           );
 
-          expect(made).toMatchObject({
+          expect(made.machine).toMatchObject({
             id: "m-1",
             state: "running",
             desired: "running",
             phase: "settled",
           });
-          expect(stub.calls).toStrictEqual(["machine.create", "machine.get"]);
+          expect(stub.calls).toStrictEqual([
+            "machine.create",
+            "machine.operation",
+          ]);
         })
     );
 
@@ -809,11 +873,11 @@ describe("client", () => {
             withClient(stub, (client) => client.startMachine({ id: "dev" }))
           );
 
-          expect(answer.state, phase).toBe("running");
+          expect(answer.machine.state, phase).toBe("running");
           expect(stub.calls, phase).toStrictEqual([
             "machine.start",
-            "machine.get",
-            "machine.get",
+            "machine.operation",
+            "machine.operation",
           ]);
         }
       })
@@ -835,7 +899,7 @@ describe("client", () => {
           );
 
           expect([answers.map(({ id }) => id), stub.holds]).toStrictEqual([
-            ["dev", "op-1"],
+            ["command-1", "op-1"],
             [5, 5, 5],
           ]);
         })
@@ -859,49 +923,8 @@ describe("client", () => {
             )
           );
 
-          expect(resized).toMatchObject({ cpu: 4, state: "stopped" });
+          expect(resized.machine).toMatchObject({ cpu: 4, state: "stopped" });
         })
-    );
-
-    it.effect(
-      "a resize rests at its sizes under a wish asked after it, as any wish but a delete leaves it to run",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-
-          stub.script("dev", [
-            { desired: "stopped", phase: "resizing" },
-            { desired: "stopped", state: "stopped", phase: "settled" },
-          ]);
-
-          const resized = yield* ticking(
-            withClient(stub, (client) =>
-              client.resizeMachine({ id: "dev", ...sizes })
-            )
-          );
-
-          expect(resized).toMatchObject({ cpu: 4, desired: "stopped" });
-        })
-    );
-
-    it.effect("a resize a delete lands on is Superseded by it", () =>
-      Effect.gen(function* () {
-        const stub = server({ machines: [machine("dev")] });
-
-        stub.script("dev", [
-          {
-            desired: "deleted",
-            phase: "failed",
-            error: new Internal({ message: "the VM wouldn't go" }),
-          },
-        ]);
-
-        const error = yield* withClient(stub, (client) =>
-          Effect.flip(client.resizeMachine({ id: "dev", ...sizes }))
-        );
-
-        expect(error).toMatchObject({ _tag: "Superseded", by: "deleted" });
-      })
     );
 
     it.effect(
@@ -926,40 +949,6 @@ describe("client", () => {
         })
     );
 
-    it.effect("a rest at failed with no error is Internal", () =>
-      Effect.gen(function* () {
-        const stub = server({ machines: [machine("dev")] });
-
-        stub.script("dev", ["failed"]);
-
-        const error = yield* withClient(stub, (client) =>
-          Effect.flip(client.stopMachine({ id: "dev" }))
-        );
-
-        expect(error._tag).toBe("Internal");
-        expect(error.message).toContain("saying nothing");
-      })
-    );
-
-    it.effect("a rest at lost is Missing: it can only be deleted", () =>
-      Effect.gen(function* () {
-        const stub = server({ machines: [machine("dev")] });
-
-        stub.script("dev", ["lost"]);
-
-        const error = yield* withClient(stub, (client) =>
-          Effect.flip(client.startMachine({ id: "dev" }))
-        );
-
-        expect(error._tag).toBe("Missing");
-        expect(error).toMatchObject({
-          machine: "dev",
-          action: "startMachine",
-        });
-        expect(retryable(error)).toBe(false);
-      })
-    );
-
     it.effect(
       "a machine whose host can't be read tells nothing of the request, so the wait reads on",
       () =>
@@ -972,7 +961,7 @@ describe("client", () => {
             withClient(stub, (client) => client.createMachine(spec))
           );
 
-          expect(made.phase).toBe("settled");
+          expect(made.machine.phase).toBe("settled");
         })
     );
 
@@ -1001,91 +990,7 @@ describe("client", () => {
           expect(Duration.isLessThan(elapsed, Duration.minutes(3))).toBe(true);
         })
     );
-
-    it.effect(
-      "a later request's rest is Superseded, naming what it asked",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-
-          stub.script("dev", [
-            { desired: "stopped", state: "stopped", phase: "settled" },
-          ]);
-
-          const error = yield* withClient(stub, (client) =>
-            Effect.flip(client.startMachine({ id: "dev" }))
-          );
-
-          expect(error._tag).toBe("Superseded");
-          expect(error).toMatchObject({
-            by: "stopped",
-            action: "startMachine",
-            id: "dev",
-          });
-        })
-    );
-
-    it.effect("a later request wins over how the row failed", () =>
-      Effect.gen(function* () {
-        const stub = server({ machines: [machine("dev")] });
-
-        stub.script("dev", [
-          { desired: "stopped", phase: "failed", error: scriptFailed },
-        ]);
-
-        const error = yield* withClient(stub, (client) =>
-          Effect.flip(client.startMachine({ id: "dev" }))
-        );
-
-        expect(error).toMatchObject({ _tag: "Superseded", by: "stopped" });
-      })
-    );
-
-    it.effect("a row deleted during the wait is Superseded by the delete", () =>
-      Effect.gen(function* () {
-        const stub = server({ machines: [machine("dev")] });
-
-        stub.script("dev", ["starting", "gone"]);
-
-        const error = yield* ticking(
-          withClient(stub, (client) =>
-            Effect.flip(client.startMachine({ id: "dev" }))
-          )
-        );
-
-        expect(error._tag).toBe("Superseded");
-        expect(error).toMatchObject({
-          by: "deleted",
-          action: "startMachine",
-          id: "dev",
-        });
-      })
-    );
-
-    it.effect(
-      "a recorded row that already says deleted is Superseded at once, sending no read",
-      () =>
-        Effect.gen(function* () {
-          for (const noWait of [false, true]) {
-            const stub = server({
-              machines: [
-                machine("dev", { desired: "deleted", phase: "deleting" }),
-              ],
-            });
-
-            const error = yield* withClient(
-              stub,
-              (client) => Effect.flip(client.startMachine({ id: "dev" })),
-              { noWait }
-            );
-
-            expect(error).toMatchObject({ _tag: "Superseded", by: "deleted" });
-            expect(stub.calls).toStrictEqual(["machine.start"]);
-          }
-        })
-    );
   });
-
   describe("a delete", () => {
     it.effect("a delete waits for the row to go", () =>
       Effect.gen(function* () {
@@ -1097,13 +1002,13 @@ describe("client", () => {
           withClient(stub, (client) => client.deleteMachine({ id: "dev" }))
         );
 
-        expect(deleted).toBe("deleted");
+        expect(deleted).toMatchObject({ status: "succeeded" });
         expect(stub.held()).toStrictEqual([]);
         expect(stub.calls).toStrictEqual([
           "machine.delete",
-          "machine.get",
-          "machine.get",
-          "machine.get",
+          "machine.operation",
+          "machine.operation",
+          "machine.operation",
         ]);
       })
     );
@@ -1127,7 +1032,11 @@ describe("client", () => {
             ])
           );
 
-          expect(deleted).toStrictEqual(["deleted", "absent", "deleted"]);
+          expect(deleted).toMatchObject([
+            { status: "succeeded" },
+            "absent",
+            { status: "succeeded" },
+          ]);
         })
     );
 
@@ -1150,30 +1059,6 @@ describe("client", () => {
         expect(error.message).toBe("the VM wouldn't go");
         expect(error).toMatchObject({ action: "deleteMachine", id: "dev" });
       })
-    );
-
-    it.effect(
-      "a delete reads on through a host it can't read, and through a step it cut short, whose failure isn't the delete's",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-
-          stub.script("dev", [
-            {
-              desired: "deleted",
-              phase: "deleting",
-              error: new Internal({ message: "the disk didn't grow" }),
-            },
-            "waiting",
-            "gone",
-          ]);
-
-          const deleted = yield* ticking(
-            withClient(stub, (client) => client.deleteMachine({ id: "dev" }))
-          );
-
-          expect(deleted).toBe("deleted");
-        })
     );
 
     it.effect(
@@ -1255,9 +1140,7 @@ describe("client", () => {
                   const { id } = yield* client.createSnapshot(webBuild);
                   yield* client.deleteSnapshot({ id: "web" });
 
-                  return yield* Effect.flip(
-                    client.followSnapshotOperation({ id })
-                  );
+                  return yield* Effect.flip(client.followOperation({ id }));
                 }),
               { noWait: true }
             )
@@ -1265,7 +1148,7 @@ describe("client", () => {
 
           expect(error).toMatchObject({
             _tag: "ScriptFailed",
-            action: "getSnapshotOperation",
+            action: "getOperation",
             id: "op-1",
           });
         })
@@ -1285,7 +1168,10 @@ describe("client", () => {
             withClient(stub, (client) => client.startMachine({ id: "dev" }))
           );
 
-          expect(started).toMatchObject({ state: "running", phase: "settled" });
+          expect(started.machine).toMatchObject({
+            state: "running",
+            phase: "settled",
+          });
         })
     );
 
@@ -1322,7 +1208,7 @@ describe("client", () => {
     it.effect("a read between outages starts the outage over", () =>
       Effect.gen(function* () {
         const slowRead = Duration.seconds(10);
-        const stub = server({ answerAfter: { getMachine: slowRead } });
+        const stub = server({ answerAfter: { getOperation: slowRead } });
 
         const downs = Array.from(
           {
@@ -1341,7 +1227,7 @@ describe("client", () => {
           Duration.seconds(1)
         );
 
-        expect(made.phase).toBe("settled");
+        expect(made.machine.phase).toBe("settled");
       })
     );
 
@@ -1363,7 +1249,7 @@ describe("client", () => {
                 Effect.flip(client.startMachine({ id: "dev" }))
               );
 
-              while (!stub.calls.includes("machine.get")) {
+              while (!stub.calls.includes("machine.operation")) {
                 yield* TestClock.withLive(Effect.sleep(Duration.millis(1)));
               }
 
@@ -1433,12 +1319,12 @@ describe("client", () => {
           );
 
           expect(answers).toMatchObject({
-            created: { phase: "observing" },
-            started: { phase: "observing", desired: "running" },
-            stopped: { phase: "observing", desired: "stopped" },
-            resized: { phase: "observing", cpu: 4 },
+            created: { status: "pending", machine: { id: "m-1" } },
+            started: { command: "start", status: "pending" },
+            stopped: { command: "stop", status: "pending" },
+            resized: { command: "resize", status: "pending" },
+            deleted: { command: "delete", status: "pending" },
             built: { status: "building" },
-            deleted: "deleted",
           });
           expect(stub.holds).toStrictEqual([]);
         })

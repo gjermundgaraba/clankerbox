@@ -7,9 +7,11 @@ description: Model-check, with TLA+ and TLC, that a clankerbox machine request's
 
 ## What it proves
 
-**Property.** When a client's wait on `start`, `stop`, `delete` or a
-create ends in success, the VM is what the request asked for. A `Superseded`
-answer names something another request asked for. A failed create leaves no VM
+**Property.** When the server records success for a create, start, stop
+or delete, the VM is what that request asked for. Only one command can be
+pending. A competing request gets `Busy`, not a turn in a queue. The client
+reads its own command's saved outcome even after another command has finished.
+A failed create leaves no VM
 behind, however late an old delivery arrives. An operation runs once, however
 often it is delivered. Every request gets an answer. All of that holds with the
 control plane killed at any moment, the host restarted, the link cut, and
@@ -43,9 +45,10 @@ TLC checks these invariants on every reachable state:
 
 | Invariant            | In plain words                                                                                       |
 | -------------------- | ---------------------------------------------------------------------------------------------------- |
-| `AnswerTrue`         | A success answer finds the VM as asked: running, stopped, gone                                      |
+| `AnswerTrue`         | Success records the VM as asked at completion: running, stopped, gone                                      |
 | `RestTrue`           | A row resting `settled` with no operation holds the VM it says, unless it drifted since a decided read |
-| `SupersededHonest`   | `Superseded` names what another request asked for, never the request's own                           |
+| `OneCommand` | The machine has at most one pending command |
+| `RestConfirmed` | A settled machine entered rest on a host read, never a step report alone |
 | `NoOrphan`           | A failed create once undone, and a deleted machine, leave no VM but one that landed late             |
 | `Tombstoned`         | Once the row went or rests undone after the create, the host keeps a tombstone of its instance, across restarts |
 | `OnceOnly`           | Each operation runs once, however often it is delivered                                              |
@@ -57,8 +60,8 @@ TLC checks these invariants on every reachable state:
 
 Only `Drifting.cfg` sets `Drifts` and `LandsLate`. Elsewhere no VM drifts or
 lands late, so `RestTrue` and `NoOrphan` keep their whole strength there. Under
-`Drifting.cfg`, `AnswerTrue` excuses two answers, and only these, as the client
-answers from the row's phase and neither fault is in the row yet: an answer that
+`Drifting.cfg`, `AnswerTrue` excuses two answers, and only these, as the result
+is recorded from the row's phase and neither fault is in the row yet: an answer that
 the machine runs, to a request made before its VM drifted stopped, given before
 a read that saw the drift was decided; and an answer that the machine is gone,
 given while a VM that landed late awaits the sweep. Once the sweep deletes that
@@ -104,14 +107,14 @@ A pass covers this scope, and only it:
 
 - **One machine**, created once. Snapshot operations and resize
   are out, so a resize operation's `to`, a resize's stop and
-  start of a running machine, and a failing step giving way to a resize owed,
+  start of a running machine, and recovery of actual sizes after a lost resize,
   rest on `apps/server/tests`. A make's report may
   say it prepared the machine, as a copy's does, so the row rests with no start;
   `CanSend` checks whether its inputs are still available.
 - **The table holds what the model holds of a row**: its leaf, wish, `prepared`
   and whether it has an error, and a make's report that it prepared the
   machine. A key it lacks is an event the chart leaves unhandled. `resize`,
-  `sized`, `ran`, `adopted`, a report's `move` and the rest of what a report
+  `ran`, `adopted`, a report's `move` and the rest of what a report
   tells rest on `machine-chart.test.ts`.
 - **`MachineAnswers.cfg`**: one client beside the creator, with one of each
   fault: a step or read that fails, a control plane crash, a partition, a host
@@ -123,9 +126,7 @@ A pass covers this scope, and only it:
   checked here.
 - **`ThreeClients.cfg`**: three clients beside the creator, with no fault, and
   five operations. Every invariant holds over every reachable state. A run
-  takes about 90 seconds. It is the one config where two cuts let a stale
-  request land, which an answer of `lost` for a cut step never delivered breaks
-  within seconds.
+  includes three callers racing for the next command after a success.
 - **Both at once is out of reach.** When last tried, two clients with every
   fault ran for about 40 minutes, past 150 million distinct states, with no
   violation and its queue still growing, and was stopped. That is evidence, not
@@ -164,9 +165,10 @@ A pass covers this scope, and only it:
   one scope here. A fence per scope is the same for one machine.
 - **Only a definite failure moves a row.** The move to another host on
   `Capacity` is out; the model's create has one host.
-- **A client's read fails with the link.** `Shown` is `waiting` only when the
-  link is cut, though the code also shows it when the runtime can't read one
-  machine. That read's fault reaches `Read`, which writes nothing either way.
+- **One operation per accepted request.** A pending command becomes
+  `ready` inside the same transition that writes the terminal row or removes
+  it. `Answer` reads that result later. Request fingerprints, replay by ID,
+  expiry and a wait ending on an outage rest on tests.
 - **A step may begin over a cut link.** `Decide` records a make or a delete with
   the boot it last knew, where a loop reads the host first for the boot its `read`
   event carries, and rests when it can't. The model is the wider of the two.
@@ -181,7 +183,7 @@ A pass says nothing of these, which rest on tests or on nothing:
   publication, resize, placement and a move on `Capacity`,
   a host of another release or contract, and every other machine's loop are
   out.
-- **No clock.** The two minutes a wait reads on before `Unavailable`, a failed
+- **No clock.** The two minutes a wait reads on before `Unavailable`, a command's seven days, a failed
   row's day and a tombstone's day are out: the model's faults end,
   and its fairness answers every request.
 - **Drift and a late make only on `Drifting.cfg`,** without a crash, a
@@ -199,8 +201,8 @@ Each model part stands for this code:
 | `Phase`, `IsStep`                | `machine-chart.ts` `machineChart.phaseOf`, a leaf's `step`                 |
 | `Wants`                          | `machine-chart.ts` `wants`, for a cut and for a failure                    |
 | `Decide`                         | `machine-chart.ts` `read`; `machines.ts` `looking`; `store.advance`        |
-| `Create`                         | `apps/server/src/machines.ts` `plan`, `store.insertMachine`, `store.acceptBuild`                |
-| `Request`                        | `machine-chart.ts` `ask`, `delete`; `machines.ts` `asked`; `driver.ts` `recording` |
+| `Create`                         | `apps/server/src/machines.ts` `plan`, `store.submit`, `store.acceptBuild`                |
+| `Request`                        | `machine-chart.ts` `ask`, `delete`; `commands.ts` `commandOn`; `store.submit` |
 | `Read`                           | `machine-view.ts` `stateOf`                                                |
 | `Send`, `Cut`                    | `apps/server/src/operations.ts` `poll`                                     |
 | `Collect`                        | `machine-chart.ts` `reported`, `lost`; `machines.ts` `following`; `operations.ts` `poll`, `collect`; `store.advance` |
@@ -212,8 +214,8 @@ Each model part stands for this code:
 | `Drift`                          | a provider stopping a machine unasked; the fake runtime's `drift` hook     |
 | `LandLate`                       | a provider making a machine whose answer was lost; the fake's `landLate` hook |
 | `hostKeepsTombstone`, `AdapterTombstoneSweep` | boat's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/boat/tombstones.ts` `bury`, `refuse` and its sweep |
-| `Shown`                          | `machine-view.ts` `phaseShown`, in `Machines.get` and `list`               |
-| `Answer`                         | `packages/sdk/src/client.ts` `machineRest`, `gone`, `kept`, `answerOf` |
+| `Outcome`, `Complete` | `commands.ts` `outcomeOf` and `platform/sqlite.ts` `complete` |
+| `Answer` | `packages/sdk/src/client.ts` `follow`, `finished` |
 
 A change to the chart needs no change here: rerun `check.sh`, which exports it.
 When any other covered function changes, update the matching action so the model
@@ -246,15 +248,15 @@ change.
 | Break                                                                          | In    | Config               | Violated             |
 | ------------------------------------------------------------------------------ | ----- | -------------------- | -------------------- |
 | `ask-keeps-rest`: `ask` leaves the row at rest                                 | chart | `TwoClients.cfg`     | `RestTrue`           |
-| `start-rests`: a start's report rests the row settled without a new read       | chart | `TwoClients.cfg`     | `RestTrue`           |
-| `read-fails-rests`: a read that fails writes a rest                            | chart | `MachineAnswers.cfg` | `RestTrue`           |
-| `prepared-make-rests`: a prepared make's report rests the row settled without a read | chart | `TwoClients.cfg` | `RestTrue`         |
+| `start-rests`: a start's report rests the row settled without a new read       | chart | `TwoClients.cfg`     | `RestConfirmed`           |
+| `read-fails-rests`: a read that fails writes a rest                            | chart | `MachineAnswers.cfg` | `RestConfirmed`           |
+| `prepared-make-rests`: a prepared make's report rests the row settled without a read | chart | `TwoClients.cfg` | `RestConfirmed`         |
 | `skip-undo`: a failed make skips undoing and rests undone                      | chart | `MachineAnswers.cfg` | `Tombstoned`         |
 | `silent-failure`: failing a step records no error                              | chart | `MachineAnswers.cfg` | `FailedSays`         |
 | `report-enters-step`: a report enters a leaf with a step                       | chart | `TwoClients.cfg`     | `OpIsState`          |
 | `no-fence`: the host accepts any delivery, with no sequence or boot fence      | model | `TwoClients.cfg`     | `OnceOnly`           |
 | `answers-unrested`: a client answers without waiting for rest                  | model | `TwoClients.cfg`     | `AnswerTrue`         |
-| `superseded-names-own`: `Superseded` names what the client asked               | model | `TwoClients.cfg`     | `SupersededHonest`   |
+| `allow-overlap`: accept a second request while a command is pending | model | `TwoClients.cfg` | `OneCommand` |
 | `make-never-given-up`: a make the host never got is never given up             | model | `MachineAnswers.cfg` | deadlock             |
 | `restart-unnoticed`: a host restart isn't noticed                              | model | `MachineAnswers.cfg` | `AllAnswered`        |
 | `no-sweep`: the sweep never runs                                               | model | `Drifting.cfg`       | `EventuallyNoOrphan` |
@@ -276,16 +278,7 @@ A break of the chart's `read` that rests a stopped machine settled fails
 `RestTrue` before any liveness, so `drift-ignored` keeps the recheck turning
 and has it never see the VM.
 
-Two breaks pass, on purpose, and `breaks.ts` fails if they stop passing.
-
-`no-overtaken` rests every failure `failed`, also of a step no longer wanted, and
-broke nothing over `MachineAnswers.cfg`, with `AllAnswered`. So a report's `wants`
-is a product rule and not safety: the machine moves to what is asked in place of
-a client reading a failure of what it no longer wants. A failure reads what is
-asked now: a wish that goes stopped, running, stopped during a stop that fails
-rests failed with its error, and a repeated request answers that failure with no
-more tries. `TwoClients.cfg` injects no failure, so this break only counts on the
-full config.
+One break passes on purpose, and `breaks.ts` fails if it stops passing.
 
 `stop-keeps-prepared` leaves `prepared` set across a stop. It broke nothing here,
 as `ask` clears it for a start in the write that records the request, and the
@@ -296,11 +289,6 @@ leaves rest in that write, and a VM changes only under an operation, so a read
 from before a request is still true of the VM when it is decided. No invariant
 needed more. A drift is the one change outside an operation, and `RestTrue`
 excuses it only until a read taken after it is decided.
-
-`Shown` has no such row. A client that reads the stored phase, or that reads
-`waiting` over a failed row, gets a different answer, and no invariant reads the
-difference: both ran clean over both configs. `apps/server/tests/machines.test.ts`
-holds what it shows.
 
 Repeat this kind of break whenever you add an invariant. A check you haven't
 seen fail proves nothing.

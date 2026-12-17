@@ -68,7 +68,24 @@ memoryMiB: 2048
 diskGiB: 20
 YAML
 
+native_copy() {
+  local copy
+  copy=$(sudo find "$state/copies" -mindepth 1 -maxdepth 1 -type d)
+  sudo test -s "$copy/machine.smolmachine" || return 1
+  echo "$copy"
+}
+
+wait_until_reclaimed() {
+  for _ in $(seq 60); do
+    if sudo test ! -e "$1"; then return; fi
+    sleep 1
+  done
+  echo "Snapshot copy still present: $1" >&2
+  return 1
+}
+
 cb snapshot build "$dir/web.yaml"
+original=$(native_copy)
 create() { cb create --snapshot web --cpu 2 --memory-mib 2048 --disk-gib 20 --json | jq -er .id; }
 first=$(create)
 cb exec "$first" -- sh -c 'echo root-marker > /root/marker && mkdir -p /workspace && echo workspace-marker > /workspace/marker && sync'
@@ -79,7 +96,11 @@ second=$(create)
 test "$first" != "$second"
 cb exec "$second" -- sh -c 'test ! -e /root/marker && test ! -e /workspace/marker && echo private > /root/marker && sync'
 cb stop "$second"
+cb snapshot build "$dir/web.yaml"
+wait_until_reclaimed "$original"
+replacement=$(native_copy)
 cb snapshot delete web
+wait_until_reclaimed "$replacement"
 
 stop "$server"
 start_server
@@ -91,5 +112,23 @@ cb delete "$first"
 
 cb start "$second"
 test "$(cb exec "$second" -- cat /root/marker)" = private
+echo "Two machines kept independent edits across snapshot replacement, deletion and restart"
+
+cb stop "$second"
+sm() {
+  sudo env HOME="$state/smolvm" SMOLVM_DATA_DIR="$state/smolvm" SMOLVM_USAGE=0 "$prefix/smolvm" machine "$@"
+}
+native=$(sm ls --json | jq -er --arg id "$second" '.[] | .name | select(startswith("cbx-" + $id + "-"))')
+vm=$(sm data-dir --name "$native")
+[[ "$vm" == "$state/"* ]]
+disk=$(sudo find "$vm" -maxdepth 1 \( -name storage.qcow2 -o -name storage.raw \))
+sudo mv "$disk" "$state/held-storage"
+sm status --name "$native" --json | jq -e '.state == "stopped"'
+cb get "$second" --json | jq -e '.state == "missing"'
+if cb start "$second" --json > "$dir/start.json"; then exit 1; fi
+jq -e '.error.tag == "Missing"' "$dir/start.json"
+sudo test ! -e "$vm/storage.qcow2"
+sudo test ! -e "$vm/storage.raw"
 cb delete "$second"
-echo "Two machines kept independent edits across snapshot deletion and restart"
+sudo test ! -e "$vm"
+echo "A machine without its disk refused to start and could still be deleted"

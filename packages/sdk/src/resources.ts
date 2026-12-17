@@ -249,6 +249,24 @@ export const SnapshotOperation = Schema.Struct({
 
 export type SnapshotOperation = typeof SnapshotOperation.Type;
 
+/** The command’s progress or its saved result, not a live read. Use getMachine for its current state. */
+export const MachineOperation = Schema.Struct({
+  id: Schema.String,
+  command: Schema.Literals(["create", "start", "stop", "resize", "delete"]),
+  machine: Machine,
+  status: Schema.Literals(["pending", "succeeded", "failed"]),
+  error: Schema.optionalKey(HostError),
+}).annotate({ identifier: "MachineOperation" });
+
+export type MachineOperation = typeof MachineOperation.Type;
+
+export const OperationResult = Schema.Union([
+  SnapshotOperation,
+  MachineOperation,
+]);
+
+export type OperationResult = typeof OperationResult.Type;
+
 /**
  * An operator's view of a host: `up` with what it reported, `draining` when placement passes it
  * over, `unreachable` with why, or `incompatible`, one that answers but of another release or in
@@ -405,6 +423,7 @@ export const SnapshotRequest = Schema.Struct({
 export type SnapshotRequest = typeof SnapshotRequest.Type;
 
 export const CreateRequest = Schema.Struct({
+  requestId: Schema.optionalKey(RequestId),
   snapshot: Name,
   ...Sizes.fields,
   ...labelled,
@@ -470,6 +489,10 @@ export const Executed = Schema.Struct({
 
 export type Executed = typeof Executed.Type;
 
-export const ResizeRequest = Schema.Struct({ id: Name, ...Sizes.fields });
+export const ResizeRequest = Schema.Struct({
+  requestId: Schema.optionalKey(RequestId),
+  id: Name,
+  ...Sizes.fields,
+});
 
 export type ResizeRequest = typeof ResizeRequest.Type;

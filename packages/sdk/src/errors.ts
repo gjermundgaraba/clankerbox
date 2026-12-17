@@ -2,6 +2,7 @@ import { Match, Predicate, Record, Schema } from "effect";
 
 const where = {
   requestId: Schema.optionalKey(Schema.String),
+  operationId: Schema.optionalKey(Schema.String),
   action: Schema.optionalKey(Schema.String),
   id: Schema.optionalKey(Schema.String),
   made: Schema.optionalKey(Schema.String),
@@ -49,19 +50,18 @@ export const Desired = Schema.Literals(["running", "stopped", "deleted"]);
 
 export type Desired = typeof Desired.Type;
 
-/**
- * A later request on the machine replaced this one before the host got there: `by` is what that
- * request asked for. The machine's own state says where it is now. The client makes it, from what
- * its wait reads; the control plane never answers it.
- */
-export class Superseded extends Schema.TaggedError<
-  Superseded,
+/** Another lifecycle change is in progress. Follow operationId before trying again. */
+export class Busy extends Schema.TaggedError<
+  Busy,
   { readonly brand: unique symbol }
->()("Superseded", {
-  message: Schema.String,
-  ...where,
-  by: Desired,
-}) {}
+>()(
+  "Busy",
+  {
+    message: Schema.String,
+    ...where,
+  },
+  { httpApiStatus: 409 }
+) {}
 
 /** No host offers `base`. */
 export class NotOffered extends Schema.TaggedError<
@@ -157,7 +157,7 @@ export class ScriptFailed extends Schema.TaggedError<
   { httpApiStatus: 422 }
 ) {}
 
-/** A full host may free up. A terminal build failure needs a fresh request ID. */
+/** A full host may free up. A terminal failure needs a fresh request ID. */
 export class Capacity extends Schema.TaggedError<
   Capacity,
   { readonly brand: unique symbol }
@@ -228,11 +228,10 @@ export const HostError = Schema.Union(hostErrors);
 
 export type HostError = typeof HostError.Type;
 
-export const clankerboxErrors = [...hostErrors, Superseded] as const;
+export const clankerboxErrors = [...hostErrors, Busy] as const;
 
 /**
- * What a client's call fails with: what the control plane answers, and `Superseded`, which the
- * client makes. Each carries, where known: `action`, which the client sets; `id`, the resource the
+ * What a client's call fails with: what the control plane answers or the client discovers waiting. Each carries, where known: `action`, which the client sets; `id`, the resource the
  * error is about, which the control plane sets on `NotFound` and `Conflict` and the client sets to
  * the call's subject otherwise; and `made`, the generated machine ID on a failure while waiting for a recorded create.
  */
@@ -263,7 +262,7 @@ export const retryable = (error: ClankerboxError): boolean =>
       Invalid: () => false,
       NotFound: () => false,
       Conflict: () => false,
-      Superseded: () => false,
+      Busy: () => false,
       NotOffered: () => false,
       NotBuilt: () => false,
       NotMade: () => false,

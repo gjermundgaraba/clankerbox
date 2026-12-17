@@ -20,15 +20,12 @@ import { testTls } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import { Duration, Effect, Exit, Fiber, Option, Result, Scope } from "effect";
 import { expect } from "vite-plus/test";
 
-import { machineChart } from "../src/machine-chart.ts";
-import { standard, doubled, expanded } from "./resources.ts";
+import { standard, doubled } from "./resources.ts";
 import {
-  applying,
   at,
   clientOf,
   eventually,
   hostKeySetup,
-  patched,
   pause,
   request,
   seed,
@@ -141,10 +138,6 @@ const served = ({
       machine,
       row,
       rows: plane.store.machines,
-      beforeNextAsk: (name: string) =>
-        patched(plane.store, name, { prepared: true }),
-      afterNextAsk: (name: string) =>
-        eventually(row(name), ({ prepared }) => !prepared),
       rests: (id: string) =>
         eventually(machine(id), ({ phase }) => phase === "settled"),
     };
@@ -175,6 +168,34 @@ const failedId = (error: { readonly made?: string }) => {
   return error.made!;
 };
 
+const lostResize = Effect.gen(function* () {
+  const { asking, client, fake, host, machine } = yield* served({
+    runtime: { runtime: { ramBudgetMib: 8192 } },
+  });
+
+  const {
+    machine: { id: dev },
+  } = yield* client.createMachine(request);
+
+  yield* client.stopMachine({ id: dev });
+
+  const { entered } = fake.holdNext("resize");
+
+  yield* asking.resizeMachine({ id: dev, ...doubled });
+  yield* entered;
+  fake.resizedTo(dev, { ...doubled, diskGiB: 149 });
+  fake.failNext("sizes", new Internal({ message: "status failed" }));
+
+  const restarted = yield* restartedHost(host);
+
+  const shown = yield* eventually(
+    machine(dev),
+    ({ phase }) => phase === "failed"
+  );
+
+  return { dev, client, asking, fake, machine, shown, restarted };
+});
+
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
     "a create from a snapshot runs no setup, then preparation, and answers once the machine runs as asked",
@@ -182,7 +203,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake } = yield* served({ setup: installsStart });
 
-        const made = yield* client.createMachine(request);
+        const { machine: made } = yield* client.createMachine(request);
 
         const root = fake.root(made.id) ?? "";
 
@@ -224,7 +245,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
           const afterBuild = yield* hooksRun(dir);
 
-          const { id: dev } = yield* client.createMachine(request);
+          const {
+            machine: { id: dev },
+          } = yield* client.createMachine(request);
+
           yield* client.stopMachine({ id: dev });
           yield* client.startMachine({ id: dev });
           yield* client.deleteMachine({ id: dev });
@@ -246,9 +270,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           hookTimeoutSeconds: 1,
         });
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
 
-        const stopped = yield* client.stopMachine({ id: dev });
+        const { machine: stopped } = yield* client.stopMachine({ id: dev });
 
         expect(stopped).toMatchObject({ state: "stopped", phase: "settled" });
         expect(fake.machines.get(dev)?.state).toBe("stopped");
@@ -315,13 +341,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake } = yield* served({ setup: installsStart });
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         fake.calls.length = 0;
 
-        const started = yield* client.startMachine({ id: dev });
+        const { machine: started } = yield* client.startMachine({ id: dev });
 
         expect(at(started)).toStrictEqual(["running", "running", "settled"]);
         expect(fake.calls).toStrictEqual([
+          `sizes ${dev}`,
           `start ${dev}`,
           `exec ${dev}`,
           `exec ${dev}`,
@@ -338,11 +368,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, rows } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         fake.calls.length = 0;
 
-        const stopped = yield* client.stopMachine({ id: dev });
-        const started = yield* client.startMachine({ id: dev });
+        const { machine: stopped } = yield* client.stopMachine({ id: dev });
+        const { machine: started } = yield* client.startMachine({ id: dev });
 
         yield* client.deleteMachine({ id: dev });
 
@@ -351,6 +384,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(fake.calls).toStrictEqual([
           `exec ${dev}`,
           `stop ${dev}`,
+          `sizes ${dev}`,
           `admit ${dev}`,
           `start ${dev}`,
           `exec ${dev}`,
@@ -367,11 +401,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const { client, fake } = yield* served();
 
-      const { id: dev } = yield* client.createMachine(request);
+      const {
+        machine: { id: dev },
+      } = yield* client.createMachine(request);
+
       yield* client.stopMachine({ id: dev });
       fake.calls.length = 0;
 
-      const again = yield* client.stopMachine({ id: dev });
+      const { machine: again } = yield* client.stopMachine({ id: dev });
 
       expect(at(again)).toStrictEqual(["stopped", "stopped", "settled"]);
       expect(fake.calls).toStrictEqual([]);
@@ -382,7 +419,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const { client, fake, machine } = yield* served();
 
-      const { id: dev } = yield* client.createMachine(request);
+      const {
+        machine: { id: dev },
+      } = yield* client.createMachine(request);
+
       fake.machines.clear();
 
       const got = yield* machine(dev);
@@ -401,7 +441,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { asking, client, fake } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: dev });
 
         const starting = fake.holdNext("start");
@@ -440,7 +483,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { asking, client, fake } = yield* served();
         const making = fake.holdNext("create");
 
-        const { id: dev } = yield* asking.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* asking.createMachine(request);
+
         yield* making.entered;
 
         const holding = (holdSeconds: number) =>
@@ -472,8 +518,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const { client, fake } = yield* served();
 
-      const { id: a } = yield* client.createMachine(request);
-      const { id: b } = yield* client.createMachine(request);
+      const {
+        machine: { id: a },
+      } = yield* client.createMachine(request);
+
+      const {
+        machine: { id: b },
+      } = yield* client.createMachine(request);
+
       fake.observed.length = 0;
 
       const listed = yield* client.listMachines();
@@ -492,8 +544,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, machine } = yield* served();
 
-        const { id: a } = yield* client.createMachine(request);
-        const { id: b } = yield* client.createMachine(request);
+        const {
+          machine: { id: a },
+        } = yield* client.createMachine(request);
+
+        const {
+          machine: { id: b },
+        } = yield* client.createMachine(request);
+
         fake.failNextObserve(new Internal({ message: "tart list exited 1" }));
 
         const listed = yield* client.listMachines();
@@ -514,7 +572,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           recheck: Duration.millis(200),
         });
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         unready(fake, dev);
         fake.calls.length = 0;
 
@@ -531,7 +592,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         turned(fake, dev, "running");
 
-        const stopped = yield* Fiber.join(stop);
+        const { machine: stopped } = yield* Fiber.join(stop);
 
         expect(at(unread)).toStrictEqual(["unknown", "stopped", "waiting"]);
         expect(whileUnread).toStrictEqual([]);
@@ -551,7 +612,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const keys = fake.holdNext("exec");
 
-        const { id: dev } = yield* asking.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* asking.createMachine(request);
+
         yield* keys.entered;
         unready(fake, dev);
         yield* keys.release;
@@ -579,11 +643,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, machine } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         fake.dieNextObserve();
 
         const died = yield* machine(dev);
-        const stopped = yield* client.stopMachine({ id: dev });
+        const { machine: stopped } = yield* client.stopMachine({ id: dev });
 
         expect([died.state, at(stopped)]).toStrictEqual([
           "unknown",
@@ -598,7 +665,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, machine } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: dev });
         fake.dieNext("admit", "admit blew up");
 
@@ -618,8 +688,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake } = yield* served();
 
-        const { id: a } = yield* client.createMachine(request);
-        const { id: b } = yield* client.createMachine(request);
+        const {
+          machine: { id: a },
+        } = yield* client.createMachine(request);
+
+        const {
+          machine: { id: b },
+        } = yield* client.createMachine(request);
+
         unready(fake, a);
 
         const listed = yield* client.listMachines();
@@ -641,13 +717,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* seed(client, { ...web, name: "plain" });
 
-        const plain = yield* client.createMachine({
+        const { machine: plain } = yield* client.createMachine({
           ...request,
           snapshot: "plain",
         });
 
-        const made = yield* client.createMachine(request);
-        const stopped = yield* client.stopMachine({ id: made.id });
+        const { machine: made } = yield* client.createMachine(request);
+        const { machine: stopped } = yield* client.stopMachine({ id: made.id });
 
         fake.machines.clear();
 
@@ -675,13 +751,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake } = yield* served({ setup: installsStart });
 
-        const { id: gone } = yield* client.createMachine(request);
+        const {
+          machine: { id: gone },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: gone });
         fake.machines.clear();
         yield* Effect.flip(client.startMachine({ id: gone }));
 
-        const made = yield* client.createMachine(request);
-        const { id: idle } = yield* client.createMachine(request);
+        const { machine: made } = yield* client.createMachine(request);
+
+        const {
+          machine: { id: idle },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: idle });
         fake.failNextObserve(new Internal({ message: "host frozen" }));
 
@@ -765,13 +848,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, machine } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: dev });
         fake.failNext("admit", new Capacity({ message: "no room" }));
 
         const error = yield* Effect.flip(client.startMachine({ id: dev }));
         const got = yield* machine(dev);
-        const retried = yield* client.startMachine({ id: dev });
+        const { machine: retried } = yield* client.startMachine({ id: dev });
 
         expect(error._tag).toBe("Capacity");
         expect([...at(got), got.error?._tag]).toStrictEqual([
@@ -841,7 +927,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, host, machine } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* host.operations.run({
           id: "from-another-store",
           boot: host.operations.boot,
@@ -861,40 +950,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "stopped",
           "settled",
         ]);
-      })
-  );
-
-  it.effect(
-    "a delete that lands during a step that fails answers deleted, as the failure isn't the delete's",
-    () =>
-      Effect.gen(function* () {
-        const { asking, client, fake, row } = yield* served();
-
-        const { id: dev } = yield* client.createMachine(request);
-        yield* client.stopMachine({ id: dev });
-
-        fake.failNext(
-          "resize",
-          new Internal({ message: "the disk didn't grow" })
-        );
-
-        const { entered, release } = fake.holdNext("sizes");
-
-        yield* asking.resizeMachine({ id: dev, ...doubled });
-        yield* entered;
-
-        const deleting = yield* Effect.forkChild(
-          client.deleteMachine({ id: dev })
-        );
-
-        yield* eventually(
-          row(dev),
-          ({ state }) => state === "deleting.draining"
-        );
-        yield* release;
-
-        expect(yield* Fiber.join(deleting)).toBe("deleted");
-        expect(fake.machines.has(dev)).toBe(false);
       })
   );
 
@@ -938,7 +993,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           failedRowsLast: Duration.millis(1),
         });
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         fake.failNext("stop", new Internal({ message: "guest didn't flush" }));
         yield* Effect.flip(client.stopMachine({ id: dev }));
         yield* Effect.sleep(Duration.millis(200));
@@ -955,7 +1013,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { release, entered } = fake.holdNext("admit");
 
         fake.failNext("create", new Internal({ message: "krun EINVAL" }));
-        const { id: dev } = yield* asking.createMachine(request);
+
+        const {
+          machine: { id: dev },
+        } = yield* asking.createMachine(request);
+
         yield* entered;
         yield* release;
 
@@ -971,12 +1033,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, rows } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: dev });
         fake.failNext("start", new Internal({ message: "crun create failed" }));
         yield* Effect.flip(client.startMachine({ id: dev }));
 
-        const stopped = yield* client.stopMachine({ id: dev });
+        const { machine: stopped } = yield* client.stopMachine({ id: dev });
 
         fake.failNext("stop", new Internal({ message: "guest didn't flush" }));
 
@@ -1013,7 +1078,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, machine } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: dev });
         fake.machines.clear();
         fake.calls.length = 0;
@@ -1033,243 +1101,66 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a stop sent while a start boots cuts the start short: the start is Superseded",
+    "competing lifecycle changes are Busy; a repeated request follows its own result",
     () =>
       Effect.gen(function* () {
-        const { client, fake } = yield* served();
+        const { client, asking, fake } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
-        yield* client.stopMachine({ id: dev });
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
 
-        const { entered, release } = fake.holdNext("start");
-
-        const starting = yield* Effect.forkChild(
-          Effect.flip(client.startMachine({ id: dev }))
-        );
-
-        yield* entered;
-
-        const stopped = yield* client.stopMachine({ id: dev });
-        const start = yield* Fiber.join(starting);
-
-        yield* release;
-
-        expect(start).toMatchObject({ _tag: "Superseded", by: "stopped" });
-        expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
+        yield* client.stopMachine({ id });
+        const boot = fake.holdNext("start");
+        const input = { id, requestId: "resume" };
+        const accepted = yield* asking.startMachine(input);
+        yield* boot.entered;
+        expect(yield* Effect.flip(asking.stopMachine({ id }))).toMatchObject({
+          _tag: "Busy",
+          operationId: accepted.id,
+        });
+        expect(yield* Effect.flip(asking.startMachine({ id }))).toMatchObject({
+          _tag: "Busy",
+        });
+        expect(
+          yield* Effect.flip(asking.resizeMachine({ id, ...doubled }))
+        ).toMatchObject({ _tag: "Busy" });
+        expect(yield* Effect.flip(asking.deleteMachine({ id }))).toMatchObject({
+          _tag: "Busy",
+        });
+        expect(yield* Effect.flip(asking.stopMachine(input))).toMatchObject({
+          _tag: "Conflict",
+        });
+        yield* boot.release;
+        const completed = yield* client.startMachine(input);
+        yield* client.stopMachine({ id });
+        expect(
+          yield* client.lookupRequest({ requestId: input.requestId })
+        ).toStrictEqual(completed);
+        expect(completed).toMatchObject({
+          id: accepted.id,
+          status: "succeeded",
+          machine: { id, state: "running" },
+        });
       })
   );
-
-  it.effect(
-    "a stop sent while a running machine is prepared cuts its start short",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake } = yield* served();
-
-        const { id: dev } = yield* client.createMachine(request);
-        fake.calls.length = 0;
-
-        const preparing = fake.holdNext("exec");
-
-        const starting = yield* Effect.forkChild(
-          Effect.flip(client.startMachine({ id: dev }))
-        );
-
-        yield* preparing.entered;
-
-        const stopped = yield* client.stopMachine({ id: dev });
-
-        expect((yield* Fiber.join(starting))._tag).toBe("Superseded");
-        expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
-        expect(fake.calls).toStrictEqual([
-          `start ${dev}`,
-          `exec ${dev}`,
-          `exec ${dev}`,
-          `exec ${dev}`,
-          `stop ${dev}`,
-        ]);
-      })
-  );
-
-  it.effect("a start sent while a machine stops cuts the stop short", () =>
-    Effect.gen(function* () {
-      const { asking, client, fake } = yield* served();
-
-      const { id: dev } = yield* client.createMachine(request);
-      fake.calls.length = 0;
-
-      const stopping = fake.holdNext("stop");
-
-      yield* asking.stopMachine({ id: dev });
-      yield* stopping.entered;
-
-      const started = yield* client.startMachine({ id: dev });
-
-      expect(at(started)).toStrictEqual(["running", "running", "settled"]);
-      expect(fake.calls).toStrictEqual([
-        `exec ${dev}`,
-        `stop ${dev}`,
-        `start ${dev}`,
-        `exec ${dev}`,
-        `exec ${dev}`,
-      ]);
-    })
-  );
-
   it.effect("a stop and start keep the same instance", () =>
     Effect.gen(function* () {
       const { client, row } = yield* served();
 
-      const { id: dev } = yield* client.createMachine(request);
+      const {
+        machine: { id: dev },
+      } = yield* client.createMachine(request);
+
       const { instance } = yield* row(dev);
 
-      const stopped = yield* client.stopMachine({ id: dev });
-      const started = yield* client.startMachine({ id: dev });
+      const { machine: stopped } = yield* client.stopMachine({ id: dev });
+      const { machine: started } = yield* client.startMachine({ id: dev });
 
       expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
       expect(at(started)).toStrictEqual(["running", "running", "settled"]);
       expect((yield* row(dev)).instance).toBe(instance);
     })
-  );
-
-  it.effect(
-    "a second request for what a step already works toward lets the step finish, and both answer",
-    () =>
-      Effect.gen(function* () {
-        const { afterNextAsk, beforeNextAsk, client, fake } = yield* served();
-
-        const { id: dev } = yield* client.createMachine(request);
-        yield* client.stopMachine({ id: dev });
-        fake.calls.length = 0;
-
-        const booting = fake.holdNext("admit");
-
-        const first = yield* Effect.forkChild(client.startMachine({ id: dev }));
-
-        yield* booting.entered;
-        yield* beforeNextAsk(dev);
-
-        const second = yield* Effect.forkChild(
-          client.startMachine({ id: dev })
-        );
-
-        yield* afterNextAsk(dev);
-        yield* booting.release;
-
-        const answers = [yield* Fiber.join(first), yield* Fiber.join(second)];
-
-        expect(answers.map(at)).toStrictEqual([
-          ["running", "running", "settled"],
-          ["running", "running", "settled"],
-        ]);
-        expect(fake.calls).toStrictEqual([
-          `admit ${dev}`,
-          `start ${dev}`,
-          `exec ${dev}`,
-          `exec ${dev}`,
-        ]);
-      })
-  );
-
-  it.effect(
-    "a request repeated while a step runs that then fails answers the failure, with no more tries",
-    () =>
-      Effect.gen(function* () {
-        const { afterNextAsk, beforeNextAsk, client, fake } = yield* served();
-
-        const { id: dev } = yield* client.createMachine(request);
-        yield* client.stopMachine({ id: dev });
-        fake.calls.length = 0;
-
-        const booting = fake.holdNext("admit");
-
-        fake.failNext("start", new Internal({ message: "crun create failed" }));
-
-        const first = yield* Effect.forkChild(
-          Effect.result(client.startMachine({ id: dev }))
-        );
-
-        yield* booting.entered;
-        yield* beforeNextAsk(dev);
-
-        const second = yield* Effect.forkChild(
-          Effect.flip(client.startMachine({ id: dev }))
-        );
-
-        yield* afterNextAsk(dev);
-        yield* booting.release;
-
-        const failure = yield* Fiber.join(second);
-
-        yield* Fiber.await(first);
-
-        expect(failure.message).toBe("crun create failed");
-        expect(fake.calls).toStrictEqual([`admit ${dev}`, `start ${dev}`]);
-      })
-  );
-
-  it.effect(
-    "a wish that goes stopped, running, stopped during a stop that fails reads as asked, and answers the failure",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake, machine, machines, store } = yield* served();
-
-        const { id: dev } = yield* client.createMachine(request);
-        fake.calls.length = 0;
-
-        const stopping = fake.holdNext("stop", {
-          fails: new Internal({ message: "guest didn't flush" }),
-        });
-
-        const stop = yield* Effect.forkChild(
-          Effect.flip(client.stopMachine({ id: dev }))
-        );
-
-        yield* stopping.entered;
-        yield* applying(store, dev, { type: "ask", desired: "running" });
-        yield* machines.stop(dev);
-        yield* pause;
-        yield* stopping.release;
-
-        const failure = yield* Fiber.join(stop);
-        const rest = yield* machine(dev);
-
-        expect(failure.message).toBe("guest didn't flush");
-        expect(at(rest)).toStrictEqual(["running", "stopped", "failed"]);
-        expect(rest.error?.message).toBe("guest didn't flush");
-        expect(
-          fake.calls.filter((call) => call === `stop ${dev}`)
-        ).toHaveLength(1);
-      })
-  );
-
-  it.effect(
-    "a client that goes stopped, running, stopped during a stop is told the truth at each end",
-    () =>
-      Effect.gen(function* () {
-        const { asking, client, fake, machine } = yield* served();
-
-        const { id: dev } = yield* client.createMachine(request);
-
-        const stopping = fake.holdNext("stop", { runsOn: true });
-
-        const stop = yield* Effect.forkChild(client.stopMachine({ id: dev }));
-
-        yield* stopping.entered;
-
-        const start = yield* Effect.forkChild(
-          Effect.flip(client.startMachine({ id: dev }))
-        );
-
-        yield* eventually(machine(dev), ({ desired }) => desired === "running");
-        yield* asking.stopMachine({ id: dev });
-        yield* stopping.release;
-
-        const rest = yield* Fiber.join(stop);
-
-        expect((yield* Fiber.join(start))._tag).toBe("Superseded");
-        expect(at(rest)).toStrictEqual(["stopped", "stopped", "settled"]);
-        expect(fake.machines.get(dev)?.state).toBe("stopped");
-      })
   );
 
   it.effect(
@@ -1280,7 +1171,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           recheck: Duration.millis(50),
         });
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: dev });
         fake.failNext("start", new Internal({ message: "start refused" }));
         yield* Effect.flip(client.startMachine({ id: dev }));
@@ -1289,7 +1183,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const rested = yield* machine(dev);
         const whileRested = [...fake.calls];
-        const retried = yield* client.stopMachine({ id: dev });
+        const { machine: retried } = yield* client.stopMachine({ id: dev });
 
         expect(refusal(rested)).toStrictEqual(["failed", "Internal"]);
         expect(whileRested).toStrictEqual([]);
@@ -1303,7 +1197,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* client.execMachine({ id: dev, argv: ["useradd", "user"] });
 
         const executed = yield* client.execMachine({
@@ -1332,7 +1229,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, asking, fake } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
 
         const { entered, release } = fake.holdNext("stop");
 
@@ -1368,7 +1267,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, asking, fake } = yield* served();
         const { entered, release } = fake.holdNext("create");
 
-        const { id: dev } = yield* asking.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* asking.createMachine(request);
+
         yield* entered;
 
         const making = yield* Effect.flip(
@@ -1396,12 +1298,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client } = yield* served();
         const labels = { app: "web", env: "ci" };
 
-        const made = yield* client.createMachine({
+        const { machine: made } = yield* client.createMachine({
           ...request,
           labels,
         });
 
-        const { id: plain } = yield* client.createMachine(request);
+        const {
+          machine: { id: plain },
+        } = yield* client.createMachine(request);
 
         const dev = made.id;
         expect(made.labels).toStrictEqual(labels);
@@ -1427,7 +1331,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const { client, fake, machine } = yield* served();
 
-      const { id: dev } = yield* client.createMachine(request);
+      const {
+        machine: { id: dev },
+      } = yield* client.createMachine(request);
+
       fake.calls.length = 0;
       fake.observed.length = 0;
 
@@ -1448,106 +1355,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a delete sent while a create runs cuts it short, and the create is Superseded",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake, machine, rows } = yield* served();
-        const { entered } = fake.holdNext("create");
-
-        const creating = yield* Effect.forkChild(
-          Effect.flip(client.createMachine(request))
-        );
-
-        yield* entered;
-        const dev = (yield* client.listMachines())[0]!.id;
-
-        const held = yield* machine(dev);
-
-        yield* client.deleteMachine({ id: dev });
-
-        expect([held.desired, held.phase]).toStrictEqual([
-          "running",
-          "creating",
-        ]);
-        expect(yield* Fiber.join(creating)).toMatchObject({
-          _tag: "Superseded",
-          by: "deleted",
-        });
-        expect(fake.calls).toStrictEqual([`admit ${dev}`, `create ${dev}`]);
-        expect([fake.machines.size, yield* rows]).toStrictEqual([0, []]);
-      })
-  );
-
-  it.effect(
-    "a stop sent while a start boots reads the machine only once the start's native work ends",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake, machine } = yield* served();
-
-        const { id: dev } = yield* client.createMachine(request);
-        yield* client.stopMachine({ id: dev });
-
-        const { entered, release } = fake.holdNext("start", { runsOn: true });
-
-        const starting = yield* Effect.forkChild(
-          Effect.flip(client.startMachine({ id: dev }))
-        );
-
-        yield* entered;
-
-        const stopping = yield* Effect.forkChild(
-          client.stopMachine({ id: dev })
-        );
-
-        yield* eventually(machine(dev), ({ desired }) => desired === "stopped");
-        yield* release;
-
-        const stopped = yield* Fiber.join(stopping);
-
-        expect((yield* Fiber.join(starting))._tag).toBe("Superseded");
-        expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
-        expect(fake.machines.get(dev)?.state).toBe("stopped");
-        expect(fake.calls.slice(-3)).toStrictEqual([
-          `start ${dev}`,
-          `exec ${dev}`,
-          `stop ${dev}`,
-        ]);
-      })
-  );
-
-  it.effect(
-    "a start sent to a machine being deleted is Superseded at once, booting nothing",
-    () =>
-      Effect.gen(function* () {
-        const { asking, client, fake, machine } = yield* served();
-
-        const { id: dev } = yield* client.createMachine(request);
-        fake.calls.length = 0;
-
-        const { entered, release } = fake.holdNext("delete");
-
-        yield* asking.deleteMachine({ id: dev });
-        yield* entered;
-
-        const refused = yield* Effect.flip(client.startMachine({ id: dev }));
-        const still = yield* machine(dev);
-
-        yield* release;
-        yield* client.deleteMachine({ id: dev });
-
-        expect(refused).toMatchObject({ _tag: "Superseded", by: "deleted" });
-        expect(still.desired).toBe("deleted");
-        expect(fake.calls).toStrictEqual([`exec ${dev}`, `delete ${dev}`]);
-      })
-  );
-
-  it.effect(
     "a delete sent again after one failed shows no error while it retries",
     () =>
       Effect.gen(function* () {
         const { asking, client, fake, machine, rows } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         fake.failNext("delete", new Internal({ message: "EBUSY" }));
 
         const failed = yield* Effect.flip(client.deleteMachine({ id: dev }));
@@ -1613,9 +1429,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           name: "fresh",
           setup: { script: `#!/bin/sh\n${hostKeySetup}` },
         });
-        const { id: dev } = yield* client.createMachine(request);
 
-        const { id: freshId } = yield* client.createMachine({
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
+        const {
+          machine: { id: freshId },
+        } = yield* client.createMachine({
           ...request,
           snapshot: "fresh",
         });
@@ -1634,68 +1455,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a request sent while a failed create is undone is NotFound, and leaves the create its failure",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake, machine } = yield* served();
-        const undoing = fake.holdNext("delete");
-
-        fake.failNext("create", new Internal({ message: "krun EINVAL" }));
-
-        const creating = yield* Effect.forkChild(
-          Effect.flip(client.createMachine(request))
-        );
-
-        yield* undoing.entered;
-        const dev = (yield* client.listMachines())[0]!.id;
-
-        const refused = yield* Effect.flip(client.stopMachine({ id: dev }));
-
-        yield* undoing.release;
-
-        expect(refused._tag).toBe("NotFound");
-        expect((yield* Fiber.join(creating))._tag).toBe("Internal");
-        expect(refusal(yield* machine(dev))).toStrictEqual([
-          "failed",
-          "Internal",
-        ]);
-      })
-  );
-
-  it.effect("a stop waits for a make to finish, then stops the machine", () =>
-    Effect.gen(function* () {
-      const { client, fake, machine, row } = yield* served();
-      const { release, entered } = fake.holdNext("create");
-
-      const creating = yield* Effect.forkChild(
-        Effect.flip(client.createMachine(request))
-      );
-
-      yield* entered;
-      const dev = (yield* client.listMachines())[0]!.id;
-
-      const stopping = yield* Effect.forkChild(client.stopMachine({ id: dev }));
-
-      const taken = yield* eventually(
-        machine(dev),
-        ({ desired, phase }) => desired === "stopped" && phase === "creating"
-      );
-
-      yield* release;
-
-      const [superseded, stopped] = yield* Effect.all([
-        Fiber.join(creating),
-        Fiber.join(stopping),
-      ]);
-
-      expect(taken.phase).toBe("creating");
-      expect(superseded).toMatchObject({ _tag: "Superseded", by: "stopped" });
-      expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
-      expect(machineChart.stageOf((yield* row(dev)).state)).toBe("made");
-    })
-  );
-
-  it.effect(
     "a machine its runtime stopped unasked rests failed saying so, is never started again by a recheck, and boots once a request starts it",
     () =>
       Effect.gen(function* () {
@@ -1703,8 +1462,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           recheck: Duration.millis(200),
         });
 
-        const { id: dev } = yield* client.createMachine(request);
-        const { id: other } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
+        const {
+          machine: { id: other },
+        } = yield* client.createMachine(request);
+
         fake.calls.length = 0;
 
         for (const held of fake.machines.values()) {
@@ -1718,7 +1483,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* Effect.sleep(Duration.millis(600));
 
         const still = yield* machine(dev);
-        const started = yield* client.startMachine({ id: dev });
+        const grown = yield* client.resizeMachine({ id: other, ...doubled });
+        expect(grown.machine).toMatchObject({
+          state: "stopped",
+          desired: "stopped",
+          ...doubled,
+        });
+        const { machine: started } = yield* client.startMachine({ id: dev });
 
         expect(
           rested.map(({ state, desired, phase, error, unasked, boots }) => ({
@@ -1757,7 +1528,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         recheck: Duration.millis(200),
       });
 
-      const { id: dev } = yield* client.createMachine(request);
+      const {
+        machine: { id: dev },
+      } = yield* client.createMachine(request);
+
       yield* client.stopMachine({ id: dev });
       yield* Effect.sleep(Duration.millis(600));
 
@@ -1778,7 +1552,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         const ids = idsOf(
-          yield* Effect.forEach([1, 2, 3], () => client.createMachine(request))
+          yield* Effect.forEach([1, 2, 3], () =>
+            Effect.map(client.createMachine(request), (op) => op.machine)
+          )
         );
 
         fake.observed.length = 0;
@@ -1801,8 +1577,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           recheck: Duration.millis(200),
         });
 
-        const { id: dev } = yield* client.createMachine(request);
-        const { id: other } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
+        const {
+          machine: { id: other },
+        } = yield* client.createMachine(request);
 
         const { entered, release } = fake.holdNextObserve([dev, other]);
 
@@ -1829,7 +1610,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           recheck: Duration.millis(200),
         });
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
 
         for (const held of fake.machines.values()) {
           held.state = "stopped";
@@ -1857,14 +1640,22 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           runtime: { runtime: { ramBudgetMib: 8192 } },
         });
 
-        const { id: a } = yield* client.createMachine(request);
-        const { id: b } = yield* client.createMachine(request);
+        const {
+          machine: { id: a },
+        } = yield* client.createMachine(request);
+
+        const {
+          machine: { id: b },
+        } = yield* client.createMachine(request);
 
         const full = yield* Effect.flip(client.createMachine(request));
         const before = [...fake.machines.keys()];
 
         yield* client.stopMachine({ id: a });
-        const { id: c } = yield* client.createMachine(request);
+
+        const {
+          machine: { id: c },
+        } = yield* client.createMachine(request);
 
         const restart = yield* Effect.flip(client.startMachine({ id: a }));
 
@@ -1881,32 +1672,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a create a delete cuts short after admission is no longer counted as booting",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake } = yield* served({
-          runtime: { runtime: { ramBudgetMib: 16_384 } },
-        });
-
-        const { entered } = fake.holdNext("create");
-
-        const creating = yield* Effect.forkChild(
-          Effect.flip(client.createMachine({ ...request, ...doubled }))
-        );
-
-        yield* entered;
-        const c = (yield* client.listMachines())[0]!.id;
-        yield* client.deleteMachine({ id: c });
-        yield* Fiber.join(creating);
-
-        expect((yield* client.getCapacity()).usage).toStrictEqual([
-          { host: "smolvm", resource: "cpu", used: 0 },
-          { host: "smolvm", resource: "memoryMiB", limit: 16_384, used: 0 },
-        ]);
-      })
-  );
-
-  it.effect(
     "a delete that fails answers the failure, and runs once more at each recheck, not before, until it succeeds",
     () =>
       Effect.gen(function* () {
@@ -1917,7 +1682,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const deletes = () =>
           fake.calls.filter((call) => call.startsWith("delete"));
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         fake.failNext("delete", new Internal({ message: "EBUSY" }));
         fake.failNext("delete", new Internal({ message: "EBUSY" }));
 
@@ -1956,7 +1724,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           recheck: Duration.millis(200),
         });
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* host.dispose;
 
         const asked = { count: 0 };
@@ -2010,7 +1781,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           recheck: Duration.millis(200),
         });
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* host.dispose;
 
         const stop = yield* Effect.forkChild(client.stopMachine({ id: dev }));
@@ -2022,7 +1796,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* restartedHost(host);
 
-        const stopped = yield* Fiber.join(stop);
+        const { machine: stopped } = yield* Fiber.join(stop);
 
         expect([waiting.state, waiting.phase]).toStrictEqual([
           "unknown",
@@ -2039,7 +1813,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, host, machine } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* host.dispose;
 
         const down = yield* machine(dev);
@@ -2063,10 +1840,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { asking, client, host, machine } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* host.dispose;
 
-        const recorded = yield* asking.stopMachine({ id: dev });
+        const { machine: recorded } = yield* asking.stopMachine({ id: dev });
         const shown = yield* machine(dev);
 
         expect(at(recorded)).toStrictEqual(["unknown", "stopped", "observing"]);
@@ -2082,7 +1862,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           recheck: Duration.millis(200),
         });
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
 
         const stop = fake.holdNext("stop");
 
@@ -2107,7 +1889,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const { client, fake, host, machine } = yield* served();
 
-      const { id: dev } = yield* client.createMachine(request);
+      const {
+        machine: { id: dev },
+      } = yield* client.createMachine(request);
+
       fake.failNext("stop", new Internal({ message: "no stop" }));
 
       const refused = yield* Effect.flip(client.stopMachine({ id: dev }));
@@ -2148,7 +1933,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           runtime: { runtime: { ramBudgetMib: 16_384 } },
         });
 
-        const { id: a } = yield* client.createMachine(request);
+        const {
+          machine: { id: a },
+        } = yield* client.createMachine(request);
+
         yield* client.createMachine(request);
         yield* client.stopMachine({ id: a });
 
@@ -2218,7 +2006,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           runtime: { runtime: { ramBudgetMib: 8192 } },
         });
 
-        const { id: a } = yield* client.createMachine(request);
+        const {
+          machine: { id: a },
+        } = yield* client.createMachine(request);
+
         unready(fake, a);
 
         const full = yield* Effect.flip(
@@ -2276,9 +2067,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           runtime: { runtime: { ramBudgetMib: 6144 } },
         });
 
-        const { id: x } = yield* client.createMachine(request);
+        const {
+          machine: { id: x },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: x });
-        const { id: y } = yield* client.createMachine(request);
+
+        const {
+          machine: { id: y },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: y });
 
         const { release, entered } = fake.holdNext("admit");
@@ -2325,7 +2123,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const machines = yield* Effect.forEach(
           [1, 2, 3],
-          () => client.createMachine(request),
+          () => Effect.map(client.createMachine(request), (op) => op.machine),
           { concurrency: "unbounded" }
         );
 
@@ -2351,7 +2149,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           runtime: { ports: portsOfHere },
         });
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: dev });
 
         const port = (yield* row(dev)).endpoint?.port;
@@ -2370,7 +2171,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* Scope.close(holding, Exit.void);
 
-        const started = yield* client.startMachine({ id: dev });
+        const { machine: started } = yield* client.startMachine({ id: dev });
 
         expect([refused._tag, refused.message]).toStrictEqual([
           "Capacity",
@@ -2390,10 +2191,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a host whose ports are all taken refuses a create with Capacity, and its row says why",
+    "a host whose ports are all taken refuses before creating a machine or a receipt",
     () =>
       Effect.gen(function* () {
-        const { client, machine } = yield* served({
+        const { client } = yield* served({
           runtime: {
             ports: { first: portsOfHere.first, last: portsOfHere.first + 1 },
           },
@@ -2402,17 +2203,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* client.createMachine(request);
         yield* client.createMachine(request);
 
-        const full = yield* Effect.flip(client.createMachine(request));
-        const c = failedId(full);
+        const requestId = "no-port";
+
+        const full = yield* Effect.flip(
+          client.createMachine({ ...request, requestId })
+        );
 
         expect(full._tag).toBe("Capacity");
         expect(full.message).toBe(
           `no free port in ${portsOfHere.first}-${portsOfHere.first + 1} on 127.0.0.1`
         );
-        expect(refusal(yield* machine(c))).toStrictEqual([
-          "failed",
-          "Capacity",
-        ]);
+        expect(yield* client.listMachines()).toHaveLength(2);
+        expect(
+          yield* Effect.flip(client.lookupRequest({ requestId }))
+        ).toMatchObject({ _tag: "NotFound" });
       })
   );
 
@@ -2422,11 +2226,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, row } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: dev });
         fake.calls.length = 0;
 
-        const resized = yield* client.resizeMachine({
+        const { machine: resized } = yield* client.resizeMachine({
           id: dev,
           ...doubled,
         });
@@ -2434,7 +2241,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(sizesOf(resized)).toStrictEqual([4, 8192, 80]);
         expect(at(resized)).toStrictEqual(["stopped", "stopped", "settled"]);
         expect(sizesOf(yield* row(dev))).toStrictEqual([4, 8192, 80]);
-        expect(fake.calls).toStrictEqual([`resize ${dev}`, `sizes ${dev}`]);
+        expect(fake.calls.some((call) => call.startsWith("admit"))).toBe(false);
       })
   );
 
@@ -2444,7 +2251,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, machine, row } = yield* served();
 
-        const { id: dev } = yield* client.createMachine({
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine({
           ...request,
           ...doubled,
         });
@@ -2484,10 +2293,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         yield* client.createMachine(request);
-        const { id: dev } = yield* client.createMachine(request);
+
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         fake.calls.length = 0;
 
-        const resized = yield* client.resizeMachine({
+        const { machine: resized } = yield* client.resizeMachine({
           id: dev,
           ...doubled,
         });
@@ -2521,7 +2334,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, machine } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: dev });
         fake.giveOnlyRamThenFailNextResize(
           new Internal({ message: "smolvm resize: no CPUs" })
@@ -2548,7 +2364,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, machine } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
 
         const refused = new Unsizable({
           message: "this host takes no 8G of RAM",
@@ -2579,7 +2397,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { asking, client, fake, host, machine } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: dev });
 
         const { entered } = fake.holdNext("resize");
@@ -2592,7 +2413,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const shown = yield* eventually(
           machine(dev),
-          ({ phase, memoryMiB }) => phase === "settled" && memoryMiB === 8192
+          ({ phase, memoryMiB }) => phase === "failed" && memoryMiB === 8192
         );
 
         expect(sizesOf(shown)).toStrictEqual([2, 8192, 80]);
@@ -2600,128 +2421,105 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a machine whose sizes can't be read after a lost resize keeps those it has",
+    "matching sizes alone after a lost resize never authorize a restart",
     () =>
       Effect.gen(function* () {
-        const { asking, client, fake, host, machine } = yield* served();
+        const { asking, client, fake, host } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
-        yield* client.stopMachine({ id: dev });
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
 
         const { entered } = fake.holdNext("resize");
-
-        yield* asking.resizeMachine({ id: dev, ...doubled });
+        const operation = yield* asking.resizeMachine({ id, ...doubled });
         yield* entered;
-        fake.failNext("sizes", new Internal({ message: "status failed" }));
-
+        fake.resizedTo(id, doubled);
         yield* restartedHost(host);
 
-        const shown = yield* eventually(
-          machine(dev),
-          ({ phase }) => phase === "settled"
+        const result = yield* eventually(
+          client.getOperation({ id: operation.id }),
+          ({ status }) => status !== "pending"
         );
 
-        expect(sizesOf(shown)).toStrictEqual([2, 4096, 80]);
+        expect(result).toMatchObject({ status: "failed", machine: doubled });
+        expect(fake.machines.get(id)?.state).toBe("stopped");
       })
   );
 
   it.effect(
-    "a resize waits for a step under way, and the next request waits for it",
+    "an unconfirmed resize holds its RAM through preparation and a lost start report",
     () =>
       Effect.gen(function* () {
-        const { asking, client, fake, machine } = yield* served();
+        const { dev, client, asking, fake, machine, restarted } =
+          yield* lostResize;
 
-        const { id: dev } = yield* client.createMachine(request);
-
-        const stopping = fake.holdNext("stop", { runsOn: true });
-
-        yield* asking.stopMachine({ id: dev });
-        yield* stopping.entered;
-        yield* asking.resizeMachine({ id: dev, ...doubled });
-        yield* pause;
-
-        const whileStopping = [...fake.calls];
-        const resizing = fake.holdNext("resize");
-
-        yield* stopping.release;
-        yield* resizing.entered;
-        yield* asking.startMachine({ id: dev });
-        yield* pause;
-
-        const whileResizing = [...fake.calls];
-
-        yield* resizing.release;
-
-        const rest = yield* eventually(
-          machine(dev),
-          ({ state, phase }) => state === "running" && phase === "settled"
-        );
-
-        expect(whileStopping).not.toContain(`resize ${dev}`);
-        expect(whileResizing.at(-1)).toBe(`resize ${dev}`);
-        expect(sizesOf(rest)).toStrictEqual([4, 8192, 80]);
-        expect(fake.activations.at(-1)?.machine.memoryMiB).toBe(8192);
+        const preparing = fake.holdNext("exec");
+        const start = yield* asking.startMachine({ id: dev });
+        yield* preparing.entered;
+        const before = yield* machine(dev);
+        const attempt = yield* Effect.result(client.createMachine(request));
+        const recovering = fake.holdNext("sizes");
+        yield* restartedHost(restarted);
+        yield* recovering.entered;
+        const charged = yield* client.getCapacity();
+        yield* recovering.release;
+        const ready = yield* client.followOperation({ id: start.id });
+        expect(before).toMatchObject({
+          state: "running",
+          phase: "starting",
+          memoryMiB: 4096,
+        });
+        expect(charged.usage).toContainEqual({
+          host: "smolvm",
+          resource: "memoryMiB",
+          limit: 8192,
+          used: 8192,
+        });
+        expect(ready).toMatchObject({
+          machine: { state: "running", phase: "settled", memoryMiB: 8192 },
+        });
+        expect(attempt).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "Capacity" },
+        });
       })
   );
 
   it.effect(
-    "a resize sent while another runs follows it, and neither is lost",
+    "a start after a lost resize needs readable sizes and room for the actual RAM",
     () =>
       Effect.gen(function* () {
-        const { asking, client, fake, machine } = yield* served();
-
-        const { id: dev } = yield* client.createMachine(request);
-        yield* client.stopMachine({ id: dev });
-        fake.calls.length = 0;
-
-        const { entered, release } = fake.holdNext("resize", { runsOn: true });
-
-        yield* asking.resizeMachine({ id: dev, ...doubled });
-        yield* entered;
-        yield* asking.resizeMachine({ id: dev, ...expanded });
-        yield* pause;
-        yield* release;
-
-        const rest = yield* eventually(
-          machine(dev),
-          ({ cpu, phase }) => cpu === 8 && phase === "settled"
+        const { dev, client, fake, machine } = yield* lostResize;
+        fake.failNext(
+          "sizes",
+          new Internal({ message: "status still unreadable" })
         );
-
-        expect(sizesOf(rest)).toStrictEqual([8, 16_384, 149]);
         expect(
-          fake.calls.filter((call) => call === `resize ${dev}`)
-        ).toHaveLength(2);
+          yield* Effect.flip(client.startMachine({ id: dev }))
+        ).toMatchObject({
+          _tag: "Internal",
+          message: "status still unreadable",
+        });
+        expect(fake.machines.get(dev)?.state).toBe("stopped");
+        yield* client.createMachine(request);
+        expect(
+          yield* Effect.flip(client.startMachine({ id: dev }))
+        ).toMatchObject({ _tag: "Capacity" });
+        expect(sizesOf(yield* machine(dev))).toStrictEqual([4, 8192, 149]);
       })
   );
 
-  it.effect("a resize asked during a failing start still runs", () =>
-    Effect.gen(function* () {
-      const { asking, client, fake, machine, row } = yield* served();
-
-      const { id: dev } = yield* client.createMachine(request);
-      yield* client.stopMachine({ id: dev });
-
-      const starting = fake.holdNext("start", {
-        fails: new Internal({ message: "guest didn't boot" }),
-      });
-
-      yield* asking.startMachine({ id: dev });
-      yield* starting.entered;
-
-      const resize = yield* Effect.forkChild(
-        client.resizeMachine({ id: dev, ...doubled })
-      );
-
-      yield* eventually(row(dev), ({ resize: owed }) => owed !== undefined);
-      yield* pause;
-      yield* starting.release;
-
-      const resized = yield* Fiber.join(resize);
-      const rest = yield* machine(dev);
-
-      expect(sizesOf(resized)).toStrictEqual([4, 8192, 80]);
-      expect(at(rest)).toStrictEqual(["running", "running", "settled"]);
-    })
+  it.effect(
+    "an unconfirmed resize never lets a later request shrink the disk",
+    () =>
+      Effect.gen(function* () {
+        const { dev, client, machine, shown } = yield* lostResize;
+        expect(sizesOf(shown)).toStrictEqual([2, 4096, 80]);
+        expect(
+          yield* Effect.flip(client.resizeMachine({ id: dev, ...doubled }))
+        ).toMatchObject({ _tag: "Unsizable" });
+        expect((yield* machine(dev)).diskGiB).toBe(149);
+      })
   );
 
   it.effect(
@@ -2730,7 +2528,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { client, fake, row } = yield* served();
 
-        const { id: dev } = yield* client.createMachine(request);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         yield* client.stopMachine({ id: dev });
 
         const { release, entered } = fake.holdNext("resize");
@@ -2749,37 +2550,49 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("a copy whose preparation fails is undone", () =>
-    Effect.gen(function* () {
-      const { client, fake, row } = yield* served();
+  it.effect(
+    "a copy whose preparation fails is undone and releases its port",
+    () =>
+      Effect.gen(function* () {
+        const { client, fake, row } = yield* served({
+          runtime: {
+            ports: { first: portsOfHere.first, last: portsOfHere.first },
+          },
+        });
 
-      fake.failNext("exec", new Internal({ message: "sshd didn't start" }));
+        fake.failNext("exec", new Internal({ message: "sshd didn't start" }));
 
-      const error = yield* Effect.flip(client.createMachine(request));
-      const box = failedId(error);
+        const error = yield* Effect.flip(client.createMachine(request));
+        const box = failedId(error);
 
-      const undone = yield* row(box);
+        const undone = yield* row(box);
 
-      expect([error._tag, error.message]).toStrictEqual([
-        "Internal",
-        "sshd didn't start",
-      ]);
-      expect([undone.state, undone.error?.message]).toStrictEqual([
-        "undone",
-        "sshd didn't start",
-      ]);
-      expect(
-        fake.calls.filter((call) => call.endsWith(` ${box}`))
-      ).toStrictEqual([
-        `admit ${box}`,
-        `create ${box}`,
-        `exec ${box}`,
-        `exec ${box}`,
-        `exec ${box}`,
-        `delete ${box}`,
-      ]);
-      expect(fake.machines.has(box)).toBe(false);
-    })
+        expect([error._tag, error.message]).toStrictEqual([
+          "Internal",
+          "sshd didn't start",
+        ]);
+        expect([undone.state, undone.error?.message]).toStrictEqual([
+          "undone",
+          "sshd didn't start",
+        ]);
+        expect(
+          fake.calls.filter((call) => call.endsWith(` ${box}`))
+        ).toStrictEqual([
+          `admit ${box}`,
+          `create ${box}`,
+          `exec ${box}`,
+          `exec ${box}`,
+          `exec ${box}`,
+          `delete ${box}`,
+        ]);
+        expect(fake.machines.has(box)).toBe(false);
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        expect((yield* row(id)).endpoint?.port).toBe(portsOfHere.first);
+      })
   );
 
   it.effect(
@@ -2789,7 +2602,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, fake, host, store } = yield* served();
         const [copy] = yield* store.copies;
 
-        const { id: box } = yield* client.createMachine(request);
+        const {
+          machine: { id: box },
+        } = yield* client.createMachine(request);
 
         expect(
           yield* read(

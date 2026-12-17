@@ -13,7 +13,7 @@ import type { Fresh, Interface as Hosts } from "./hosts.ts";
 import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { readStates } from "./machine-view.ts";
-import { mayHoldVm, refOf } from "./steps.ts";
+import { charged, mayHoldVm, refOf } from "./steps.ts";
 import type { Interface as Store } from "./store.ts";
 
 export interface CapacityRead {
@@ -55,7 +55,7 @@ export const capacity = (
             api.readCapacity({
               machines: rows
                 .filter((found) => found.host === member.id && mayHoldVm(found))
-                .map(refOf),
+                .map(charged),
             })
           )
           .pipe(

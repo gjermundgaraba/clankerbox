@@ -130,7 +130,7 @@ export interface Made {
 export type Booting = "createMachine" | "startMachine";
 
 export interface Activation {
-  readonly action: Booting;
+  readonly action: Booting | "checkClone";
   readonly machine: MachineRef;
   readonly machines: readonly Held[];
 }
@@ -184,6 +184,7 @@ export interface Interface {
   readonly find: (
     machine: Identity
   ) => Effect.Effect<Handle | undefined, RuntimeError>;
+  readonly checkCopy: (copy: Sized) => Effect.Effect<void, RoomError | Missing>;
   readonly derivedCopyHandle: (copy: Identity) => Handle;
   readonly observe: (
     machines: readonly Target[]

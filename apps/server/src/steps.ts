@@ -1,9 +1,5 @@
 import type { CopyRef, MachineRef, Ref, Step } from "@clankerbox/host-contract";
-import type {
-  Internal,
-  Setup,
-  SshEndpoint,
-} from "@gjermundgaraba/clankerbox-sdk";
+import type { Internal, Setup } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Option } from "effect";
 
 import { effectiveBuild } from "./builds.ts";
@@ -11,19 +7,19 @@ import type { CopyRow } from "./copy-chart.ts";
 import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { Unsendable } from "./operations.ts";
-import type { OperationOn, Interface as Store } from "./store.ts";
+import type { OperationOn, Peer, Interface as Store } from "./store.ts";
 
 export const identityOf = ({
   name,
   instance,
   handle,
-}: MachineRow | CopyRow): Ref => ({
+}: Peer | CopyRow): Ref => ({
   name,
   instance,
   ...(handle === undefined ? {} : { handle }),
 });
 
-export const refOf = (row: MachineRow): MachineRef => ({
+export const refOf = (row: Peer): MachineRef => ({
   ...identityOf(row),
   cpu: row.cpu,
   memoryMiB: row.memoryMiB,
@@ -31,30 +27,28 @@ export const refOf = (row: MachineRow): MachineRef => ({
   ...(row.endpoint === undefined ? {} : { port: row.endpoint.port }),
 });
 
-const copyRefOf = (record: CopyRow): CopyRef => ({
+export const copyRefOf = (record: CopyRow): CopyRef => ({
   ...identityOf(record),
   cpu: record.cpu,
   memoryMiB: record.memoryMiB,
   diskGiB: record.diskGiB,
 });
 
-export const hasEndpoint = (
-  row: MachineRow
-): row is MachineRow & { readonly endpoint: SshEndpoint } =>
-  row.endpoint !== undefined;
-
-export const mayHoldVm = (row: MachineRow): boolean =>
+export const mayHoldVm = (row: Peer): boolean =>
   machineChart.stageOf(row.state) !== "undone";
 
-const others = (store: Store, found: MachineRow) =>
-  Effect.map(store.machines, (rows) => {
-    const onHost = rows.filter(
-      (row) => row.host === found.host && row.name !== found.name
-    );
+export const charged = (row: Peer): MachineRef => ({
+  ...refOf(row),
+  memoryMiB: row.reservedMiB ?? row.memoryMiB,
+});
+
+export const others = (store: Store, found: MachineRow) =>
+  Effect.map(store.peers(found.host, found.name), (rows) => {
+    const machines = rows.filter(mayHoldVm).map(charged);
 
     return {
-      machines: onHost.filter(mayHoldVm).map(refOf),
-      taken: onHost.filter(hasEndpoint).map(({ endpoint }) => endpoint.port),
+      machines,
+      taken: machines.flatMap(({ port }) => (port === undefined ? [] : [port])),
     };
   });
 
@@ -122,7 +116,6 @@ export const machineStep = (
 ): Effect.Effect<Step, Internal | Unsendable> =>
   Effect.gen(function* () {
     const ref = refOf(found);
-    const { machines, taken } = yield* others(store, found);
 
     const building = found.owner !== undefined;
 
@@ -144,8 +137,7 @@ export const machineStep = (
           _tag: "make",
           machine: ref,
           ...(yield* fromSource(store, found, build, authorizedKeys)),
-          taken,
-          machines,
+          ...(yield* others(store, found)),
         };
       }
 
@@ -153,7 +145,7 @@ export const machineStep = (
         return {
           _tag: "start",
           machine: ref,
-          machines,
+          machines: (yield* others(store, found)).machines,
         };
       }
 

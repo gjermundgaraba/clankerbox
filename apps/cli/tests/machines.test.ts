@@ -409,7 +409,7 @@ describe("machines", () => {
           { server: stub }
         );
 
-        expect(stderr).toBe("");
+        expect(stderr).toContain("clankerbox: request ");
         expect(code).toBe(0);
         expect(stdout).toBe("dev: 3 vCPUs, 6G RAM, 90G disk");
       })

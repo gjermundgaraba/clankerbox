@@ -1355,7 +1355,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* finished(host, makes("dev"));
         yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
 
-        const reading = host.fake.holdNext("sizes");
+        const resizingNative = host.fake.holdNext("resize");
 
         const resizing = yield* Effect.forkChild(
           finished(
@@ -1369,6 +1369,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           )
         );
 
+        yield* resizingNative.entered;
+        const reading = host.fake.holdNext("sizes");
+        yield* resizingNative.release;
         yield* reading.entered;
         host.fake.resizedTo("dev", { cpu: 2, memoryMiB: 4096 });
         yield* reading.release;
@@ -1409,7 +1412,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a resize whose sizes can't be read back keeps those asked, or on failure those it had",
+    "a failed resize with no read-back keeps the last sizes but charges the requested RAM",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
@@ -1418,32 +1421,38 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
 
         const unreadable = new Internal({ message: "no answer" });
-        const to = initialSizes;
 
-        host.fake.failNext("sizes", unreadable);
+        const resize = Effect.fnUntraced(function* (
+          sequence: number,
+          to: Sizes
+        ) {
+          const step = host.fake.holdNext("resize");
 
-        const given = yield* finished(
-          host,
-          { _tag: "resize", machine: ref("dev"), to },
-          3
+          const resizing = yield* Effect.forkChild(
+            finished(
+              host,
+              { _tag: "resize", machine: ref("dev"), to },
+              sequence
+            )
+          );
+
+          yield* step.entered;
+          host.fake.failNext("sizes", unreadable);
+          yield* step.release;
+
+          return yield* Fiber.join(resizing);
+        });
+
+        const given = yield* resize(3, initialSizes);
+        host.fake.giveOnlyRamThenFailNextResize(
+          new Internal({ message: "only RAM grew" })
         );
-
-        host.fake.failNext("resize", new Internal({ message: "refused" }));
-        host.fake.failNext("sizes", unreadable);
-
-        const refused = yield* finished(
-          host,
-          { _tag: "resize", machine: ref("dev"), to },
-          4
-        );
+        const refused = yield* resize(4, grownSizes);
 
         expect(given.outcome.sizes).toStrictEqual(initialSizes);
         expect(refused.status).toBe("failed");
-        expect(refused.outcome.sizes).toStrictEqual({
-          cpu: 1,
-          memoryMiB: 1024,
-          diskGiB: 10,
-        });
+        expect(refused.outcome.sizes).toStrictEqual(initialSizes);
+        expect(refused.outcome.reservedMiB).toBe(grownSizes.memoryMiB);
       })
   );
 
@@ -1455,18 +1464,34 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const dev = ref("dev", grownSizes);
 
         yield* finished(host, makes("dev", { machine: grownSizes }));
-        host.fake.calls.length = 0;
+        const held = host.fake.holdNext("exec");
+
+        const running = yield* Effect.forkChild(
+          host.operations.exec({ machine: dev, argv: ["true"] })
+        );
+
+        yield* held.entered;
 
         const resizing = (to: Sizes, sequence: number, machine = dev) =>
           finished(host, { _tag: "resize", machine, to }, sequence);
 
         const smaller = yield* resizing(initialSizes, 2);
+
+        const stale = yield* resizing(
+          initialSizes,
+          3,
+          ref("dev", initialSizes)
+        );
+
+        yield* held.release;
+        expect((yield* Fiber.join(running)).exitCode).toBe(0);
+        expect(stale.error?._tag).toBe("Unsizable");
         const gone = yield* resizing(initialSizes, 1, ref("gone"));
 
         expect(smaller.error?._tag).toBe("Unsizable");
         expect(smaller.error?.message).toContain("8G");
         expect(gone.error?._tag).toBe("Missing");
-        expect(host.fake.calls).toStrictEqual([]);
+        expect(host.fake.machines.get("dev")?.state).toBe("running");
       })
   );
 

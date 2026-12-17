@@ -14,6 +14,10 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Conflict,
+  Busy,
+  Unsizable,
+  OperationResult,
+  MachineOperation,
   Internal,
   Phase,
   Snapshot,
@@ -23,7 +27,7 @@ import { Context, Effect, Schema, SchemaGetter } from "effect";
 import type { DateTime, Latch, Scope, Option } from "effect";
 
 import type { CopyRow } from "./copy-chart.ts";
-import type { Read, MachineRow } from "./machine-chart.ts";
+import type { Read, MachineRow, MachineEvent } from "./machine-chart.ts";
 
 export type { MachineState } from "@clankerbox/host-contract";
 
@@ -138,6 +142,7 @@ export const Facts = Schema.Struct({
   desired: Desired.pick(["running", "stopped"]),
   prepared: Schema.BooleanFromBit,
   resize: UndefinedFromNull(Schema.fromJsonString(Sizes)),
+  reservedMiB: UndefinedFromNull(Schema.Int),
   source: Schema.fromJsonString(Source),
   owner: UndefinedFromNull(Schema.String),
   hostKey: UndefinedFromNull(Schema.String),
@@ -148,6 +153,19 @@ export const Facts = Schema.Struct({
 });
 
 export type Facts = typeof Facts.Type;
+
+export type Peer = Pick<
+  MachineRow,
+  | "name"
+  | "instance"
+  | "handle"
+  | "cpu"
+  | "memoryMiB"
+  | "reservedMiB"
+  | "diskGiB"
+  | "endpoint"
+  | "state"
+>;
 
 export type ShownPhase = "publishing" | "ready" | "failed" | "deleting";
 
@@ -162,8 +180,29 @@ export type CopyFacts = typeof CopyFacts.Type;
 
 export interface Receipt {
   readonly original: string;
-  readonly operation: SnapshotOperation;
+  readonly operation: OperationResult;
 }
+
+export interface CommandIdentity {
+  readonly id: string;
+  readonly requestId: string;
+  readonly original: string;
+}
+
+export type Submission =
+  | {
+      readonly command: "create";
+      readonly row: MachineRow;
+      readonly read: Read;
+    }
+  | {
+      readonly command: Exclude<MachineOperation["command"], "create">;
+      readonly name: string;
+      readonly event: Extract<
+        MachineEvent,
+        { readonly type: "ask" | "resize" | "delete" }
+      >;
+    };
 
 export interface BuildIdentity {
   readonly requestId: string;
@@ -222,6 +261,10 @@ export interface Interface {
     name: string
   ) => Effect.Effect<Effect.Effect<void>, never, Scope.Scope>;
   readonly machines: Effect.Effect<readonly MachineRow[], Internal>;
+  readonly peers: (
+    host: string,
+    except: string
+  ) => Effect.Effect<readonly Peer[], Internal>;
   readonly findMachine: (
     name: string
   ) => Effect.Effect<Option.Option<MachineRow>, Internal>;
@@ -230,6 +273,16 @@ export interface Interface {
     read?: Read
   ) => Effect.Effect<MachineRow, Conflict | Internal>;
   readonly fingerprint: (input: string) => string;
+  readonly submit: (
+    identity: CommandIdentity,
+    submission: Submission
+  ) => Effect.Effect<
+    MachineOperation,
+    Conflict | Busy | NotFound | Unsizable | Internal
+  >;
+  readonly findCommand: (
+    id: string
+  ) => Effect.Effect<Option.Option<MachineOperation>, Internal>;
   readonly matchesBuild: (
     id: string,
     effective: string

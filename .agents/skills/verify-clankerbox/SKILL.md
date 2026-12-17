@@ -137,7 +137,10 @@ launch a new run. A control plane that is down answers `Unavailable`, exit 1.
 - Flags go before `--`, and the guest's argv after it.
 - Assert on `--json`: the result, or `{"error":{"tag":...,"retryable":...}}`
   with exit 1. Check tags and fields, not wording.
-- `--no-wait` answers once the request is recorded. `get --json` shows `phase`.
+- `--no-wait` prints the operation ID. For a machine change, use
+  `operation get "$op" --json` to read `machine.id` and `machine.phase`.
+  If you lost the reply, use `operation lookup "$request" --json` with the
+  request ID from stderr or supplied with `--request-id`.
 - Under the fake, setup scripts run **on this machine**, as you, with
   `CLANKERBOX_ROOT` as the guest's root and your own `HOME`. Only touch paths
   under `$CLANKERBOX_ROOT`.
@@ -167,7 +170,7 @@ fixed; the next recheck that reads it finds it stopped, and the row rests
 make the machine anyway 5 seconds later, as `landed <machine>` on fixed. The
 failed make's undo searches for the machine well within that and finds nothing,
 so the row rests undone with its instance retired, and the host's sweep deletes
-the machine at the first recheck after it lands, logging `sweep: deleting machine <instance> (<handle>), which the control plane retired` in
+the machine at the first recheck after it lands, logging `sweep: deleted machine <instance> (<handle>), which landed at fixed after its delete` in
 `host-<id>.log`, and `delete <instance>` in `runtime-calls.txt` on fixed.
 `fault.sh <run> quota <id> on|off` has the host's fake refuse every make for
 want of room until it is off, which a create reads as `Capacity`.
