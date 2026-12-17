@@ -688,18 +688,21 @@ export const make = (
         const given = Exit.isSuccess(result);
         const known = given ? to : before;
 
-        const sizes = yield* allocation(machine, known).pipe(
+        const outcome = yield* allocation(machine, known).pipe(
+          Effect.map((sizes) => ({ sizes })),
           Effect.catch((error) =>
             Effect.as(
               Effect.logWarning(
                 `resize ${name}: couldn't read its sizes back, so the host keeps ${given ? "those asked" : "those it had"}: ${error.message}`
               ),
-              known
+              given
+                ? { sizes: to }
+                : { sizes: before, reservedMiB: to.memoryMiB }
             )
           )
         );
 
-        progress.outcome = { ...progress.outcome, sizes };
+        progress.outcome = { ...progress.outcome, ...outcome };
 
         yield* result;
       });

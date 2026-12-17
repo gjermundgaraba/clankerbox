@@ -37,13 +37,20 @@ export const copyRefOf = (record: CopyRow): CopyRef => ({
 export const mayHoldVm = (row: Peer): boolean =>
   machineChart.stageOf(row.state) !== "undone";
 
+export const charged = (row: Peer): MachineRef => ({
+  ...refOf(row),
+  memoryMiB: row.reservedMiB ?? row.memoryMiB,
+});
+
 export const others = (store: Store, found: MachineRow) =>
-  Effect.map(store.peers(found.host, found.name), (rows) => ({
-    machines: rows.filter(mayHoldVm).map(refOf),
-    taken: rows.flatMap(({ endpoint }) =>
-      endpoint === undefined ? [] : [endpoint.port]
-    ),
-  }));
+  Effect.map(store.peers(found.host, found.name), (rows) => {
+    const machines = rows.filter(mayHoldVm).map(charged);
+
+    return {
+      machines,
+      taken: machines.flatMap(({ port }) => (port === undefined ? [] : [port])),
+    };
+  });
 
 export interface Build {
   readonly setup?: Setup;

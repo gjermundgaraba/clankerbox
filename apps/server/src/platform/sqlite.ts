@@ -60,7 +60,7 @@ import type {
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_79;
+export const applicationId = 0x63_62_78_7a;
 
 const receiptLifetime = Duration.toMillis(Duration.days(7));
 const keyBytes = 32;
@@ -95,6 +95,7 @@ const schema = `CREATE TABLE machines (
     prepared INTEGER NOT NULL,
     error TEXT,
     resize TEXT,
+    reserved_mib INTEGER,
     source TEXT NOT NULL,
     owner TEXT UNIQUE REFERENCES snapshot_operations(id),
     host_key TEXT,
@@ -315,6 +316,7 @@ const peerOf = Schema.decodeUnknownSync(
       "handle",
       "cpu",
       "memoryMiB",
+      "reservedMiB",
       "diskGiB",
       "endpoint",
     ]),
@@ -504,7 +506,7 @@ export const open = (
       });
 
     const selectPeers = yield* prepare(
-      "SELECT name,instance,handle,cpu,memory_mib,disk_gib,endpoint,state FROM machines WHERE host=? AND name<>?"
+      "SELECT name,instance,handle,cpu,memory_mib,reserved_mib,disk_gib,endpoint,state FROM machines WHERE host=? AND name<>?"
     );
 
     const selectMachines = yield* prepare(

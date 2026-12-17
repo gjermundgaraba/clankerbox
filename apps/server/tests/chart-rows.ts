@@ -28,6 +28,7 @@ export const facts = (fields?: Partial<Facts>): Facts => ({
   prepared: false,
   error: undefined,
   resize: undefined,
+  reservedMiB: undefined,
   source: { type: "base", name: "ubuntu", binding: "digest" },
   owner: undefined,
   hostKey: undefined,

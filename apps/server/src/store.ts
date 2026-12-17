@@ -142,6 +142,7 @@ export const Facts = Schema.Struct({
   desired: Desired.pick(["running", "stopped"]),
   prepared: Schema.BooleanFromBit,
   resize: UndefinedFromNull(Schema.fromJsonString(Sizes)),
+  reservedMiB: UndefinedFromNull(Schema.Int),
   source: Schema.fromJsonString(Source),
   owner: UndefinedFromNull(Schema.String),
   hostKey: UndefinedFromNull(Schema.String),
@@ -160,6 +161,7 @@ export type Peer = Pick<
   | "handle"
   | "cpu"
   | "memoryMiB"
+  | "reservedMiB"
   | "diskGiB"
   | "endpoint"
   | "state"

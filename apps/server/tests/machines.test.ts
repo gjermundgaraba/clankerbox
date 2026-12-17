@@ -168,6 +168,34 @@ const failedId = (error: { readonly made?: string }) => {
   return error.made!;
 };
 
+const lostResize = Effect.gen(function* () {
+  const { asking, client, fake, host, machine } = yield* served({
+    runtime: { runtime: { ramBudgetMib: 8192 } },
+  });
+
+  const {
+    machine: { id: dev },
+  } = yield* client.createMachine(request);
+
+  yield* client.stopMachine({ id: dev });
+
+  const { entered } = fake.holdNext("resize");
+
+  yield* asking.resizeMachine({ id: dev, ...doubled });
+  yield* entered;
+  fake.resizedTo(dev, { ...doubled, diskGiB: 149 });
+  fake.failNext("sizes", new Internal({ message: "status failed" }));
+
+  const restarted = yield* restartedHost(host);
+
+  const shown = yield* eventually(
+    machine(dev),
+    ({ phase }) => phase === "failed"
+  );
+
+  return { dev, client, asking, fake, machine, shown, restarted };
+});
+
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
     "a create from a snapshot runs no setup, then preparation, and answers once the machine runs as asked",
@@ -2418,65 +2446,81 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  for (const command of ["resize", "start"] as const) {
-    it.effect(
-      `after a lost resize, ${command} checks the real allocation before acting`,
-      () =>
-        Effect.gen(function* () {
-          const { asking, client, fake, host, machine } = yield* served({
-            runtime: { runtime: { ramBudgetMib: 8192 } },
-          });
+  it.effect(
+    "an unconfirmed resize holds its RAM through preparation and a lost start report",
+    () =>
+      Effect.gen(function* () {
+        const { dev, client, asking, fake, machine, restarted } =
+          yield* lostResize;
 
-          const {
-            machine: { id: dev },
-          } = yield* client.createMachine(request);
+        const preparing = fake.holdNext("exec");
+        const start = yield* asking.startMachine({ id: dev });
+        yield* preparing.entered;
+        const before = yield* machine(dev);
+        const attempt = yield* Effect.result(client.createMachine(request));
+        const recovering = fake.holdNext("sizes");
+        yield* restartedHost(restarted);
+        yield* recovering.entered;
+        const charged = yield* client.getCapacity();
+        yield* recovering.release;
+        const ready = yield* client.followOperation({ id: start.id });
+        expect(before).toMatchObject({
+          state: "running",
+          phase: "starting",
+          memoryMiB: 4096,
+        });
+        expect(charged.usage).toContainEqual({
+          host: "smolvm",
+          resource: "memoryMiB",
+          limit: 8192,
+          used: 8192,
+        });
+        expect(ready).toMatchObject({
+          machine: { state: "running", phase: "settled", memoryMiB: 8192 },
+        });
+        expect(attempt).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "Capacity" },
+        });
+      })
+  );
 
-          yield* client.stopMachine({ id: dev });
+  it.effect(
+    "a start after a lost resize needs readable sizes and room for the actual RAM",
+    () =>
+      Effect.gen(function* () {
+        const { dev, client, fake, machine } = yield* lostResize;
+        fake.failNext(
+          "sizes",
+          new Internal({ message: "status still unreadable" })
+        );
+        expect(
+          yield* Effect.flip(client.startMachine({ id: dev }))
+        ).toMatchObject({
+          _tag: "Internal",
+          message: "status still unreadable",
+        });
+        expect(fake.machines.get(dev)?.state).toBe("stopped");
+        yield* client.createMachine(request);
+        expect(
+          yield* Effect.flip(client.startMachine({ id: dev }))
+        ).toMatchObject({ _tag: "Capacity" });
+        expect(sizesOf(yield* machine(dev))).toStrictEqual([4, 8192, 149]);
+      })
+  );
 
-          const { entered } = fake.holdNext("resize");
-
-          yield* asking.resizeMachine({ id: dev, ...doubled });
-          yield* entered;
-          fake.resizedTo(dev, { ...doubled, diskGiB: 149 });
-          fake.failNext("sizes", new Internal({ message: "status failed" }));
-
-          yield* restartedHost(host);
-
-          const shown = yield* eventually(
-            machine(dev),
-            ({ phase }) => phase === "failed"
-          );
-
-          expect(sizesOf(shown)).toStrictEqual([2, 4096, 80]);
-
-          if (command === "start") {
-            fake.failNext(
-              "sizes",
-              new Internal({ message: "status still unreadable" })
-            );
-            expect(
-              yield* Effect.flip(client.startMachine({ id: dev }))
-            ).toMatchObject({
-              _tag: "Internal",
-              message: "status still unreadable",
-            });
-            expect(fake.machines.get(dev)?.state).toBe("stopped");
-            yield* client.createMachine(request);
-            expect(
-              yield* Effect.flip(client.startMachine({ id: dev }))
-            ).toMatchObject({ _tag: "Capacity" });
-            expect(sizesOf(yield* machine(dev))).toStrictEqual([4, 8192, 149]);
-
-            return;
-          }
-
-          expect(
-            yield* Effect.flip(client.resizeMachine({ id: dev, ...doubled }))
-          ).toMatchObject({ _tag: "Unsizable" });
-          expect((yield* machine(dev)).diskGiB).toBe(149);
-        })
-    );
-  }
+  it.effect(
+    "an unconfirmed resize never lets a later request shrink the disk",
+    () =>
+      Effect.gen(function* () {
+        const { dev, client, machine, shown } = yield* lostResize;
+        expect(sizesOf(shown)).toStrictEqual([2, 4096, 80]);
+        expect(
+          yield* Effect.flip(client.resizeMachine({ id: dev, ...doubled }))
+        ).toMatchObject({ _tag: "Unsizable" });
+        expect((yield* machine(dev)).diskGiB).toBe(149);
+      })
+  );
 
   it.effect(
     "a resize whose caller leaves still finishes, and records its sizes",
@@ -2506,37 +2550,49 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("a copy whose preparation fails is undone", () =>
-    Effect.gen(function* () {
-      const { client, fake, row } = yield* served();
+  it.effect(
+    "a copy whose preparation fails is undone and releases its port",
+    () =>
+      Effect.gen(function* () {
+        const { client, fake, row } = yield* served({
+          runtime: {
+            ports: { first: portsOfHere.first, last: portsOfHere.first },
+          },
+        });
 
-      fake.failNext("exec", new Internal({ message: "sshd didn't start" }));
+        fake.failNext("exec", new Internal({ message: "sshd didn't start" }));
 
-      const error = yield* Effect.flip(client.createMachine(request));
-      const box = failedId(error);
+        const error = yield* Effect.flip(client.createMachine(request));
+        const box = failedId(error);
 
-      const undone = yield* row(box);
+        const undone = yield* row(box);
 
-      expect([error._tag, error.message]).toStrictEqual([
-        "Internal",
-        "sshd didn't start",
-      ]);
-      expect([undone.state, undone.error?.message]).toStrictEqual([
-        "undone",
-        "sshd didn't start",
-      ]);
-      expect(
-        fake.calls.filter((call) => call.endsWith(` ${box}`))
-      ).toStrictEqual([
-        `admit ${box}`,
-        `create ${box}`,
-        `exec ${box}`,
-        `exec ${box}`,
-        `exec ${box}`,
-        `delete ${box}`,
-      ]);
-      expect(fake.machines.has(box)).toBe(false);
-    })
+        expect([error._tag, error.message]).toStrictEqual([
+          "Internal",
+          "sshd didn't start",
+        ]);
+        expect([undone.state, undone.error?.message]).toStrictEqual([
+          "undone",
+          "sshd didn't start",
+        ]);
+        expect(
+          fake.calls.filter((call) => call.endsWith(` ${box}`))
+        ).toStrictEqual([
+          `admit ${box}`,
+          `create ${box}`,
+          `exec ${box}`,
+          `exec ${box}`,
+          `exec ${box}`,
+          `delete ${box}`,
+        ]);
+        expect(fake.machines.has(box)).toBe(false);
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        expect((yield* row(id)).endpoint?.port).toBe(portsOfHere.first);
+      })
   );
 
   it.effect(

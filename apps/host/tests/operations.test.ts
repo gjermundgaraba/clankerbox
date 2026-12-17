@@ -1412,7 +1412,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a resize whose sizes can't be read back keeps those asked, or on failure those it had",
+    "a failed resize with no read-back keeps the last sizes but charges the requested RAM",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
@@ -1421,16 +1421,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
 
         const unreadable = new Internal({ message: "no answer" });
-        const to = initialSizes;
 
         const resize = Effect.fnUntraced(function* (
           sequence: number,
-          fails?: Internal
+          to: Sizes
         ) {
-          const step = host.fake.holdNext(
-            "resize",
-            fails === undefined ? {} : { fails }
-          );
+          const step = host.fake.holdNext("resize");
 
           const resizing = yield* Effect.forkChild(
             finished(
@@ -1447,12 +1443,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           return yield* Fiber.join(resizing);
         });
 
-        const given = yield* resize(3);
-        const refused = yield* resize(4, new Internal({ message: "refused" }));
+        const given = yield* resize(3, initialSizes);
+        host.fake.giveOnlyRamThenFailNextResize(
+          new Internal({ message: "only RAM grew" })
+        );
+        const refused = yield* resize(4, grownSizes);
 
         expect(given.outcome.sizes).toStrictEqual(initialSizes);
         expect(refused.status).toBe("failed");
         expect(refused.outcome.sizes).toStrictEqual(initialSizes);
+        expect(refused.outcome.reservedMiB).toBe(grownSizes.memoryMiB);
       })
   );
 

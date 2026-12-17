@@ -373,7 +373,8 @@ export const make = (
       return yield* stored(found.name, {
         type: "reported",
         status: "failed",
-        outcome: sizes === undefined ? {} : { sizes },
+        outcome:
+          sizes === undefined ? { reservedMiB: to.memoryMiB } : { sizes },
         error,
       });
     });
@@ -629,6 +630,7 @@ export const make = (
         prepared: false,
         error: undefined,
         resize: undefined,
+        reservedMiB: undefined,
         hostKey: undefined,
         undoneAt: undefined,
         boots: 0,

@@ -37,6 +37,7 @@ export interface Outcome {
   readonly sizes?: Pick<Facts, "cpu" | "memoryMiB" | "diskGiB">;
   readonly prepared?: true;
   readonly stoppedForResize?: true;
+  readonly reservedMiB?: number;
 }
 
 export type Reach = Pick<Outcome, "handle" | "endpoint">;
@@ -134,10 +135,22 @@ const reached = (context: Facts, outcome: Reach) => ({
   endpoint: outcome.endpoint ?? context.endpoint,
 });
 
+const reservation = (context: Facts, outcome: Outcome) => {
+  if (outcome.reservedMiB !== undefined) {
+    return Math.max(
+      context.reservedMiB ?? context.memoryMiB,
+      outcome.reservedMiB
+    );
+  }
+
+  return outcome.sizes === undefined ? context.reservedMiB : undefined;
+};
+
 const told = (context: Facts, { outcome }: On<"reported">["event"]) => ({
   ...reached(context, outcome),
   hostKey: outcome.hostKey ?? context.hostKey,
   ...outcome.sizes,
+  reservedMiB: reservation(context, outcome),
 });
 
 const ended =

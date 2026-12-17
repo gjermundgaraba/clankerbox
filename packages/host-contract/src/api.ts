@@ -147,6 +147,7 @@ export const Outcome = Schema.Struct({
   sizes: Schema.optionalKey(Sizes),
   prepared: Schema.optionalKey(Schema.Literal(true)),
   stoppedForResize: Schema.optionalKey(Schema.Literal(true)),
+  reservedMiB: Schema.optionalKey(Size),
   cleared: Schema.optionalKey(Schema.Literal(true)),
 });
 
