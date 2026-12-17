@@ -163,9 +163,10 @@ Leave `archives` out to store snapshots only on the builder's host. To create fr
 }
 ```
 
-- Use an HTTPS origin without a path. Give this installation exclusive use of an unversioned bucket. Allow the hosts to read, write and delete objects and to list, complete and abort multipart uploads. Expire abandoned multipart uploads, not completed objects. Each pack contains guest data.
+- Use an HTTPS origin without a path. Give this installation exclusive use of an unversioned bucket. Each pack contains guest data. Expire abandoned multipart uploads, not completed objects.
+- Allow hosts to read, write and delete objects and to list, complete and abort multipart uploads. On AWS, grant `s3:ListBucket` too. Without it, [a missing object returns 403 instead of 404](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html), so a host cannot confirm deletion.
 - Keep the two credential files private to the host user. Paths are relative to the host config. The control plane and guests need no bucket credentials.
-- A build uploads one stopped pack and reads it back to verify length and SHA-256 before publication. Allow for that extra read. Keep the original storage settings and host state until pending uploads and cleanup finish. Losing a save reply doesn't prove the object won't arrive.
+- A build uploads one stopped pack and reads it back to verify length and SHA-256 before publication. Allow for that extra read. With 16 MiB parts, [S3’s 10,000-part limit](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html) allows a pack of up to 156.25 GiB. Keep the original storage settings and host state until pending uploads and cleanup finish. Losing a save reply doesn't prove the object won't arrive.
 - On first use a host downloads and verifies the exact pack. Concurrent creates share the download. Set `cacheBytes` large enough for the largest pack. This budget covers disposable archives, not machine disks or extracted smolvm files. Don't remove those files: stopped machines may still need them.
 
 ## Run the control plane
