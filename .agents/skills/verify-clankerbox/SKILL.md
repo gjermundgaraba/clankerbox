@@ -198,13 +198,14 @@ For the second, launch with `launch.sh smolvm 4096`. Run Doctor first. Then:
 
 ```sh
 op=$(cb snapshot build "$RUN/recipes/slow.yaml" --request-id first --no-wait)
-for try in $(seq 100); do
-  [ -e "$RUN/setup-began" ] && break
-  sleep 0.1
+for try in $(seq 20); do
+  if [ -e "$RUN/setup-began" ] && cb operation get "$op" --json | grep -q '"step":"setup"'; then
+    break
+  fi
+  sleep 0.5
 done
-[ -e "$RUN/setup-began" ] || { echo "Setup did not start" >&2; exit 1; }
-cb snapshot build "$RUN/recipes/slow.yaml" --request-id second --no-wait
-cb operation get "$op" --json
+cb operation get "$op" --json | grep '"step":"setup"' || exit 1
+[ "$(cb snapshot build "$RUN/recipes/slow.yaml" --request-id second --no-wait)" = "$op" ] || exit 1
 "$S/fault.sh" "$RUN" kill-server
 "$S/fault.sh" "$RUN" setup-go
 "$S/fault.sh" "$RUN" start-server
