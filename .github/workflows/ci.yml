@@ -33,6 +33,14 @@ jobs:
         run: vp install --frozen-lockfile
       - name: Install the guest shells the host's tests run the launcher under
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh busybox-static
+      - name: Check the Rust guest
+        working-directory: apps/guest
+        run: |
+          cargo fmt --check
+          cargo clippy --locked -- -D warnings
+          for guest in ../host/guests/linux-{x64,arm64}; do
+            file "$guest" | grep -Eq 'static-pie linked|statically linked'
+          done
       - run: vp run --filter ./apps/host --fail-if-no-match test
       - run: git diff --exit-code
 
@@ -76,14 +84,28 @@ jobs:
         working-directory: apps/host
         run: CLANKERBOX_HOST_PROGRAM="$RUNNER_TEMP/host-prefix/bin/clankerbox-host" vp test run tests/program.test.ts
 
+  guests:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *setup-vp
+      - *install
+      - run: vp run --filter ./apps/host --fail-if-no-match build
+      - name: Check every packaged guest and run the Apple Silicon one
+        run: bash .github/packed-guests.sh
+
   check:
-    needs: [host, workspace]
+    needs: [host, workspace, guests]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require both jobs to pass
-        run: test "${{ needs.host.result }}" = success && test "${{ needs.workspace.result }}" = success
+      - name: Require all three jobs to pass
+        run: |
+          test "${{ needs.host.result }}" = success
+          test "${{ needs.workspace.result }}" = success
+          test "${{ needs.guests.result }}" = success
 
   pins:
     runs-on: ubuntu-24.04

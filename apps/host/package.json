@@ -12,7 +12,8 @@
     "clankerbox-host": "./dist/clankerbox-host.mjs"
   },
   "files": [
-    "dist"
+    "dist",
+    "guests"
   ],
   "type": "module",
   "exports": {
@@ -27,8 +28,8 @@
     "access": "public"
   },
   "scripts": {
-    "build": "vp pack",
-    "test": "vp test"
+    "build": "bash ../guest/build.sh && vp pack",
+    "test": "bash ../guest/build.sh && bash ../guest/test.sh && vp test"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "catalog:",

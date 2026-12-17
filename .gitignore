@@ -9,3 +9,6 @@ __pycache__/
 .agents/repos/
 .agents/skills/.gitignore
 .agents/skills/ultracite
+
+/apps/guest/target/
+/apps/host/guests/
