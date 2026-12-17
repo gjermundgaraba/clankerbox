@@ -14,6 +14,7 @@ import type {
   Sizes,
 } from "../src/runtime.ts";
 import { underTest } from "./call-stalls.ts";
+import { enrolled } from "./support.ts";
 
 export type Dropped = "make" | "delete";
 
@@ -107,6 +108,7 @@ const stateOf = (runtime: Runtime, machine: Sized) =>
 const shell = (runtime: Runtime, machine: Sized, script: string) =>
   Effect.flatMap(
     runtime.exec(machine, {
+      input: Stream.empty,
       argv: ["/bin/sh", "-c", `root=\${CLANKERBOX_ROOT-}\n${script}`],
     }),
     (execution) =>
@@ -416,9 +418,11 @@ export const runtimeContract = (subject: Subject): void => {
           Effect.gen(function* () {
             const machine = yield* made(runtime, "dev");
 
+            const guest = yield* enrolled(runtime, machine);
+
             const inGuest = (script: string) =>
               Effect.map(
-                runCommand(runtime, {
+                runCommand(guest, {
                   machine,
                   argv: ["/bin/sh", "-c", script],
                 }),
@@ -428,7 +432,7 @@ export const runtimeContract = (subject: Subject): void => {
             const started = (file: string, count: number) =>
               Effect.gen(function* () {
                 const fiber = yield* Effect.forkChild(
-                  runCommand(runtime, {
+                  runCommand(guest, {
                     machine,
                     argv: [
                       "/bin/sh",
@@ -493,7 +497,9 @@ export const runtimeContract = (subject: Subject): void => {
 
           const execution = yield* runtime.exec(machine, {
             argv: ["cat"],
-            stdin: "hello from the host\n",
+            input: Stream.make(
+              new TextEncoder().encode("hello from the host\n")
+            ),
           });
 
           expect({

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { Effect, Fiber, Schedule } from "effect";
+import { Effect, Fiber, Schedule, Stream } from "effect";
 import { expect } from "vite-plus/test";
 
 import type { Interface, Target } from "../src/runtime.ts";
@@ -32,7 +32,7 @@ const gone = (pid: number) =>
 
 const shell = (script: string) => ({
   argv: ["/bin/sh", "-c", script],
-  stdin: "",
+  input: Stream.empty,
 });
 
 export const cutAndLeftRunning = <E, R>(

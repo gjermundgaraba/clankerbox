@@ -31,7 +31,6 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { rented, SweepEvery } from "../src/platform/boat/tombstones.ts";
 import type { MarkedMachine } from "../src/platform/boat/tombstones.ts";
-import { textInput } from "../src/platform/process.ts";
 import { budgeted, checkRamBudget } from "../src/platform/smolvm/admission.ts";
 import { traits as smolvm } from "../src/platform/smolvm/traits.ts";
 import { traits as tart } from "../src/platform/tart/traits.ts";
@@ -1046,14 +1045,7 @@ export const fakeRuntime = (options: FakeOptions) => {
 
               if (found?.state !== "running" && found?.state !== "unknown") {
                 return {
-                  output:
-                    command.input === undefined
-                      ? Stream.make(
-                          new TextEncoder().encode(
-                            `exec: ${machine.name} isn't running\n`
-                          )
-                        )
-                      : Stream.empty,
+                  output: Stream.empty,
                   exitCode: Effect.succeed(1),
                 };
               }
@@ -1070,11 +1062,8 @@ export const fakeRuntime = (options: FakeOptions) => {
                   },
                   extendEnv: true,
                   killSignal: "SIGKILL",
-                  stderr: command.input === undefined ? "pipe" : "ignore",
-                  stdin:
-                    command.input === undefined
-                      ? textInput(command.stdin)
-                      : "pipe",
+                  stderr: "ignore",
+                  stdin: "pipe",
                 })
               );
 
@@ -1088,11 +1077,7 @@ export const fakeRuntime = (options: FakeOptions) => {
                 )
               );
 
-              if (command.input !== undefined) {
-                yield* Effect.forkScoped(
-                  Stream.run(command.input, handle.stdin)
-                );
-              }
+              yield* Effect.forkScoped(Stream.run(command.input, handle.stdin));
 
               const running = commands.get(machine.name) ?? new Set();
 
@@ -1103,7 +1088,7 @@ export const fakeRuntime = (options: FakeOptions) => {
 
               return {
                 output: Stream.mapError(
-                  command.input === undefined ? handle.all : handle.stdout,
+                  handle.stdout,
                   (error) => new Internal({ message: error.message })
                 ),
                 exitCode: Effect.orElseSucceed(handle.exitCode, () => 137),
