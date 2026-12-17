@@ -8,17 +8,25 @@ import {
   timedOutExitCode,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Executed } from "@gjermundgaraba/clankerbox-sdk";
+import type {
+  Executed,
+  GuestUnavailable,
+} from "@gjermundgaraba/clankerbox-sdk";
 import { Duration, Effect, Exit, Scope, Stream } from "effect";
 import { Hex } from "effect/encoding";
 
 import { lastLines, timeoutFail } from "./runtime.ts";
-import type {
-  Command,
-  Interface as Runtime,
-  Target,
-  RuntimeError,
-} from "./runtime.ts";
+import type { Command, Execution, Target, RuntimeError } from "./runtime.ts";
+
+export type GuestError = RuntimeError | GuestUnavailable;
+
+export interface GuestRuntime {
+  readonly verified?: true;
+  readonly exec: (
+    machine: Target,
+    command: Command
+  ) => Effect.Effect<Execution, GuestError, Scope.Scope>;
+}
 
 const keptOutput = () => {
   const decoder = new TextDecoder();
@@ -78,9 +86,9 @@ const endedRecords = "${CLANKERBOX_ROOT-}/var/run/clankerbox-ended";
 // https://github.com/apple-oss-distributions/bash/blob/bash-144/bash-3.2/redir.c#L1006-L1015
 const launcher = [
   "set -e",
-  "user=${2-}",
-  `set -- "$1"`,
   `[ ! -e "${endedRecords}/\${1#${markName}=}" ] || exit 143`,
+  "mark=$1",
+  "set --",
   "nl='",
   "'",
   `join_lines() { IFS=$nl; joined="$*"; unset IFS; }`,
@@ -127,7 +135,10 @@ const launcher = [
   `  *=*) printf '%s: not run, as env takes a word holding = for a variable\\n' "$first" >&2; exit 127 ;;`,
   `  -) printf '%s: not run, as env takes a lone - for -i\\n' "$first" >&2; exit 127 ;;`,
   "esac",
-  `if [ -n "$user" ]; then set -- sudo -n -u "$user" -H -- env -- "$@"; else set -- env -- "$@"; fi`,
+  "user=$1",
+  "shift",
+  `set -- env -- "$mark" "$@"`,
+  `if [ -n "$user" ]; then set -- sudo -n -u "$user" -H -- "$@"; fi`,
   "trap : HUP INT QUIT USR1 USR2 PIPE ALRM TERM XCPU XFSZ VTALRM PROF SYS",
   "exec 3>&2 2>/dev/null",
   `(exec 2>&3 3>&-; exec "$@") || exit`,
@@ -137,22 +148,16 @@ export const guestCommand = (
   { argv, env, user, stdin }: Invocation,
   mark: string
 ): Command => {
-  const values = [
-    ...Object.entries(env ?? {}).map(([name, value]) => `${name}=${value}`),
-    ...argv,
-  ];
+  const pairs = Object.entries(env ?? {}).map(
+    ([name, value]) => `${name}=${value}`
+  );
+
+  const values = [user ?? "", ...pairs, ...argv];
 
   return {
-    argv: [
-      "/bin/sh",
-      "-c",
-      launcher,
-      "clankerbox",
-      `${markName}=${mark}`,
-      ...(user === undefined ? [] : [user]),
-    ],
+    argv: ["/bin/sh", "-c", launcher, "clankerbox", `${markName}=${mark}`],
     stdin: [
-      `${values.length} ${values.length - argv.length}\n`,
+      `${values.length} ${pairs.length}\n`,
       ...values.map((value) => `${value.split("\n").length} ${value}\n`),
       stdin ?? "",
     ].join(""),
@@ -332,41 +337,37 @@ export const endScript = [
 ].join("\n");
 
 const attached = (
-  runtime: Pick<Runtime, "exec">,
+  runtime: GuestRuntime,
   machine: Target,
-  invocation: Invocation,
-  mark: string,
+  command: Command,
   output: ReturnType<typeof keptOutput>
 ): Effect.Effect<
   { readonly exitCode: Effect.Effect<number, RuntimeError> },
-  RuntimeError,
+  GuestError,
   Scope.Scope
 > =>
-  Effect.map(
-    runtime.exec(machine, guestCommand(invocation, mark)),
-    (execution) => ({
-      exitCode: Effect.map(
-        Effect.all(
-          [
-            Stream.runForEach(execution.output, (chunk) =>
-              Effect.sync(() => {
-                output.push(chunk);
-              })
-            ),
-            execution.exitCode,
-          ],
-          { concurrency: "unbounded" }
-        ),
-        ([, exitCode]) => exitCode
+  Effect.map(runtime.exec(machine, command), (execution) => ({
+    exitCode: Effect.map(
+      Effect.all(
+        [
+          Stream.runForEach(execution.output, (chunk) =>
+            Effect.sync(() => {
+              output.push(chunk);
+            })
+          ),
+          execution.exitCode,
+        ],
+        { concurrency: "unbounded" }
       ),
-    })
-  );
+      ([, exitCode]) => exitCode
+    ),
+  }));
 
 const ended = (
-  runtime: Pick<Runtime, "exec">,
+  runtime: GuestRuntime,
   machine: Target,
   mark: string
-): Effect.Effect<void, Internal> => {
+): Effect.Effect<void, GuestError> => {
   const output = keptOutput();
 
   return Effect.scoped(
@@ -374,11 +375,13 @@ const ended = (
       attached(
         runtime,
         machine,
-        {
-          argv: ["/bin/sh", "-c", endScript, "clankerbox-end"],
-          stdin: `${mark} ${Duration.toSeconds(endDeadline)}\n`,
-        },
-        minted(),
+        guestCommand(
+          {
+            argv: ["/bin/sh", "-c", endScript, "clankerbox-end"],
+            stdin: `${mark} ${Duration.toSeconds(endDeadline)}\n`,
+          },
+          minted()
+        ),
         output
       ),
       ({ exitCode }) => exitCode
@@ -448,25 +451,31 @@ type Drained<C extends Cut> =
   | { readonly _tag: "unended"; readonly by: C; readonly why: string };
 
 const drained = <C extends Cut>(
-  runtime: Pick<Runtime, "exec">,
+  runtime: GuestRuntime,
   machine: Target,
   invocation: Invocation,
   output: ReturnType<typeof keptOutput>,
   cut: Effect.Effect<C>,
-  privateOutput = false
-): Effect.Effect<Drained<C>, RuntimeError> =>
+  privateOutput = false,
+  onFailure: Effect.Effect<unknown> = Effect.void
+): Effect.Effect<Drained<C>, GuestError> =>
   Effect.suspend(() => {
-    let unended: Internal | undefined;
+    let unended: GuestError | undefined;
     let cutBy: Cut | undefined;
 
     return Effect.scoped(
       Effect.gen(function* () {
         const mark = minted();
         const held = yield* Scope.make();
-        let finished = false;
+        let dispatched = !runtime.verified;
+        let exitCode: number | undefined;
+
+        yield* Effect.addFinalizer(() =>
+          dispatched && exitCode !== 0 ? onFailure : Effect.void
+        );
 
         yield* Effect.addFinalizer((exit) =>
-          (finished
+          (!dispatched || exitCode !== undefined
             ? Effect.void
             : ended(runtime, machine, mark).pipe(
                 Effect.catch((error) =>
@@ -485,12 +494,22 @@ const drained = <C extends Cut>(
 
         const exited = Effect.flatMap(
           Scope.provide(
-            attached(runtime, machine, invocation, mark, output),
+            attached(
+              runtime,
+              machine,
+              {
+                ...guestCommand(invocation, mark),
+                beforeDispatch: Effect.sync(() => {
+                  dispatched = true;
+                }),
+              },
+              output
+            ),
             held
           ),
           (execution) =>
             Effect.map(execution.exitCode, (code): Drained<C> => {
-              finished = true;
+              exitCode = code;
 
               return { _tag: "exited", code };
             })
@@ -515,12 +534,13 @@ const drained = <C extends Cut>(
   });
 
 export const runInGuest = (
-  runtime: Pick<Runtime, "exec">,
+  runtime: GuestRuntime,
   script: "setup" | "preparation",
   machine: Target,
   invocation: Invocation,
-  timeout: Duration.Duration
-): Effect.Effect<string, RuntimeError | ScriptFailed> =>
+  timeout: Duration.Duration,
+  onFailure?: Effect.Effect<unknown>
+): Effect.Effect<string, GuestError | ScriptFailed> =>
   Effect.gen(function* () {
     const output = keptOutput();
 
@@ -530,10 +550,11 @@ export const runInGuest = (
       invocation,
       output,
       limited(timeout),
-      script === "setup"
+      script === "setup",
+      onFailure
     ).pipe(
       Effect.mapError((error) =>
-        script === "setup"
+        script === "setup" && error._tag !== "GuestUnavailable"
           ? new Internal({ message: "setup could not finish in the guest" })
           : error
       )
@@ -577,7 +598,7 @@ type GuestCommand = Omit<ExecCommand, "machine"> & {
 };
 
 export const ran = <C extends Cut>(
-  runtime: Pick<Runtime, "exec">,
+  runtime: GuestRuntime,
   { machine, argv, user, env, stdin }: Omit<GuestCommand, "timeoutSeconds">,
   cut: Effect.Effect<C>
 ) =>
@@ -625,10 +646,10 @@ const leavingPhase = {
 } as const satisfies Record<Leaving, string>;
 
 export const runCommand = (
-  runtime: Pick<Runtime, "exec">,
+  runtime: GuestRuntime,
   command: GuestCommand,
   left: Effect.Effect<Leaving> = Effect.never
-): Effect.Effect<Executed, Invalid | WrongState | RuntimeError> => {
+): Effect.Effect<Executed, Invalid | WrongState | GuestError> => {
   if (command.env !== undefined && Object.hasOwn(command.env, markName)) {
     return Effect.fail(
       new Invalid({
