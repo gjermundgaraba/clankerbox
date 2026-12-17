@@ -781,7 +781,7 @@ export const make = (
 
         const { handle, sizes } = yield* Effect.scoped(
           Effect.gen(function* () {
-            yield* admitted("createMachine", machine, machines);
+            const admit = admitted("createMachine", machine, machines);
 
             if (source._tag === "copy" && source.copy.storage !== undefined) {
               const { storage } = source.copy;
@@ -790,7 +790,10 @@ export const make = (
                 return yield* incompatible();
               }
 
-              return yield* (yield* shared(source.copy)).make(
+              const copies = yield* shared(source.copy);
+              yield* admit;
+
+              return yield* copies.make(
                 machine,
                 storage,
                 port,
@@ -798,7 +801,10 @@ export const make = (
               );
             }
 
-            return yield* runtime.make(machine, yield* originOf(source), port);
+            const origin = yield* originOf(source);
+            yield* admit;
+
+            return yield* runtime.make(machine, origin, port);
           })
         );
 
