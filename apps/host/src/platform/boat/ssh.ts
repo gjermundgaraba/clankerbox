@@ -108,13 +108,16 @@ export const make = (dir: string) =>
           );
 
         const knownHosts = `${work}/known_hosts`;
-
-        const log =
-          command.input === undefined ? `${work}/ssh.log` : "/dev/null";
+        const log = `${work}/ssh.log`;
 
         yield* files(
           `write ${knownHosts}`,
           fs.writeFileString(knownHosts, `${alias} ${pin.hostKey}\n`)
+        );
+
+        yield* files(
+          `create ${log}`,
+          fs.writeFileString(log, "", { mode: 0o600 })
         );
 
         const execution = yield* cli.exec(
@@ -172,13 +175,30 @@ export const make = (dir: string) =>
       command: Command
     ): Effect.Effect<Execution, Internal, Scope.Scope> =>
       Effect.gen(function* () {
+        const pin = yield* command.input === undefined ? pins.last : pins.fresh;
+        const first = yield* attempt(alias, pin, command);
+
         if (command.input !== undefined) {
-          return (yield* attempt(alias, yield* pins.fresh, command)).execution;
+          return {
+            output: first.execution.output,
+            exitCode: Effect.gen(function* () {
+              const code = yield* first.execution.exitCode;
+
+              if (
+                code === 255 &&
+                (yield* files("check ssh log", fs.stat(first.log))).size > 0n
+              ) {
+                return yield* new Internal({
+                  message: "Boat's SSH connection failed",
+                });
+              }
+
+              return code;
+            }),
+          };
         }
 
         const scope = yield* Effect.scope;
-        const pin = yield* pins.last;
-        const first = yield* attempt(alias, pin, command);
 
         const outcome = yield* Effect.cached(
           Effect.gen(function* () {
