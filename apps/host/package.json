@@ -31,6 +31,7 @@
     "test": "vp test"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "catalog:",
     "@effect/platform-node": "catalog:",
     "@gjermundgaraba/effect-actions": "catalog:",
     "effect": "catalog:"

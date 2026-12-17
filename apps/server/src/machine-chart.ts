@@ -48,7 +48,9 @@ export const toldNewReach = (row: Facts, told: Reach): boolean =>
     (told.endpoint.host !== row.endpoint?.host ||
       told.endpoint.port !== row.endpoint?.port));
 
-export type Move = Pick<Facts, "host" | "instance" | "runtime">;
+export type Fallback =
+  | Pick<Facts, "host" | "instance" | "runtime">
+  | Extract<HostError, { readonly _tag: "TransferFailed" }>;
 
 export interface Read extends Begins {
   readonly seen: MachineState;
@@ -60,7 +62,7 @@ export interface Done {
   readonly status: "done";
   readonly outcome: Outcome;
   readonly at: NonNullable<Facts["undoneAt"]>;
-  readonly move?: Move;
+  readonly fallback?: Fallback;
 }
 
 export interface NotDone {
@@ -407,18 +409,27 @@ export const machine = setup({
       "machine",
       "remove",
       { due: "observing", sent: "deleting", held: "failed" },
-      ({ move, at }: Done) =>
-        move === undefined
-          ? ({ target: "#machine.undone", context: { undoneAt: at } } as const)
-          : ({
-              target: "#machine.making.due",
-              context: {
-                ...move,
-                error: undefined,
-                handle: undefined,
-                endpoint: undefined,
-              },
-            } as const)
+      ({ fallback, at }: Done) => {
+        if (fallback === undefined || "_tag" in fallback) {
+          return {
+            target: "#machine.undone",
+            context: {
+              undoneAt: at,
+              ...(fallback === undefined ? {} : { error: fallback }),
+            },
+          } as const;
+        }
+
+        return {
+          target: "#machine.making.due",
+          context: {
+            ...fallback,
+            error: undefined,
+            handle: undefined,
+            endpoint: undefined,
+          },
+        } as const;
+      }
     ),
     undone: {
       meta: { phase: "failed", activity: "none" },

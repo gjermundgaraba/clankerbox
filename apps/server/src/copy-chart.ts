@@ -23,7 +23,7 @@ export interface NotDone {
 
 const events = {
   delete: types<object>(),
-  read: types<Read>(),
+  read: types<Read & { readonly executor?: string; readonly scope?: string }>(),
   reported: types<Done | NotDone>(),
   lost: types<{ readonly error: HostError }>(),
   missing: types<{
@@ -52,7 +52,19 @@ export const copy = setup({
         due: {
           meta: { phase: "publishing", activity: "read" },
           on: {
-            read: { target: "sent" },
+            read: ({ context, event }) => ({
+              target: "sent",
+              context: {
+                handle:
+                  event.scope === undefined
+                    ? undefined
+                    : ({
+                        _tag: "reserved",
+                        instance: context.instance,
+                        scope: event.scope,
+                      } as const),
+              },
+            }),
             delete: { target: "#copy.deleting.due" },
           },
         },
@@ -95,7 +107,8 @@ export const copy = setup({
       on: {
         delete: { target: "#copy.deleting.due" },
         missing: ({ context, event }) =>
-          event.host === context.host
+          event.host === context.host &&
+          (context.handle === undefined || context.handle._tag === "local")
             ? {
                 target: "#copy.unavailable",
                 context: { error: event.error },
@@ -156,12 +169,16 @@ const leasesOf = (
   return [self];
 };
 
-export const copyChart = chartOf(copy, "copy", (row, kind, { id, boot }) => ({
-  id,
-  kind,
-  resource: "copy",
-  name: row.name,
-  host: row.host,
-  boot,
-  leases: leasesOf(row, kind),
-}));
+export const copyChart = chartOf(
+  copy,
+  "copy",
+  (row, kind, { id, boot, executor }) => ({
+    id,
+    kind,
+    resource: "copy",
+    name: row.name,
+    host: executor ?? row.host,
+    boot,
+    leases: leasesOf(row, kind),
+  })
+);

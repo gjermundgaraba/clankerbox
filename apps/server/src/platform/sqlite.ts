@@ -11,6 +11,7 @@ import {
   HostError,
   NotFound,
   SnapshotOperation,
+  Transfer,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Snapshot } from "@gjermundgaraba/clankerbox-sdk";
 import {
@@ -60,7 +61,7 @@ import type {
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_7a;
+export const applicationId = 0x63_62_78_7b;
 
 const receiptLifetime = Duration.toMillis(Duration.days(7));
 const keyBytes = 32;
@@ -186,8 +187,10 @@ const schema = `CREATE TABLE machines (
     boot TEXT NOT NULL,
     sequence INTEGER NOT NULL,
     leases TEXT NOT NULL,
+    transfer TEXT,
     "to" TEXT
   ) STRICT;
+  CREATE INDEX operation_on ON operations(resource,name,sequence);
   CREATE TABLE hosts (
     id TEXT PRIMARY KEY,
     boot TEXT NOT NULL
@@ -392,6 +395,10 @@ const updateIn = (
   return `UPDATE ${table} SET ${set.join(", ")} WHERE name = $name`;
 };
 
+const transferOf = Schema.decodeUnknownSync(
+  Schema.NullOr(Schema.fromJsonString(Transfer))
+);
+
 const rowOf = Schema.decodeUnknownSync(StoredMachine);
 
 const copyOf = Schema.decodeUnknownSync(StoredCopy);
@@ -556,6 +563,18 @@ export const open = (
     const selectOperation = yield* prepare(
       "SELECT * FROM operations WHERE resource = ? AND name = ? ORDER BY sequence LIMIT 1"
     );
+
+    const writeTransfer = yield* prepare(
+      "UPDATE operations SET transfer=$sample WHERE id=$id AND transfer IS NOT $sample"
+    );
+
+    const transferring = (resource: Lease["resource"], name: string) => {
+      const transfer = transferOf(
+        selectOperation.get(resource, name)?.["transfer"] ?? null
+      );
+
+      return transfer === null ? {} : { transfer };
+    };
 
     const insertOperation = yield* prepare(insertInto("operations", Resize));
 
@@ -779,7 +798,11 @@ export const open = (
       resource: Lease["resource"],
       table: Table<R, O>,
       name: string,
-      decide: (row: R, op: O | undefined) => Decision<R, O>
+      decide: (
+        row: R,
+        op: O | undefined,
+        canPlace: (owner: string | undefined) => boolean
+      ) => Decision<R, O>
     ) =>
       transaction(db, `advance ${resource} ${name}`, (): Wrote<R> => {
         const raw = table.select.get(name);
@@ -791,7 +814,12 @@ export const open = (
         const row = table.decoded(raw);
         const stored = selectOperation.get(resource, name);
         const op = stored === undefined ? undefined : table.operation(stored);
-        const { next, begin, finish } = decide(row, op);
+
+        const { next, begin, finish } = decide(row, op, (writer) =>
+          writer === undefined
+            ? currentCommand.get(name)?.["command"] === "create"
+            : building.get(writer) !== undefined
+        );
 
         if (begin !== undefined) {
           const by = holderOf(begin.leases);
@@ -884,6 +912,22 @@ export const open = (
       };
     };
 
+    const snapshotOperation = (raw: unknown): SnapshotOperation => {
+      const { operation, builder, output } = work(raw);
+
+      if (operation.status !== "building" || builder === undefined) {
+        return operation;
+      }
+
+      return {
+        ...operation,
+        ...transferring(
+          output === undefined ? "machine" : "copy",
+          output?.name ?? builder.name
+        ),
+      };
+    };
+
     const findMachine = Effect.fn("Store.findMachine")((name: string) =>
       sql(`read ${name}`, () => {
         const row = selectMachine.get(name);
@@ -902,8 +946,10 @@ export const open = (
       const { outcome, command, machine } = decodeCommand(raw);
 
       return (
-        outcome ??
-        outcomeOf(id, command, rowOf(selectMachine.get(machine)), false)
+        outcome ?? {
+          ...outcomeOf(id, command, rowOf(selectMachine.get(machine)), false),
+          ...transferring("machine", machine),
+        }
       );
     };
 
@@ -936,7 +982,7 @@ export const open = (
 
       return expiry !== null && expiry <= clock.currentTimeMillisUnsafe()
         ? undefined
-        : { original, operation: work(raw).operation };
+        : { original, operation: snapshotOperation(raw) };
     };
 
     const sourceChanged = (source: Source) => {
@@ -964,7 +1010,7 @@ export const open = (
       removeReceipt.run(requestId);
       addReceipt.run(requestId, original, id);
 
-      return work(selectJob.get(id)).operation;
+      return snapshotOperation(selectJob.get(id));
     };
 
     const join = (identity: BuildIdentity, source: Source) => {
@@ -1141,6 +1187,11 @@ export const open = (
         ),
       findReceipt: (requestId) =>
         sql("read receipt", () => Option.fromNullishOr(receipt(requestId))),
+      noteTransfer: (id, sample) =>
+        sql("record transfer progress", () => {
+          const encoded = sample === undefined ? null : JSON.stringify(sample);
+          writeTransfer.run({ sample: encoded, id });
+        }),
       noteBuildStep: (id, step) =>
         sql("record build progress", () => {
           stepOf.run(step, id, step);
@@ -1248,10 +1299,7 @@ export const open = (
         }),
       findSnapshotOperation: (id) =>
         sql("read snapshot operation", () =>
-          Option.map(
-            Option.fromNullishOr(selectJob.get(id)),
-            (raw) => work(raw).operation
-          )
+          Option.map(Option.fromNullishOr(selectJob.get(id)), snapshotOperation)
         ),
       pending: (after) =>
         sql("read pending snapshots", () =>

@@ -9,7 +9,15 @@ const adapterPackages = [
 ];
 
 const adapterBecause =
-  "an adapter imports the domain files, platform's shared process.ts, its own subfolder and the runtime traits it states; never the host contract's API, composition/ or another adapter";
+  "an adapter imports the domain files, platform's shared process.ts and archives, its own subfolder and the runtime traits it states; never the host contract's API, composition/ or another adapter";
+
+const runtimeImports = [
+  "^\\./[a-z-]+\\.ts$",
+  "^\\.\\./process\\.ts$",
+  "^\\.\\./archives/archives\\.ts$",
+  "^\\.\\./\\.\\./[a-z-]+\\.ts$",
+  ...adapterPackages,
+];
 
 const domainImports = [
   "^\\./[a-z-]+\\.ts$",
@@ -233,18 +241,26 @@ export default config({
       },
     },
     {
+      excludeFiles: ["apps/host/src/platform/archives/store.ts"],
       files: ["apps/host/src/platform/*/*.ts"],
       rules: {
         "fence/allowed-imports": [
           "error",
           {
-            allow: [
-              "^\\./[a-z-]+\\.ts$",
-              "^\\.\\./process\\.ts$",
-              "^\\.\\./\\.\\./[a-z-]+\\.ts$",
-              ...adapterPackages,
-            ],
+            allow: runtimeImports,
             because: adapterBecause,
+          },
+        ],
+      },
+    },
+    {
+      files: ["apps/host/src/platform/archives/store.ts"],
+      rules: {
+        "fence/allowed-imports": [
+          "error",
+          {
+            allow: [...runtimeImports, "^@aws-sdk/client-s3$"],
+            because: "the archive transport alone imports the S3 client",
           },
         ],
       },

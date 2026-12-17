@@ -422,7 +422,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, host, store } = yield* withClient();
         yield* seed(client);
         const [disk] = yield* store.copies;
-        yield* host.fake.lose(disk!.handle!);
+
+        if (disk?.handle?._tag !== "local") {
+          throw new Error("Expected local snapshot");
+        }
+
+        yield* host.fake.lose(disk.handle.value);
         const first = yield* Effect.flip(client.createMachine(request));
         const refused = yield* Effect.flip(client.createMachine(request));
 
@@ -432,12 +437,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(
           JSON.stringify([first, refused, yield* client.listMachines()])
-        ).not.toContain(disk!.name);
+        ).not.toContain(disk.name);
         expect((yield* client.getSnapshot(named)).current).toBeUndefined();
         yield* seed(client);
         yield* eventually(store.copies, (rows) => rows.length === 1);
         expect(callsTo(host, "deleteCopy")).toStrictEqual([
-          `deleteCopy ${disk!.name}`,
+          `deleteCopy ${disk.name}`,
         ]);
         expect((yield* client.createMachine(request)).machine.phase).toBe(
           "settled"

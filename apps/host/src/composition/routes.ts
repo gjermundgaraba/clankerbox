@@ -24,6 +24,9 @@ const app = (config: Served) =>
 
           return Effect.succeed({
             id: config.id,
+            ...(runtime.shared === undefined
+              ? {}
+              : { storageScope: runtime.shared.scope }),
             traits: runtime.traits,
             version,
             runtimeVersion: runtime.version,

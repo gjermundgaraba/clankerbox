@@ -13,6 +13,7 @@ import {
   FileSystem,
   Layer,
   Predicate,
+  Redacted,
   Schedule,
   Schema,
   Semaphore,
@@ -39,20 +40,46 @@ import type {
   Observed,
   Sizes,
   Sizing,
+  SharedCopies,
   Target,
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
 import { inUse } from "../../usage.ts";
+import { makeArchives, validOrigin } from "../archives/archives.ts";
+import type { Archives } from "../archives/archives.ts";
 import { cliIn, expect, failure, files, searchPath } from "../process.ts";
 import * as Acl from "./acl.ts";
 import { budgeted, checkRamBudget } from "./admission.ts";
 import { aloneOnBox, boxLock } from "./one-per-box.ts";
+import {
+  compatibility,
+  format,
+  incompatible,
+  sharedVersion,
+  validatePack,
+} from "./pack.ts";
 import { traits } from "./traits.ts";
 
 const Size = Schema.Int.check(Schema.isGreaterThan(0));
 
 export const SmolvmSettings = Schema.Struct({
   prefix: Schema.String,
+  archives: Schema.optionalKey(
+    Schema.Struct({
+      endpoint: Schema.String.check(
+        Schema.makeFilter(
+          (value: string) =>
+            validOrigin(value) ||
+            "an HTTPS origin without a path or credentials"
+        )
+      ),
+      region: Schema.NonEmptyString,
+      bucket: Schema.NonEmptyString,
+      cacheBytes: Size,
+      accessKeyIdFile: Schema.NonEmptyString,
+      secretAccessKeyFile: Schema.NonEmptyString,
+    })
+  ),
 });
 
 const mib = 1024 * 1024;
@@ -315,9 +342,18 @@ export interface Probes {
   ) => Effect.Effect<string | undefined, Internal>;
 }
 
+const compatible = (copy: {
+  readonly format: string;
+  readonly compatibility: string;
+}) =>
+  copy.format === format && copy.compatibility === compatibility
+    ? Effect.void
+    : Effect.fail(incompatible());
+
 export const make = (
   settings: Settings,
-  { uid, ended, firstAclHolder }: Probes
+  { uid, ended, firstAclHolder }: Probes,
+  archives?: Archives
 ): Effect.Effect<
   Interface,
   HostError | CannotStart,
@@ -393,6 +429,20 @@ export const make = (
       return yield* new CannotStart({
         message: `${binary} reports "${reported}", and this host needs smolvm ${minimumVersion} or later`,
       });
+    }
+
+    const staging = path.join(settings.stateDir, "exports");
+
+    if (archives !== undefined) {
+      if (
+        process.platform !== "linux" ||
+        process.arch !== "x64" ||
+        version !== sharedVersion
+      ) {
+        return yield* incompatible();
+      }
+
+      yield* removeAll(staging);
     }
 
     const recordOf = (native: string) =>
@@ -690,19 +740,19 @@ export const make = (
     // A create from a pack takes the sizes, network and ports a create from an image does, the
     // pack's own sizes only its defaults:
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/machine_spec.rs#L1111-L1239
-    const created = (
-      native: string,
+    const created = Effect.fnUntraced(function* (
       source: readonly [flag: "--image" | "--from", value: string],
-      machine: Sizes,
+      machine: Identity & Sizes,
       port: number
-    ) =>
-      Effect.andThen(
+    ) {
+      const handle = machineName(machine);
+      yield* Effect.andThen(
         call(
           [
             "machine",
             "create",
             "--name",
-            native,
+            handle,
             ...source,
             "--cpus",
             String(machine.cpu),
@@ -716,10 +766,15 @@ export const make = (
             "--storage",
             String(machine.diskGiB),
           ],
-          `machine create ${native}`
+          `machine create ${handle}`
         ),
-        boot(native)
+        boot(handle)
       );
+
+      const { cpu, memoryMiB, diskGiB } = machine;
+
+      return { handle, sizes: { cpu, memoryMiB, diskGiB } };
+    });
 
     const updated = (native: string, to: Sizing) => {
       const flags = [
@@ -780,7 +835,43 @@ export const make = (
         )
     );
 
+    const exporting = yield* Semaphore.make(1);
+
+    const share = (storage: Archives): SharedCopies => ({
+      scope: storage.scope,
+      probe: (copy) => Effect.andThen(compatible(copy), storage.probe(copy)),
+      remove: storage.remove,
+      publish: Effect.fnUntraced(function* (machine, output, progress) {
+        yield* requireStopped(machine);
+        const directory = path.join(staging, output.instance);
+        const pack = path.join(directory, packStub + packSuffix);
+
+        const archive = yield* Effect.andThen(
+          packed(machine, directory),
+          storage.publish(output, pack, progress)
+        ).pipe(
+          Effect.ensuring(
+            leftBehind("remove staged snapshot", removeAll(directory))
+          )
+        );
+
+        return {
+          ...archive,
+          _tag: "verified",
+          format,
+          compatibility,
+        } as const;
+      }, exporting.withPermits(1)),
+      make: Effect.fnUntraced(function* (machine, copy, port, progress) {
+        yield* compatible(copy);
+        const pack = yield* storage.acquire(copy, progress);
+
+        return yield* created(["--from", pack], machine, port);
+      }, Effect.scoped),
+    });
+
     return {
+      ...(archives === undefined ? {} : { shared: share(archives) }),
       version,
       checkSize,
       reach: { _tag: "published" },
@@ -823,23 +914,13 @@ export const make = (
         return handle;
       }),
       make: Effect.fn("Smolvm.make")(function* (machine, origin, port) {
-        const native = machineName(machine);
-
-        if (origin._tag === "image") {
-          yield* created(native, ["--image", origin.image], machine, port);
-        } else {
-          const pack = yield* packOf(origin.copy);
-          yield* created(native, ["--from", pack], machine, port);
-        }
-
-        return {
-          handle: native,
-          sizes: {
-            cpu: machine.cpu,
-            memoryMiB: machine.memoryMiB,
-            diskGiB: machine.diskGiB,
-          },
-        };
+        return yield* created(
+          origin._tag === "image"
+            ? ["--image", origin.image]
+            : ["--from", yield* packOf(origin.copy)],
+          machine,
+          port
+        );
       }),
       deleteCopy: Effect.fn("Smolvm.deleteCopy")((copy) =>
         removeAll(storedAt(copy.handle))
@@ -909,6 +990,46 @@ export const make = (
     } satisfies Interface;
   });
 
+const refused = () =>
+  new CannotStart({
+    message:
+      "Cannot read the archive credentials; supply nonempty access key ID and secret access key files",
+  });
+
+const openArchives = Effect.fnUntraced(function* (
+  settings: NonNullable<typeof SmolvmSettings.Type.archives>,
+  stateDir: string
+) {
+  const fs = yield* FileSystem.FileSystem;
+
+  const credential = Effect.fnUntraced(function* (file: string) {
+    const text = (yield* fs
+      .readFileString(file)
+      .pipe(Effect.mapError(refused))).trim();
+
+    if (!text) {
+      return yield* refused();
+    }
+
+    return Redacted.make(text);
+  });
+
+  const { endpoint, region, bucket, cacheBytes } = settings;
+
+  return yield* makeArchives(
+    {
+      endpoint,
+      region,
+      bucket,
+      cacheBytes,
+      accessKeyId: yield* credential(settings.accessKeyIdFile),
+      secretAccessKey: yield* credential(settings.secretAccessKeyFile),
+    },
+    stateDir,
+    validatePack(fs)
+  );
+});
+
 export const layer = (
   settings: typeof SmolvmSettings.Type,
   config: Pick<HostSettings, "stateDir" | "publishAddress">,
@@ -934,7 +1055,10 @@ export const layer = (
           uid: process.getuid?.(),
           ended: processEnded,
           firstAclHolder: yield* Acl.firstAclHolder,
-        }
+        },
+        settings.archives === undefined
+          ? undefined
+          : yield* openArchives(settings.archives, config.stateDir)
       );
     })
   );

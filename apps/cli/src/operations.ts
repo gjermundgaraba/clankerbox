@@ -27,6 +27,20 @@ const operationView = {
               : [["CLEANUP", op.cleanupPending ? "pending" : "done"]]),
           ]),
       ["STATUS", op.status],
+      ...(op.transfer === undefined
+        ? []
+        : [
+            [
+              "TRANSFER",
+              [
+                op.transfer.phase,
+                op.transfer.done,
+                "/",
+                op.transfer.total,
+                "bytes",
+              ].join(" "),
+            ],
+          ]),
       ...(op.error === undefined ? [] : [["ERROR", op.error.message]]),
     ]),
 };

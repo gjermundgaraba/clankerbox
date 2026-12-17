@@ -1,5 +1,7 @@
 import {
   endTimeout,
+  Transfer,
+  TransferFailed,
   Conflict,
   Capacity,
   Executed,
@@ -51,7 +53,40 @@ export const MachineRef = Schema.Struct({
 
 export type MachineRef = typeof MachineRef.Type;
 
-export const CopyRef = Schema.Struct({ ...identity, ...Sizes.fields });
+const destination = {
+  scope: Schema.NonEmptyString,
+  instance: Schema.NonEmptyString,
+};
+
+export const Reserved = Schema.TaggedStruct("reserved", destination);
+
+export type Reserved = typeof Reserved.Type;
+
+export const Verified = Schema.TaggedStruct("verified", {
+  ...destination,
+  format: Schema.NonEmptyString,
+  compatibility: Schema.NonEmptyString,
+  bytes: Size,
+  sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+});
+
+export type Verified = typeof Verified.Type;
+
+export const CopyStorage = Schema.Union([Reserved, Verified]);
+
+export type CopyStorage = typeof CopyStorage.Type;
+
+export const CopyDestination = Schema.Struct({
+  ...identity,
+  storage: Schema.optionalKey(CopyStorage),
+});
+
+export type CopyDestination = typeof CopyDestination.Type;
+
+export const CopyRef = Schema.Struct({
+  ...CopyDestination.fields,
+  ...Sizes.fields,
+});
 
 export type CopyRef = typeof CopyRef.Type;
 
@@ -113,9 +148,9 @@ export const Step = Schema.Union([
   }),
   Schema.TaggedStruct("publish", {
     machine: MachineRef,
-    copy: Ref,
+    copy: CopyDestination,
   }),
-  Schema.TaggedStruct("deleteCopy", { copy: Ref }),
+  Schema.TaggedStruct("deleteCopy", { copy: CopyDestination }),
 ]);
 
 export type Step = typeof Step.Type;
@@ -140,6 +175,7 @@ export type Operation = typeof Operation.Type;
 export const defaultSetupTimeoutSeconds = 600;
 
 export const Outcome = Schema.Struct({
+  storage: Schema.optionalKey(Verified),
   buildStep: Schema.optionalKey(Schema.Literals(["preparation", "setup"])),
   handle: Schema.optionalKey(Handle),
   endpoint: Schema.optionalKey(SshEndpoint),
@@ -157,6 +193,7 @@ export const Report = Schema.Struct({
   id: Schema.String,
   boot: Schema.String,
   status: Schema.Literals(["running", "done", "failed", "cancelled", "absent"]),
+  transfer: Schema.optionalKey(Transfer),
   outcome: Outcome,
   error: Schema.optionalKey(HostError),
 });
@@ -165,6 +202,7 @@ export type Report = typeof Report.Type;
 
 export const HostInfo = Schema.Struct({
   id: Schema.String,
+  storageScope: Schema.optionalKey(Schema.NonEmptyString),
   traits: RuntimeTraits,
   version: Schema.String,
   runtimeVersion: Schema.String,
@@ -214,7 +252,14 @@ export const HostHttp = ActionHttp.make(
     }),
     Action.make("checkClone", {
       ...read,
-      error: [Invalid, Internal, Missing, Capacity, Unsizable] as const,
+      error: [
+        Invalid,
+        Internal,
+        Missing,
+        Capacity,
+        Unsizable,
+        TransferFailed,
+      ] as const,
       description:
         "Check this native copy and available room without reserving resources.",
       input: Clone,

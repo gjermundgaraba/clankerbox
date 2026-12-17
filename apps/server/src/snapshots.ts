@@ -51,7 +51,8 @@ export const make = (settings: {
         if (
           error === undefined &&
           output?.state === "ready" &&
-          output.handle !== undefined
+          output.handle !== undefined &&
+          output.handle._tag !== "reserved"
         ) {
           return { current: output.name };
         }
