@@ -10,6 +10,8 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { Schema } from "effect";
+
 import { reader, readerArguments } from "../src/platform/tart/locks.ts";
 import { jobsDir } from "../src/platform/tart/tart.ts";
 import type { Settings } from "../src/platform/tart/tart.ts";
@@ -30,7 +32,20 @@ interface Run {
   readonly job: boolean;
 }
 
+const unpack = Schema.decodeSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      config: Schema.Record(Schema.String, Schema.Json),
+      disk: Schema.String,
+      nvram: Schema.String,
+      capacity: Schema.Int,
+    })
+  )
+);
+
 interface Hooks {
+  imported?: (vm: string) => void;
+
   kickstart?: (vm: string) => void;
   stop?: (vm: string) => Reply | undefined;
   probe?: (vm: string) => Reply;
@@ -218,6 +233,57 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
         return { stdout: "2.42.0\n" };
       }
 
+      case "export": {
+        const read = (name: string) =>
+          readFileSync(path.join(dirOf(vm), name), "utf8");
+
+        writeFileSync(
+          rest[1] ?? "",
+          JSON.stringify({
+            config: Schema.decodeSync(Schema.fromJsonString(Schema.Json))(
+              read("config.json")
+            ),
+            disk: read("disk.img"),
+            nvram: read("nvram.bin"),
+            capacity: diskBytes.get(vm) ?? baseDiskBytes,
+          })
+        );
+
+        return undefined;
+      }
+
+      case "import": {
+        const target = rest[1] ?? "";
+        const dir = dirOf(target);
+
+        if (existsSync(dir)) {
+          return { exitCode: 1, stderr: "VM already exists" };
+        }
+
+        const { config, disk, nvram, capacity } = unpack(
+          readFileSync(vm, "utf8")
+        );
+
+        vms.set(target, "stopped");
+        diskBytes.set(target, capacity);
+        writeFileSync(
+          path.join(dir, "config.json"),
+          JSON.stringify(
+            {
+              ...Object.fromEntries(Object.entries(config).toReversed()),
+              macAddress: "12:34:56:78:9a:bc",
+            },
+            null,
+            2
+          )
+        );
+        writeFileSync(path.join(dir, "disk.img"), disk);
+        writeFileSync(path.join(dir, "nvram.bin"), nvram);
+        hooks.imported?.(target);
+
+        return undefined;
+      }
+
       case "list": {
         throw new Error("the Tart host runs no tart list");
       }
@@ -290,6 +356,8 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
           hooks.get?.(vm) ?? {
             stdout: JSON.stringify({
               ...(sizes.get(vm) ?? { CPU: 4, Memory: 8192 }),
+              DiskFormat: "asif",
+              State: vms.get(vm),
               Disk: Math.floor((diskBytes.get(vm) ?? baseDiskBytes) / 1e9),
             }),
           }
@@ -493,6 +561,21 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
 
   const spawner = scripted((call: Call): Reply | undefined => {
     switch (call.file) {
+      case "/usr/bin/uname": {
+        return { stdout: "arm64\n" };
+      }
+
+      case "/usr/bin/sw_vers": {
+        return { stdout: "26.2\n" };
+      }
+
+      case "/usr/bin/osascript": {
+        return {
+          stdout:
+            call.args.at(-1) === "bW9kZWw=" ? "supported\n" : "unsupported\n",
+        };
+      }
+
       case tart: {
         return tartCommand(call);
       }
@@ -502,7 +585,7 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
       }
 
       case ps: {
-        if (call.args.join(" ") !== "-axo pid=,ucomm=,args=") {
+        if (call.args.join(" ") !== "-axww -o pid=,ucomm=,args=") {
           return {
             exitCode: 1,
             stderr: `ps: the scripted Mac lists only pid=,ucomm=,args=\n`,
@@ -564,6 +647,7 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
     spawner,
     settings,
     logOf,
+    dirOf,
     startVm,
     runByHand,
   };

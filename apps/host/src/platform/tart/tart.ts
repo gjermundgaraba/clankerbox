@@ -22,7 +22,7 @@ import {
   Schedule,
   Schema,
 } from "effect";
-import type { Path } from "effect";
+import type { Path, Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
 import {
@@ -45,12 +45,19 @@ import type {
   Observed,
   Sizes,
   Sizing,
+  SharedCopies,
   Target,
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
 import { allotted, inUse } from "../../usage.ts";
+import {
+  ArchiveSettings,
+  openArchives,
+  bounded,
+} from "../archives/archives.ts";
 import { cliIn, expect, files } from "../process.ts";
 import * as Home from "./home.ts";
+import * as Imports from "./imports.ts";
 import * as Launchd from "./launchd.ts";
 import * as Locks from "./locks.ts";
 import { names, tartRuns } from "./runs.ts";
@@ -58,6 +65,7 @@ import { diskGiBOf, traits } from "./traits.ts";
 
 export const TartSettings = Schema.Struct({
   binary: Schema.String,
+  archives: Schema.optionalKey(ArchiveSettings),
 });
 
 export interface Settings {
@@ -260,16 +268,22 @@ const ended = (job: Launchd.Job | undefined, target: string): string => {
 };
 
 export const make = (
-  settings: Settings
+  settings: Settings,
+  open?: Imports.Open
 ): Effect.Effect<
   Interface,
   HostError | CannotStart,
-  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+  | ChildProcessSpawner.ChildProcessSpawner
+  | FileSystem.FileSystem
+  | Path.Path
+  | Scope.Scope
 > =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const home = Home.make(fs, settings.tartHome);
+
     const env = environment(settings);
+
     const { run } = yield* cliIn(env);
     const inGuest = yield* cliIn(env, { detached: false });
     const jobs = jobsDir(settings.stateDir);
@@ -396,7 +410,7 @@ export const make = (
     );
 
     const processList = Effect.flatMap(
-      run("/bin/ps", ["-axo", "pid=,ucomm=,args="], "ps"),
+      run("/bin/ps", ["-axww", "-o", "pid=,ucomm=,args="], "ps"),
       (ran) => expect(ran, "ps")
     );
 
@@ -680,7 +694,7 @@ export const make = (
         }
       });
 
-    const noPendingClone = (vm: string) =>
+    const inactive = (vm: string) =>
       Effect.gen(function* () {
         const { stdout } = yield* processList;
 
@@ -689,11 +703,11 @@ export const make = (
             .split("\n")
             .some(
               (line) =>
-                line.includes(" clone ") && line.trimEnd().endsWith(` ${vm}`)
+                / (?:clone|export|import) /u.test(line) && line.includes(vm)
             )
         ) {
           return yield* new Internal({
-            message: `A Tart clone into ${vm} is still running`,
+            message: `A Tart command using ${vm} is still running`,
           });
         }
       });
@@ -702,7 +716,7 @@ export const make = (
       Effect.gen(function* () {
         const { target, plist: file, log } = job(vm);
 
-        yield* noPendingClone(vm);
+        yield* inactive(vm);
         yield* deleteVm(vm);
 
         yield* launchctl(["bootout", target], `bootout ${vm}`, [0, 3]);
@@ -786,7 +800,9 @@ export const make = (
         yield* set(made, machine, ["--random-serial", ...sizes]);
         yield* boot(made);
 
-        return made.handle;
+        const { cpu, memoryMiB, diskGiB } = machine;
+
+        return { handle: made.handle, sizes: { cpu, memoryMiB, diskGiB } };
       });
     };
 
@@ -817,7 +833,61 @@ export const make = (
       fs.makeDirectory(jobs, { recursive: true, mode: 0o700 })
     );
 
+    const requireStopped = Effect.fnUntraced(function* (machine: Target) {
+      const observed = yield* state(machine.handle);
+
+      if (observed === "missing") {
+        return yield* missing(traits.runtime, machine);
+      }
+
+      if (observed !== "stopped") {
+        return yield* new WrongState({
+          message: `Tart reads machine ${machine.name} ${observed}, and publishes only a stopped builder`,
+          machine: machine.name,
+          state: observed,
+        });
+      }
+    });
+
+    const share = Effect.fnUntraced(function* (connect: Imports.Open) {
+      const { storage, source, publish } = yield* Imports.make(
+        connect,
+        settings.hostId,
+        home,
+        reported,
+        run,
+        call,
+        inactive
+      );
+
+      return {
+        scope: storage.scope,
+        remove: storage.remove,
+        probe: (copy) => Effect.flatMap(source(copy), storage.probe),
+        publish: (machine, output, progress) =>
+          Effect.andThen(
+            requireStopped(machine),
+            publish(machine, output, progress)
+          ),
+        make: Effect.fnUntraced(function* (machine, copy, _port, progress) {
+          const vm = yield* storage.acquire(yield* source(copy), progress);
+
+          return yield* cloneInto(vm, machine, sizeFlags(machine)).pipe(
+            Effect.catchTag("Capacity", () =>
+              Effect.fail(
+                new Internal({
+                  message: `Apple's limit of ${vmLimit} running macOS VMs refused ${machine.name}. Stop a VM on this Mac and retry.`,
+                })
+              )
+            ),
+            bounded
+          );
+        }, Effect.scoped),
+      } satisfies SharedCopies;
+    });
+
     return {
+      ...(open === undefined ? {} : { shared: yield* share(open) }),
       version: reported,
       checkSize,
       reach: {
@@ -849,7 +919,7 @@ export const make = (
       find: Effect.fn("Tart.find")(function* (machine) {
         const handle = vmOf(machine);
 
-        yield* noPendingClone(handle);
+        yield* inactive(handle);
 
         if (yield* home.countsAsVm(handle)) {
           return handle;
@@ -882,16 +952,7 @@ export const make = (
           ];
         })
       ),
-      make: Effect.fn("Tart.make")((machine, origin) =>
-        Effect.map(made(machine, origin), (handle) => ({
-          handle,
-          sizes: {
-            cpu: machine.cpu,
-            memoryMiB: machine.memoryMiB,
-            diskGiB: machine.diskGiB,
-          },
-        }))
-      ),
+      make: Effect.fn("Tart.make")(made),
       start: Effect.fn("Tart.start")((machine) =>
         Effect.gen(function* () {
           const observed = yield* state(machine.handle);
@@ -915,20 +976,7 @@ export const make = (
       ),
 
       publish: Effect.fn("Tart.publish")(function* (machine, copy) {
-        const observed = yield* state(machine.handle);
-
-        if (observed === "missing") {
-          return yield* missing(traits.runtime, machine);
-        }
-
-        if (observed !== "stopped") {
-          return yield* new WrongState({
-            message: `Tart reads machine ${machine.name} ${observed}, and publishes only a stopped builder`,
-            machine: machine.name,
-            state: observed,
-          });
-        }
-
+        yield* requireStopped(machine);
         const handle = copyVm(copy);
         yield* clone(machine.handle, handle);
 
@@ -960,7 +1008,7 @@ export const make = (
       }),
       deleteCopy: Effect.fn("Tart.deleteCopy")((copy) =>
         Effect.andThen(
-          noPendingClone(copy.handle),
+          inactive(copy.handle),
           Effect.asVoid(
             call(["delete", copy.handle], `delete ${copy.handle}`, [0, 2])
           )
@@ -980,7 +1028,7 @@ export const make = (
   });
 
 export const layer = (
-  settings: typeof TartSettings.Type,
+  { binary, archives }: typeof TartSettings.Type,
   config: Pick<HostSettings, "id" | "stateDir">
 ): Layer.Layer<
   Runtime,
@@ -989,11 +1037,16 @@ export const layer = (
 > =>
   Layer.effect(
     Runtime,
-    make({
-      binary: settings.binary,
-      hostId: config.id,
-      stateDir: config.stateDir,
-      uid: process.getuid?.(),
-      tartHome: process.env["TART_HOME"],
-    })
+    make(
+      {
+        binary,
+        hostId: config.id,
+        stateDir: config.stateDir,
+        uid: process.getuid?.(),
+        tartHome: process.env["TART_HOME"],
+      },
+      archives === undefined
+        ? undefined
+        : (local) => openArchives(archives, config.stateDir, local)
+    )
   );
