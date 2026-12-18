@@ -21,18 +21,21 @@ pub async fn connect(
     let Some(address) = target(request.uri()) else {
         return refuse(reply, StatusCode::BAD_REQUEST);
     };
-    let socket = tokio::select! {
+    let mut socket = tokio::select! {
         _ = poll_fn(|cx| reply.poll_reset(cx)) => return Ok(()),
         result = TcpStream::connect(address) => match result {
             Ok(socket) => socket,
             Err(_) => return refuse(reply, StatusCode::BAD_GATEWAY),
         }
     };
-    let mut output = accept(reply)?;
-    if relay(request.into_body(), &mut output, socket)
+    let mut output = accept(reply).inspect_err(|_| {
+        let _ = socket.set_zero_linger();
+    })?;
+    if relay(request.into_body(), &mut output, &mut socket)
         .await
         .is_err()
     {
+        let _ = socket.set_zero_linger();
         output.send_reset(Reason::CONNECT_ERROR);
     }
     Ok(())
@@ -41,7 +44,7 @@ pub async fn connect(
 async fn relay(
     mut input: RecvStream,
     output: &mut SendStream<Bytes>,
-    mut socket: TcpStream,
+    socket: &mut TcpStream,
 ) -> Result<(), h2::Error> {
     let (reader, mut writer) = socket.split();
     let mut feed = pin!(async {
@@ -73,7 +76,7 @@ async fn relay(
     }
     tokio::select! {
         done = feed => done,
-        _ = poll_fn(|cx| output.poll_reset(cx)) => Ok(()),
+        reset = poll_fn(|cx| output.poll_reset(cx)) => Err(reset?.into()),
     }
 }
 

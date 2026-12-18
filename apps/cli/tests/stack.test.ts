@@ -1,4 +1,7 @@
+import { once } from "node:events";
+import { connect, createServer } from "node:net";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -16,7 +19,7 @@ import {
   seed,
   web,
 } from "@gjermundgaraba/clankerbox-server/testing";
-import { Effect, FileSystem, Schema, Stream } from "effect";
+import { Effect, FileSystem, Option, Predicate, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect, vi } from "vite-plus/test";
 
@@ -72,8 +75,8 @@ const machineCli = Effect.gen(function* () {
     Buffer.from([0xef, 0xbb, 0xbf, 0, 0xff])
   );
 
-  const call = Effect.fnUntraced(function* (args: readonly string[]) {
-    const child = yield* spawner.spawn(
+  const spawn = (args: readonly string[]) =>
+    spawner.spawn(
       ChildProcess.make(
         process.execPath,
         [path.join(import.meta.dirname, "../dist/clankerbox.mjs"), ...args],
@@ -91,6 +94,9 @@ const machineCli = Effect.gen(function* () {
       )
     );
 
+  const call = Effect.fnUntraced(function* (args: readonly string[]) {
+    const child = yield* spawn(args);
+
     return yield* Effect.all(
       {
         code: child.exitCode,
@@ -103,7 +109,7 @@ const machineCli = Effect.gen(function* () {
     );
   }, Effect.scoped);
 
-  return { run, call, id, input, dir };
+  return { run, call, spawn, id, input, dir };
 });
 
 const twoHosts = { hosts: [{ id: "alpha" }, { id: "beta" }] };
@@ -621,6 +627,66 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           resource: "memoryMiB",
           used: 8192,
           limit: 8192,
+        });
+      })
+  );
+
+  it.effect(
+    "a guest reset mid-response reaches the forwarded client as a reset, not a complete reply",
+    () =>
+      Effect.gen(function* () {
+        const { id, spawn } = yield* machineCli;
+
+        const service = createServer((peer) => {
+          peer.once("data", () => {
+            peer.resetAndDestroy();
+          });
+          peer.write("partial");
+        });
+
+        yield* Effect.addFinalizer(() => Effect.sync(() => service.close()));
+        service.listen(0, "127.0.0.1");
+        yield* Effect.promise(async () => {
+          await once(service, "listening");
+        });
+        const address = service.address();
+
+        if (address === null || Predicate.isString(address)) {
+          throw new Error("expected a TCP listener");
+        }
+
+        const child = yield* spawn([
+          "forward",
+          id,
+          String(address.port),
+          "--json",
+        ]);
+
+        const line = Option.getOrThrow(
+          yield* child.stdout.pipe(
+            Stream.decodeText,
+            Stream.splitLines,
+            Stream.runHead
+          )
+        );
+
+        const local = yield* decodeJson(
+          Schema.Struct({
+            host: Schema.Literal("127.0.0.1"),
+            port: Schema.Int,
+          }),
+          line
+        );
+
+        const client = connect(local);
+        yield* Effect.addFinalizer(() => Effect.sync(() => client.destroy()));
+        client.once("data", () => {
+          client.write("reset");
+        });
+        yield* Effect.promise(async () => {
+          await expect(buffer(client)).rejects.toMatchObject({
+            code: "ECONNRESET",
+          });
         });
       })
   );

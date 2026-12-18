@@ -353,6 +353,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* guestFirst.tcp.result;
         yield* clientFirst.tcp.result;
 
+        const cut = yield* dial;
+        yield* cut.tcp.write(request.subarray(0, 7));
+        yield* Effect.promise(async () => {
+          await once(cut.peer, "readable");
+        });
+        const reading = buffer(cut.peer);
+        yield* cut.tcp.cancel;
+        yield* Effect.promise(async () => {
+          await expect(reading).rejects.toMatchObject({ code: "ECONNRESET" });
+        });
+
         server.close();
         expect(yield* Effect.flip(link.connect(port))).toMatchObject({
           _tag: "OperationRefused",

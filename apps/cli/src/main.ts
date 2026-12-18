@@ -64,10 +64,18 @@ const bridge = (socket: Socket, link: Session, guest: number) => {
     const tcp = yield* link.connect(guest);
     const input = NodeStream.fromReadable({ ...io, closeOnDone: false });
 
+    const output = NodeSink.fromWritable({ ...io, endOnDone: false });
+
+    const end = Effect.callback<undefined>((resume) => {
+      socket.end(() => {
+        resume(Effect.undefined);
+      });
+    });
+
     yield* Effect.all(
       [
         Effect.andThen(Stream.runForEach(input, tcp.write), tcp.end),
-        Stream.run(tcp.output, NodeSink.fromWritable(io)),
+        Effect.andThen(Stream.run(tcp.output, output), end),
         tcp.result,
       ],
       { concurrency: "unbounded" }
@@ -75,9 +83,9 @@ const bridge = (socket: Socket, link: Session, guest: number) => {
   }).pipe(
     Effect.raceFirst(Deferred.await(failed)),
     Effect.scoped,
-    Effect.ensuring(
+    Effect.onError(() =>
       Effect.sync(() => {
-        socket.destroy();
+        socket.resetAndDestroy();
       })
     ),
     Effect.catch((error) => {
