@@ -378,7 +378,7 @@ as it is.
   start, its turn included, under the core's 9 s `stateReadWait`), so a status
   held by the busy timeout reads `unknown`.
 - `machine exec` runs as `-u/--user`, which wins over the machine's recorded
-  user, the image's `USER` resolved at first start (`ExecCmd`'s run,
+  user, taken from the image at first start (`ExecCmd`'s run,
   src/cli/machine.rs). An explicit `--user` is refused on a machine with no
   image ("needs an image machine"). Ours: every machine runs an image and
   every exec passes `--user root`, for setup and preparation too.
@@ -505,8 +505,7 @@ as it is.
   src/cli/vm_common.rs), never for `-p`; a `-p`-only machine is denied all
   egress.
   Ours: every create passes `--net --net-backend virtio-net` without a port mapping.
-- Setting `SMOLVM_PUBLISH_ADDR` makes the egress floor strict by default; the
-  available modes are `strict`, `metadata` and `off` (`floor_mode`,
+- The egress floor has three modes: `strict`, `metadata` and `off` (`floor_mode`,
   crates/smolvm-network/src/egress.rs), and no per-machine flag weakens strict
   (`with_private_floor`). Strict refuses loopback, link-local, private ranges,
   100.64.0.0/10, multicast and 240.0.0.0/4 (`is_reserved_v4`), fc00::/7 (its
@@ -514,8 +513,8 @@ as it is.
   addresses; every mode refuses the clouds' IPv6 metadata addresses. A flow to
   the gateway (`host.docker.internal`) must also satisfy the policy for
   the host loopback address it reaches (`host_connect_addr`,
-  `allows_flow`). With neither `SMOLVM_PUBLISH_ADDR` nor
-  `SMOLVM_EGRESS_FLOOR` set, the floor leaves host loopback open
+  `allows_flow`). Without a publish address, relying on the default floor
+  would leave host loopback open
   (`SMOLVM_ALLOW_HOST_LOOPBACK`, true by default, which strict ignores;
   `machine run --allow-host-loopback` sets it). Ours: `SMOLVM_EGRESS_FLOOR=strict`; guests
   can't reach the host's API or any tailnet peer; no host service may listen
