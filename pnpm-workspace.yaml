@@ -11,6 +11,7 @@ catalog:
   "@clanker-stuff/oxlint-config": 0.6.1
   "@effect/tsgo": 0.74.4
   "@effect/vitest": 4.2.0
+  "@gjermundgaraba/clankermux": 0.11.0
   "@gjermundgaraba/effect-actions": 0.40.0
   "@grpc/grpc-js": 1.14.7
   "@grpc/proto-loader": 0.8.1

@@ -12,8 +12,11 @@ use std::process::ExitCode;
 mod command;
 mod exec;
 mod file;
+mod mux;
 mod session;
 mod supervisor;
+mod terminal;
+mod worker;
 pub use session::{CHUNK, Cleanup, accept, finish, refuse, write};
 
 const MAX_IDENTITY: usize = 62;
@@ -24,12 +27,13 @@ pub async fn handle(request: Request<RecvStream>, reply: SendResponse<Bytes>) ->
         "/exec" => return exec::handle(request, reply).await,
         "/upload" => "--upload",
         "/download" => "--download",
+        "/terminal" => "--terminal",
         _ => {
             let _ = refuse(request, reply).await;
             return Cleanup::Confirmed;
         }
     };
-    file::handle(request, reply, launcher).await
+    worker::handle(request, reply, launcher).await
 }
 
 fn random_id() -> io::Result<String> {
@@ -127,7 +131,10 @@ where
     let mut command = env::args_os().skip(1);
     if let Some(launcher) = command.next() {
         if launcher == "--upload" || launcher == "--download" {
-            return file::worker(launcher == "--upload");
+            return worker::exit(file::transfer(launcher == "--upload"));
+        }
+        if launcher == "--terminal" {
+            return worker::exit(terminal::start());
         }
         if launcher == "--supervise" {
             return supervisor::inherited()

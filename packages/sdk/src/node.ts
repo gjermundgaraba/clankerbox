@@ -17,6 +17,18 @@ export { download, FileFailure, readFile, upload, writeFile } from "./files.ts";
 
 export type { Operation, Session } from "./session.ts";
 
+export {
+  attachTerminal,
+  followTerminal,
+  inspectTerminal,
+  runTerminal,
+  sendTerminal,
+  stopTerminal,
+  TerminalFailure,
+} from "./terminal.ts";
+
+export type { Terminal } from "./terminal.ts";
+
 /** Require a private directory and a filesystem path that fits both Darwin and Linux Unix sockets. */
 export const checkSocket = (socket: string) =>
   Effect.try({
