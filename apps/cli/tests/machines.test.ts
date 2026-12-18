@@ -3,13 +3,14 @@ import path from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, layer } from "@effect/vitest";
 import { ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
+import { elapsing } from "@gjermundgaraba/clankerbox-sdk/testing/clock";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   machine,
   snapshot,
 } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
-import { DateTime, Effect, Schema } from "effect";
+import { DateTime, Deferred, Effect, Schema } from "effect";
 import { afterEach, expect } from "vite-plus/test";
 
 import {
@@ -391,6 +392,39 @@ describe("machines", () => {
           expect(result.code).toBe(1);
           expect(result.stderr).toContain("--env");
           expect(result.stderr).not.toContain("secret");
+        })
+    );
+
+    it.effect(
+      "a timed exec exits even if its final JSON error cannot drain",
+      () =>
+        Effect.gen(function* () {
+          const blocked = yield* Deferred.make<undefined>();
+
+          const run = cli(
+            [
+              "exec",
+              "dev",
+              "--timeout",
+              "1s",
+              "--json",
+              "--env",
+              "MISSING",
+              "--",
+              "true",
+            ],
+            {
+              write: () =>
+                Effect.andThen(
+                  Deferred.succeed(blocked, undefined),
+                  Effect.never
+                ),
+            }
+          );
+
+          expect(
+            (yield* elapsing("31 seconds", run, Deferred.await(blocked))).code
+          ).toBe(1);
         })
     );
 

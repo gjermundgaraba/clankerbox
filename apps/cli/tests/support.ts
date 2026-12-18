@@ -103,6 +103,7 @@ export interface CliRun {
 }
 
 export interface CliOptions {
+  readonly write?: ExecProcess["Service"]["write"];
   readonly server?: Endpoint;
   readonly spawner?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
   readonly env?: Readonly<Record<string, string>>;
@@ -157,7 +158,9 @@ export const cli = (
             ),
             Layer.succeed(ExecProcess, {
               env: options?.env ?? {},
-              write: () => Effect.die("use the CLI process for exec"),
+              write:
+                options?.write ??
+                (() => Effect.die("use the CLI process for exec")),
             })
           )
         )

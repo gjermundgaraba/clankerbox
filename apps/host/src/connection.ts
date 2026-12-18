@@ -271,14 +271,12 @@ const endDeadline = Duration.subtract(endTimeout, Duration.seconds(5));
 
 const request = ({ argv, stdin }: Invocation) => {
   const options = encoder.encode(JSON.stringify({ argv }));
-  const bytes = encoder.encode(stdin);
-  const frame = new Uint8Array(4 + options.length + bytes.length);
+  const length = new Uint8Array(4);
+  new DataView(length.buffer).setUint32(0, options.length);
 
-  new DataView(frame.buffer).setUint32(0, options.length);
-  frame.set(options, 4);
-  frame.set(bytes, 4 + options.length);
-
-  return Stream.make(frame);
+  return stdin === undefined
+    ? Stream.make(length, options)
+    : Stream.make(length, options, encoder.encode(stdin));
 };
 
 export const connected = (runtime: Runtime) => ({

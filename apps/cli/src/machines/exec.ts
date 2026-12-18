@@ -1,10 +1,24 @@
-import { Invalid, Unavailable } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  endTimeout,
+  Invalid,
+  replyTimeout,
+  Unavailable,
+} from "@gjermundgaraba/clankerbox-sdk";
 import {
   exec as execInSession,
   session,
 } from "@gjermundgaraba/clankerbox-sdk/node";
 import type { ExecStatus } from "@gjermundgaraba/clankerbox-sdk/node";
-import { Console, Context, Effect, Match, Option, Stdio } from "effect";
+import {
+  Console,
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Match,
+  Option,
+  Stdio,
+} from "effect";
 import type { PlatformError } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { Base64 } from "effect/encoding";
@@ -116,10 +130,10 @@ const flags = {
 
 const execute = Effect.fnUntraced(function* (
   options: Command.Command.Config.Infer<typeof flags>,
-  local: ExecProcess["Service"]
+  local: ExecProcess["Service"],
+  limit: Option.Option<number>
 ) {
   const { machine: id, json } = options;
-  const limit = yield* parsed(options.timeout, "--timeout", parseSeconds);
   const env = yield* environment(options.env, local.env);
   const config = yield* loadConfig(options.config);
 
@@ -145,18 +159,15 @@ const execute = Effect.fnUntraced(function* (
 
   const stdio = yield* Stdio.Stdio;
 
-  const line = (
-    entry:
-      | ExecStatus
-      | { readonly _tag: "Stdout" | "Stderr"; readonly data: string }
-  ) => local.write("stdout", `${JSON.stringify(entry)}\n`);
-
   const output = (_tag: "Stdout" | "Stderr") => (bytes: Uint8Array) =>
     json
-      ? line({ _tag, data: Base64.encode(bytes) })
+      ? local.write(
+          "stdout",
+          `${JSON.stringify({ _tag, data: Base64.encode(bytes) })}\n`
+        )
       : local.write(_tag === "Stdout" ? "stdout" : "stderr", bytes);
 
-  const status = yield* execInSession(link, {
+  return yield* execInSession(link, {
     argv: [options.program, ...options.args],
     ...(Option.isNone(options.user) ? {} : { user: options.user.value }),
     ...(Option.isNone(options.cwd) ? {} : { cwd: options.cwd.value }),
@@ -165,14 +176,22 @@ const execute = Effect.fnUntraced(function* (
     ...(options.stdin ? { stdin: stdio.stdin } : {}),
     stdout: output("Stdout"),
     stderr: output("Stderr"),
-  }).pipe(Effect.mapError(unavailable));
+  }).pipe(Effect.mapError(unavailable), Effect.exit, Effect.timed);
+}, Effect.scoped);
 
+const finish = Effect.fnUntraced(function* (
+  status: ExecStatus,
+  json: boolean,
+  local: ExecProcess["Service"]
+) {
   if (json) {
-    yield* line(status).pipe(
-      Effect.mapError(
-        () => new Invalid({ message: "couldn't write the command status" })
-      )
-    );
+    yield* local
+      .write("stdout", `${JSON.stringify(status)}\n`)
+      .pipe(
+        Effect.mapError(
+          () => new Invalid({ message: "couldn't write the command status" })
+        )
+      );
   } else if (status._tag === "NotStarted") {
     yield* Console.error(`clankerbox: command not started: ${status.reason}`);
   } else if (status._tag === "TimedOut" && !status.confirmed) {
@@ -180,19 +199,47 @@ const execute = Effect.fnUntraced(function* (
   }
 
   return exitCode(status);
-}, Effect.scoped);
+});
 
 export const exec = Command.make("exec", flags, (options) =>
   Effect.gen(function* () {
     const local = yield* ExecProcess;
 
-    const code = yield* execute(options, local).pipe(
-      Effect.catch(
-        fail(options.json, (text) =>
-          Effect.ignore(local.write("stdout", `${text}\n`))
-        )
+    const report = fail(options.json, (text) =>
+      Effect.ignore(local.write("stdout", `${text}\n`))
+    );
+
+    const limit = yield* parsed(
+      options.timeout,
+      "--timeout",
+      parseSeconds
+    ).pipe(Effect.catch(report));
+
+    const [elapsed, result] = yield* execute(options, local, limit).pipe(
+      Effect.catch((error) =>
+        Effect.succeed([Duration.zero, Exit.fail(error)] as const)
       )
     );
+
+    const reply = result.pipe(
+      Effect.flatMap((status: ExecStatus) =>
+        finish(status, options.json, local)
+      ),
+      Effect.catch(report)
+    );
+
+    const code = yield* options.json && Option.isSome(limit)
+      ? Effect.timeoutOrElse(reply, {
+          duration: Duration.subtract(
+            Duration.sum(
+              Duration.seconds(limit.value),
+              Duration.sum(endTimeout, replyTimeout)
+            ),
+            elapsed
+          ),
+          orElse: () => Effect.succeed(1),
+        })
+      : reply;
 
     if (code !== 0) {
       return yield* new Exited({ code });
