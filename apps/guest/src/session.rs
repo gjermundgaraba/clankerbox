@@ -1,0 +1,98 @@
+use bytes::Bytes;
+use h2::{
+    Ping, PingPong, Reason, RecvStream, SendStream,
+    server::{Builder, Connection, SendResponse},
+};
+use http::{Method, Request, Response, StatusCode};
+use std::error::Error;
+use std::future::poll_fn;
+use std::pin::pin;
+use std::time::Duration;
+use tokio::{
+    fs::File,
+    io::{Join, join},
+    task::{JoinSet, spawn_blocking},
+    time::{sleep, timeout},
+};
+
+pub const CHUNK: usize = 16 * 1024;
+const STREAMS: u32 = 16;
+const HEARTBEAT: Duration = Duration::from_secs(30);
+
+pub async fn refuse(
+    _: Request<RecvStream>,
+    mut reply: SendResponse<Bytes>,
+) -> Result<(), h2::Error> {
+    let mut response = Response::new(());
+    *response.status_mut() = StatusCode::NOT_FOUND;
+    reply.send_response(response, true)?;
+    Ok(())
+}
+
+pub async fn write(out: &mut SendStream<Bytes>, mut bytes: Bytes) -> Result<(), h2::Error> {
+    while !bytes.is_empty() {
+        out.reserve_capacity(bytes.len().min(CHUNK));
+        let Some(capacity) = poll_fn(|cx| out.poll_capacity(cx)).await else {
+            return Err(poll_fn(|cx| out.poll_reset(cx)).await?.into());
+        };
+        out.send_data(bytes.split_to(capacity?.min(bytes.len())), false)?;
+        tokio::task::yield_now().await;
+    }
+    Ok(())
+}
+
+async fn open() -> Result<Connection<Join<File, File>, Bytes>, Box<dyn Error>> {
+    let (input, output) = spawn_blocking(super::authorize).await??;
+    let pipe = join(File::from_std(input), File::from_std(output));
+    Ok(Builder::new()
+        .max_concurrent_streams(STREAMS)
+        .initial_window_size(32 * 1024)
+        .initial_connection_window_size(STREAMS * 65_535)
+        .max_send_buffer_size(CHUNK)
+        .max_header_list_size(4096)
+        .handshake(pipe)
+        .await?)
+}
+
+async fn heartbeat(mut peer: PingPong) -> Result<(), Box<dyn Error>> {
+    loop {
+        sleep(HEARTBEAT).await;
+        timeout(HEARTBEAT, peer.ping(Ping::opaque())).await??;
+    }
+}
+
+pub(super) async fn serve<F>(
+    handle: impl Fn(Request<RecvStream>, SendResponse<Bytes>) -> F,
+) -> Result<(), Box<dyn Error>>
+where
+    F: Future<Output = Result<(), h2::Error>> + Send + 'static,
+{
+    let mut connection = timeout(Duration::from_secs(60), open()).await??;
+    let mut heartbeat = pin!(heartbeat(connection.ping_pong().unwrap()));
+    let mut operations = JoinSet::new();
+    loop {
+        let next = tokio::select! {
+            biased;
+            result = &mut heartbeat => return result,
+            Some(_) = operations.join_next() => continue,
+            next = connection.accept() => next,
+        };
+        let Some(next) = next else { return Ok(()) };
+        let (request, mut reply) = next?;
+        let uri = request.uri();
+        if operations.len() >= STREAMS as usize {
+            reply.send_reset(Reason::REFUSED_STREAM);
+        } else if request.method() != Method::POST
+            || uri.scheme_str() != Some("http")
+            || !matches!(
+                uri.authority().map(|a| a.as_str()),
+                Some("guest.invalid" | "guest.invalid:80")
+            )
+            || uri.query().is_some()
+        {
+            let _ = refuse(request, reply).await;
+        } else {
+            operations.spawn(handle(request, reply));
+        }
+    }
+}
