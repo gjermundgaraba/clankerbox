@@ -741,6 +741,7 @@ export const fakeRuntime = (options: FakeOptions) => {
           furnish(root, bin);
 
           if (preset.uname === "Darwin") {
+            await mkdir(path.join(root, "home", "admin"), { recursive: true });
             await writeFile(path.join(root, "etc", "passwd"), macLogin);
           }
 
