@@ -17,7 +17,7 @@ import {
   seed,
   web,
 } from "@gjermundgaraba/clankerbox-server/testing";
-import { Effect, Schema, Stream } from "effect";
+import { Effect, FileSystem, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect, vi } from "vite-plus/test";
 
@@ -57,6 +57,58 @@ const setUp = (options?: Parameters<typeof withClient>[0]) =>
 
     return { ...served, run, build, makeMachine };
   });
+
+const machineCli = Effect.gen(function* () {
+  const { dir, run, makeMachine, url } = yield* setUp();
+  const id = yield* makeMachine;
+  const config = path.join(dir, "clankerbox");
+  yield* mkdir(config);
+  yield* writeConfig(config, url);
+  const ca = path.join(dir, "ca.pem");
+  yield* write(ca, testTls.cert);
+
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+  const input = Buffer.alloc(
+    80 * 1024,
+    Buffer.from([0xef, 0xbb, 0xbf, 0, 0xff])
+  );
+
+  const call = Effect.fnUntraced(function* (args: readonly string[]) {
+    const child = yield* spawner.spawn(
+      ChildProcess.make(
+        process.execPath,
+        [path.join(import.meta.dirname, "../dist/clankerbox.mjs"), ...args],
+        {
+          cwd: dir,
+          env: {
+            HOME: dir,
+            XDG_CONFIG_HOME: dir,
+            SHELL: "fish",
+            CLANKERBOX_SSH_CONFIG: "true",
+            NODE_EXTRA_CA_CERTS: ca,
+            TOKEN: "t=1",
+            EMPTY: "",
+          },
+          stdin: Stream.succeed(input),
+        }
+      )
+    );
+
+    return yield* Effect.all(
+      {
+        code: child.exitCode,
+        stdout: Stream.runCollect(child.stdout).pipe(
+          Effect.map((bytes) => Buffer.concat(bytes))
+        ),
+        stderr: Stream.mkString(Stream.decodeText(child.stderr)),
+      },
+      { concurrency: "unbounded" }
+    );
+  }, Effect.scoped);
+
+  return { run, call, id, input, dir };
+});
 
 const twoHosts = { hosts: [{ id: "alpha" }, { id: "beta" }] };
 
@@ -615,60 +667,59 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
+    "file transfers preserve raw bytes and replace only regular destinations on success",
+    () =>
+      Effect.gen(function* () {
+        const { call, id, input, dir } = yield* machineCli;
+        const fs = yield* FileSystem.FileSystem;
+        const remote = path.join(dir, "guest $file");
+        const output = path.join(dir, "copy");
+        const saved = path.join(dir, "old");
+
+        const upload = (local: string) =>
+          call(["file", "upload", id, local, remote]);
+
+        const download = (local: string, ...args: string[]) =>
+          call(["file", "download", id, remote, local, ...args]);
+
+        yield* fs.writeFile(path.join(dir, "input"), input);
+        const sent = yield* upload("input");
+        expect(sent.code, sent.stderr).toBe(0);
+        expect((yield* upload("-")).code).toBe(1);
+        expect(yield* download("-")).toStrictEqual({
+          code: 0,
+          stdout: input,
+          stderr: "",
+        });
+
+        yield* write(saved, "original");
+        yield* fs.symlink(saved, output);
+        expect((yield* download("copy")).code).toBe(1);
+        yield* fs.remove(output);
+        yield* fs.link(saved, output);
+
+        const before = yield* fs.readDirectory(dir);
+        const refused = yield* download("copy", "--user", "cbx-no-such-user");
+        expect(refused.code).toBe(1);
+        expect(refused.stderr).toContain("user");
+        expect(refused.stdout).toHaveLength(0);
+        expect(yield* read(output)).toBe("original");
+        expect(yield* fs.readDirectory(dir)).toStrictEqual(before);
+
+        const received = yield* download("copy");
+        expect(received.code, received.stderr).toBe(0);
+        expect(yield* fs.readFile(output)).toStrictEqual(input);
+        expect((yield* fs.stat(output)).mode & 0o777).toBe(0o600);
+        expect(yield* read(saved)).toBe("original");
+      })
+  );
+
+  it.effect(
     "exec preserves the pipes, status, environment and working directory, and distinguishes a stopped machine",
     () =>
       Effect.gen(function* () {
-        const { dir, run, makeMachine, url } = yield* setUp();
-        const id = yield* makeMachine;
-        const config = path.join(dir, "clankerbox");
-        yield* mkdir(config);
-        yield* writeConfig(config, url);
-        const ca = path.join(dir, "ca.pem");
-        yield* write(ca, testTls.cert);
-
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-
-        const input = Buffer.alloc(
-          80 * 1024,
-          Buffer.from([0xef, 0xbb, 0xbf, 0, 0xff])
-        );
-
-        const exec = Effect.fnUntraced(function* (args: readonly string[]) {
-          const child = yield* spawner.spawn(
-            ChildProcess.make(
-              process.execPath,
-              [
-                path.join(import.meta.dirname, "../dist/clankerbox.mjs"),
-                "exec",
-                id,
-                ...args,
-              ],
-              {
-                env: {
-                  HOME: dir,
-                  XDG_CONFIG_HOME: dir,
-                  SHELL: "fish",
-                  CLANKERBOX_SSH_CONFIG: "true",
-                  NODE_EXTRA_CA_CERTS: ca,
-                  TOKEN: "t=1",
-                  EMPTY: "",
-                },
-                stdin: Stream.succeed(input),
-              }
-            )
-          );
-
-          return yield* Effect.all(
-            {
-              code: child.exitCode,
-              stdout: Stream.runCollect(child.stdout).pipe(
-                Effect.map((bytes) => Buffer.concat(bytes))
-              ),
-              stderr: Stream.mkString(Stream.decodeText(child.stderr)),
-            },
-            { concurrency: "unbounded" }
-          );
-        }, Effect.scoped);
+        const { run, call, id, input } = yield* machineCli;
+        const exec = (args: readonly string[]) => call(["exec", id, ...args]);
 
         const plain = yield* exec([
           "--cwd",

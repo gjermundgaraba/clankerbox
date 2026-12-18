@@ -1,17 +1,19 @@
 use crate::{
     CHUNK, Cleanup, accept,
     command::{MAX_OPTIONS, Options},
-    finish, refuse, supervisor, write,
+    finish,
+    session::feed,
+    supervisor, write,
 };
 use bytes::{BufMut, Bytes, BytesMut};
 use h2::{Reason, RecvStream, SendStream, server::SendResponse};
 use http::Request;
 use serde_json::json;
-use std::{future::poll_fn, io, time::Duration};
+use std::{future::poll_fn, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
-    process::{Child, ChildStderr, ChildStdin, ChildStdout},
+    process::{Child, ChildStderr, ChildStdout},
     time::timeout,
 };
 
@@ -45,26 +47,6 @@ impl Input {
             return Ok(None);
         }
         Ok(Options::decode(&buf[4..]))
-    }
-
-    async fn feed(mut self, mut pipe: ChildStdin, metadata: &[u8]) -> Result<(), h2::Error> {
-        pipe.write_all(metadata)
-            .await
-            .map_err(|_| Reason::INTERNAL_ERROR)?;
-        loop {
-            match pipe.write_all(&self.chunk).await {
-                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
-                Err(_) => return Err(Reason::INTERNAL_ERROR.into()),
-                Ok(()) => self
-                    .stream
-                    .flow_control()
-                    .release_capacity(self.chunk.len())?,
-            }
-            let Some(next) = self.stream.data().await else {
-                return Ok(());
-            };
-            self.chunk = next?;
-        }
     }
 }
 
@@ -126,7 +108,13 @@ async fn exchange(
     mut control: UnixStream,
     output: &mut SendStream<Bytes>,
 ) -> Result<Vec<u8>, h2::Error> {
-    let feed = input.feed(worker.stdin.take().unwrap(), metadata);
+    let mut pipe = worker.stdin.take().unwrap();
+    let feed = async move {
+        pipe.write_all(metadata)
+            .await
+            .map_err(|_| Reason::INTERNAL_ERROR)?;
+        feed(input.stream, pipe, input.chunk).await
+    };
     let drain = drain(
         worker.stdout.take().unwrap(),
         worker.stderr.take().unwrap(),
@@ -145,10 +133,6 @@ async fn respond(mut output: SendStream<Bytes>, status: &[u8]) -> Result<(), h2:
 }
 
 pub async fn handle(request: Request<RecvStream>, reply: SendResponse<Bytes>) -> Cleanup {
-    if request.uri().path() != "/exec" {
-        let _ = refuse(request, reply).await;
-        return Cleanup::Confirmed;
-    }
     let Ok(mut output) = accept(reply) else {
         return Cleanup::Confirmed;
     };

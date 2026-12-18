@@ -2,6 +2,7 @@ import { version } from "@gjermundgaraba/clankerbox-sdk";
 import type { actionsByName } from "@gjermundgaraba/clankerbox-sdk";
 import { Command } from "effect/cli";
 
+import { file } from "./files.ts";
 import { capacity, hosts } from "./hosts.ts";
 import {
   create,
@@ -56,6 +57,7 @@ export const clankerbox = Command.make("clankerbox").pipe(
     resize,
     deleteMachine,
     exec,
+    file,
     ssh,
     sshProxy,
     sshKnownHosts,

@@ -4,7 +4,14 @@ import { fileURLToPath } from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { exec, session } from "@gjermundgaraba/clankerbox-sdk/node";
+import {
+  download,
+  exec,
+  readFile,
+  session,
+  upload,
+  writeFile,
+} from "@gjermundgaraba/clankerbox-sdk/node";
 import type { Operation, Session } from "@gjermundgaraba/clankerbox-sdk/node";
 import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
 import { expect } from "vite-plus/test";
@@ -35,6 +42,7 @@ const machine = Effect.gen(function* () {
 
   return {
     id,
+    root,
     client,
     host,
     connect: sessionAt(url, id),
@@ -91,7 +99,7 @@ const blocked = Effect.fnUntraced(function* (link: Session) {
   return { stall, writing };
 });
 
-const testSession = Effect.fnUntraced(function* (guest: "shipped" | "fixture") {
+const shippedSession = Effect.gen(function* () {
   const socket = process.env["CLANKERBOX_TEST_SOCKET"];
   const id = process.env["CLANKERBOX_TEST_MACHINE"];
 
@@ -102,16 +110,12 @@ const testSession = Effect.fnUntraced(function* (guest: "shipped" | "fixture") {
       );
     }
 
-    return yield* session({ socket }, id);
+    return { link: yield* session({ socket }, id), dir: "/tmp" };
   }
 
-  const { connect, install } = yield* machine;
+  const { connect, root } = yield* machine;
 
-  if (guest === "fixture") {
-    yield* install;
-  }
-
-  return yield* connect;
+  return { link: yield* connect, dir: root };
 });
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
@@ -119,7 +123,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "guest commands drain binary pipes separately, cancel one stalled command and confirm a timeout even after exec env -i",
     () =>
       Effect.gen(function* () {
-        const link = yield* testSession("shipped");
+        const { link } = yield* shippedSession;
 
         for (const forged of [
           { argv: ["true"], env: { CLANKERBOX_EXEC: "substitute" } },
@@ -214,10 +218,81 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
+    "guest files can be replaced during a stalled download but not by an incomplete upload",
+    () =>
+      Effect.gen(function* () {
+        const { link, dir } = yield* shippedSession;
+        const file = { path: path.join(dir, "literal $name ☃") };
+        const input = randomBytes(4 * 1024 * 1024 + 7);
+        const source = Stream.make(Buffer.alloc(0), input);
+
+        yield* upload(link, { ...file, source });
+        expect(input.equals(yield* readFile(link, file))).toBe(true);
+
+        const original = Buffer.from("original\n");
+
+        yield* download(link, file).pipe(
+          Stream.take(1),
+          Stream.runForEach(() => writeFile(link, { ...file, data: original }))
+        );
+
+        const error = new Error("source failed");
+
+        const failed = upload(link, {
+          ...file,
+          source: Stream.concat(source, Stream.fail(error)),
+        });
+
+        expect(yield* Effect.flip(failed)).toBe(error);
+
+        const stalled = yield* Deferred.make<undefined>();
+
+        const wait = Effect.andThen(
+          Deferred.succeed(stalled, undefined),
+          Effect.never
+        );
+
+        const writing = yield* Effect.forkChild(
+          upload(link, {
+            ...file,
+            source: Stream.concat(source, Stream.fromEffect(wait)),
+          })
+        );
+
+        yield* Deferred.await(stalled);
+        yield* Fiber.interrupt(writing);
+
+        const refused = upload(link, { path: dir, source: Stream.never });
+
+        expect(yield* Effect.flip(refused)).toMatchObject({
+          _tag: "FileFailure",
+          direction: "upload",
+          path: dir,
+          reason: "not-file",
+        });
+
+        const incomplete = yield* link.open("upload");
+        const metadata = Buffer.from(JSON.stringify(file));
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(metadata.length);
+        yield* incomplete.write(
+          Buffer.concat([length, metadata, Buffer.from([0, 0, 0, 1, 42])])
+        );
+        yield* incomplete.end;
+        expect((yield* Effect.flip(incomplete.result))._tag).toBe(
+          "OperationFailed"
+        );
+        expect(original.equals(yield* readFile(link, file))).toBe(true);
+      })
+  );
+
+  it.effect(
     "a blocked transfer can be reset without resuming it or losing keystrokes or bulk bytes",
     () =>
       Effect.gen(function* () {
-        const link = yield* testSession("fixture");
+        const { connect, install } = yield* machine;
+        yield* install;
+        const link = yield* connect;
         const { stall, writing } = yield* blocked(link);
         const bulk = yield* link.open("echo");
         const input = randomBytes(4 * 1024 * 1024);

@@ -6,11 +6,13 @@ use h2::{
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use std::error::Error;
 use std::future::poll_fn;
+use std::io;
 use std::pin::pin;
 use std::time::Duration;
 use tokio::{
     fs::File,
-    io::{Join, join},
+    io::{AsyncWriteExt, Join, join},
+    process::ChildStdin,
     task::{JoinSet, spawn_blocking},
     time::{sleep, timeout},
 };
@@ -38,11 +40,33 @@ pub fn accept(mut reply: SendResponse<Bytes>) -> Result<SendStream<Bytes>, h2::E
     reply.send_response(Response::new(()), false)
 }
 
-pub fn finish(mut output: SendStream<Bytes>, success: bool) -> Result<(), h2::Error> {
+pub fn outcome(success: bool) -> HeaderMap {
     let mut trailers = HeaderMap::new();
     let outcome = if success { "ok" } else { "failed" };
     trailers.insert("x-outcome", HeaderValue::from_static(outcome));
-    output.send_trailers(trailers)
+    trailers
+}
+
+pub fn finish(mut output: SendStream<Bytes>, success: bool) -> Result<(), h2::Error> {
+    output.send_trailers(outcome(success))
+}
+
+pub async fn feed(
+    mut stream: RecvStream,
+    mut pipe: ChildStdin,
+    mut chunk: Bytes,
+) -> Result<(), h2::Error> {
+    loop {
+        match pipe.write_all(&chunk).await {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+            Err(_) => return Err(Reason::INTERNAL_ERROR.into()),
+            Ok(()) => stream.flow_control().release_capacity(chunk.len())?,
+        }
+        let Some(next) = stream.data().await else {
+            return Ok(());
+        };
+        chunk = next?;
+    }
 }
 
 pub async fn write(out: &mut SendStream<Bytes>, mut bytes: Bytes) -> Result<(), h2::Error> {

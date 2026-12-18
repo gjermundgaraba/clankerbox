@@ -7,11 +7,11 @@ import { http } from "@gjermundgaraba/clankerbox-sdk/node";
 import { Effect, Layer, PlatformError } from "effect";
 
 import { main } from "./clankerbox.ts";
-import { ExecProcess } from "./machines/exec.ts";
+import { LocalProcess } from "./command.ts";
 import { Dial } from "./ssh.ts";
 
 // Why: NodeRuntime can exit nonzero before writes below Stdio's high water mark flush.
-const write: ExecProcess["Service"]["write"] = (method, chunk) =>
+const write: LocalProcess["Service"]["write"] = (method, chunk) =>
   Effect.callback<undefined, PlatformError.PlatformError>((resume) => {
     const stream = process[method];
 
@@ -38,7 +38,7 @@ NodeRuntime.runMain(
       Layer.mergeAll(
         NodeServices.layer,
         http,
-        Layer.succeed(ExecProcess, { env: process.env, write }),
+        Layer.succeed(LocalProcess, { env: process.env, write }),
         Layer.succeed(Dial, {
           open: (host, port) =>
             NodeSocket.makeNet({ host, port, openTimeout: sshAnswersWithin }),

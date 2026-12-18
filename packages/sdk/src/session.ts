@@ -10,6 +10,7 @@ import {
   Effect,
   Fiber,
   Latch,
+  Predicate,
   Schema,
   Semaphore,
   Stream,
@@ -45,9 +46,9 @@ export class OperationRefused extends Data.TaggedError("OperationRefused")<
   Identity & { readonly status: number }
 > {}
 
-export class OperationFailed extends Data.TaggedError(
-  "OperationFailed"
-)<Identity> {}
+export class OperationFailed extends Data.TaggedError("OperationFailed")<
+  Identity & { readonly detail?: string }
+> {}
 
 export class InputBusy extends Data.TaggedError("InputBusy")<Identity> {}
 
@@ -160,7 +161,13 @@ const operation = Effect.fnUntraced(function* (
     if (answer === "ok" && Deferred.isDoneUnsafe(accepted)) {
       settle(Effect.undefined);
     } else if (answer === "failed") {
-      settle(new OperationFailed({ id }));
+      const detail = headers["x-reason"];
+      settle(
+        new OperationFailed({
+          id,
+          ...(Predicate.isString(detail) ? { detail } : {}),
+        })
+      );
     } else {
       lost();
     }

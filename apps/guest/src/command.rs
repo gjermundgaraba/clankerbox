@@ -19,7 +19,7 @@ pub const MAX_OPTIONS: usize = 4 * 1024 * 1024;
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Options {
     argv: Vec<String>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(default, deserialize_with = "username")]
     user: Option<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
@@ -31,6 +31,14 @@ pub struct Options {
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
+}
+
+pub fn username<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let name = String::deserialize(d)?;
+    if name.is_empty() || name.contains('\0') {
+        return Err(serde::de::Error::custom("invalid user"));
+    }
+    Ok(Some(name))
 }
 
 fn valid_name(name: &str) -> bool {
@@ -50,10 +58,6 @@ impl Options {
         let cmd: Self = serde_json::from_slice(bytes).ok()?;
         (!cmd.argv.is_empty()
             && cmd.argv.iter().all(|s| !s.contains('\0'))
-            && cmd
-                .user
-                .as_ref()
-                .is_none_or(|s| !s.is_empty() && !s.contains('\0'))
             && cmd.cwd.as_ref().is_none_or(|s| !s.contains('\0'))
             && cmd
                 .env
@@ -79,7 +83,7 @@ impl Options {
     }
 }
 
-fn identify(user: Option<String>, command: &mut Command) -> Option<()> {
+pub fn identify(user: Option<String>, command: Option<&mut Command>) -> Option<()> {
     let name = user.map(|name| CString::new(name).unwrap());
     unsafe {
         let uid = libc::geteuid();
@@ -89,18 +93,20 @@ fn identify(user: Option<String>, command: &mut Command) -> Option<()> {
         }
         .as_ref()?;
         let username = CStr::from_ptr(account.pw_name).to_owned();
-        let login = OsStr::from_bytes(username.to_bytes());
-        command
-            .env(
-                "HOME",
-                OsStr::from_bytes(CStr::from_ptr(account.pw_dir).to_bytes()),
-            )
-            .env(
-                "SHELL",
-                OsStr::from_bytes(CStr::from_ptr(account.pw_shell).to_bytes()),
-            )
-            .env("LOGNAME", login)
-            .env("USER", login);
+        if let Some(command) = command {
+            let login = OsStr::from_bytes(username.to_bytes());
+            command
+                .env(
+                    "HOME",
+                    OsStr::from_bytes(CStr::from_ptr(account.pw_dir).to_bytes()),
+                )
+                .env(
+                    "SHELL",
+                    OsStr::from_bytes(CStr::from_ptr(account.pw_shell).to_bytes()),
+                )
+                .env("LOGNAME", login)
+                .env("USER", login);
+        }
         let (target, group) = (account.pw_uid, account.pw_gid);
         if uid != 0 {
             return (target == uid).then_some(());
@@ -121,7 +127,7 @@ pub fn end() -> Command {
 pub fn launch(options: Options, host: Option<(&str, File)>) -> &'static str {
     let mut command = Command::new(&options.argv[0]);
     command.env_clear().args(&options.argv[1..]);
-    if identify(options.user, &mut command).is_none() {
+    if identify(options.user, Some(&mut command)).is_none() {
         return "user";
     }
     if options

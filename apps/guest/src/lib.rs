@@ -11,13 +11,32 @@ use std::process::ExitCode;
 
 mod command;
 mod exec;
+mod file;
 mod session;
 mod supervisor;
-pub use exec::handle;
 pub use session::{CHUNK, Cleanup, accept, finish, refuse, write};
 
 const MAX_IDENTITY: usize = 62;
 const BUILD: &str = env!("CLANKERBOX_VERSION");
+
+pub async fn handle(request: Request<RecvStream>, reply: SendResponse<Bytes>) -> Cleanup {
+    let launcher = match request.uri().path() {
+        "/exec" => return exec::handle(request, reply).await,
+        "/upload" => "--upload",
+        "/download" => "--download",
+        _ => {
+            let _ = refuse(request, reply).await;
+            return Cleanup::Confirmed;
+        }
+    };
+    file::handle(request, reply, launcher).await
+}
+
+fn random_id() -> io::Result<String> {
+    let mut random = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(format!("{:032x}", u128::from_ne_bytes(random)))
+}
 
 fn identity(path: &Path) -> Option<String> {
     let mut value = String::new();
@@ -107,6 +126,9 @@ where
 {
     let mut command = env::args_os().skip(1);
     if let Some(launcher) = command.next() {
+        if launcher == "--upload" || launcher == "--download" {
+            return file::worker(launcher == "--upload");
+        }
         if launcher == "--supervise" {
             return supervisor::inherited()
                 .and_then(supervisor::supervise)

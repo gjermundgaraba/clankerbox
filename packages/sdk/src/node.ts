@@ -13,6 +13,8 @@ export { exec } from "./exec.ts";
 
 export type { ExecOptions, ExecStatus } from "./exec.ts";
 
+export { download, FileFailure, readFile, upload, writeFile } from "./files.ts";
+
 export type { Operation, Session } from "./session.ts";
 
 /** Require a private directory and a filesystem path that fits both Darwin and Linux Unix sockets. */

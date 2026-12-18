@@ -9,23 +9,14 @@ import {
   session,
 } from "@gjermundgaraba/clankerbox-sdk/node";
 import type { ExecStatus } from "@gjermundgaraba/clankerbox-sdk/node";
-import {
-  Console,
-  Context,
-  Duration,
-  Effect,
-  Exit,
-  Match,
-  Option,
-  Stdio,
-} from "effect";
-import type { PlatformError } from "effect";
+import { Console, Duration, Effect, Exit, Match, Option, Stdio } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { Base64 } from "effect/encoding";
 
 import {
   clientFlags,
   Exited,
+  LocalProcess,
   fail,
   machineArgument,
   parsed,
@@ -33,20 +24,9 @@ import {
 import { loadConfig } from "../config.ts";
 import { parseSeconds } from "../units.ts";
 
-export class ExecProcess extends Context.Service<
-  ExecProcess,
-  {
-    readonly env: Readonly<Record<string, string | undefined>>;
-    readonly write: (
-      stream: "stdout" | "stderr",
-      chunk: string | Uint8Array
-    ) => Effect.Effect<void, PlatformError.PlatformError>;
-  }
->()("@gjermundgaraba/clankerbox/ExecProcess") {}
-
 const environment = Effect.fnUntraced(function* (
   texts: readonly string[],
-  env: ExecProcess["Service"]["env"]
+  env: LocalProcess["Service"]["env"]
 ) {
   const pairs: Array<readonly [string, string]> = [];
 
@@ -130,7 +110,7 @@ const flags = {
 
 const execute = Effect.fnUntraced(function* (
   options: Command.Command.Config.Infer<typeof flags>,
-  local: ExecProcess["Service"],
+  local: LocalProcess["Service"],
   limit: Option.Option<number>
 ) {
   const { machine: id, json } = options;
@@ -182,7 +162,7 @@ const execute = Effect.fnUntraced(function* (
 const finish = Effect.fnUntraced(function* (
   status: ExecStatus,
   json: boolean,
-  local: ExecProcess["Service"]
+  local: LocalProcess["Service"]
 ) {
   if (json) {
     yield* local
@@ -203,7 +183,7 @@ const finish = Effect.fnUntraced(function* (
 
 export const exec = Command.make("exec", flags, (options) =>
   Effect.gen(function* () {
-    const local = yield* ExecProcess;
+    const local = yield* LocalProcess;
 
     const report = fail(options.json, (text) =>
       Effect.ignore(local.write("stdout", `${text}\n`))

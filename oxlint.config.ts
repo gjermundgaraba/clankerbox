@@ -43,6 +43,7 @@ const nodeSdk = [
   "packages/sdk/src/node.ts",
   "packages/sdk/src/session.ts",
   "packages/sdk/src/exec.ts",
+  "packages/sdk/src/files.ts",
 ];
 
 export default config({
@@ -349,7 +350,7 @@ export default config({
           "error",
           {
             allow: [
-              "^\\./(api|client|errors|exec|resources|session|session-http)\\.ts$",
+              "^\\./(api|client|errors|exec|files|resources|session|session-http)\\.ts$",
               "^effect$",
               "^@effect/platform-node/(NodeHttpClient|NodeSocket)$",
               "^node:(fs|http2|path|stream)$",
@@ -369,7 +370,7 @@ export default config({
           "error",
           {
             allow: [
-              "^\\./(?!(node|session|exec)\\.ts$)[a-z-]+\\.ts$",
+              "^\\./(?!(node|session|exec|files)\\.ts$)[a-z-]+\\.ts$",
               "^\\.\\./package\\.json$",
               "^effect$",
               "^effect/(encoding|http|socket)$",

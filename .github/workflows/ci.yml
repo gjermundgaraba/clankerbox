@@ -94,6 +94,14 @@ jobs:
       - run: vp run --filter ./apps/host --fail-if-no-match build
       - name: Check every packaged guest and run the Apple Silicon one
         run: bash .github/packed-guests.sh
+      - name: Round-trip files with the native macOS guest
+        working-directory: apps/server
+        env:
+          CLANKERBOX_GUEST_PREBUILT: "1"
+          TMPDIR: /tmp
+        run: |
+          vp test run tests/session.test.ts -t 'guest files' --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/files.json"
+          jq -e '.numPassedTests > 0' "$RUNNER_TEMP/files.json"
 
   check:
     needs: [host, workspace, guests]

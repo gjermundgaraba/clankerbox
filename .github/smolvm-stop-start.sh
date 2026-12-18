@@ -98,7 +98,7 @@ cb get "$first" --json | jq -e '.state == "stopped"'
 
 second=$(create)
 test "$first" != "$second"
-cb exec "$second" -- sh -c 'test ! -e /root/marker && test ! -e /workspace/marker && echo private > /root/marker && sync'
+cb exec "$second" -- sh -c 'test ! -e /root/marker && test ! -e /workspace/marker && echo private > /root/marker && chmod 600 /root/marker && sync'
 cb stop "$second"
 cb snapshot build "$dir/web.yaml"
 wait_until_reclaimed "$original"
@@ -180,21 +180,14 @@ sm exec --name "$native" --user root -- sh -ec '
   exit 1
 '
 echo "Killing the smolvm bridge ended the command and its TERM-ignoring new-session child without late writes"
-(
-  cd apps/guest
-  cargo build --locked --release --target-dir target --target x86_64-unknown-linux-musl --example session
-  sm exec --name "$native" --user root -i -- sh -ec '
-    cd /var/lib/clankerbox
-    cat > session
-    chmod 700 session
-    mv guest shipped
-    mv session guest
-  ' <target/x86_64-unknown-linux-musl/release/examples/session
-)
+cb file upload "$second" "$dir/web.yaml" /tmp/web.yaml --user admin
+test "$(cb exec "$second" -- stat -c %U:%a /tmp/web.yaml)" = admin:600
+cb file download "$second" /tmp/web.yaml - --user admin | cmp "$dir/web.yaml" -
+if cb file download "$second" /root/marker - --user admin; then exit 1; fi
 (
   cd apps/server
   sudo env "PATH=$PATH" CLANKERBOX_LIVE=1 CLANKERBOX_GUEST_PREBUILT=1 CLANKERBOX_TEST_SOCKET="$sockets/server" CLANKERBOX_TEST_MACHINE="$second" \
-    vp test run tests/session.test.ts -t 'a blocked transfer' --reporter=default --reporter=json --outputFile.json="$dir/session.json" &
+    vp test run tests/session.test.ts -t 'guest files' --reporter=default --reporter=json --outputFile.json="$dir/session.json" &
   test_pid=$!
   while [[ -d /proc/$test_pid ]]; do
     ps -eww -o rss=,args= | awk -v bin="$prefix/smolvm-bin" -v vm="$native" '$2 == bin && $3 == "machine" && $4 == "exec" && $5 == "--name" && $6 == vm { print $1 }'
@@ -204,10 +197,6 @@ echo "Killing the smolvm bridge ended the command and its TERM-ignoring new-sess
   jq -e '[.testResults[].assertionResults[] | select(.status == "passed")] | length == 1' "$dir/session.json"
   awk 'NR==1 { min=$1 } $1>max { max=$1 } $1<min { min=$1 } END { if (!NR) { print "No RSS samples for smolvm exec"; exit 1 } print "smolvm exec RSS (KiB):", min, "to", max, "over", NR, "samples" }' "$dir/bridge-rss"
 )
-sm exec --name "$native" --user root -- sh -ec '
-  cd /var/lib/clankerbox
-  mv shipped guest
-'
 cb stop "$second"
 vm=$(sm data-dir --name "$native")
 [[ "$vm" == "$state/"* ]]
