@@ -23,11 +23,13 @@ const domainImports = [
   "^\\./[a-z-]+\\.ts$",
   "^effect$",
   "^effect/(encoding|socket)$",
+  "^@gjermundgaraba/clankerbox-sdk/session-http$",
   "^@gjermundgaraba/clankerbox-sdk$",
   "^@clankerbox/host-contract(/traits)?$",
 ];
 
 const compositionImports = [
+  "^@gjermundgaraba/clankerbox-sdk/session-http$",
   "^@gjermundgaraba/clankerbox-sdk/node$",
   "^node:",
   "^@effect/platform-node/",
@@ -123,7 +125,8 @@ export default config({
           {
             allow: [
               "^effect$",
-              "^effect/(http|socket)$",
+              "^effect/http$",
+              "^@gjermundgaraba/clankerbox-sdk/session-http$",
               "^@gjermundgaraba/clankerbox-sdk$",
               "^@clankerbox/host-contract$",
               "^@gjermundgaraba/effect-actions/",
@@ -198,6 +201,7 @@ export default config({
               "^@effect/platform-node/NodeHttpServer$",
               "^effect$",
               "^effect/(http|socket)$",
+              "^@gjermundgaraba/clankerbox-sdk/session-http$",
               "^@gjermundgaraba/clankerbox-sdk$",
               "^@gjermundgaraba/effect-actions/Action$",
             ],

@@ -6,6 +6,10 @@ import { Effect, Layer, Scope } from "effect";
 
 import * as Client from "./client.ts";
 import { Invalid } from "./errors.ts";
+import { openSession } from "./session-http.ts";
+import { session as connected } from "./session.ts";
+
+export type { Operation, Session } from "./session.ts";
 
 /** Require a private directory and a filesystem path that fits both Darwin and Linux Unix sockets. */
 export const checkSocket = (socket: string) =>
@@ -101,3 +105,21 @@ export const layer = (
   options?: Client.Options
 ): Layer.Layer<Client.Client, Invalid> =>
   Client.layer(connection, options).pipe(Layer.provide(http));
+
+/**
+ * Open one verified machine connection in this scope. An interruption never
+ * retries the work: open a new session explicitly to continue.
+ */
+export const session = Effect.fn("Client.session")(function* (
+  connection: Client.Connection,
+  id: string
+) {
+  const transport = yield* Layer.build(http);
+
+  const socket = yield* Effect.provideContext(
+    openSession(connection, id),
+    transport
+  );
+
+  return yield* connected(socket);
+});

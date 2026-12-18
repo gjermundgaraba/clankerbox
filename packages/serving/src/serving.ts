@@ -6,7 +6,6 @@ import type { Socket as NetSocket } from "node:net";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import {
-  Client,
   describeFileError,
   readTimeout,
   Internal,
@@ -19,6 +18,7 @@ import {
   versionHeader,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { checkSocket } from "@gjermundgaraba/clankerbox-sdk/node";
+import * as Session from "@gjermundgaraba/clankerbox-sdk/session-http";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Cause, Effect, Exit, FileSystem, Layer, Option, Schema } from "effect";
 import {
@@ -30,7 +30,7 @@ import {
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
-import { Socket } from "effect/socket";
+import type { Socket } from "effect/socket";
 
 import { callerInConstantTime, readCallers } from "./callers.ts";
 import type { Caller } from "./callers.ts";
@@ -108,7 +108,7 @@ const invalid = (message: string) =>
 const silentSessionMs = 30_000;
 
 export const sessionRoute = <A, E extends Error, R>(
-  contract: Client.SessionContract<A, E>,
+  contract: Session.SessionContract<A, E>,
   serveSession: (
     input: A,
     accept: Effect.Effect<Socket.Socket, Internal>
@@ -120,24 +120,24 @@ export const sessionRoute = <A, E extends Error, R>(
 
   const encode = Schema.encodeSync(contract.error);
 
-  return HttpRouter.add("POST", Client.sessionPath, (request) =>
+  return HttpRouter.add("POST", Session.sessionPath, (request) =>
     Effect.gen(function* () {
       const { source } = request;
 
       if (
         !(source instanceof IncomingMessage) ||
         source.httpVersion !== "1.1" ||
-        !Client.isSessionUpgrade(request.headers)
+        !Session.isSessionUpgrade(request.headers)
       ) {
         return yield* invalid(
-          `expected an HTTP/1.1 upgrade to ${Client.sessionProtocol}`
+          `expected an HTTP/1.1 upgrade to ${Session.sessionProtocol}`
         );
       }
 
       const input = yield* decode(request).pipe(
         Effect.provideService(
           HttpIncomingMessage.MaxBodySize,
-          Client.sessionBodyLimit
+          Session.sessionBodyLimit
         ),
         Effect.timeout(readTimeout),
         Effect.option
@@ -169,7 +169,7 @@ export const sessionRoute = <A, E extends Error, R>(
           onSuccess: () => HttpServerResponse.empty(),
           onFailure: (error) =>
             HttpServerResponse.jsonUnsafe(encode(error), {
-              status: Client.sessionStatus(error) ?? internalStatus,
+              status: Session.sessionStatus(error) ?? internalStatus,
             }),
         })
       );
@@ -177,39 +177,18 @@ export const sessionRoute = <A, E extends Error, R>(
   );
 };
 
-const attach = Effect.fnUntraced(function* (socket: Socket.Socket) {
-  const pull = yield* Socket.readerBytes(socket);
-  const writer = yield* socket.writer;
-  yield* Effect.addFinalizer(() =>
-    Effect.ignore(writer.write(new Socket.CloseEvent()))
-  );
-
-  return { pull, writer };
-});
-
-type Pipe = Effect.Success<ReturnType<typeof attach>>;
-
-const pump = Effect.fnUntraced(function* (from: Pipe, to: Pipe) {
-  const chunk = 16 * 1024;
-
-  while (true) {
-    for (const bytes of yield* from.pull) {
-      for (let offset = 0; offset < bytes.length; offset += chunk) {
-        yield* to.writer.write(bytes.subarray(offset, offset + chunk));
-      }
-    }
-  }
-});
-
 export const relaySession = Effect.fnUntraced(
   function* (
     host: Socket.Socket,
     accept: Effect.Effect<Socket.Socket, Internal>
   ) {
-    const downstream = yield* attach(host);
-    const upstream = yield* attach(yield* accept);
+    const downstream = yield* Session.attach(host);
+    const upstream = yield* Session.attach(yield* accept);
     yield* Effect.ignore(
-      Effect.raceFirst(pump(upstream, downstream), pump(downstream, upstream))
+      Effect.raceFirst(
+        Session.pump(upstream, downstream),
+        Session.pump(downstream, upstream)
+      )
     );
   },
   Effect.catchTag("SocketError", () =>

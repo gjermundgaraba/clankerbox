@@ -13,7 +13,6 @@ import {
   Unsizable,
   Capacity,
   execWait,
-  Client,
   isResting,
   labelledWith,
   NotBuilt,
@@ -37,6 +36,7 @@ import type {
   SnapshotOperation,
   Sizes,
 } from "@gjermundgaraba/clankerbox-sdk";
+import { hostSessionWait } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import {
   Cause,
@@ -1070,7 +1070,7 @@ export const make = (
       onMachine(
         id,
         (api, machine) => api.session({ machine }),
-        Client.hostSessionWait
+        hostSessionWait
       );
 
     const change = (

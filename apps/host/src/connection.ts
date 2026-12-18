@@ -4,16 +4,12 @@ import {
   version,
 } from "@gjermundgaraba/clankerbox-sdk";
 import {
-  Array,
-  Deferred,
-  Effect,
-  FileSystem,
-  Path,
-  Pull,
-  Stream,
-} from "effect";
+  attach,
+  boundedWrites,
+} from "@gjermundgaraba/clankerbox-sdk/session-http";
+import { Deferred, Effect, FileSystem, Path, Pull, Stream } from "effect";
 import { Hex } from "effect/encoding";
-import { Socket } from "effect/socket";
+import type { Socket } from "effect/socket";
 
 import type { Launcher } from "./exec.ts";
 import { identityScript } from "./guest.ts";
@@ -248,36 +244,15 @@ const handshake = Effect.fnUntraced(
   timeoutFail("30 seconds", notReady)
 );
 
-const writeSize = 16 * 1024;
-
-const boundedWrites = Stream.mapArray(
-  (parts: Array.NonEmptyReadonlyArray<Uint8Array>) =>
-    Array.flatMap(parts, (part) =>
-      Array.makeBy(Math.ceil(part.length / writeSize), (i) =>
-        part.subarray(i * writeSize, (i + 1) * writeSize)
+const acceptedPipe = (accept: Effect.Effect<Socket.Socket, Internal>) =>
+  Effect.flatMap(accept, attach).pipe(
+    Effect.catchTag("SocketError", () =>
+      Effect.fail(
+        new Internal({ message: "The host could not upgrade the session" })
       )
-    )
-);
-
-const attach = Effect.fnUntraced(
-  function* (accept: Effect.Effect<Socket.Socket, Internal>) {
-    const socket = yield* accept;
-    const pull = yield* Socket.readerBytes(socket);
-    const writer = yield* socket.writer;
-
-    yield* Effect.addFinalizer(() =>
-      Effect.ignore(writer.write(new Socket.CloseEvent()))
-    );
-
-    return { pull, writer };
-  },
-  Effect.catchTag("SocketError", () =>
-    Effect.fail(
-      new Internal({ message: "The host could not upgrade the session" })
-    )
-  ),
-  inTime("the session upgrade")
-);
+    ),
+    inTime("the session upgrade")
+  );
 
 export const connected = (runtime: Runtime) => ({
   exec: Effect.fn("Guest.connect")(function* (
@@ -303,7 +278,7 @@ export const connected = (runtime: Runtime) => ({
     accept: Effect.Effect<Socket.Socket, Internal>
   ) {
     const { execution, dispatch } = yield* handshake(runtime, machine, []);
-    const { pull, writer } = yield* attach(accept);
+    const { pull, writer } = yield* acceptedPipe(accept);
     const disconnected = yield* Deferred.make<undefined>();
 
     const input = Stream.fromPull(Effect.succeed(pull)).pipe(

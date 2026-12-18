@@ -12,6 +12,7 @@ import {
   version,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Host, Invalid, Sizes } from "@gjermundgaraba/clankerbox-sdk";
+import { sessionClient } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import { Brand, Context, Data, Duration, Effect, Layer, Schema } from "effect";
@@ -51,7 +52,7 @@ const hostApi = (member: Member) =>
 
     return {
       ...(yield* ActionHttp.client(HostHttp, options)),
-      session: yield* Client.sessionClient(options, HostSession),
+      session: yield* sessionClient(options, HostSession),
     };
   });
 

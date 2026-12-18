@@ -16,7 +16,9 @@ import {
   Scope,
   Stream,
 } from "effect";
-import { Socket } from "effect/socket";
+import type { Socket } from "effect/socket";
+
+import { attach, pump } from "./session-http.ts";
 
 const streams = 16;
 const chunk = 16 * 1024;
@@ -327,12 +329,7 @@ const runSession = Effect.fnUntraced(function* (
   socket: Socket.Socket,
   ready: Deferred.Deferred<Session, SessionClosed>
 ) {
-  const { pull } = yield* socket.reader;
-  const upstream = yield* socket.writer;
-  yield* Effect.addFinalizer(() =>
-    Effect.ignore(upstream.write(new Socket.CloseEvent()))
-  );
-
+  const upstream = yield* attach(socket);
   const stop = yield* Deferred.make<undefined>();
   const [tunnel, peer] = duplexPair({ highWaterMark: chunk });
 
@@ -341,8 +338,7 @@ const runSession = Effect.fnUntraced(function* (
     disableReconnects: true,
   });
 
-  const reader = yield* relay.reader;
-  const downstream = yield* relay.writer;
+  const downstream = yield* attach(relay);
 
   const client = connect("http://guest.invalid", {
     createConnection: () => tunnel,
@@ -378,8 +374,8 @@ const runSession = Effect.fnUntraced(function* (
     })
   );
   yield* Effect.raceAllFirst([
-    Effect.forever(Effect.flatMap(pull, downstream.writeAll)),
-    Effect.forever(Effect.flatMap(reader.pull, upstream.writeAll)),
+    pump(upstream, downstream),
+    pump(downstream, upstream),
     Deferred.await(stop),
     heartbeat(client),
   ]);
