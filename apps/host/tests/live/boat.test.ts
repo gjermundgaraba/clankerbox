@@ -15,7 +15,7 @@ import { Hex } from "effect/encoding";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
-import { connected, provisioner } from "../../src/connection.ts";
+import { connected } from "../../src/connection.ts";
 import { newIdentity, prepare, prepareBase, rotate } from "../../src/guest.ts";
 import * as Api from "../../src/platform/boat/api.ts";
 import type { BoatType, Sandbox, SshKey } from "../../src/platform/boat/api.ts";
@@ -537,8 +537,7 @@ describe.runIf(live)("boat, against the real account", () => {
         ).pipe(Effect.map(Context.get(Runtime)));
 
         const runtime = yield* connect;
-        const guest = connected(runtime);
-        const provision = yield* provisioner(runtime);
+        const guest = yield* connected(runtime);
 
         expect(runtime.checkSize(initialSizes)).toBeUndefined();
 
@@ -581,7 +580,7 @@ describe.runIf(live)("boat, against the real account", () => {
 
         note("sandbox", made.handle);
 
-        yield* provision(ci);
+        yield* guest.provision(ci);
         yield* prepareBase(guest, ci);
         yield* rotate(guest, ci);
 
@@ -601,8 +600,8 @@ describe.runIf(live)("boat, against the real account", () => {
         );
 
         const reconnected = yield* Effect.scoped(
-          Effect.flatMap(connect, (fresh) =>
-            probe(connected(fresh), {
+          Effect.flatMap(Effect.flatMap(connect, connected), (fresh) =>
+            probe(fresh, {
               machine: ci,
               argv: ["whoami"],
               user: "admin",
@@ -680,7 +679,7 @@ describe.runIf(live)("boat, against the real account", () => {
           reason: "identity",
         });
 
-        yield* provision(copy);
+        yield* guest.provision(copy);
         yield* rotate(guest, copy);
         yield* newIdentity(guest, copy);
 
@@ -764,11 +763,11 @@ describe.runIf(live)("boat, against the real account", () => {
           Effect.ignore(runtime.delete(machine))
         );
 
-        const provision = yield* provisioner(runtime);
-        yield* provision(machine);
-        expect(
-          yield* endsACutCommand(connected(runtime), machine, finding)
-        ).toStrictEqual(ended);
+        const guest = yield* connected(runtime);
+        yield* guest.provision(machine);
+        expect(yield* endsACutCommand(guest, machine, finding)).toStrictEqual(
+          ended
+        );
       }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 10 * 60 * 1000 }
   );

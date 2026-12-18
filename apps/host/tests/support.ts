@@ -29,7 +29,7 @@ import { HttpClient, HttpServer } from "effect/http";
 import { expect } from "vite-plus/test";
 
 import { hostLayer } from "../src/composition/host.ts";
-import { connected, provisioner } from "../src/connection.ts";
+import { connected } from "../src/connection.ts";
 import { Operations } from "../src/operations.ts";
 import type { Interface as OperationsInterface } from "../src/operations.ts";
 import { Runtime } from "../src/runtime.ts";
@@ -282,13 +282,13 @@ export const enrolled = Effect.fnUntraced(function* (
   runtime: RuntimeInterface,
   machine: Target
 ) {
-  const provision = yield* provisioner(runtime).pipe(
+  const guest = yield* connected(runtime).pipe(
     Effect.provide(NodeServices.layer)
   );
 
-  yield* provision(machine);
+  yield* guest.provision(machine);
 
-  return connected(runtime);
+  return guest;
 });
 
 export const freshOn = (as: FakeRuntimeName) =>

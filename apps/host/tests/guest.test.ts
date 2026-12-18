@@ -278,7 +278,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           const blocked = yield* Deferred.make<undefined>();
           const script = "echo setup-payload";
 
-          const stalled = connected({
+          const stalled = yield* connected({
             ...runtime,
             exec: (target, command) =>
               runtime.exec(target, {
@@ -457,7 +457,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const argvs: Array<readonly string[]> = [];
         const script = "#!/bin/sh\ntrue setup-value-91c3\n";
 
-        const recording = connected({
+        const recording = yield* connected({
           ...runtime,
           exec: (target, command) => {
             argvs.push(command.argv);

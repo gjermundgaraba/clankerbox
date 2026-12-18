@@ -565,14 +565,19 @@ describe("the boat runtime over fake boat", () => {
           ).toStrictEqual(grownSizes);
 
           const inherited = yield* Effect.flip(
-            probe(connected(restarted), {
-              machine: { ...machine, handle: copy.handle },
-              argv: [
-                "/bin/sh",
-                "-c",
-                'echo overwritten >"$CLANKERBOX_ROOT/marker"',
-              ],
-            })
+            probe(
+              yield* connected(restarted).pipe(
+                Effect.provide(NodeServices.layer)
+              ),
+              {
+                machine: { ...machine, handle: copy.handle },
+                argv: [
+                  "/bin/sh",
+                  "-c",
+                  'echo overwritten >"$CLANKERBOX_ROOT/marker"',
+                ],
+              }
+            )
           );
 
           expect(inherited).toMatchObject({

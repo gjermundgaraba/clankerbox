@@ -21,6 +21,7 @@ export interface Invocation {
 export type Launcher =
   | (Invocation & {
       readonly mark: string;
+      readonly leaving: boolean;
       readonly beforeDispatch: Effect.Effect<void>;
     })
   | { readonly end: string };
@@ -142,6 +143,7 @@ export const ran = Effect.fnUntraced(function* (
   const command = {
     ...invocation,
     mark,
+    leaving: script === undefined,
     beforeDispatch: Effect.sync(() => {
       dispatched = true;
     }),

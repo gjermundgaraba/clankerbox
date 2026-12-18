@@ -60,7 +60,7 @@ export const ended = {
 };
 
 export const endsACutCommand = (
-  runtime: ReturnType<typeof connected>,
+  runtime: Effect.Success<ReturnType<typeof connected>>,
   machine: Target,
   note: (line: string) => Effect.Effect<void>
 ) =>

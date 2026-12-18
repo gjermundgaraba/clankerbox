@@ -15,6 +15,7 @@ import {
   Exit,
   Fiber,
   FileSystem,
+  Order,
   Path,
   Pull,
   Scope,
@@ -24,10 +25,10 @@ import { Hex } from "effect/encoding";
 import type { Socket } from "effect/socket";
 
 import { markName } from "./exec.ts";
-import type { Invocation, Launcher } from "./exec.ts";
-import { identityScript } from "./guest.ts";
+import type { Launcher } from "./exec.ts";
+import { inspect, install, launch, programs } from "./installation.ts";
 import { inTime, timeoutFail } from "./runtime.ts";
-import type { Command, Interface as Runtime, Target } from "./runtime.ts";
+import type { Execution, Interface as Runtime, Target } from "./runtime.ts";
 
 const encoder = new TextEncoder();
 
@@ -35,56 +36,26 @@ const unavailable = () => new GuestUnavailable({ reason: "transport" });
 
 const notReady = () => new GuestUnavailable({ reason: "not-ready" });
 
-const directory = `\${CLANKERBOX_ROOT-}/var/lib/clankerbox`;
+const incompatible = () => new GuestUnavailable({ reason: "version" });
 
-const programs = [
-  { name: "guest", suffix: "", mode: "700" },
-  { name: "clankermux", suffix: "-clankermux", mode: "755" },
-];
+const release = /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/u;
+const compare = Order.Array(Order.BigInt);
 
-const launch = `exec "${directory}/guest" "$@"`;
+const supportsMaintenance = (build: string) => {
+  if (!release.test(build) || !release.test(version)) {
+    return false;
+  }
 
-const digest = [
-  "hash() {",
-  "  if command -v sha256sum >/dev/null; then",
-  '    sha256sum <"$1"',
-  "  else",
-  '    shasum -a 256 <"$1"',
-  '  fi | cut -d " " -f 1',
-  "}",
-].join("\n");
+  const parts = build.split(".").map(BigInt);
 
-const inspect = [
-  "set -eu",
-  digest,
-  "(",
-  identityScript,
-  ")",
-  "/usr/bin/uname -sm",
-  `cd "${directory}"`,
-  "check() {",
-  '  if [ -O "$1" ] && [ -n "$(find "$1" -prune -type f -perm "$2" -print)" ]; then',
-  '    hash "$1"',
-  "  else",
-  "    echo -",
-  "  fi",
-  "}",
-  ...programs.map(({ name, mode }) => `check ${name} ${mode}`),
-].join("\n");
+  return (
+    compare(parts, [0n, 48n, 0n]) >= 0 &&
+    compare(parts, version.split(".").map(BigInt)) < 0
+  );
+};
 
-const install = [
-  "set -eu",
-  "umask 077",
-  digest,
-  `dst="${directory}/$1"`,
-  '[ ! -d "$dst" ]',
-  'tmp=$(mktemp "$dst.XXXXXX")',
-  `trap 'rm -f "$tmp"' EXIT`,
-  'cat >"$tmp"',
-  '[ "$3" = "$(hash "$tmp")" ]',
-  'chmod "$2" "$tmp"',
-  'mv -f "$tmp" "$dst"',
-].join("\n");
+const challenge = () =>
+  Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(16)));
 
 const artifact = (system: string) => {
   switch (system) {
@@ -106,13 +77,7 @@ const artifact = (system: string) => {
   }
 };
 
-const bootstrap = Effect.fnUntraced(function* (
-  runtime: Runtime,
-  machine: Target,
-  command: Command
-) {
-  const process = yield* runtime.exec(machine, command);
-
+const result = Effect.fnUntraced(function* (process: Execution) {
   const [answer, status] = yield* Effect.all(
     [
       Stream.runFoldEffect(
@@ -133,59 +98,6 @@ const bootstrap = Effect.fnUntraced(function* (
   }
 
   return answer;
-}, Effect.scoped);
-
-export const provisioner = Effect.fnUntraced(function* (runtime: Runtime) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-
-  return Effect.fn("Guest.provision")(
-    function* (machine: Target) {
-      const text = yield* bootstrap(runtime, machine, {
-        argv: [
-          "/bin/sh",
-          "-c",
-          inspect,
-          "enroll",
-          machine.instance,
-          machine.name,
-        ],
-        input: Stream.empty,
-      });
-
-      const [system = "", ...existing] = text.split("\n");
-      const target = artifact(system);
-
-      if (target === undefined) {
-        return yield* new GuestUnavailable({ reason: "version" });
-      }
-
-      for (const [index, { name, suffix, mode }] of programs.entries()) {
-        const file = yield* path.fromFileUrl(
-          new URL(`../guests/${target}${suffix}`, import.meta.url)
-        );
-
-        const hash = (yield* fs.readFileString(`${file}.sha256`)).trim();
-
-        if (!/^[a-f0-9]{64}$/u.test(hash)) {
-          return yield* notReady();
-        }
-
-        if (existing[index] !== hash) {
-          const bytes = yield* fs.readFile(file);
-
-          yield* bootstrap(runtime, machine, {
-            argv: ["/bin/sh", "-c", install, "install", name, mode, hash],
-            input: Stream.make(bytes),
-          });
-        }
-      }
-    },
-    Effect.mapError((error) =>
-      error._tag === "GuestUnavailable" ? error : unavailable()
-    ),
-    timeoutFail("60 seconds", notReady)
-  );
 });
 
 const verify = Effect.fnUntraced(function* (
@@ -199,20 +111,24 @@ const verify = Effect.fnUntraced(function* (
     return yield* notReady();
   }
 
-  if (protocol !== "CBX1" || build !== version) {
-    return yield* new GuestUnavailable({ reason: "version" });
+  if (protocol !== "CBX1" || build === undefined) {
+    return yield* incompatible();
   }
 
   if (name !== machine.name || instance !== machine.instance) {
     return yield* new GuestUnavailable({ reason: "identity" });
   }
+
+  if (build !== version && !supportsMaintenance(build)) {
+    return yield* incompatible();
+  }
+
+  return build;
 });
 
 const handshake = Effect.fnUntraced(
   function* (runtime: Runtime, machine: Target, argv: readonly string[]) {
-    const nonce = Hex.encode(
-      globalThis.crypto.getRandomValues(new Uint8Array(16))
-    );
+    const nonce = challenge();
 
     const accepted = yield* Deferred.make<Stream.Stream<Uint8Array>>();
 
@@ -229,6 +145,8 @@ const handshake = Effect.fnUntraced(
     const pull = yield* Stream.toPull(task.output);
     const hello = new Uint8Array(512);
     let length = 0;
+
+    let build: string;
 
     while (true) {
       const parts = yield* pull.pipe(
@@ -252,7 +170,7 @@ const handshake = Effect.fnUntraced(
           return yield* notReady();
         }
 
-        yield* verify(
+        build = yield* verify(
           machine,
           nonce,
           String.fromCodePoint(...hello.subarray(0, end))
@@ -262,6 +180,7 @@ const handshake = Effect.fnUntraced(
     }
 
     return {
+      build,
       execution: {
         output: Stream.fromPull(Effect.succeed(pull)),
         exitCode: task.exitCode,
@@ -288,80 +207,222 @@ const acceptedPipe = (accept: Effect.Effect<Socket.Socket, Internal>) =>
 
 const endDeadline = Duration.subtract(endTimeout, Duration.seconds(5));
 
-const request = ({ argv, stdin }: Invocation) => {
+const request = (argv: readonly string[], stdin: Stream.Stream<Uint8Array>) => {
   const options = encoder.encode(JSON.stringify({ argv }));
   const length = new Uint8Array(4);
   new DataView(length.buffer).setUint32(0, options.length);
 
-  return stdin === undefined
-    ? Stream.make(length, options)
-    : Stream.make(length, options, encoder.encode(stdin));
+  return Stream.concat(Stream.make(length, options), stdin);
 };
 
-export const connected = (runtime: Runtime) => ({
-  exec: Effect.fn("Guest.connect")(function* (
-    machine: Target,
-    command: Launcher
-  ) {
-    const { execution, dispatch } = yield* handshake(
-      runtime,
-      machine,
-      "end" in command ? ["--end"] : ["--run", `${markName}=${command.mark}`]
-    );
+const maintain = Effect.fnUntraced(function* (
+  runtime: Runtime,
+  machine: Target,
+  source: string,
+  argv: readonly string[],
+  input: Stream.Stream<Uint8Array>
+) {
+  const channel = yield* handshake(runtime, machine, [
+    "--run",
+    `${markName}=${challenge()}`,
+  ]);
 
-    if ("end" in command) {
-      yield* dispatch(
-        Stream.make(
-          encoder.encode(`${command.end} ${Duration.toSeconds(endDeadline)}\n`)
-        )
+  if (channel.build === version) {
+    return undefined;
+  }
+
+  if (channel.build !== source) {
+    return yield* incompatible();
+  }
+
+  yield* channel.dispatch(request(argv, input));
+
+  return yield* result(channel.execution);
+}, Effect.scoped);
+
+export const connected = Effect.fnUntraced(function* (runtime: Runtime) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  const provision = Effect.fn("Guest.provision")(
+    function* (machine: Target, source?: string) {
+      const run = (argv: readonly string[], input: Stream.Stream<Uint8Array>) =>
+        source === undefined
+          ? runtime
+              .exec(machine, { argv, input })
+              .pipe(Effect.flatMap(result), Effect.scoped)
+          : maintain(runtime, machine, source, argv, input);
+
+      const text = yield* run(
+        inspect(machine, source === undefined ? "enroll" : "upgrade"),
+        Stream.empty
       );
-    } else {
-      yield* command.beforeDispatch;
-      yield* dispatch(request(command));
-    }
 
-    return execution;
-  }),
-  session: Effect.fn("Guest.session")(function* (
-    machine: Target,
-    accept: Effect.Effect<Socket.Socket, Internal>
-  ) {
-    const { execution, dispatch } = yield* handshake(runtime, machine, []);
-    const client = yield* Scope.fork(yield* Effect.scope);
-    const { pull, writer } = yield* Scope.provide(acceptedPipe(accept), client);
-    const exited = yield* Effect.forkScoped(execution.exitCode);
-    const disconnected = yield* Deferred.make<undefined>();
+      if (text === undefined) {
+        return;
+      }
 
-    const input = Stream.fromPull(Effect.succeed(pull)).pipe(
-      boundedWrites,
-      Stream.ignore,
-      Stream.ensuring(Deferred.succeed(disconnected, undefined))
-    );
+      const [system = "", ...existing] = text.split("\n");
+      const target = artifact(system);
 
-    yield* Effect.acquireUseRelease(
-      dispatch(input),
-      () =>
-        Effect.raceAllFirst([
-          Deferred.await(disconnected),
-          Fiber.await(exited),
-          execution.output.pipe(boundedWrites, Stream.runForEach(writer.write)),
-        ]).pipe(Effect.ignore),
-      (_, exit) =>
-        Effect.gen(function* () {
-          yield* Scope.close(client, exit);
-          yield* Effect.forkScoped(Stream.runDrain(execution.output));
+      if (target === undefined) {
+        return yield* incompatible();
+      }
 
-          const status = yield* Fiber.join(exited).pipe(
-            Effect.timeout(endTimeout),
-            Effect.exit
+      const chunks: Uint8Array[] = [];
+
+      const files = yield* Effect.forEach(
+        programs,
+        Effect.fnUntraced(function* ({ name, suffix }, index) {
+          const file = yield* path.fromFileUrl(
+            new URL(`../guests/${target}${suffix}`, import.meta.url)
           );
 
-          if (Exit.isFailure(status) || status.value !== 0) {
-            yield* Effect.logWarning(
-              `Could not confirm session cleanup in ${machine.name}`
-            );
+          const hash = (yield* fs.readFileString(`${file}.sha256`)).trim();
+          const found = existing[index];
+
+          if (
+            !/^[a-f0-9]{64}$/u.test(hash) ||
+            found === undefined ||
+            !/^(?:[a-f0-9]{64}|-)$/u.test(found)
+          ) {
+            return yield* notReady();
           }
+
+          let size = 0;
+
+          if (found !== hash) {
+            const bytes = yield* fs.readFile(file);
+            size = bytes.length;
+            chunks.push(bytes);
+          }
+
+          return { name, hash, existing: found, size };
         })
-    );
-  }, Effect.scoped),
+      );
+
+      if (chunks.length > 0) {
+        yield* run(
+          install(machine, system, files, challenge()),
+          Stream.fromIterable(chunks)
+        );
+      }
+    },
+    Effect.mapError((error) =>
+      error._tag === "GuestUnavailable" ? error : unavailable()
+    ),
+    timeoutFail("60 seconds", notReady)
+  );
+
+  const open = Effect.fnUntraced(
+    function* (machine: Target, argv: readonly string[], leaving: boolean) {
+      const probe = yield* Scope.fork(yield* Effect.scope);
+
+      const first = yield* Scope.provide(
+        handshake(runtime, machine, argv),
+        probe
+      );
+
+      if (first.build === version || leaving) {
+        return first;
+      }
+
+      yield* Scope.close(probe, Exit.succeed(undefined));
+      yield* provision(machine, first.build);
+      const current = yield* handshake(runtime, machine, argv);
+
+      if (current.build !== version) {
+        return yield* incompatible();
+      }
+
+      return current;
+    },
+    timeoutFail("30 seconds", notReady)
+  );
+
+  return {
+    provision: (machine: Target) => provision(machine),
+    exec: Effect.fn("Guest.connect")(function* (
+      machine: Target,
+      command: Launcher
+    ) {
+      const { execution, dispatch } = yield* open(
+        machine,
+        "end" in command ? ["--end"] : ["--run", `${markName}=${command.mark}`],
+        "end" in command || command.leaving
+      );
+
+      if ("end" in command) {
+        yield* dispatch(
+          Stream.make(
+            encoder.encode(
+              `${command.end} ${Duration.toSeconds(endDeadline)}\n`
+            )
+          )
+        );
+      } else {
+        yield* command.beforeDispatch;
+        yield* dispatch(
+          request(
+            command.argv,
+            command.stdin === undefined
+              ? Stream.empty
+              : Stream.make(encoder.encode(command.stdin))
+          )
+        );
+      }
+
+      return execution;
+    }),
+    session: Effect.fn("Guest.session")(function* (
+      machine: Target,
+      accept: Effect.Effect<Socket.Socket, Internal>
+    ) {
+      const { execution, dispatch } = yield* open(machine, [], false);
+      const client = yield* Scope.fork(yield* Effect.scope);
+
+      const { pull, writer } = yield* Scope.provide(
+        acceptedPipe(accept),
+        client
+      );
+
+      const exited = yield* Effect.forkScoped(execution.exitCode);
+      const disconnected = yield* Deferred.make<undefined>();
+
+      const input = Stream.fromPull(Effect.succeed(pull)).pipe(
+        boundedWrites,
+        Stream.ignore,
+        Stream.ensuring(Deferred.succeed(disconnected, undefined))
+      );
+
+      yield* Effect.acquireUseRelease(
+        dispatch(input),
+        () =>
+          Effect.raceAllFirst([
+            Deferred.await(disconnected),
+            Fiber.await(exited),
+            execution.output.pipe(
+              boundedWrites,
+              Stream.runForEach(writer.write)
+            ),
+          ]).pipe(Effect.ignore),
+        (_, exit) =>
+          Effect.gen(function* () {
+            yield* Scope.close(client, exit);
+            yield* Effect.forkScoped(Stream.runDrain(execution.output));
+
+            const status = yield* Fiber.join(exited).pipe(
+              Effect.timeout(endTimeout),
+              Effect.exit
+            );
+
+            if (Exit.isFailure(status) || status.value !== 0) {
+              yield* Effect.logWarning(
+                `Could not confirm session cleanup in ${machine.name}`
+              );
+            }
+          })
+      );
+    }, Effect.scoped),
+  };
 });

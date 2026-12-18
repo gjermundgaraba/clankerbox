@@ -46,7 +46,7 @@ import type { FileSystem, Path, Scope } from "effect";
 import { Hex } from "effect/encoding";
 import type { Socket } from "effect/socket";
 
-import { connected, provisioner } from "./connection.ts";
+import { connected } from "./connection.ts";
 import { leavingPhase, runInGuest } from "./exec.ts";
 import type { Leaving } from "./exec.ts";
 import {
@@ -273,8 +273,7 @@ export const make = (
   Effect.gen(function* () {
     const runtime = yield* Runtime;
     const { traits } = runtime;
-    const guest = connected(runtime);
-    const provision = yield* provisioner(runtime);
+    const guest = yield* connected(runtime);
 
     const settle = (machine: Target) =>
       runtime.settle === undefined
@@ -763,7 +762,7 @@ export const make = (
           progress.outcome = { ...progress.outcome, buildStep: "preparation" };
         }
 
-        yield* provision(ref);
+        yield* guest.provision(ref);
         yield* settle(ref);
 
         if (source._tag === "base") {
