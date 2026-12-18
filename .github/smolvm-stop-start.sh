@@ -155,7 +155,7 @@ native=$(sm ls --json | jq -er --arg id "$second" '.[] | .name | select(startswi
     vp test run tests/session.test.ts -t 'a blocked transfer' --reporter=default --reporter=json --outputFile.json="$dir/session.json" &
   test_pid=$!
   while [[ -d /proc/$test_pid ]]; do
-    ps -eww -o rss=,args= | awk -v cmd="$prefix/smolvm machine exec --name $native " 'index($0, cmd) && $2 ~ /\/smolvm$/ { print $1 }'
+    ps -eww -o rss=,args= | awk -v bin="$prefix/smolvm-bin" -v vm="$native" '$2 == bin && $3 == "machine" && $4 == "exec" && $5 == "--name" && $6 == vm { print $1 }'
     sleep 0.05
   done > "$dir/bridge-rss"
   wait "$test_pid"
