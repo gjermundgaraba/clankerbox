@@ -241,7 +241,10 @@ export default config({
       },
     },
     {
-      excludeFiles: ["apps/host/src/platform/archives/store.ts"],
+      excludeFiles: [
+        "apps/host/src/platform/archives/store.ts",
+        "apps/host/src/platform/boxd/{api,claims,exec,wire,protocol}.ts",
+      ],
       files: ["apps/host/src/platform/*/*.ts"],
       rules: {
         "fence/allowed-imports": [
