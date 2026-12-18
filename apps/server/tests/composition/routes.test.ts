@@ -264,41 +264,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a raw exec whose argument, user or environment value holds a NUL byte is InvalidInput, and reaches no host",
-    () =>
-      Effect.gen(function* () {
-        const { url, hosts } = yield* running();
-
-        const client = yield* clientOf(url);
-        yield* seed(client);
-
-        const {
-          machine: { id },
-        } = yield* client.createMachine(spec);
-
-        const calls = [...hosts[0]!.fake.calls];
-
-        const answers = yield* Effect.forEach(
-          [
-            { id, argv: ["echo", "a\0b"] },
-            { id, argv: ["true"], user: "ad\0min" },
-            { id, argv: ["true"], env: { TOKEN: "sekret-value\0" } },
-          ],
-          (body) => post(url, "execMachine", body)
-        );
-
-        for (const answer of answers) {
-          expect(answer.status).toBe(400);
-          expect(answer.body).toContain('"_tag":"InvalidInput"');
-          expect(answer.body).toContain("NUL");
-          expect(answer.body).not.toContain("sekret-value");
-        }
-
-        expect(hosts[0]!.fake.calls).toStrictEqual(calls);
-      })
-  );
-
-  it.effect(
     "every action refuses Origin and missing or incompatible versions; session upgrades also refuse the wrong protocol",
     () =>
       Effect.gen(function* () {

@@ -1,5 +1,5 @@
 import type {
-  ExecCommand,
+  HostSession,
   Clone,
   CopyRef,
   CopyDestination,
@@ -21,15 +21,11 @@ import {
   ScriptFailed,
   Internal,
   NotOffered,
-  timedOutExitCode,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
-  Executed,
-  GuestUnavailable,
   Capacity,
   HostError,
-  Invalid,
   Missing,
   Sizes,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -51,7 +47,7 @@ import { Hex } from "effect/encoding";
 import type { Socket } from "effect/socket";
 
 import { connected, provisioner } from "./connection.ts";
-import { leavingPhase, runCommand, runInGuest } from "./exec.ts";
+import { leavingPhase, runInGuest } from "./exec.ts";
 import type { Leaving } from "./exec.ts";
 import {
   rotate,
@@ -110,16 +106,7 @@ export interface Interface {
   readonly session: (
     machine: MachineRef,
     accept: Effect.Effect<Socket.Socket, Internal>
-  ) => Effect.Effect<
-    void,
-    GuestUnavailable | Invalid | Missing | WrongState | Internal
-  >;
-  readonly exec: (
-    command: ExecCommand
-  ) => Effect.Effect<
-    Executed,
-    GuestUnavailable | Invalid | Missing | WrongState | Internal
-  >;
+  ) => Effect.Effect<void, typeof HostSession.error.Type>;
 }
 
 export class Operations extends Context.Service<Operations, Interface>()(
@@ -292,9 +279,9 @@ const instanceLeftBy = (step: Step): string | undefined => {
   }
 };
 
-interface InFlight {
-  readonly left: Deferred.Deferred<Leaving>;
-  readonly done: Deferred.Deferred<void>;
+interface ActiveSession {
+  readonly close: Deferred.Deferred<never, WrongState>;
+  readonly done: Deferred.Deferred<undefined>;
 }
 
 type Settings = Pick<HostSettings, "id" | "bases">;
@@ -356,7 +343,7 @@ export const make = (
     const entries = new Map<string, Entry>();
     const scopes = new Map<string, Accepted>();
     const booting = new Map<string, MachineRef>();
-    const inFlight = new Map<string, Set<InFlight>>();
+    const sessions = new Map<string, Set<ActiveSession>>();
 
     const found = (machine: Ref, purpose?: "remove") =>
       machine.handle === undefined
@@ -626,27 +613,33 @@ export const make = (
         };
       });
 
-    const flightsEnded = (name: string, leaving: Leaving) =>
-      Effect.suspend(() => {
-        const flights = [...(inFlight.get(name) ?? [])];
+    const endSessions = Effect.fnUntraced(function* (
+      name: string,
+      leaving: Leaving
+    ) {
+      const active = sessions.get(name);
 
-        return flights.length === 0
-          ? Effect.void
-          : Effect.andThen(
-              Effect.logInfo(
-                `${leaving} ${name}: first ending work in flight (${flights.length})`
-              ),
-              Effect.forEach(
-                flights,
-                ({ left, done }) =>
-                  Effect.andThen(
-                    Deferred.succeed(left, leaving),
-                    Deferred.await(done)
-                  ),
-                { concurrency: "unbounded", discard: true }
-              )
-            );
+      if (active === undefined) {
+        return;
+      }
+
+      yield* Effect.logInfo(
+        `${leaving} ${name}: first ending active sessions (${active.size})`
+      );
+
+      const error = new WrongState({
+        message: `machine ${name}'s ${leaving} ended this session`,
+        machine: name,
+        state: leavingPhase[leaving],
       });
+
+      yield* Effect.forEach(
+        [...active],
+        ({ close, done }) =>
+          Effect.andThen(Deferred.fail(close, error), Deferred.await(done)),
+        { concurrency: "unbounded", discard: true }
+      );
+    });
 
     const beforeLeaving = (
       machine: Target,
@@ -667,27 +660,36 @@ export const make = (
                 `${leaving} ${machine.name}: running its ${leaving} hook, if its guest has one and has taken its identity, for at most ${hook.timeoutSeconds}s`
               );
 
-              const { exitCode, output, mayStillRun } = yield* leave(
+              const { ending, output } = yield* leave(
                 guest,
                 machine,
                 leaving,
                 hook.timeoutSeconds
               );
 
-              if (exitCode !== 0) {
-                const past =
-                  exitCode === timedOutExitCode
-                    ? `, past its ${hook.timeoutSeconds}s limit or by a timeout of its own`
-                    : "";
-
-                const left =
-                  mayStillRun === undefined
-                    ? ""
-                    : `, and may still run in the guest: ${mayStillRun}`;
-
-                yield* Effect.logWarning(
-                  `${leaving} ${machine.name} goes on: its ${leaving} hook exited ${exitCode}${past}${left}; its last output:\n${lastLines(output)}`
+              const warn = (reason: string) =>
+                Effect.logWarning(
+                  `${leaving} ${machine.name} goes on: its ${leaving} hook ${reason}; its last output:\n${lastLines(output)}`
                 );
+
+              switch (ending._tag) {
+                case "exited": {
+                  if (ending.code !== 0) {
+                    yield* warn(`exited ${ending.code}`);
+                  }
+
+                  return;
+                }
+
+                case "cut": {
+                  return yield* warn(`timed out after ${hook.timeoutSeconds}s`);
+                }
+
+                case "unended": {
+                  return yield* warn(
+                    `timed out after ${hook.timeoutSeconds}s and may still run in the guest: ${ending.why}`
+                  );
+                }
               }
             })
           ).pipe(
@@ -752,7 +754,7 @@ export const make = (
         }
 
         if (seen === "running") {
-          yield* flightsEnded(name, "stop");
+          yield* endSessions(name, "stop");
           yield* beforeLeaving(
             machine,
             "stop",
@@ -936,7 +938,7 @@ export const make = (
           const { hook } = step;
 
           return Effect.gen(function* () {
-            yield* flightsEnded(step.machine.name, "stop");
+            yield* endSessions(step.machine.name, "stop");
             const machine = yield* machineTarget(step.machine);
 
             yield* beforeLeaving(
@@ -954,7 +956,7 @@ export const make = (
 
           return Effect.gen(function* () {
             const { name, instance } = step.machine;
-            yield* flightsEnded(name, "delete");
+            yield* endSessions(name, "delete");
             const handle = yield* found(step.machine, "remove");
 
             const machine =
@@ -1066,65 +1068,50 @@ export const make = (
             );
       });
 
-    const runningStep = ({ name }: MachineRef) => {
-      const held = scopes.get(keyOf({ resource: "machine", name }));
-      const entry = held === undefined ? undefined : entries.get(held.id);
+    const admitSession = Effect.fnUntraced(function* (name: string) {
+      const active: ActiveSession = {
+        close: yield* Deferred.make<never, WrongState>(),
+        done: yield* Deferred.make<undefined>(),
+      };
 
-      return entry?.progress.status === "running" ? entry : undefined;
-    };
+      yield* Effect.addFinalizer(() => {
+        const current = sessions.get(name);
+        current?.delete(active);
 
-    const stepEnded = (machine: MachineRef) =>
-      Effect.suspend(() => {
-        const step = runningStep(machine);
+        if (current?.size === 0) {
+          sessions.delete(name);
+        }
 
-        return step === undefined
-          ? Effect.void
-          : Effect.asVoid(Fiber.await(step.fiber));
+        return Effect.asVoid(Deferred.succeed(active.done, undefined));
       });
 
-    const flown = (name: string) =>
-      Effect.acquireRelease(
+      const key = keyOf({ resource: "machine", name });
+
+      const register = accepting.withPermit(
         Effect.sync(() => {
-          const flight: InFlight = {
-            left: Deferred.makeUnsafe(),
-            done: Deferred.makeUnsafe(),
-          };
+          const held = scopes.get(key);
+          const step = held === undefined ? undefined : entries.get(held.id);
 
-          inFlight.set(name, (inFlight.get(name) ?? new Set()).add(flight));
+          if (step?.progress.status === "running") {
+            return step.fiber;
+          }
 
-          return flight;
-        }),
-        (flight) =>
-          Effect.andThen(
-            Effect.sync(() => {
-              const flights = inFlight.get(name);
+          sessions.set(name, (sessions.get(name) ?? new Set()).add(active));
 
-              flights?.delete(flight);
-
-              if (flights?.size === 0) {
-                inFlight.delete(name);
-              }
-            }),
-            Deferred.succeed(flight.done, undefined)
-          )
-      );
-
-    const flying = (
-      machine: MachineRef
-    ): Effect.Effect<InFlight, never, Scope.Scope> =>
-      Effect.flatMap(
-        accepting.withPermits(1)(
-          Effect.suspend(() =>
-            runningStep(machine) === undefined
-              ? Effect.asSome(flown(machine.name))
-              : Effect.succeedNone
-          )
-        ),
-        Option.match({
-          onSome: Effect.succeed,
-          onNone: () => Effect.andThen(stepEnded(machine), flying(machine)),
+          return undefined;
         })
       );
+
+      while (true) {
+        const step = yield* register;
+
+        if (step === undefined) {
+          return active.close;
+        }
+
+        yield* Fiber.await(step);
+      }
+    });
 
     const accept = (operation: Operation, before: string | undefined) =>
       Effect.gen(function* () {
@@ -1240,16 +1227,9 @@ export const make = (
         }
       });
 
-    const runningTarget = Effect.fnUntraced(function* (
-      ref: MachineRef,
-      kind: "command" | "session"
-    ) {
+    const sessionTarget = Effect.fnUntraced(function* (ref: MachineRef) {
       const machine = yield* machineTarget(ref);
-
-      const seen = yield* stateNow(
-        machine,
-        kind === "command" ? "given the command" : "connected"
-      );
+      const seen = yield* stateNow(machine, "connected");
 
       if (seen === "missing") {
         return yield* missing(traits.runtime, machine);
@@ -1257,7 +1237,7 @@ export const make = (
 
       if (seen !== "running") {
         return yield* new WrongState({
-          message: `machine ${machine.name} is ${seen}, and a ${kind} runs only in a running machine: start it first`,
+          message: `machine ${machine.name} is ${seen}, and a session runs only in a running machine: start it first`,
           machine: machine.name,
           state: seen,
         });
@@ -1266,40 +1246,15 @@ export const make = (
       return machine;
     });
 
-    const exec: Interface["exec"] = (command) =>
-      surviving(
-        `exec in ${command.machine.name}`,
-        Effect.scoped(
-          Effect.gen(function* () {
-            const { left } = yield* flying(command.machine);
-            const machine = yield* runningTarget(command.machine, "command");
-
-            return yield* runCommand(
-              guest,
-              { ...command, machine },
-              Deferred.await(left)
-            );
-          })
-        )
-      );
-
     const session: Interface["session"] = Effect.fn("Operations.session")(
       function* (ref, upgrade) {
-        const { left } = yield* flying(ref).pipe(
+        const close = yield* admitSession(ref.name).pipe(
           inTime(`session admission for ${ref.name}`)
         );
 
         yield* Effect.raceFirst(
-          Effect.flatMap(Deferred.await(left), (leaving) =>
-            Effect.fail(
-              new WrongState({
-                message: `machine ${ref.name}'s ${leaving} ended this session`,
-                machine: ref.name,
-                state: leavingPhase[leaving],
-              })
-            )
-          ),
-          runningTarget(ref, "session").pipe(
+          Deferred.await(close),
+          sessionTarget(ref).pipe(
             inTime(`the host's read of ${ref.name}`),
             Effect.flatMap((machine) => guest.session(machine, upgrade))
           )
@@ -1400,7 +1355,6 @@ export const make = (
         ),
       adopt: recheck.adopt,
       session,
-      exec: Effect.fn("Operations.exec")(exec),
     } satisfies Interface;
   });
 

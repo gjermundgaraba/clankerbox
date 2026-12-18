@@ -11,23 +11,15 @@ import {
   exists,
   stat,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
-import {
-  Redacted,
-  Duration,
-  Effect,
-  Fiber,
-  Layer,
-  Logger,
-  Schedule,
-} from "effect";
+import { hostToken, postTo } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import { Redacted, Duration, Effect, Fiber, Layer, Logger } from "effect";
 import { expect } from "vite-plus/test";
 
 import { hostLayer } from "../../src/composition/host.ts";
 import type { HostSettings } from "../../src/settings.ts";
 import { fakeRuntime } from "../fake-runtime.ts";
 import type { FakeRuntimeName } from "../fake-runtime.ts";
-import { finished, makes, ref } from "../operations-kit.ts";
+import { finished, makes, ref, runningCommand } from "../operations-kit.ts";
 import type { TestHost } from "../support.ts";
 import {
   connection,
@@ -69,7 +61,7 @@ const running = (host: TestHost, name = "dev", digit = "1") =>
     const report = yield* finished(host, makes(name, { machine }));
     expect(report.status).toBe("done");
 
-    return { ...machine, handle: report.outcome.handle };
+    return machine;
   });
 
 const requestHead = (action: string, length: number) =>
@@ -105,7 +97,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a host told to stop ends an exec still running at once, rather than wait for it, ending its command in the guest first, TERM first, and logs no error for it",
+    "a stopping host refuses requests at once and waits for session cleanup without logging an error",
     () =>
       Effect.gen(function* () {
         const dir = yield* scratch;
@@ -120,110 +112,39 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           }),
         });
 
-        const machine = yield* running(host);
-        const began = path.join(dir, "began");
-        const termed = path.join(dir, "termed");
-
-        const exec = yield* Effect.forkChild(
-          Effect.promise(
-            async () =>
-              await fetch(`${host.url}/host/execMachine`, {
-                method: "POST",
-                headers: {
-                  "content-type": "application/json",
-                  [versionHeader]: version,
-                  authorization: `Bearer ${Redacted.value(hostToken)}`,
-                },
-                body: JSON.stringify({
-                  machine,
-                  argv: [
-                    "/bin/sh",
-                    "-c",
-                    `trap 'echo termed >"${termed}"; exit 0' TERM; : >"${began}"; sleep 30 & wait`,
-                  ],
-                }),
-              })
-                .then((response) => response.status)
-                .catch(() => 0)
-          )
-        );
-
-        yield* read(began).pipe(
-          Effect.retry(Schedule.spaced(Duration.millis(20)))
-        );
-
-        const [took] = yield* Effect.timed(host.dispose);
-
-        expect(Duration.toMillis(took)).toBeLessThan(1000);
-        expect(yield* Fiber.join(exec)).not.toBe(200);
-        expect(yield* read(termed)).toBe("termed\n");
-        expect(errors).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
-    "a host that is stopping answers each request at once with 503, sends none to its runtime, and its stop ends once the exec it was ending has",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const host = yield* started({ dir });
-        const began = path.join(dir, "began");
-        const ran = path.join(dir, "ran");
-
         const dev = yield* running(host);
         const other = yield* running(host, "other", "2");
 
         host.fake.calls.length = 0;
 
+        const post = postTo("host", {
+          [versionHeader]: version,
+          authorization: `Bearer ${Redacted.value(hostToken)}`,
+        });
+
         const answered = (action: string, body: unknown) =>
-          Effect.timed(
-            Effect.promise(
-              async () =>
-                await fetch(`${host.url}/host/${action}`, {
-                  method: "POST",
-                  headers: {
-                    "content-type": "application/json",
-                    [versionHeader]: version,
-                    authorization: `Bearer ${Redacted.value(hostToken)}`,
-                  },
-                  body: JSON.stringify(body),
-                  signal: AbortSignal.timeout(3000),
-                })
-                  .then((response) => response.status)
-                  .catch(() => "no answer")
-            )
-          ).pipe(
-            Effect.map(([took, status]) => ({
+          Effect.timed(post(host.url, action, body)).pipe(
+            Effect.map(([took, { status }]) => ({
               action,
               status,
               atOnce: Duration.toMillis(took) < 1000,
             }))
           );
 
-        yield* Effect.forkChild(
-          answered("execMachine", {
-            machine: dev,
-            argv: ["/bin/sh", "-c", `trap '' TERM; : >"${began}"; sleep 30`],
-          })
-        );
-
-        yield* read(began).pipe(
-          Effect.retry(Schedule.spaced(Duration.millis(20)))
-        );
-
+        const command = yield* runningCommand(host.url, dev, "");
         const stopping = yield* Effect.forkChild(Effect.timed(host.dispose));
 
-        yield* Effect.sleep(Duration.millis(300));
+        expect(yield* Effect.flip(Fiber.join(command))).toMatchObject({
+          _tag: "OperationInterrupted",
+          outcome: "unknown",
+        });
 
         const answers = yield* Effect.all(
           [
             answered("readHost", {}),
             answered("readMachines", { machines: [other] }),
             answered("readSizes", { machine: other }),
-            answered("execMachine", {
-              machine: other,
-              argv: ["/bin/sh", "-c", `: >"${ran}"`],
-            }),
+            answered("session", { machine: other }),
             answered("runOperation", {
               id: "op-during-stop",
               boot: host.operations.boot,
@@ -250,117 +171,52 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(
           host.fake.calls.filter((call) => call.endsWith(" other"))
         ).toStrictEqual([]);
-        expect(yield* Effect.flip(read(ran))).toBeDefined();
+        expect(errors).toStrictEqual([]);
         expect(Duration.toMillis(took)).toBeLessThan(10_000);
       }),
     60_000
   );
 
   it.effect(
-    "a host's stop waits on no connection whose request never completes, one that sent part of its headers, one pipelined part way behind an exec, or one whose body never comes, and ends with the exec it was ending",
+    "a host stops despite incomplete requests and sends the whole 503 to a slow reader",
     () =>
       Effect.gen(function* () {
-        const dir = yield* scratch;
-        const host = yield* started({ dir });
-        const began = path.join(dir, "began");
+        const host = yield* started();
         const dev = yield* running(host);
-
-        const exec = yield* connection(host.url);
+        const reading = yield* connection(host.url);
         const unsent = yield* connection(host.url);
         const partial = yield* connection(host.url);
+        const held = host.fake.holdNext("sizes");
+        const input = JSON.stringify({ machine: dev });
 
-        const execInput = JSON.stringify({
-          machine: dev,
-          argv: ["/bin/sh", "-c", `trap '' TERM; : >"${began}"; sleep 30`],
-        });
-
-        exec.socket.write(
-          requestHead("execMachine", Buffer.byteLength(execInput)) + execInput
+        reading.socket.write(
+          requestHead("readSizes", Buffer.byteLength(input)) + input
         );
         unsent.socket.write(`${requestHead("readHost", 100_000)}{"padding":"`);
 
-        yield* read(began).pipe(
-          Effect.retry(Schedule.spaced(Duration.millis(20)))
-        );
-
-        const stopping = yield* Effect.forkChild(host.dispose);
-
-        yield* Effect.sleep(Duration.millis(300));
-
+        yield* held.entered;
         const partway = "POST /host/readHost HTTP/1.1\r\nhost: host\r\n";
 
         partial.socket.write(partway);
-        exec.socket.write(partway);
-
-        yield* Effect.sync(exec.read).pipe(
-          Effect.repeat({
-            until: (answer) => answer.startsWith("HTTP/1.1 503"),
-            schedule: Schedule.spaced(Duration.millis(20)),
-          }),
-          Effect.timeout(Duration.seconds(20))
-        );
-
-        const ended = yield* Fiber.join(stopping).pipe(
-          Effect.timeoutOption(Duration.seconds(1))
-        );
+        reading.socket.write(partway);
+        reading.socket.pause();
+        yield* host.dispose.pipe(Effect.timeout(Duration.seconds(1)));
+        reading.socket.resume();
 
         const closed = yield* Effect.forEach(
-          [exec, unsent, partial],
+          [reading, unsent, partial],
           ({ closedWithin }) => closedWithin(Duration.millis(100))
         );
 
-        for (const { socket } of [exec, unsent, partial]) {
+        for (const { socket } of [reading, unsent, partial]) {
           socket.destroy();
         }
 
-        expect({ stopEnded: ended._tag, closed }).toStrictEqual({
-          stopEnded: "Some",
-          closed: [true, true, true],
-        });
-      }),
-    60_000
-  );
-
-  it.effect(
-    "the client of an exec a host's stop cuts that reads slowly reads the host's whole 503 once the stop has ended",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const host = yield* started({ dir });
-        const began = path.join(dir, "began");
-        const dev = yield* running(host);
-
-        const exec = yield* connection(host.url);
-
-        const execInput = JSON.stringify({
-          machine: dev,
-          argv: ["/bin/sh", "-c", `trap '' TERM; : >"${began}"; sleep 30`],
-        });
-
-        exec.socket.write(
-          requestHead("execMachine", Buffer.byteLength(execInput)) + execInput
+        expect(closed).toStrictEqual([true, true, true]);
+        expect(emptyAnswer(reading.read())).toBe(
+          "HTTP/1.1 503 Service Unavailable"
         );
-
-        yield* read(began).pipe(
-          Effect.retry(Schedule.spaced(Duration.millis(20)))
-        );
-
-        exec.socket.pause();
-
-        yield* host.dispose;
-
-        exec.socket.resume();
-
-        const closed = yield* exec.closedWithin(Duration.seconds(1));
-
-        exec.socket.destroy();
-
-        expect({ answer: emptyAnswer(exec.read()), closed }).toStrictEqual({
-          answer: "HTTP/1.1 503 Service Unavailable",
-          closed: true,
-        });
-      }),
-    60_000
+      })
   );
 
   it.effect(

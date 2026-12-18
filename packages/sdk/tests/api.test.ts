@@ -6,7 +6,6 @@ import {
   Http,
   Invalid,
   PublicKeys,
-  Unconfirmed,
   version,
   versionHeader,
 } from "../src/index.ts";
@@ -20,8 +19,8 @@ const decodeInvalidInput = Schema.decodeUnknownSync(
   Schema.fromJsonString(Action.InvalidInput)
 );
 
-const post = async (path: string, body: Schema.Json) => {
-  server = stubServer();
+const post = async (path: string, body: Schema.Json, stub = stubServer()) => {
+  server = stub;
 
   const response = await server.handler(
     new Request(`http://cbx.test/api/${path}`, {
@@ -31,7 +30,11 @@ const post = async (path: string, body: Schema.Json) => {
     })
   );
 
-  return { status: response.status, body: await response.text() };
+  return {
+    status: response.status,
+    retryAfter: response.headers.get("retry-after"),
+    body: await response.text(),
+  };
 };
 
 const create = {
@@ -40,29 +43,6 @@ const create = {
   cpu: 2,
   memoryMiB: 1024,
   diskGiB: 20,
-};
-
-const answered = async (
-  stub: StubServer,
-  action: "createMachine" | "execMachine",
-  body: Schema.Json
-) => {
-  const response = await stub.handler(
-    new Request(`http://cbx.test/api/${action}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        [versionHeader]: version,
-      },
-      body: JSON.stringify(body),
-    })
-  );
-
-  return {
-    status: response.status,
-    retryAfter: response.headers.get("retry-after"),
-    body: await response.text(),
-  };
 };
 
 describe("api", () => {
@@ -80,39 +60,18 @@ describe("api", () => {
   });
 
   it("a refusal that recorded and sent nothing is the built-in Unavailable: 503, Retry-After and a message alone", async () => {
-    server = stubServer({
+    const stub = stubServer({
       refuse: {
         createMachine: new Action.Unavailable({ message: "no host answered" }),
       },
     });
 
-    await expect(
-      answered(server, "createMachine", create)
-    ).resolves.toStrictEqual({
+    await expect(post("createMachine", create, stub)).resolves.toStrictEqual({
       status: 503,
       retryAfter: "1",
       body: JSON.stringify({
         _tag: "Unavailable",
         message: "no host answered",
-      }),
-    });
-  });
-
-  it("a call a host was sent and gave no answer to is Unconfirmed: 503 with no Retry-After", async () => {
-    server = stubServer({
-      refuse: {
-        execMachine: new Unconfirmed({ message: "host h didn't answer" }),
-      },
-    });
-
-    await expect(
-      answered(server, "execMachine", { id: "dev", argv: ["true"] })
-    ).resolves.toStrictEqual({
-      status: 503,
-      retryAfter: null,
-      body: JSON.stringify({
-        _tag: "Unconfirmed",
-        message: "host h didn't answer",
       }),
     });
   });

@@ -19,7 +19,6 @@ use tokio::{
 };
 
 const PRIVATE: i32 = 3;
-const END: &str = include_str!("end.sh");
 
 pub fn inherited() -> io::Result<OwnedFd> {
     if unsafe { libc::fcntl(PRIVATE, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
@@ -58,13 +57,12 @@ pub fn start() -> io::Result<(Child, UnixStream)> {
 }
 
 pub fn launch(fd: OwnedFd) -> io::Result<()> {
-    let reason = Options::read().map_or("invalid", command::launch);
+    let reason = Options::read().map_or("invalid", |options| command::launch(options, None));
     File::from(fd).write_all(reason.as_bytes())
 }
 
 async fn end(direct: u32, mark: &str) -> io::Result<bool> {
-    let mut helper = Command::new("/bin/sh")
-        .args(["-c", END, "clankerbox-end"])
+    let mut helper = Command::from(command::end())
         .stdin(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;

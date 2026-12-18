@@ -6,11 +6,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { exec, session } from "@gjermundgaraba/clankerbox-sdk/node";
 import type { Operation, Session } from "@gjermundgaraba/clankerbox-sdk/node";
-import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
 import { expect } from "vite-plus/test";
 
-import { request, seed, withClient } from "./support.ts";
+import { request, seed, sessionAt, withClient } from "./support.ts";
 
 const machine = Effect.gen(function* () {
   const { client, host, url } = yield* withClient();
@@ -38,7 +37,7 @@ const machine = Effect.gen(function* () {
     id,
     client,
     host,
-    connect: session({ url, token: callerToken }, id),
+    connect: sessionAt(url, id),
     install: Effect.andThen(
       fs.copyFile(fixture, path.join(dir, "fixture")),
       fs.rename(path.join(dir, "fixture"), path.join(dir, "guest"))
@@ -121,23 +120,27 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const link = yield* testSession("shipped");
-        const forged = yield* link.open("exec");
 
-        const options = JSON.stringify({
-          argv: ["true"],
-          env: { CLANKERBOX_EXEC: "substitute" },
-        });
-
-        const size = Buffer.alloc(4);
-        size.writeUInt32BE(Buffer.byteLength(options));
-        yield* forged.write(Buffer.concat([size, Buffer.from(options)]));
-        yield* forged.end;
-        const refusal = yield* bytes(forged);
-        yield* forged.result;
-        expect(JSON.parse(refusal.toString("utf8", 5))).toStrictEqual({
-          _tag: "NotStarted",
-          reason: "invalid",
-        });
+        for (const forged of [
+          { argv: ["true"], env: { CLANKERBOX_EXEC: "substitute" } },
+          { argv: ["echo", "a\0b"] },
+          { argv: ["true"], user: "ad\0min" },
+          { argv: ["true"], env: { TOKEN: "secret\0" } },
+          { argv: ["true"], cwd: "/tmp\0" },
+        ]) {
+          const op = yield* link.open("exec");
+          const options = Buffer.from(JSON.stringify(forged));
+          const size = Buffer.alloc(4);
+          size.writeUInt32BE(options.length);
+          yield* op.write(Buffer.concat([size, options]));
+          yield* op.end;
+          const refusal = yield* bytes(op);
+          yield* op.result;
+          expect(JSON.parse(refusal.toString("utf8", 5))).toStrictEqual({
+            _tag: "NotStarted",
+            reason: "invalid",
+          });
+        }
 
         const stalled = yield* Deferred.make<undefined>();
         const cancelled = '"${CLANKERBOX_ROOT-}/var/lib/clankerbox/cancelled"';

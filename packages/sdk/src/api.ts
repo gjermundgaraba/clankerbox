@@ -6,25 +6,18 @@ import {
   Busy,
   Capacity,
   Conflict,
-  GuestUnavailable,
   Internal,
   Invalid,
-  Missing,
   NotBuilt,
   NotFound,
-  NotMade,
   NotOffered,
   TransferFailed,
-  Unconfirmed,
   Unsizable,
-  WrongState,
 } from "./errors.ts";
 import { Name, RequestId } from "./ids.ts";
 import {
   CapacityReport,
   CreateRequest,
-  Executed,
-  ExecRequest,
   Host,
   ListFilter,
   Machine,
@@ -34,7 +27,6 @@ import {
   Snapshot,
   SnapshotOperation,
   SnapshotRequest,
-  timedOutExitCode,
 } from "./resources.ts";
 
 /** How long the control plane waits on a host. */
@@ -43,24 +35,8 @@ export const readTimeout = Duration.seconds(10);
 /** How long a client waits on the control plane, past `readTimeout`, so a silent host gets named. */
 export const replyTimeout = Duration.seconds(15);
 
-/**
- * How long a host takes, at most, past an exec's timeout, to end its command in the guest and
- * answer. The control plane waits up to `readTimeout` for a step under way on the machine, then the
- * timeout, this and `readTimeout` for its host's answer, and a client the timeout, this,
- * `readTimeout` for that step and `replyTimeout`, so each waits past the one it calls, but for an
- * exec its host holds behind a step, whose wait there none of them counts.
- */
+/** Allow this long for the guest to end an unfinished command. */
 export const endTimeout = Duration.seconds(15);
-
-export const execWait = (
-  timeoutSeconds: number | undefined
-): Duration.Duration =>
-  timeoutSeconds === undefined
-    ? Duration.infinity
-    : Duration.sum(
-        Duration.seconds(timeoutSeconds),
-        Duration.sum(endTimeout, readTimeout)
-      );
 
 /** The longest a read of a machine or snapshot operation may be held for it to rest. */
 export const longestHold = Duration.seconds(5);
@@ -160,22 +136,6 @@ export const Http = ActionHttp.make(
       input: machineId,
       success: MachineOperation,
     }),
-    Action.make("execMachine", {
-      ...write,
-      error: [
-        Invalid,
-        NotFound,
-        NotMade,
-        Missing,
-        GuestUnavailable,
-        WrongState,
-        Unconfirmed,
-        Internal,
-      ] as const,
-      description: `Run a command in a running machine, as the user it names or root, with the environment given, and answer its exit code and output once it exits, whatever the code. It waits for a step under way on the machine before it begins. It runs as long as the request does: ending the request, or its timeout, ends the command and what it started in the guest, and a timeout answers exit code ${timedOutExitCode} with the output once the host's end has finished, which the host waits for at most ${Duration.format(endTimeout)} past it, with mayStillRun saying why when the host couldn't confirm they had ended, so they may still run. A stop or delete of the machine first ends it so, and it answers WrongState in the phase stopping or deleting, its message saying when the command may still run. Nothing of it is stored or logged. A host that isn't sent the command is Unavailable, so it didn't run, and one sent it that gives no answer the control plane can read is Unconfirmed, so it may have run.`,
-      input: ExecRequest,
-      success: Executed,
-    }),
     Action.make("createSnapshot", {
       ...write,
       error: creating,
@@ -239,12 +199,9 @@ export const Http = ActionHttp.make(
 
 export const actionsByName = Action.byName(Http.actions);
 
-export type Answered<N extends keyof typeof actionsByName> =
-  | (typeof actionsByName)[N]["error"][number]["Type"]
-  | Action.Unavailable;
+export type Declared<N extends keyof typeof actionsByName> =
+  (typeof actionsByName)[N]["error"][number]["Type"];
 
-/** The errors `N` declares that a client passes on as they come: all but `Unconfirmed`. */
-export type Declared<N extends keyof typeof actionsByName> = Exclude<
-  (typeof actionsByName)[N]["error"][number],
-  typeof Unconfirmed
->["Type"];
+export type Answered<N extends keyof typeof actionsByName> =
+  | Declared<N>
+  | Action.Unavailable;

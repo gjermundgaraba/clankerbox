@@ -16,7 +16,6 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
 import { connected, provisioner } from "../../src/connection.ts";
-import { runCommand } from "../../src/exec.ts";
 import { newIdentity, prepare, prepareBase, rotate } from "../../src/guest.ts";
 import * as Api from "../../src/platform/boat/api.ts";
 import type { BoatType, Sandbox, SshKey } from "../../src/platform/boat/api.ts";
@@ -24,6 +23,7 @@ import * as Boat from "../../src/platform/boat/boat.ts";
 import { apiKey } from "../../src/platform/boat/http.ts";
 import { Runtime } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
+import { probe } from "../guest-session.ts";
 import { initialSizes, grownSizes } from "../sizes.ts";
 import { ended, endsACutCommand } from "./cut.ts";
 import { liveHostId } from "./marks.ts";
@@ -571,22 +571,22 @@ describe.runIf(live)("boat, against the real account", () => {
         const started = yield* prepare(guest, ci, "builder");
         expect(started).toBe(yield* providerKey(ci));
 
-        const platform = yield* runCommand(guest, {
+        const platform = yield* probe(guest, {
           machine: ci,
           argv: ["uname", "-srm"],
         });
 
-        expect(platform.exitCode).toBe(0);
-        expect(platform.output.trim()).toMatch(
+        expect(platform.status).toStrictEqual({ _tag: "Exited", code: 0 });
+        expect(platform.stdout.trim()).toMatch(
           /^Linux [^ ]+ (?:x86_64|aarch64)$/u
         );
         yield* finding(
-          `Boat ${runtime.version}, ${platform.output.trim()}: verified guest ${version} on ${ci.name} (${ci.instance}); the start script's host key matches /sshkey`
+          `Boat ${runtime.version}, ${platform.stdout.trim()}: verified guest ${version} on ${ci.name} (${ci.instance}); the start script's host key matches /sshkey`
         );
 
         const reconnected = yield* Effect.scoped(
           Effect.flatMap(connect, (fresh) =>
-            runCommand(connected(fresh), {
+            probe(connected(fresh), {
               machine: ci,
               argv: ["whoami"],
               user: "admin",
@@ -594,7 +594,10 @@ describe.runIf(live)("boat, against the real account", () => {
           )
         );
 
-        expect(reconnected).toMatchObject({ exitCode: 0, output: "admin\n" });
+        expect(reconnected).toMatchObject({
+          status: { _tag: "Exited", code: 0 },
+          stdout: "admin\n",
+        });
         yield* finding(
           "a fresh host connection verified the same guest and ran whoami as admin"
         );
@@ -658,7 +661,7 @@ describe.runIf(live)("boat, against the real account", () => {
         const marker = `/tmp/cbx-refused-${nonce()}`;
 
         const refused = yield* Effect.flip(
-          runCommand(guest, { machine: copy, argv: ["touch", marker] })
+          probe(guest, { machine: copy, argv: ["touch", marker] })
         );
 
         expect(refused).toMatchObject({
@@ -672,12 +675,12 @@ describe.runIf(live)("boat, against the real account", () => {
 
         const copyKey = yield* prepare(guest, copy);
 
-        const absent = yield* runCommand(guest, {
+        const absent = yield* probe(guest, {
           machine: copy,
           argv: ["test", "!", "-e", marker],
         });
 
-        expect(absent.exitCode).toBe(0);
+        expect(absent.status).toStrictEqual({ _tag: "Exited", code: 0 });
         yield* finding(
           `the inherited builder identity was refused without running touch; verified guest ${version} on ${copy.name} (${copy.instance}) after enrollment`
         );

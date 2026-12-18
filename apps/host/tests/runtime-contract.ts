@@ -4,7 +4,6 @@ import { Effect, Fiber, Schedule, Stream } from "effect";
 import type { Scope } from "effect";
 import { expect } from "vite-plus/test";
 
-import { runCommand } from "../src/exec.ts";
 import { stateIn } from "../src/runtime.ts";
 import type {
   Execution,
@@ -14,6 +13,7 @@ import type {
   Sizes,
 } from "../src/runtime.ts";
 import { underTest } from "./call-stalls.ts";
+import { probe } from "./guest-session.ts";
 import { enrolled } from "./support.ts";
 
 export type Dropped = "make" | "delete";
@@ -420,7 +420,7 @@ export const runtimeContract = (subject: Subject): void => {
     );
 
     it.live.skipIf(subject.runsNoGuest !== undefined)(
-      `ends in the guest, with what it started, a command whose exec is cut short, and not one beside it${subject.runsNoGuest === undefined ? "" : `: ${subject.runsNoGuest}`}`,
+      `ends a command and its child on session loss, and not one beside it${subject.runsNoGuest === undefined ? "" : `: ${subject.runsNoGuest}`}`,
       () =>
         withFixture(({ runtime }) =>
           Effect.gen(function* () {
@@ -430,17 +430,17 @@ export const runtimeContract = (subject: Subject): void => {
 
             const inGuest = (script: string) =>
               Effect.map(
-                runCommand(guest, {
+                probe(guest, {
                   machine,
                   argv: ["/bin/sh", "-c", script],
                 }),
-                ({ output }) => output.split("\n").filter((line) => line !== "")
+                ({ stdout }) => stdout.split("\n").filter((line) => line !== "")
               );
 
             const started = (file: string, count: number) =>
               Effect.gen(function* () {
                 const fiber = yield* Effect.forkChild(
-                  runCommand(guest, {
+                  probe(guest, {
                     machine,
                     argv: [
                       "/bin/sh",

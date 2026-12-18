@@ -1,620 +1,105 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
+import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import {
-  Internal,
-  outputLimit,
-  WrongState,
-} from "@gjermundgaraba/clankerbox-sdk";
-import {
-  read as readFile,
-  readDirectory,
+  chmod,
+  mkdir,
+  write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import {
-  Deferred,
-  Duration,
-  Effect,
-  Fiber,
-  Logger,
-  Option,
-  Schedule,
-  Stream,
-} from "effect";
-import { describe, expect } from "vite-plus/test";
+import { Duration, Effect, Stream } from "effect";
+import { assert, describe, expect } from "vite-plus/test";
 
-import {
-  killGraceSeconds,
-  markName,
-  membersProgram,
-  runCommand,
-} from "../src/exec.ts";
+import { markName, runInGuest } from "../src/exec.ts";
 import type { GuestRuntime } from "../src/exec.ts";
-import type { Execution } from "../src/runtime.ts";
-import type { Marked } from "./exec-cases.ts";
+import { leave, newIdentity } from "../src/guest.ts";
 import {
-  answeredWithin,
-  daemonCases,
-  runningOf,
-  statOf,
+  endScript,
   guestShells,
   procfs,
   serialStormCases,
   shellsRequired,
+  statOf,
   unsharedMark,
 } from "./exec-cases.ts";
-import { based, madeOn } from "./support.ts";
-
-const unanswered = (guest: GuestRuntime): GuestRuntime => ({
-  exec: (target, command) =>
-    (command.stdin ?? "").includes("clankerbox-end")
-      ? guest.exec(target, command)
-      : Effect.andThen(guest.exec(target, command), Effect.never),
-});
+import { madeOn } from "./support.ts";
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-  for (const as of ["tart", "smolvm"] as const) {
-    it.effect(
-      `a timed command on a fake ${as} answers 124 only once its cut has ended it in the guest, TERM first`,
-      () =>
-        Effect.gen(function* () {
-          const { guest, fake, machine } = yield* madeOn(as);
-          const root = fake.root(machine.name) ?? "";
-
-          const ran = yield* runCommand(guest, {
-            machine,
-            argv: [
-              "sh",
-              "-c",
-              `trap 'echo termed >"$CLANKERBOX_ROOT/termed"; exit 0' TERM; echo $$ >"$CLANKERBOX_ROOT/pid"; sleep 300 & wait`,
-            ],
-            timeoutSeconds: 1,
-          });
-
-          expect(ran.exitCode).toBe(124);
-          expect(yield* readFile(path.join(root, "termed"))).toBe("termed\n");
-        })
-    );
-  }
-
   it.effect(
-    "a timed command whose runtime never answers with its execution answers 124 at its limit, ending what the guest may have begun",
+    "a stop hook that clears its environment gets TERM before the host reports a lost reply",
     () =>
       Effect.gen(function* () {
-        const { guest, machine } = yield* madeOn("tart");
+        const { guest, fake, machine } = yield* madeOn("tart");
+        const root = fake.root(machine.name);
 
-        const answer = yield* Effect.timed(
-          runCommand(unanswered(guest), {
-            machine,
-            argv: ["true"],
-            timeoutSeconds: 1,
-          })
-        ).pipe(Effect.timeoutOption(Duration.seconds(10)));
+        assert.isDefined(root);
 
-        const [took, ran] = Option.getOrThrow(answer);
+        const dropped = new Internal({ message: "connection dropped" });
 
-        expect(ran).toStrictEqual({
-          exitCode: 124,
-          output: "",
-          truncated: false,
-        });
-        expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(1);
-        expect(Duration.toSeconds(took)).toBeLessThan(1 + killGraceSeconds);
+        const dropping: GuestRuntime = {
+          exec: (target, command) =>
+            "end" in command
+              ? guest.exec(target, command)
+              : guest.exec(target, command).pipe(
+                  Effect.flatMap(({ output }) => Stream.runHead(output)),
+                  Effect.andThen(Effect.fail(dropped))
+                ),
+        };
+
+        const hook = path.join(root, "etc/clankerbox/stop");
+
+        yield* newIdentity(guest, machine);
+        yield* mkdir(path.dirname(hook));
+        yield* write(
+          hook,
+          `#!/bin/sh
+cd "$CLANKERBOX_ROOT"
+exec env -i /bin/sh -c 'trap ": >termed; exit 0" TERM; echo ready; sleep 30 & wait'
+`
+        );
+        yield* chmod(hook, 0o755);
+
+        const failed = yield* Effect.flip(leave(dropping, machine, "stop", 30));
+
+        expect(failed).toStrictEqual(dropped);
+        expect(existsSync(path.join(root, "termed"))).toBe(true);
       }),
     30_000
   );
 
-  describe.runIf(procfs)(
-    "where /proc lists the processes an end watches",
-    () => {
-      it.effect(
-        "an exec its caller cuts short on a runtime that leaves its command ends in the guest the command and what it started, and not another exec's command",
-        () =>
-          Effect.gen(function* () {
-            const { guest, fake, machine } = yield* madeOn("tart");
-            const root = fake.root(machine.name) ?? "";
-
-            const started = (name: string, script: string, count: number) =>
-              Effect.gen(function* () {
-                const file = path.join(root, name);
-
-                const fiber = yield* Effect.forkChild(
-                  runCommand(guest, { machine, argv: ["sh", "-c", script] })
-                );
-
-                const pids = yield* Effect.orElseSucceed(
-                  readFile(file),
-                  () => ""
-                ).pipe(
-                  Effect.map((text) =>
-                    text
-                      .split("\n")
-                      .filter((line) => line !== "")
-                      .map(Number)
-                  ),
-                  Effect.repeat({
-                    until: (found) => found.length >= count,
-                    schedule: Schedule.spaced(Duration.millis(20)),
-                  })
-                );
-
-                return {
-                  fiber,
-                  tree: pids.map((pid) => ({ pid, start: statOf(pid)?.start })),
-                };
-              });
-
-            const cut = yield* started(
-              "cut",
-              `echo $$ >>"$CLANKERBOX_ROOT/cut"; sleep 300 & echo $! >>"$CLANKERBOX_ROOT/cut"; setsid sleep 300 & echo $! >>"$CLANKERBOX_ROOT/cut"; wait`,
-              3
-            );
-
-            const beside = yield* started(
-              "beside",
-              `echo $$ >>"$CLANKERBOX_ROOT/beside"; sleep 300`,
-              1
-            );
-
-            yield* Fiber.interrupt(cut.fiber);
-
-            expect(yield* runningOf(cut.tree)).toStrictEqual([]);
-            expect(yield* runningOf(beside.tree)).toStrictEqual(beside.tree);
-
-            yield* Fiber.interrupt(beside.fiber);
-
-            expect(yield* runningOf(beside.tree)).toStrictEqual([]);
-          })
-      );
-
-      it.effect(
-        "an exec cut before its runtime has answered with its execution ends the command its guest began, with what it started",
-        () =>
-          Effect.gen(function* () {
-            const { guest, fake, machine } = yield* madeOn("tart");
-            const root = fake.root(machine.name) ?? "";
-            const file = path.join(root, "pids");
-
-            const fiber = yield* Effect.forkChild(
-              runCommand(unanswered(guest), {
-                machine,
-                argv: [
-                  "sh",
-                  "-c",
-                  `echo $$ >>"$CLANKERBOX_ROOT/pids"; sleep 300 & echo $! >>"$CLANKERBOX_ROOT/pids"; wait`,
-                ],
-              })
-            );
-
-            const pids = yield* Effect.orElseSucceed(
-              readFile(file),
-              () => ""
-            ).pipe(
-              Effect.map((text) =>
-                text
-                  .split("\n")
-                  .filter((line) => line !== "")
-                  .map(Number)
-              ),
-              Effect.repeat({
-                until: (found) => found.length >= 2,
-                schedule: Schedule.spaced(Duration.millis(20)),
-              })
-            );
-
-            const tree = pids.map((pid) => ({
-              pid,
-              start: statOf(pid)?.start,
-            }));
-
-            yield* Fiber.interrupt(fiber);
-
-            expect(yield* runningOf(tree)).toStrictEqual([]);
-          })
-      );
-
-      it.effect(
-        "an exec whose runtime fails before the command's exit code ends the command its guest began, with what it started, and fails with the runtime's error",
-        () =>
-          Effect.gen(function* () {
-            const { guest, fake, machine } = yield* madeOn("tart");
-            const root = fake.root(machine.name) ?? "";
-            const file = path.join(root, "pids");
-            let tree: readonly Marked[] = [];
-
-            const begun = Effect.sync(() =>
-              existsSync(file) ? readFileSync(file, "utf-8") : ""
-            ).pipe(
-              Effect.map((text) =>
-                text
-                  .split("\n")
-                  .filter((line) => line !== "")
-                  .map(Number)
-              ),
-              Effect.repeat({
-                until: (found) => found.length >= 2,
-                schedule: Schedule.spaced(Duration.millis(20)),
-              })
-            );
-
-            const dropping: GuestRuntime = {
-              exec: (target, command) =>
-                (command.stdin ?? "").includes("clankerbox-end")
-                  ? guest.exec(target, command)
-                  : Effect.map(guest.exec(target, command), (execution) => ({
-                      ...execution,
-                      exitCode: Effect.flatMap(begun, (pids) => {
-                        tree = pids.map((pid) => ({
-                          pid,
-                          start: statOf(pid)?.start,
-                        }));
-
-                        return Effect.fail(
-                          new Internal({
-                            message: "the guest's agent went away",
-                          })
-                        );
-                      }),
-                    })),
-            };
-
-            const failed = yield* Effect.flip(
-              runCommand(dropping, {
-                machine,
-                argv: [
-                  "sh",
-                  "-c",
-                  `echo $$ >>"$CLANKERBOX_ROOT/pids"; sleep 300 & echo $! >>"$CLANKERBOX_ROOT/pids"; wait`,
-                ],
-              })
-            );
-
-            expect([failed._tag, failed.message]).toStrictEqual([
-              "Internal",
-              "the guest's agent went away",
-            ]);
-            expect(tree).toHaveLength(2);
-            expect(yield* runningOf(tree)).toStrictEqual([]);
-          })
-      );
-
-      it.effect(
-        "a timed command that ignores TERM is KILLed 5 s after it, and its 124 answers within the end's bound",
-        () =>
-          Effect.gen(function* () {
-            const { guest, fake, machine } = yield* madeOn("tart");
-            const root = fake.root(machine.name) ?? "";
-
-            const [took, ran] = yield* Effect.timed(
-              runCommand(guest, {
-                machine,
-                argv: [
-                  "sh",
-                  "-c",
-                  `trap '' TERM; echo $$ >"$CLANKERBOX_ROOT/pid"; sleep 300 & wait`,
-                ],
-                timeoutSeconds: 1,
-              })
-            );
-
-            const pid = Number(
-              (yield* readFile(path.join(root, "pid"))).trim()
-            );
-
-            expect(ran.exitCode).toBe(124);
-            expect(ran.mayStillRun).toBeUndefined();
-            expect(statOf(pid)?.state ?? "gone").toMatch(/^(?:gone|Z)$/u);
-            expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(6);
-            expect(Duration.toSeconds(took)).toBeLessThan(
-              1 + Duration.toSeconds(answeredWithin)
-            );
-          }),
-        30_000
-      );
-
-      it.effect(
-        "a command that exits leaves running what it started with its output closed, and ends nothing",
-        () =>
-          Effect.gen(function* () {
-            const { guest, fake, machine } = yield* madeOn("tart");
-            const root = fake.root(machine.name) ?? "";
-
-            const ran = yield* runCommand(guest, {
-              machine,
-              argv: [
-                "sh",
-                "-c",
-                `sleep 300 >/dev/null 2>&1 & echo $! >"$CLANKERBOX_ROOT/background"`,
-              ],
-            });
-
-            const pid = Number(
-              (yield* readFile(path.join(root, "background"))).trim()
-            );
-
-            const tree = [{ pid, start: statOf(pid)?.start }];
-
-            expect(ran.exitCode).toBe(0);
-            expect(yield* runningOf(tree)).toStrictEqual(tree);
-            expect(
-              yield* Effect.orElseSucceed(
-                readDirectory(
-                  path.join(root, "var", "run", "clankerbox-ended")
-                ),
-                () => []
-              )
-            ).toStrictEqual([]);
-
-            yield* Effect.sync(() => {
-              process.kill(pid, "SIGKILL");
-            });
-          })
-      );
-    }
-  );
-
-  it.effect(
-    "a timed command whose end isn't confirmed answers 124 with its output, saying why it may still run, also an end that printed nothing, within 15 s of its timeout, and logs it as cut at its limit",
-    () => {
-      const logged: unknown[] = [];
-
-      return Effect.gen(function* () {
-        const { guest, machine } = yield* madeOn("tart");
-
-        const ending = (end: Effect.Effect<Execution>): GuestRuntime => ({
-          exec: (target, command) =>
-            (command.stdin ?? "").includes("clankerbox-end")
-              ? end
-              : guest.exec(target, command),
-        });
-
-        const timed = (on: GuestRuntime) =>
-          Effect.timed(
-            runCommand(on, {
-              machine,
-              argv: ["sh", "-c", "echo owed; sleep 3"],
-              timeoutSeconds: 1,
-            })
-          );
-
-        const [took, stalled] = yield* timed(
-          ending(
-            Effect.succeed({ output: Stream.never, exitCode: Effect.never })
-          )
-        );
-
-        const [, left] = yield* timed(
-          ending(
-            Effect.succeed({
-              output: Stream.make(
-                new TextEncoder().encode(
-                  "clankerbox: 3 processes of the command still ran at its last listing when its end's 10s ran out\n"
-                )
-              ),
-              exitCode: Effect.succeed(1),
-            })
-          )
-        );
-
-        const [, silent] = yield* timed(
-          ending(
-            Effect.succeed({
-              output: Stream.empty,
-              exitCode: Effect.succeed(125),
-            })
-          )
-        );
-
-        expect([stalled, left, silent]).toStrictEqual([
-          {
-            exitCode: 124,
-            output: "owed\n",
-            truncated: false,
-            mayStillRun: "the end didn't finish within 15s",
-          },
-          {
-            exitCode: 124,
-            output: "owed\n",
-            truncated: false,
-            mayStillRun:
-              "the end exited 1: clankerbox: 3 processes of the command still ran at its last listing when its end's 10s ran out",
-          },
-          {
-            exitCode: 124,
-            output: "owed\n",
-            truncated: false,
-            mayStillRun: "the end exited 125 and printed nothing",
-          },
-        ]);
-        expect(Duration.toSeconds(took)).toBeGreaterThanOrEqual(
-          1 + Duration.toSeconds(answeredWithin)
-        );
-        expect(Duration.toSeconds(took)).toBeLessThan(
-          2 + Duration.toSeconds(answeredWithin)
-        );
-        expect(logged.flat()).toStrictEqual([
-          "couldn't end in dev the command of an exec past its 1s limit, which may still run there: the end didn't finish within 15s",
-          "couldn't end in dev the command of an exec past its 1s limit, which may still run there: the end exited 1: clankerbox: 3 processes of the command still ran at its last listing when its end's 10s ran out",
-          "couldn't end in dev the command of an exec past its 1s limit, which may still run there: the end exited 125 and printed nothing",
-        ]);
-      }).pipe(
-        Effect.provide(
-          Logger.layer([Logger.make(({ message }) => logged.push(message))])
-        )
-      );
-    },
-    60_000
-  );
-
-  it.effect(
-    "an exec whose machine a step leaves answers WrongState in that step's phase, saying its command may still run when its end isn't confirmed, and logs it as cut short by the step",
-    () => {
-      const logged: unknown[] = [];
-
-      return Effect.gen(function* () {
-        const { guest, machine } = yield* madeOn("tart");
-        const started = yield* Deferred.make<"stop">();
-
-        const unconfirmed: GuestRuntime = {
-          exec: (target, command) =>
-            (command.stdin ?? "").includes("clankerbox-end")
-              ? Effect.succeed({
-                  output: Stream.empty,
-                  exitCode: Effect.succeed(125),
-                })
-              : Effect.tap(guest.exec(target, command), () =>
-                  Deferred.succeed(started, "stop")
-                ),
-        };
-
-        const error = yield* Effect.flip(
-          runCommand(
-            unconfirmed,
-            { machine, argv: ["sh", "-c", "sleep 2"] },
-            Deferred.await(started)
-          )
-        );
-
-        expect(error).toStrictEqual(
-          new WrongState({
-            message:
-              "machine dev's stop ended this exec's command first, though it may still run in the guest: the end exited 125 and printed nothing",
-            machine: "dev",
-            state: "stopping",
-          })
-        );
-        expect(logged.flat()).toStrictEqual([
-          "couldn't end in dev the command of an exec that its machine's stop cut short, which may still run there: the end exited 125 and printed nothing",
-        ]);
-      }).pipe(
-        Effect.provide(
-          Logger.layer([Logger.make(({ message }) => logged.push(message))])
-        )
-      );
-    }
-  );
-
-  it.effect(
-    "an exec whose runtime fails before its exit code, and whose end then fails too, fails with the runtime's own error, not saying it may still run, and logs the end's",
-    () => {
-      const logged: unknown[] = [];
-
-      return Effect.gen(function* () {
-        const { guest, machine } = yield* madeOn("tart");
-
-        const failing: GuestRuntime = {
-          exec: (target, command) =>
-            Effect.map(guest.exec(target, command), (execution) => ({
-              ...execution,
-              exitCode: Effect.fail(
-                (command.stdin ?? "").includes("clankerbox-end")
-                  ? new Internal({ message: "the agent is gone" })
-                  : new Internal({ message: "the connection dropped" })
-              ),
-            })),
-        };
-
-        const error = yield* Effect.flip(
-          runCommand(failing, { machine, argv: ["true"] })
-        );
-
-        expect({ _tag: error._tag, message: error.message }).toStrictEqual({
-          _tag: "Internal",
-          message: "the connection dropped",
-        });
-        expect(logged.flat()).toStrictEqual([
-          "couldn't end in dev the command of an exec whose runtime failed before its exit code, which may still run there: the agent is gone",
-        ]);
-      }).pipe(
-        Effect.provide(
-          Logger.layer([Logger.make(({ message }) => logged.push(message))])
-        )
-      );
-    }
-  );
-
-  it.effect(
-    "a command whose environment sets the exec's mark is refused as Invalid and runs nothing",
-    () =>
+  describe.runIf(procfs)("with /proc", () => {
+    it.effect("a completed preparation leaves its daemon running", () =>
       Effect.gen(function* () {
-        const { guest, machine } = yield* based;
+        const { guest, machine } = yield* madeOn("tart");
 
-        const refused = yield* Effect.flip(
-          runCommand(guest, {
+        const pid = Number(
+          yield* runInGuest(
+            guest,
+            "preparation",
             machine,
-            argv: ["true"],
-            env: { CLANKERBOX_EXEC: "x" },
-          })
+            {
+              argv: [
+                "/bin/sh",
+                "-c",
+                "sleep 30 </dev/null >/dev/null 2>&1 & echo $!",
+              ],
+            },
+            Duration.seconds(10)
+          )
         );
 
-        expect([refused._tag, refused.message]).toStrictEqual([
-          "Invalid",
-          "a command's environment can't set CLANKERBOX_EXEC, which marks the processes of its exec, so a cut one is ended",
-        ]);
+        expect(statOf(pid)?.state ?? "gone").not.toMatch(/^(?:gone|Z)$/u);
+        process.kill(pid, "SIGKILL");
       })
-  );
-
-  it.effect(
-    "a command runs as the user named, root by default, with its env and stdin, and answers its exit code and output",
-    () =>
-      Effect.gen(function* () {
-        const { guest, machine } = yield* based;
-
-        const argv = [
-          "/bin/sh",
-          "-c",
-          'echo "$CLANKERBOX_USER $TOKEN"; cat; exit 3',
-        ] as const;
-
-        yield* runCommand(guest, { machine, argv: ["useradd", "user"] });
-
-        const asUser = yield* runCommand(guest, {
-          machine,
-          argv: [...argv],
-          user: "user",
-          env: { TOKEN: "t-1" },
-          stdin: "hello\n",
-        });
-
-        const asRoot = yield* runCommand(guest, { machine, argv: [...argv] });
-
-        expect(asUser).toStrictEqual({
-          exitCode: 3,
-          output: "user t-1\nhello\n",
-          truncated: false,
-        });
-        expect(asRoot).toStrictEqual({
-          exitCode: 3,
-          output: "root \n",
-          truncated: false,
-        });
-      })
-  );
-
-  it.effect(
-    "a command's output keeps its last outputLimit characters, and says when it was cut",
-    () =>
-      Effect.gen(function* () {
-        const { guest, machine } = yield* based;
-
-        const executed = yield* runCommand(guest, {
-          machine,
-          argv: [
-            "/bin/sh",
-            "-c",
-            `head -c ${outputLimit} /dev/zero | tr '\\0' a; printf end`,
-          ],
-        });
-
-        expect(executed.exitCode).toBe(0);
-        expect(executed.truncated).toBe(true);
-        expect(executed.output).toHaveLength(outputLimit);
-        expect(executed.output.endsWith("aaaend")).toBe(true);
-      })
-  );
+    );
+  });
 });
+
+const membersProgram =
+  /^program='(?<awk>[^']+)'$/mu.exec(endScript)?.groups?.["awk"] ?? "";
 
 const guestAwks = [
   ["awk"],
@@ -673,13 +158,28 @@ const commandOfWrappedPids = (seed: number): readonly Listed[] => {
     .map(({ each }) => each);
 };
 
+const self = 40_000;
+const owner = 40_001;
+const foreignChild = 40_002;
+const reused = 40_003;
+const protectedPids = [1, self, owner];
+
 const listingOf = (word: string, tree: readonly Listed[]) =>
   [
     word,
+    `${reused} 42 -T`,
     ".",
+    ...protectedPids.map((pid) => `/proc/${pid}/cmdline`),
     ...tree.flatMap(({ pid, root }) => (root ? [`/proc/${pid}/cmdline`] : [])),
     ".",
-    ...tree.map(
+    ...[
+      ...tree,
+      ...[...protectedPids, foreignChild, reused].map((pid) => ({
+        pid,
+        ppid: 1,
+        state: "S",
+      })),
+    ].map(
       ({ pid, ppid, state }) =>
         `/proc/${pid}/stat:${pid} (sh) ${state} ${ppid} ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${1000 + pid} 0`
     ),
@@ -690,7 +190,7 @@ describe.each(guestAwks.map((argv) => ({ name: argv.join(" "), argv })))(
   "an end's listing, by $name",
   ({ argv }) => {
     layer(NodeServices.layer)((it) => {
-      it("STOPs, and then KILLs, each process it lists, each after its listed parent, however the guest numbers and lists them", () => {
+      it("orders STOP and KILL parent-first, skipping init, itself, the supervisor, a foreign child and a reused PID", () => {
         const word = `${markName}=${unsharedMark()}`;
 
         for (const seed of Array.from({ length: 25 }, (_, i) => i + 1)) {
@@ -704,7 +204,11 @@ describe.each(guestAwks.map((argv) => ({ name: argv.join(" "), argv })))(
               "-v",
               "signal=S",
               "-v",
-              "self=1",
+              `self=${self}`,
+              "-v",
+              `owner=${owner}`,
+              "-v",
+              `direct=${foreignChild}`,
               "-v",
               "proc=1",
               membersProgram,
@@ -754,14 +258,4 @@ describe.each(guestShells)("under $name", ({ name, argv, installed }) => {
       serialStormCases(argv);
     }
   );
-});
-
-const macSh = ["/bin/sh"] as const;
-
-const shIsBash32 = /version 3\.2\./u.test(
-  spawnSync(macSh[0], ["--version"], { encoding: "utf-8" }).stdout ?? ""
-);
-
-describe.runIf(shIsBash32)("under bash 3.2, macOS's sh", () => {
-  daemonCases(macSh);
 });

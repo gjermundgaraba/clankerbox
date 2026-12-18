@@ -215,13 +215,11 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
 - **Leases are rows.** They are the `operations` table, taken in the write that
   begins the operation, and a lease that refuses leaves that write undone. They
   survive a restart, as the steps they guard do.
-- **A cut command is ended in its guest, the same on every runtime.** Each
-  guest command carries a fresh mark, `CLANKERBOX_EXEC`, and an exec whose scope
-  closes before its command exits runs `endScript` through the runtime's own
-  `exec` before the close goes on. A stop or remove step first ends its
-  machine's execs in flight. Smolvm's agent ends a cut command too; a Tart
-  guest and boat leave it running, measured on each,
-  and the fake runtime's `cut` models each.
+- **A cut command is ended in its guest.** A session can disappear with the
+  host, so the guest supervises ordinary commands. Setup and hooks belong to
+  the host, which can still ask the verified guest to end them over a separate
+  connection. Both use the same launcher and cleanup script. Close sessions
+  and wait for cleanup before leave hooks; warn if it cannot be confirmed.
 - **Setup scripts stay in memory, on both sides.** They may carry secrets,
   so never store or log them. A builder make that loses its setup before
   reaching its host must be undone, not sent without it.

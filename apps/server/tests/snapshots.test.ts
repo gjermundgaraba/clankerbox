@@ -37,6 +37,7 @@ import {
   request,
   restartedHost,
   seed,
+  sessionAt,
   web,
   withClient,
 } from "./support.ts";
@@ -268,14 +269,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(host.fake.machines.get(id)?.state).toBe("stopped");
         expect(yield* client.listMachines()).toStrictEqual([]);
 
-        for (const call of [
-          Effect.asVoid(client.getMachine({ id })),
-          Effect.asVoid(client.stopMachine({ id })),
-          Effect.asVoid(client.startMachine({ id })),
-          Effect.asVoid(client.resizeMachine({ id, ...doubled })),
-          Effect.asVoid(client.execMachine({ id, argv: ["true"] })),
+        for (const error of [
+          yield* Effect.flip(client.getMachine({ id })),
+          yield* Effect.flip(client.stopMachine({ id })),
+          yield* Effect.flip(client.startMachine({ id })),
+          yield* Effect.flip(client.resizeMachine({ id, ...doubled })),
+          yield* Effect.flip(sessionAt(url, id)),
         ]) {
-          expect((yield* Effect.flip(call))._tag).toBe("NotFound");
+          expect(error._tag).toBe("NotFound");
         }
 
         expect(yield* client.deleteMachine({ id })).toBe("absent");

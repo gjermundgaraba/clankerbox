@@ -98,6 +98,35 @@ it.effect(
     })
 );
 
+it.effect(
+  "exec refuses invalid arguments and environment locally without disclosing them",
+  () =>
+    Effect.gen(function* () {
+      const { client, guest } = yield* connected;
+      guest.on("stream", (stream) => {
+        stream.close(constants.NGHTTP2_CANCEL);
+      });
+
+      for (const options of [
+        { argv: ["echo", "a\0b"] },
+        { argv: ["true"], user: "ad\0min" },
+        { argv: ["true"], cwd: "/tmp/\0" },
+        { argv: ["true"], env: { TOKEN: "secret\0" } },
+        { argv: ["true"], env: { OK: "1", "1BAD": "secret" } },
+        { argv: ["true"], env: { "A-B": "secret" } },
+        { argv: ["true"], env: { CLANKERBOX_EXEC: "secret" } },
+      ] as const) {
+        const result = yield* exec(client, {
+          ...options,
+          stdout: () => Effect.void,
+          stderr: () => Effect.void,
+        });
+
+        expect(result).toStrictEqual({ _tag: "NotStarted", reason: "invalid" });
+      }
+    })
+);
+
 const output = Buffer.from([1, 0, 0, 0, 1, 42]);
 
 const withTrailers = (stream: ServerHttp2Stream) => {

@@ -349,16 +349,15 @@ Each: what Tart does, where, and what of ours depends on it.
   source and not yet measured. On 2.41.1, before it, a silent command, one
   with a child and a writing loop's orphaned shell, over the relay its `nc`
   and `sshd-session` too, all ran on 15 s after the client was killed by KILL,
-  TERM or INT, until the session next wrote, and AGENTS.md and the fake
-  runtime's `cut` keep that measurement until 2.42.0's is taken. Ours:
-  `exec.ts` ends a cut command through a second `tart exec`, which root's
-  `ps -axEww` serves, showing every user's environment and a newline as
-  `\012`: measured, it ended a silent command, a writing loop, a child, a
-  `setpgrp` child, a nested `sudo`'s children, an orphan and a TERM trap in
-  about 0.5 s, and one ignoring TERM by KILL; a `tart exec` sent beside a
-  running one saw its command in 20 of 20 tries. On a Tart upgrade, cut an
-  exec of `sleep 300` by killing its client and check that the end leaves
-  none of its processes. Bulk data goes
+  TERM or INT, until the session next wrote. Keep the fake's raw cut
+  distinct from guest supervision. On 2.42.0, after killing `tart exec`,
+  an independent check confirmed an ordinary command and its TERM-ignoring
+  new-session child were gone and writes had stopped by 67.1 s. That
+  includes polling and a second watching for late writes. It doesn't say
+  when the guest detected the loss. Repeat that check on an upgrade.
+  For host-owned setup and hooks, check that a second `tart exec` can
+  still reach the guest to end a cut script and that root's `ps -axEww`
+  shows every user's environment. SSH clients connect
   over ssh through the relay (`tart exec -i <vm> nc 127.0.0.1 22`), whose
   window keeps it at about 20 MiB; the relay ends a connection by closing
   the exec's stdin.

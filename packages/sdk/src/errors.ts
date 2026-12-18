@@ -216,12 +216,9 @@ export class Capacity extends Schema.TaggedError<
 ) {}
 
 /**
- * No answer. The client makes it when the control plane gives no reply, or when a wait stops with
- * the request saved, and reads it from either answer the control plane gives for a host it got
- * nothing usable from: the built-in `Action.Unavailable`, with nothing recorded or sent, as
- * `readOnly`, and `Unconfirmed`, sent on and maybe run, as not. A mutation may have been recorded
- * and may yet run, so it is retryable only when `readOnly`. No action declares it: a raw HTTP or
- * MCP caller sees the two answers, and a row's `error` keeps it as it was stored.
+ * No usable reply, or a wait that ended with the request saved. Retry only if
+ * `readOnly`: the control plane may already have recorded a mutation. A refusal
+ * before sending or recording anything (`Action.Unavailable`) is safe to retry.
  */
 export class Unavailable extends Schema.TaggedError<
   Unavailable,
@@ -237,10 +234,8 @@ export class Unavailable extends Schema.TaggedError<
 ) {}
 
 /**
- * The control plane sent the call on to a host and got no answer it could read, so the call may
- * have run there: read what it acts on before trying again. Its answer where nothing was sent is
- * the built-in `Action.Unavailable`, safe to try again. The client reads it as an `Unavailable`
- * that isn't `readOnly`.
+ * The control plane asked a host to open a session but got no usable answer.
+ * The SDK reports this as `Unavailable` with `readOnly: false`.
  */
 export class Unconfirmed extends Schema.TaggedError<
   Unconfirmed,

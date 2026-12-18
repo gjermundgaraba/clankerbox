@@ -15,42 +15,30 @@ export const maxLabels = 16;
 
 const maxLabelLength = 63;
 
-const recordKeyedBy = <V extends Schema.Top>(
-  key: Schema.Codec<string>,
-  keyIs: string,
-  value: V
-) => {
-  const refusal = Schema.decodeUnknownResult(key);
-
-  return Schema.Record(Schema.String, value).check(
-    Schema.makeFilter((record: Readonly<Record<string, V["Type"]>>) => {
-      for (const name of Object.keys(record)) {
-        const refused = refusal(name);
-
-        if (Result.isFailure(refused)) {
-          return `${JSON.stringify(name)} isn't a ${keyIs}: ${refused.failure.message}`;
-        }
-      }
-
-      return true;
-    })
-  );
-};
+const decodeLabelKey = Schema.decodeUnknownResult(Name);
 
 /**
  * What a caller tags a machine with, to find it again: at most `maxLabels` pairs,
  * each key a name and each value at most 63 characters. Set when the resource is made, and never
  * changed after.
  */
-export const Labels = recordKeyedBy(
-  Name,
-  "label key",
+export const Labels = Schema.Record(
+  Schema.String,
   Schema.String.check(Schema.isMaxLength(maxLabelLength))
 ).check(
-  Schema.makeFilter(
-    (labels: Readonly<Record<string, string>>) =>
-      Object.keys(labels).length <= maxLabels || `at most ${maxLabels} labels`
-  )
+  Schema.makeFilter((labels: Readonly<Record<string, string>>) => {
+    const keys = Object.keys(labels);
+
+    for (const key of keys) {
+      const decoded = decodeLabelKey(key);
+
+      if (Result.isFailure(decoded)) {
+        return `${JSON.stringify(key)} isn't a label key: ${decoded.failure.message}`;
+      }
+    }
+
+    return keys.length <= maxLabels || `at most ${maxLabels} labels`;
+  })
 );
 
 export type Labels = typeof Labels.Type;
@@ -441,75 +429,6 @@ export const CreateRequest = Schema.Struct({
 });
 
 export type CreateRequest = typeof CreateRequest.Type;
-
-const ArgumentText = Schema.String.check(
-  Schema.makeFilter(
-    (text: string) =>
-      !text.includes("\0") ||
-      "holds no NUL byte, which no program's argument or environment can carry"
-  )
-);
-
-const command = {
-  argv: Schema.NonEmptyArray(ArgumentText),
-  user: Schema.optionalKey(ArgumentText.check(Schema.isNonEmpty())),
-  env: Schema.optionalKey(
-    recordKeyedBy(
-      Schema.String.check(
-        Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/u, {
-          message: "it is a letter or '_', then letters, digits and '_'",
-        })
-      ),
-      "variable's name",
-      ArgumentText
-    )
-  ),
-  timeoutSeconds: Schema.optionalKey(Size),
-};
-
-export const ExecMetadata = Schema.Struct({
-  ...command,
-  cwd: Schema.optionalKey(ArgumentText),
-}).check(
-  Schema.makeFilter(({ env }) => !env || !Object.hasOwn(env, "CLANKERBOX_EXEC"))
-);
-
-/**
- * A command run in a running machine as `user`, root when it is left out, with `env` set for it,
- * `stdin`, which is text, written whole, and ended with exit code 124 after `timeoutSeconds`.
- * Nothing logs or stores `env` or `stdin`: they can carry secrets. A canceled or timed-out request
- * asks the host to end the command in the guest. Arguments, `user` and `env` values cannot hold
- * a NUL byte. Each `env` key is a variable's name; the host reserves `CLANKERBOX_EXEC`.
- */
-export const ExecRequest = Schema.Struct({
-  id: Name,
-  ...command,
-  stdin: Schema.optionalKey(Schema.String),
-});
-
-export type ExecRequest = typeof ExecRequest.Type;
-
-/** How many characters of a command's output `Executed` keeps, the last ones. */
-export const outputLimit = 65_536;
-
-/** The exit code a command ended for running past its `timeoutSeconds` answers, as `timeout(1)`. */
-export const timedOutExitCode = 124;
-
-/**
- * `output` is stdout and stderr together, as they arrived, cut to the last `outputLimit`
- * characters, and `truncated` when that dropped any. A runtime that fails to run the command answers
- * its own exit code, with its message in `output`. `mayStillRun` comes only with a timeout's 124,
- * when the host couldn't confirm that the command and what it started had ended in the guest, and
- * says why: some of it may still run there.
- */
-export const Executed = Schema.Struct({
-  exitCode: Schema.Int,
-  output: Schema.String,
-  truncated: Schema.Boolean,
-  mayStillRun: Schema.optionalKey(Schema.String),
-}).annotate({ identifier: "Executed" });
-
-export type Executed = typeof Executed.Type;
 
 export const ResizeRequest = Schema.Struct({
   requestId: Schema.optionalKey(RequestId),

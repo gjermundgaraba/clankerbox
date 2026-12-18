@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 
+import { HostSession } from "@clankerbox/host-contract";
 import type {
   MachineRef,
   Operation,
@@ -8,10 +9,23 @@ import type {
   Source,
   Step,
 } from "@clankerbox/host-contract";
-import { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { Client, Internal } from "@gjermundgaraba/clankerbox-sdk";
 import type { Setup } from "@gjermundgaraba/clankerbox-sdk";
+import { exec, http } from "@gjermundgaraba/clankerbox-sdk/node";
+import { sessionClient } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import { exists, scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Cause, Context, Effect, Fiber, Layer, Logger, Option } from "effect";
+import { session } from "@gjermundgaraba/clankerbox-sdk/testing/session";
+import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import {
+  Cause,
+  Context,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+} from "effect";
 
 import * as Operations from "../src/operations.ts";
 import * as Relay from "../src/platform/relay.ts";
@@ -103,6 +117,44 @@ export const ref = (
   memoryMiB: 1024,
   diskGiB: 10,
   ...fields,
+});
+
+export const runningCommand = Effect.fnUntraced(function* (
+  url: string,
+  machine: MachineRef,
+  trap: string
+) {
+  const options = yield* Client.transport({ url, token: hostToken }, "host");
+
+  const open = yield* Effect.provideContext(
+    sessionClient(options, HostSession),
+    yield* Layer.build(http)
+  );
+
+  const connected = yield* session(open({ machine }));
+  const ready = yield* Deferred.make<undefined>();
+
+  const command = yield* Effect.forkChild(
+    exec(connected, {
+      argv: [
+        "/bin/sh",
+        "-c",
+        `trap '${trap}' TERM; echo ready; sleep 30 & wait`,
+      ],
+      stdout: () => Effect.asVoid(Deferred.succeed(ready, undefined)),
+      stderr: () => Effect.void,
+    })
+  );
+
+  yield* Effect.raceFirst(
+    Deferred.await(ready),
+    Effect.andThen(
+      Fiber.join(command),
+      Effect.die("command exited before ready")
+    )
+  );
+
+  return command;
 });
 
 export const reached = (port: number) => ({ port });

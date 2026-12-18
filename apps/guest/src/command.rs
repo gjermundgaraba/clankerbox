@@ -112,7 +112,13 @@ fn identify(user: Option<String>, command: &mut Command) -> Option<()> {
     }
 }
 
-pub fn launch(options: Options) -> &'static str {
+pub fn end() -> Command {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", include_str!("end.sh"), "clankerbox-end"]);
+    command
+}
+
+pub fn launch(options: Options, host: Option<(&str, File)>) -> &'static str {
     let mut command = Command::new(&options.argv[0]);
     command.env_clear().args(&options.argv[1..]);
     if identify(options.user, &mut command).is_none() {
@@ -128,6 +134,9 @@ pub fn launch(options: Options) -> &'static str {
         if let Some(value) = env::var_os(key) {
             command.env(key, value);
         }
+    }
+    if let Some((mark, output)) = host {
+        command.env(MARK, mark).stderr(output);
     }
     match command.envs(options.env).exec().kind() {
         io::ErrorKind::NotFound => "not-found",

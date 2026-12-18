@@ -39,7 +39,6 @@ export const actionCommands = {
   deleteSnapshot,
   listHosts: hosts,
   getCapacity: capacity,
-  execMachine: exec,
 } satisfies Record<keyof typeof actionsByName, Command.Command.Any>;
 
 export const clankerbox = Command.make("clankerbox").pipe(

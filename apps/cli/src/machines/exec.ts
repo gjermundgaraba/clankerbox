@@ -1,8 +1,4 @@
-import {
-  Invalid,
-  timedOutExitCode,
-  Unavailable,
-} from "@gjermundgaraba/clankerbox-sdk";
+import { Invalid, Unavailable } from "@gjermundgaraba/clankerbox-sdk";
 import {
   exec as execInSession,
   session,
@@ -60,6 +56,8 @@ const environment = Effect.fnUntraced(function* (
 
   return pairs.length === 0 ? undefined : Object.fromEntries(pairs);
 });
+
+const timedOutExitCode = 124;
 
 const exitCode = (status: ExecStatus) =>
   Match.value(status).pipe(

@@ -15,10 +15,9 @@ import {
   retryable,
   ScriptFailed,
   Unavailable,
-  Unconfirmed,
   version,
 } from "../src/index.ts";
-import type { ExecRequest, SnapshotRequest } from "../src/index.ts";
+import type { SnapshotRequest } from "../src/index.ts";
 import { elapsing, ticking } from "./clock.ts";
 import {
   machine,
@@ -200,93 +199,6 @@ describe("client", () => {
         expect(seen.all[1]).not.toHaveProperty("labels");
       })
     );
-
-    it.effect(
-      "exec sends the command whole and answers what ran, within its timeout and the reply's",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({
-            machines: [machine("dev")],
-            exec: ({ argv, env }) =>
-              Effect.succeed({
-                exitCode: 3,
-                output: `${argv.join(" ")} ${env?.["TOKEN"] ?? ""}`,
-                truncated: false,
-              }),
-          });
-
-          const answered = yield* withClient(stub, (client) =>
-            client.execMachine({
-              id: "dev",
-              argv: ["/bin/sh", "-c", "cat"],
-              user: "user",
-              env: { TOKEN: "t" },
-              stdin: "in",
-              timeoutSeconds: 30,
-            })
-          );
-
-          expect(answered).toStrictEqual({
-            exitCode: 3,
-            output: "/bin/sh -c cat t",
-            truncated: false,
-          });
-          expect(stub.execs).toStrictEqual([
-            {
-              id: "dev",
-              argv: ["/bin/sh", "-c", "cat"],
-              user: "user",
-              env: { TOKEN: "t" },
-              stdin: "in",
-              timeoutSeconds: 30,
-            },
-          ]);
-        })
-    );
-
-    it.effect(
-      "an exec with no timeout waits past the reply timeout, and one with a timeout gives up after it, the 15 s its host takes to end it, the control plane's wait for a step, and the reply's",
-      () =>
-        Effect.gen(function* () {
-          const silent = new Silent();
-
-          const [early, error] = yield* withClient(silent, (client) =>
-            Effect.gen(function* () {
-              const unbounded = yield* Effect.forkChild(
-                client.execMachine({ id: "dev", argv: ["sleep"] })
-              );
-
-              const bounded = yield* Effect.forkChild(
-                Effect.flip(
-                  client.execMachine({
-                    id: "dev",
-                    argv: ["sleep"],
-                    timeoutSeconds: 10,
-                  })
-                )
-              );
-
-              yield* Effect.yieldNow;
-              yield* TestClock.adjust(
-                Duration.sum(
-                  Duration.sum(replyTimeout, readTimeout),
-                  Duration.seconds(10 + 15 - 1)
-                )
-              );
-
-              const polled = [unbounded.pollUnsafe(), bounded.pollUnsafe()];
-
-              yield* TestClock.adjust(Duration.seconds(1));
-
-              return [polled, yield* Fiber.join(bounded)] as const;
-            })
-          );
-
-          expect(early).toStrictEqual([undefined, undefined]);
-          expect(error._tag).toBe("Unavailable");
-          expect(error.message).toContain("may have run");
-        })
-    );
   });
 
   describe("errors", () => {
@@ -340,75 +252,22 @@ describe("client", () => {
     );
 
     it.effect(
-      "an environment name that isn't a variable's name, or a label key that isn't a name, is Invalid naming it, and sends nothing",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-
-          const errors = yield* withClient(stub, (client) =>
-            Effect.all([
-              Effect.flip(
-                client.execMachine({
-                  id: "dev",
-                  argv: ["true"],
-                  env: { OK: "1", "1BAD": "x" },
-                })
-              ),
-              Effect.flip(
-                client.execMachine({
-                  id: "dev",
-                  argv: ["true"],
-                  env: { "A-B": "x" },
-                })
-              ),
-              Effect.flip(
-                client.createMachine({
-                  ...spec,
-                  labels: { "Bad Key": "x" },
-                })
-              ),
-            ])
-          );
-
-          expect(errors.map(({ _tag }) => _tag)).toStrictEqual([
-            "Invalid",
-            "Invalid",
-            "Invalid",
-          ]);
-          expect(errors.map(({ message }) => message)).toStrictEqual([
-            expect.stringContaining('"1BAD"'),
-            expect.stringContaining('"A-B"'),
-            expect.stringContaining('"Bad Key"'),
-          ]);
-          expect(stub.calls).toStrictEqual([]);
-        })
-    );
-
-    it.effect(
-      "a command whose argument, user or environment value holds a NUL byte is Invalid, and sends nothing",
+      "a label key that isn't a name is Invalid naming it, and sends nothing",
       () =>
         Effect.gen(function* () {
           const stub = server();
 
-          const errors = yield* withClient(stub, (client) =>
-            Effect.forEach(
-              new Array<ExecRequest>(
-                { id: "dev", argv: ["echo", "a\0b"] },
-                { id: "dev", argv: ["\0"] },
-                { id: "dev", argv: ["true"], user: "ad\0min" },
-                { id: "dev", argv: ["true"], env: { TOKEN: "sekret-value\0" } }
-              ),
-              (request) => Effect.flip(client.execMachine(request))
+          const error = yield* withClient(stub, (client) =>
+            Effect.flip(
+              client.createMachine({
+                ...spec,
+                labels: { "Bad Key": "x" },
+              })
             )
           );
 
-          for (const error of errors) {
-            expect(error._tag).toBe("Invalid");
-            expect(error.message).toContain("NUL");
-            expect(error.message).not.toContain("sekret-value");
-            expect(error).toMatchObject({ action: "execMachine" });
-          }
-
+          expect(error._tag).toBe("Invalid");
+          expect(error.message).toContain('"Bad Key"');
           expect(stub.calls).toStrictEqual([]);
         })
     );
@@ -439,32 +298,6 @@ describe("client", () => {
           );
           expect(retryable(error)).toBe(true);
           expect(stub.calls).toStrictEqual(["machine.create"]);
-        })
-    );
-
-    it.effect(
-      "Unconfirmed on the wire is the SDK's Unavailable, not readOnly: the command may have run, so it isn't retried",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({
-            machines: [machine("dev")],
-            exec: () =>
-              Effect.fail(new Unconfirmed({ message: "host h didn't answer" })),
-          });
-
-          const error = yield* withClient(stub, (client) =>
-            Effect.flip(client.execMachine({ id: "dev", argv: ["true"] }))
-          );
-
-          expect(error).toStrictEqual(
-            new Unavailable({
-              message: "host h didn't answer",
-              readOnly: false,
-              action: "execMachine",
-              id: "dev",
-            })
-          );
-          expect(retryable(error)).toBe(false);
         })
     );
 

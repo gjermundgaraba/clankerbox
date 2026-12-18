@@ -1,9 +1,30 @@
 import { Duration, Effect, Option, Schema, Stream } from "effect";
 
 import { endTimeout, replyTimeout } from "./api.ts";
-import { ExecMetadata } from "./resources.ts";
 import { OperationInterrupted } from "./session.ts";
 import type { Operation, Session } from "./session.ts";
+
+const argument = Schema.String.check(
+  Schema.makeFilter((text: string) => !text.includes("\0"))
+);
+
+const variable = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+
+const metadata = Schema.Struct({
+  argv: Schema.NonEmptyArray(argument),
+  user: Schema.optionalKey(argument.check(Schema.isNonEmpty())),
+  cwd: Schema.optionalKey(argument),
+  env: Schema.optionalKey(
+    Schema.Record(Schema.String, argument).check(
+      Schema.makeFilter((env) =>
+        Object.keys(env).every(
+          (name) => name !== "CLANKERBOX_EXEC" && variable.test(name)
+        )
+      )
+    )
+  ),
+  timeoutSeconds: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+});
 
 const status = Schema.TaggedUnion({
   Exited: {
@@ -25,13 +46,13 @@ const status = Schema.TaggedUnion({
 
 export type ExecStatus = typeof status.Type;
 
-export type ExecOptions<E = never, R = never> = typeof ExecMetadata.Type & {
+export type ExecOptions<E = never, R = never> = typeof metadata.Type & {
   readonly stdin?: Stream.Stream<Uint8Array, E, R>;
   readonly stdout: (bytes: Uint8Array) => Effect.Effect<void, E, R>;
   readonly stderr: (bytes: Uint8Array) => Effect.Effect<void, E, R>;
 };
 
-const encode = Schema.encodeOption(Schema.fromJsonString(ExecMetadata));
+const encode = Schema.encodeOption(Schema.fromJsonString(metadata));
 
 const decode = Schema.decodeEffect(Schema.fromJsonString(status), {
   onExcessProperty: "error",
@@ -144,13 +165,13 @@ export const exec = Effect.fn("Client.exec")(function* <E = never, R = never>(
   session: Session,
   options: ExecOptions<E, R>
 ) {
-  const metadata = encode(options);
+  const encoded = encode(options);
 
-  if (Option.isNone(metadata)) {
+  if (Option.isNone(encoded)) {
     return invalid;
   }
 
-  const size = Buffer.byteLength(metadata.value);
+  const size = Buffer.byteLength(encoded.value);
 
   if (size > 4_194_304) {
     return invalid;
@@ -158,7 +179,7 @@ export const exec = Effect.fn("Client.exec")(function* <E = never, R = never>(
 
   const request = Buffer.alloc(4 + size);
   request.writeUInt32BE(size);
-  request.write(metadata.value, 4);
+  request.write(encoded.value, 4);
 
   const op = yield* session.open("exec");
 

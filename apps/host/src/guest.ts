@@ -1,14 +1,10 @@
 import { defaultSetupTimeoutSeconds } from "@clankerbox/host-contract";
 import { loginUser } from "@gjermundgaraba/clankerbox-sdk";
-import type {
-  Executed,
-  Setup,
-  ScriptFailed,
-} from "@gjermundgaraba/clankerbox-sdk";
+import type { Setup, ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
 import { Duration, Effect } from "effect";
 import { Hex } from "effect/encoding";
 
-import { executed, limited, markName, ran, runInGuest } from "./exec.ts";
+import { markName, ran, runInGuest } from "./exec.ts";
 import type { GuestError, GuestRuntime, Leaving } from "./exec.ts";
 import type { Target } from "./runtime.ts";
 
@@ -362,7 +358,9 @@ const leaveScript = [
   "root=${CLANKERBOX_ROOT-}",
   guestPath,
   "hook=$root/etc/clankerbox/$1",
-  `if [ -e "$hook" ] && [ "$(cat "${stateDir}/initialized" 2>/dev/null || true)" = "$2" ]; then exec "$hook" </dev/null; fi`,
+  `if [ -e "$hook" ] && [ "$(cat "${stateDir}/initialized" 2>/dev/null || true)" = "$2" ]; then`,
+  `  "$hook" </dev/null || exit`,
+  "fi",
   "",
 ].join("\n");
 
@@ -371,22 +369,19 @@ export const leave = (
   machine: Target,
   leaving: Leaving,
   timeoutSeconds: number
-): Effect.Effect<Executed, GuestError> =>
-  Effect.map(
-    ran(
-      runtime,
-      {
-        machine,
-        argv: [
-          "/bin/sh",
-          "-c",
-          leaveScript,
-          "clankerbox-leave",
-          leaving,
-          machine.instance,
-        ],
-      },
-      limited(Duration.seconds(timeoutSeconds))
-    ),
-    ({ ending, kept }) => executed(ending, kept)
+) =>
+  ran(
+    runtime,
+    machine,
+    {
+      argv: [
+        "/bin/sh",
+        "-c",
+        leaveScript,
+        "clankerbox-leave",
+        leaving,
+        machine.instance,
+      ],
+    },
+    Duration.seconds(timeoutSeconds)
   );

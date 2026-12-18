@@ -10,6 +10,7 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import {
   Deferred,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -22,7 +23,8 @@ import {
 import { Hex } from "effect/encoding";
 import type { Socket } from "effect/socket";
 
-import type { Launcher } from "./exec.ts";
+import { markName } from "./exec.ts";
+import type { Invocation, Launcher } from "./exec.ts";
 import { identityScript } from "./guest.ts";
 import { inTime, timeoutFail } from "./runtime.ts";
 import type { Command, Interface as Runtime, Target } from "./runtime.ts";
@@ -245,10 +247,10 @@ const handshake = Effect.fnUntraced(
         output: Stream.fromPull(Effect.succeed(pull)),
         exitCode: task.exitCode,
       },
-      dispatch: (stdin = "", rest: Stream.Stream<Uint8Array> = Stream.empty) =>
+      dispatch: (input: Stream.Stream<Uint8Array>) =>
         Deferred.succeed(
           accepted,
-          Stream.concat(Stream.make(encoder.encode(`+${stdin}`)), rest)
+          Stream.concat(Stream.make(encoder.encode("+")), input)
         ),
     };
   },
@@ -265,6 +267,20 @@ const acceptedPipe = (accept: Effect.Effect<Socket.Socket, Internal>) =>
     inTime("the session upgrade")
   );
 
+const endDeadline = Duration.subtract(endTimeout, Duration.seconds(5));
+
+const request = ({ argv, stdin }: Invocation) => {
+  const options = encoder.encode(JSON.stringify({ argv }));
+  const bytes = encoder.encode(stdin);
+  const frame = new Uint8Array(4 + options.length + bytes.length);
+
+  new DataView(frame.buffer).setUint32(0, options.length);
+  frame.set(options, 4);
+  frame.set(bytes, 4 + options.length);
+
+  return Stream.make(frame);
+};
+
 export const connected = (runtime: Runtime) => ({
   exec: Effect.fn("Guest.connect")(function* (
     machine: Target,
@@ -273,14 +289,19 @@ export const connected = (runtime: Runtime) => ({
     const { execution, dispatch } = yield* handshake(
       runtime,
       machine,
-      command.argv
+      "end" in command ? ["--end"] : ["--run", `${markName}=${command.mark}`]
     );
 
-    if (command.beforeDispatch !== undefined) {
+    if ("end" in command) {
+      yield* dispatch(
+        Stream.make(
+          encoder.encode(`${command.end} ${Duration.toSeconds(endDeadline)}\n`)
+        )
+      );
+    } else {
       yield* command.beforeDispatch;
+      yield* dispatch(request(command));
     }
-
-    yield* dispatch(command.stdin);
 
     return execution;
   }),
@@ -301,7 +322,7 @@ export const connected = (runtime: Runtime) => ({
     );
 
     yield* Effect.acquireUseRelease(
-      dispatch("", input),
+      dispatch(input),
       () =>
         Effect.raceAllFirst([
           Deferred.await(disconnected),

@@ -1,13 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { constants } from "node:os";
 import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import {
-  mkdir,
   outputOf,
   readDirectory,
   scratch,
@@ -15,16 +13,17 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Duration, Effect, Fiber, Schedule, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { describe, expect } from "vite-plus/test";
+import { assert, describe, expect } from "vite-plus/test";
 
-import {
-  endScript,
-  guestCommand,
-  killGraceSeconds,
-  markName,
-} from "../src/exec.ts";
-import type { Invocation } from "../src/exec.ts";
+import { markName } from "../src/exec.ts";
 import { waitFor } from "./support.ts";
+
+export const endScript = readFileSync(
+  new URL("../../guest/src/end.sh", import.meta.url),
+  "utf-8"
+);
+
+const killGraceSeconds = 5;
 
 export const guestShells = [
   { name: "dash", argv: ["dash"] },
@@ -50,7 +49,7 @@ const confirmedUpTo = 2000;
 
 const graceGrowth = 32;
 
-export const answeredWithin = Duration.seconds(15);
+const answeredWithin = Duration.seconds(15);
 
 const endsTimeout = (trees: number, ends: number) =>
   Duration.toMillis(
@@ -102,7 +101,7 @@ const descendantsOf = (pid: number): readonly number[] => {
   return found;
 };
 
-export interface Marked {
+interface Marked {
   readonly pid: number;
   readonly start: string | undefined;
 }
@@ -118,14 +117,17 @@ const marked = (
     const held = new Map<number, string | undefined>();
 
     const pid = yield* Effect.acquireRelease(
-      Effect.sync(
-        () =>
-          spawn("sh", ["-c", script], {
-            detached: true,
-            stdio: "ignore",
-            env: { ...process.env, CLANKERBOX_ROOT: root, [markName]: mark },
-          }).pid ?? 0
-      ),
+      Effect.sync(() => {
+        const child = spawn("sh", ["-c", script], {
+          detached: true,
+          stdio: "ignore",
+          env: { ...process.env, CLANKERBOX_ROOT: root, [markName]: mark },
+        });
+
+        assert.isDefined(child.pid);
+
+        return child.pid;
+      }),
       () =>
         Effect.sync(() => {
           for (const [each, start] of held) {
@@ -157,7 +159,7 @@ const marked = (
     return tree.map((each): Marked => ({ pid: each, start: held.get(each) }));
   });
 
-export const runningOf = (tree: readonly Marked[]) =>
+const runningOf = (tree: readonly Marked[]) =>
   Effect.sync(() => tree.filter(({ pid, start }) => runs(pid, start)));
 
 const goneWithin = (tree: readonly Marked[], within: Duration.Duration) =>
@@ -224,39 +226,6 @@ const reaped = (root: string, needles: readonly string[]) =>
     })
   );
 
-const launchedApart = (
-  shell: readonly string[],
-  root: string,
-  invocation: Invocation,
-  mark: string,
-  needle: string
-) =>
-  Effect.gen(function* () {
-    const command = guestCommand(invocation, mark);
-
-    yield* reaped(root, [`${markName}=${mark}`, needle]);
-
-    const child = yield* Effect.sync(() =>
-      spawn(shell[0] ?? "", [...shell.slice(1), ...command.argv.slice(1)], {
-        detached: true,
-        stdio: ["pipe", "ignore", "ignore"],
-        env: { ...process.env, CLANKERBOX_ROOT: root },
-      })
-    );
-
-    yield* Effect.sync(() => {
-      child.stdin.end(command.stdin);
-    });
-
-    return yield* Effect.sync(() => holdingAny([needle])).pipe(
-      Effect.repeat({
-        until: (found) => found.length > 0,
-        schedule: Schedule.spaced(Duration.millis(50)),
-      }),
-      Effect.timeout(treeTimeout)
-    );
-  });
-
 const endUnder = (
   shell: readonly string[],
   root: string,
@@ -273,91 +242,6 @@ const endUnder = (
       input: new TextEncoder().encode(`${mark} ${seconds}\n`),
     }
   );
-
-const launched = (
-  shell: readonly string[],
-  invocation: Invocation,
-  env?: Readonly<Record<string, string>>,
-  mark = unsharedMark()
-) => {
-  const command = guestCommand(invocation, mark);
-
-  return outputOf(
-    shell[0] ?? "",
-    [...shell.slice(1), ...command.argv.slice(1)],
-    { env, input: new TextEncoder().encode(command.stdin ?? "") }
-  );
-};
-
-const launcherTraps = [
-  "HUP",
-  "INT",
-  "QUIT",
-  "USR1",
-  "USR2",
-  "PIPE",
-  "ALRM",
-  "TERM",
-  "XCPU",
-  "XFSZ",
-  "VTALRM",
-  "PROF",
-  "SYS",
-] as const;
-
-const guardExit = 99;
-
-const launchedBelowGuard = (
-  shell: readonly string[],
-  invocation: Invocation
-) => {
-  const command = guestCommand(invocation, unsharedMark());
-
-  return outputOf(
-    "sh",
-    [
-      "-c",
-      `trap 'exit ${guardExit}' ${launcherTraps.join(" ")}; "$@"; exit $?`,
-      "guard",
-      ...shell,
-      ...command.argv.slice(1),
-    ],
-    { input: new TextEncoder().encode(command.stdin ?? "") }
-  );
-};
-
-const oddValues = [
-  "",
-  "-n",
-  "two\nlines\n",
-  "\n",
-  "  led\n  spaced  \n\ttabbed\t\n ",
-  "back\\slash\\",
-  String.raw`\0101 \c`,
-  " 'quoted' \"double\" $HOME `tick` é ✓ ",
-  "x=y",
-];
-
-const specialNames = [
-  "UID",
-  "EUID",
-  "PPID",
-  "GROUPS",
-  "SHELLOPTS",
-  "SHLVL",
-  "RANDOM",
-  "SECONDS",
-  "OPTIND",
-  "LINENO",
-  "IFS",
-  "ENV",
-  "ARGC",
-  "status",
-  "values",
-  "pairs",
-  "value",
-  "v1",
-];
 
 const oneCpu = () =>
   /(?<cpu>\d+)/u.exec(
@@ -381,260 +265,15 @@ const sudoLikeWatcher = [
   "}",
 ].join(" ");
 
-const manyLinesSeconds = 5;
-
 const chainDepth = 400;
 
-const daemonSeconds = 30;
-
-const guestsOwnSh = "/bin/sh";
-
-export const daemonCases = (shell: readonly string[]) => {
-  layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-    it.effect(
-      "a daemon its command starts on stdio of its own holds none of the exec's output, so the exec ends with its command",
-      () =>
-        Effect.gen(function* () {
-          const [took, ran] = yield* Effect.timed(
-            launched(shell, {
-              argv: [
-                guestsOwnSh,
-                "-c",
-                `sleep ${daemonSeconds} </dev/null >/dev/null 2>&1 & echo $!`,
-              ],
-            })
-          );
-
-          killed(Number(ran.stdout.trim()));
-
-          expect(ran.code).toBe(0);
-          expect(Duration.toSeconds(took)).toBeLessThan(daemonSeconds / 2);
-        }),
-      daemonSeconds * 2000
-    );
-  });
-};
-
 export const shellCases = (shell: readonly string[]) => {
-  daemonCases(shell);
-
-  layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-    it.effect(
-      `a command gets its arguments, env and the rest of stdin exactly as given, its own uid, and many arguments`,
-      () =>
-        Effect.gen(function* () {
-          const many = Array.from(
-            { length: 2345 },
-            (_, i) => oddValues[i % oddValues.length] ?? ""
-          );
-
-          const printed = yield* launched(shell, {
-            argv: ["printf", "[%s]", ...oddValues],
-            env: { A: "two\nlines\n" },
-          });
-
-          const env = yield* launched(shell, {
-            argv: ["env"],
-            env: Object.fromEntries(
-              specialNames.map((special) => [special, `v-${special}`])
-            ),
-          });
-
-          const uid = yield* launched(shell, {
-            argv: ["id", "-u"],
-            env: { UID: "4321", EUID: "4321" },
-          });
-
-          const stdin = yield* launched(shell, {
-            argv: ["cat"],
-            env: { A: "a" },
-            stdin: "first\n\nno newline at its end",
-          });
-
-          const printedMany = yield* launched(shell, {
-            argv: ["printf", "[%s]", ...many],
-          });
-
-          expect(printed.stdout).toBe(
-            oddValues.map((arg) => `[${arg}]`).join("")
-          );
-          expect(
-            env.stdout
-              .split("\n")
-              .filter((line) =>
-                specialNames.some((special) => line.startsWith(`${special}=`))
-              )
-              .toSorted()
-          ).toStrictEqual(
-            specialNames.map((special) => `${special}=v-${special}`).toSorted()
-          );
-          expect(uid.stdout.trim()).toBe(String(process.getuid?.()));
-          expect(stdin.stdout).toBe("first\n\nno newline at its end");
-          expect(printedMany.stdout).toBe(
-            many.map((arg) => `[${arg}]`).join("")
-          );
-        })
-    );
-
-    it.effect(
-      "a value of 60,000 lines reaches its command whole, in time linear in its lines",
-      () =>
-        Effect.gen(function* () {
-          const value = Array.from({ length: 60_000 }, () => "a").join("\n");
-
-          const [took, printed] = yield* Effect.timed(
-            launched(shell, { argv: ["printf", "[%s]", value] })
-          );
-
-          expect(printed.stdout).toBe(`[${value}]`);
-          expect(Duration.toSeconds(took)).toBeLessThan(manyLinesSeconds);
-        }),
-      120_000
-    );
-
-    it.effect(
-      `a command named as an option, an assignment or nothing answers 127 and runs nothing`,
-      () =>
-        Effect.gen(function* () {
-          const named = [
-            ["-l"],
-            ["-i", "echo", "ran"],
-            ["--", "echo", "ran"],
-            ["-", "echo", "ran"],
-            ["-"],
-            ["A=B", "echo", "ran"],
-            ["/opt/x=1/echo", "ran"],
-            [""],
-          ] as const;
-
-          const answered = yield* Effect.forEach(named, (argv) =>
-            Effect.map(
-              Effect.all([
-                launched(shell, { argv }),
-                launched(shell, { argv, env: { A: "a" } }),
-              ]),
-              (both) => both.map(({ code, stdout }) => ({ code, stdout }))
-            )
-          );
-
-          expect(answered.flat()).toStrictEqual(
-            named.flatMap(() => [
-              { code: 127, stdout: "" },
-              { code: 127, stdout: "" },
-            ])
-          );
-        })
-    );
-
-    it.effect(
-      "the launcher gives the command the exec's mark, and runs nothing once an end has recorded it",
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const mark = unsharedMark();
-          const env = { CLANKERBOX_ROOT: root };
-          const argv = ["sh", "-c", "echo $CLANKERBOX_EXEC; echo ran"] as const;
-
-          const before = yield* launched(shell, { argv }, env, mark);
-
-          yield* mkdir(path.join(root, "var", "run", "clankerbox-ended"));
-          yield* write(
-            path.join(root, "var", "run", "clankerbox-ended", mark),
-            ""
-          );
-
-          const after = yield* launched(shell, { argv }, env, mark);
-
-          expect(
-            [before, after].map(({ code, stdout }) => ({ code, stdout }))
-          ).toStrictEqual([
-            { code: 0, stdout: `${mark}\nran\n` },
-            { code: 143, stdout: "" },
-          ]);
-        })
-    );
-
-    it.effect(
-      "the launcher exits as its command does, 0, 1, 126 and 127, and with 128 and the signal's number, saying nothing of its own, for one a signal ended",
-      () =>
-        Effect.gen(function* () {
-          const root = yield* scratch;
-          const unrunnable = path.join(root, "unrunnable");
-
-          yield* write(unrunnable, "#!/bin/sh\necho ran\n");
-
-          const codes = yield* Effect.forEach(
-            [
-              ["true"],
-              ["false"],
-              [unrunnable],
-              ["no-such-command-of-clankerbox"],
-              ["sh", "-c", "kill -s KILL $$"],
-              ["sh", "-c", "kill -s TERM $$"],
-            ] as const,
-            (argv) =>
-              Effect.map(launched(shell, { argv }), ({ code, stderr }) =>
-                code > 128 ? { code, stderr } : { code }
-              )
-          );
-
-          expect(codes).toStrictEqual([
-            { code: 0 },
-            { code: 1 },
-            { code: 126 },
-            { code: 127 },
-            { code: 137, stderr: "" },
-            { code: 143, stderr: "" },
-          ]);
-        })
-    );
-
-    it.effect(
-      "the launcher outlives each signal it traps, sent to it alone, and exits as its command then does, which keeps each signal's default",
-      () =>
-        Effect.gen(function* () {
-          const codes = yield* Effect.forEach(
-            launcherTraps,
-            (signal) =>
-              Effect.map(
-                Effect.all([
-                  launchedBelowGuard(shell, {
-                    argv: [
-                      "sh",
-                      "-c",
-                      `kill -s ${signal} $PPID; sleep 0.5; exit 7`,
-                    ],
-                  }),
-                  launchedBelowGuard(shell, {
-                    argv: ["perl", "-e", `kill "${signal}", $$; sleep 1`],
-                  }),
-                ]),
-                ([toLauncher, toCommand]) => ({
-                  signal,
-                  toLauncher: toLauncher.code,
-                  toCommand: toCommand.code,
-                })
-              ),
-            { concurrency: "unbounded" }
-          );
-
-          expect(codes).toStrictEqual(
-            launcherTraps.map((signal) => ({
-              signal,
-              toLauncher: 7,
-              toCommand: 128 + constants.signals[`SIG${signal}`],
-            }))
-          );
-        })
-    );
-  });
-
   describe.runIf(procfs)(
     "where /proc lists the processes an end watches",
     () => {
       layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         it.effect(
-          "an end ends by TERM what holds its mark, in its environment or arguments, and what descends from it, also a child that took its own group or cleared its environment, and keeps no record of a mark it has ended",
+          "an end clears its record after ending only its marked tree, including children in another session or without the mark",
           () =>
             Effect.gen(function* () {
               const root = yield* scratch;
@@ -669,11 +308,15 @@ export const shellCases = (shell: readonly string[]) => {
         );
 
         it.effect(
-          "an end KILLs what still runs 5 s after its TERM, and ends at once where nothing holds its mark",
+          "even without temporary files an end KILLs TERM survivors after 5 s and records an unseen mark at once",
           () =>
             Effect.gen(function* () {
               const root = yield* scratch;
               const mark = unsharedMark();
+
+              const unwritable = path.join(root, "no-temporary-files");
+
+              writeFileSync(unwritable, "");
 
               const tree = yield* marked(
                 root,
@@ -683,7 +326,7 @@ export const shellCases = (shell: readonly string[]) => {
               );
 
               const [took, ended] = yield* Effect.timed(
-                endUnder(shell, root, mark)
+                endUnder(shell, root, mark, endSeconds, { TMPDIR: unwritable })
               );
 
               const unseen = unsharedMark();
@@ -711,7 +354,7 @@ export const shellCases = (shell: readonly string[]) => {
         );
 
         it.effect(
-          "an end leaves nothing of a command that ignores TERM and keeps forking, neither the children that keep its mark nor those that cleared their environment",
+          `an end cuts short the grace of a command growing by more than ${graceGrowth} children, leaving none even if unmarked`,
           () =>
             Effect.gen(function* () {
               const root = yield* scratch;
@@ -723,31 +366,6 @@ export const shellCases = (shell: readonly string[]) => {
               yield* marked(
                 root,
                 `trap '' TERM; while [ ! -e "$CLANKERBOX_ROOT/enough" ]; do sleep ${lasts} & env -i sleep ${lasts} & sleep 0.02; done`,
-                3,
-                mark
-              );
-
-              const ended = yield* endUnder(shell, root, mark);
-
-              expect(ended.code, ended.stderr).toBe(0);
-              expect(holdingAny(needles)).toStrictEqual([]);
-            }),
-          endsTimeout(1, 1)
-        );
-
-        it.effect(
-          `an end stops a command that grows by more than ${graceGrowth} processes after its TERM within a second of it, as it isn't winding down, not at its grace's end`,
-          () =>
-            Effect.gen(function* () {
-              const root = yield* scratch;
-              const mark = unsharedMark();
-              const lasts = `30.${randomBytes(3).readUIntBE(0, 3)}`;
-              const needles = [`${markName}=${mark}`, `sleep\0${lasts}\0`];
-
-              yield* reaped(root, needles);
-              yield* marked(
-                root,
-                `trap '' TERM; while [ ! -e "$CLANKERBOX_ROOT/enough" ]; do sleep ${lasts} & sleep 0.01; done`,
                 3,
                 mark
               );
@@ -814,48 +432,6 @@ export const shellCases = (shell: readonly string[]) => {
               expect(yield* runningOf(tree)).toStrictEqual([]);
             }),
           endsTimeout(1, 1)
-        );
-
-        it.effect(
-          "an end ends a command that clears its environment, also one that execs into it, with nothing above the launcher to carry the mark",
-          () =>
-            Effect.gen(function* () {
-              const root = yield* scratch;
-
-              const results = yield* Effect.forEach(
-                [
-                  (lasts: string) => ["env", "-i", "sleep", lasts] as const,
-                  (lasts: string) =>
-                    [
-                      "sh",
-                      "-c",
-                      `echo begun; exec env -i sleep ${lasts}`,
-                    ] as const,
-                ],
-                (argvOf) =>
-                  Effect.gen(function* () {
-                    const mark = unsharedMark();
-                    const lasts = `30.${randomBytes(3).readUIntBE(0, 3)}`;
-                    const needle = `sleep\0${lasts}\0`;
-                    const argv = argvOf(lasts);
-
-                    yield* launchedApart(shell, root, { argv }, mark, needle);
-
-                    const ended = yield* endUnder(shell, root, mark);
-
-                    return {
-                      code: ended.code,
-                      left: holdingAny([needle]).length,
-                    };
-                  })
-              );
-
-              expect(results).toStrictEqual([
-                { code: 0, left: 0 },
-                { code: 0, left: 0 },
-              ]);
-            }),
-          endsTimeout(2, 2)
         );
 
         it.effect(
@@ -951,7 +527,8 @@ export const shellCases = (shell: readonly string[]) => {
               const [shellOf] = tree;
 
               yield* Effect.sync(() => {
-                process.kill(shellOf?.pid ?? 0, "SIGSTOP");
+                assert.isDefined(shellOf);
+                process.kill(shellOf.pid, "SIGSTOP");
                 process.kill(Number(end.pid), "SIGTERM");
               });
 
@@ -978,7 +555,7 @@ export const shellCases = (shell: readonly string[]) => {
               const tree = yield* marked(root, "sleep 300 & wait", 2, mark);
 
               const refused = yield* Effect.forEach(
-                ["", "not-a-mark", "*", mark, `${mark} soon`],
+                ["", "not-a-mark 10", `${mark}* 10`, mark, `${mark} soon`],
                 (stdin) =>
                   Effect.map(
                     outputOf(
@@ -1009,33 +586,6 @@ export const serialStormCases = (shell: readonly string[]) => {
     "where /proc lists the processes an end watches",
     () => {
       layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-        it.effect(
-          "an end confirms the end of a command on a guest where no temporary file can be written, as when a full disk cut it",
-          () =>
-            Effect.gen(function* () {
-              const root = yield* scratch;
-              const mark = unsharedMark();
-              const unwritable = path.join(root, "no-temporary-files");
-
-              writeFileSync(unwritable, "");
-
-              const tree = yield* marked(
-                root,
-                "trap '' TERM; sleep 300 & wait",
-                2,
-                mark
-              );
-
-              const ended = yield* endUnder(shell, root, mark, endSeconds, {
-                TMPDIR: unwritable,
-              });
-
-              expect(ended.code, ended.stderr).toBe(0);
-              expect(yield* runningOf(tree)).toStrictEqual([]);
-            }),
-          endsTimeout(1, 1)
-        );
-
         it.effect(
           `an end confirms, by a listing it begins within its ${endSeconds} s deadline, the end of a command of ${confirmedUpTo} processes that ignore TERM, half of them with a cleared environment, within the ${Duration.toSeconds(answeredWithin)} s its host waits`,
           () =>

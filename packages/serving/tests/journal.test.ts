@@ -96,14 +96,16 @@ it.effect(
     Effect.gen(function* () {
       const [line, ...rest] = yield* heard(
         Effect.die("no answer for this"),
-        new Request("http://plane/host/execMachine?wait=1", { method: "POST" })
+        new Request("http://plane/api/createSnapshot?wait=1", {
+          method: "POST",
+        })
       );
 
       expect(rest).toStrictEqual([]);
       expect(line?.whole).toContain(
         JSON.stringify({
           "http.method": "POST",
-          "http.url": "/host/execMachine",
+          "http.url": "/api/createSnapshot",
           "http.status": 500,
         })
       );
@@ -114,18 +116,21 @@ it.effect(
 const secret = "hunter2-a5f1";
 
 const planted = {
-  body: new Request("http://plane/host/execMachine", {
+  body: new Request("http://plane/api/createSnapshot", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ env: { TOKEN: secret } }),
+    body: JSON.stringify({ setup: { script: secret } }),
   }),
-  header: new Request("http://plane/host/execMachine", {
+  header: new Request("http://plane/api/createSnapshot", {
     method: "POST",
     headers: { "x-token": secret },
   }),
-  "query string": new Request(`http://plane/host/execMachine?token=${secret}`, {
-    method: "POST",
-  }),
+  "query string": new Request(
+    `http://plane/api/createSnapshot?token=${secret}`,
+    {
+      method: "POST",
+    }
+  ),
 };
 
 const lines = {

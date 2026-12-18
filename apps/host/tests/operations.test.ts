@@ -78,6 +78,11 @@ import {
   strangerBinds,
 } from "./support.ts";
 
+const refusedUpgrade = new Internal({ message: "client declined upgrade" });
+
+const refusedSession = (host: Runner, machine = ref("dev")) =>
+  Effect.flip(host.operations.session(machine, Effect.fail(refusedUpgrade)));
+
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
     "a make whose provider answer was dropped answers the machine it finds by instance, and makes no second one",
@@ -989,44 +994,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "exec runs a command in a running machine as the user named, with its env and stdin",
+    "a session waits for a running step and refuses a stopped or missing machine before upgrade",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
-        const dev = ref("dev", reached(firstPort));
-
-        yield* finished(host, makes("dev"));
-        yield* host.operations.exec({
-          machine: dev,
-          argv: ["useradd", "user"],
-        });
-
-        const executed = yield* host.operations.exec({
-          machine: dev,
-          argv: [
-            "/bin/sh",
-            "-c",
-            'printf "%s %s %s" "$CLANKERBOX_USER" "$TOKEN" "$(cat)"; printf " stderr" >&2; exit 23',
-          ],
-          user: "user",
-          env: { TOKEN: "t-1" },
-          stdin: "secret",
-        });
-
-        expect(executed).toStrictEqual({
-          exitCode: 23,
-          output: "user t-1 secret stderr",
-          truncated: false,
-        });
-      })
-  );
-
-  it.effect(
-    "exec waits for a step on the machine to end, and then answers for the state it left",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner();
-        const dev = ref("dev", reached(firstPort));
+        const dev = ref("dev");
 
         yield* finished(host, makes("dev"));
 
@@ -1036,9 +1008,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* deliver(host, delivery({ _tag: "stop", machine: dev }, 2));
         yield* entered;
 
-        const running = yield* Effect.forkChild(
-          Effect.flip(host.operations.exec({ machine: dev, argv: ["true"] }))
-        );
+        const running = yield* Effect.forkChild(refusedSession(host));
 
         yield* pause;
 
@@ -1051,129 +1021,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(early).toBeUndefined();
         expect(error).toBeInstanceOf(WrongState);
         expect(error).toMatchObject({ machine: "dev", state: "stopped" });
-        expect(counted(host.fake.calls, "exec dev")).toBe(0);
-      })
-  );
-
-  it.effect(
-    "exec in a stopped machine is WrongState, and in one the host doesn't hold Missing, running nothing",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner();
-        const dev = ref("dev", reached(firstPort));
-
-        yield* finished(host, makes("dev"));
-        yield* finished(host, { _tag: "stop", machine: dev }, 2);
-        host.fake.calls.length = 0;
-
-        const stopped = yield* Effect.flip(
-          host.operations.exec({ machine: dev, argv: ["true"] })
+        expect(yield* refusedSession(host, ref("other"))).toBeInstanceOf(
+          Missing
         );
-
-        const unheld = yield* Effect.flip(
-          host.operations.exec({ machine: ref("other"), argv: ["true"] })
-        );
-
-        expect(stopped).toStrictEqual(
-          new WrongState({
-            message:
-              "machine dev is stopped, and a command runs only in a running machine: start it first",
-            machine: "dev",
-            state: "stopped",
-          })
-        );
-        expect(unheld).toBeInstanceOf(Missing);
         expect(host.fake.calls).not.toContain("exec dev");
         expect(host.fake.calls).not.toContain("exec other");
       })
   );
-
-  it.effect("an exec cut short ends its command", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
-      const dev = ref("dev", reached(firstPort));
-
-      yield* finished(host, makes("dev"));
-
-      const pidFile = path.join(host.fake.root("dev") ?? "", "exec.pid");
-
-      const running = yield* Effect.forkChild(
-        host.operations.exec({
-          machine: dev,
-          argv: [
-            "/bin/sh",
-            "-c",
-            'echo "$$" >"$0.partial" && mv "$0.partial" "$0" && exec sleep 30',
-            pidFile,
-          ],
-        })
-      );
-
-      const pid = Number(yield* Effect.eventually(read(pidFile)));
-
-      yield* Fiber.interrupt(running);
-
-      expect(() => process.kill(pid, 0)).toThrow("ESRCH");
-    })
-  );
-
-  const leavingSteps = {
-    stopping: { _tag: "stop", machine: ref("dev") },
-    deleting: { _tag: "remove", machine: ref("dev") },
-  } as const satisfies Record<string, Step>;
-
-  for (const [phase, leaving] of Object.entries(leavingSteps)) {
-    const verb = leaving._tag === "remove" ? "delete" : leaving._tag;
-
-    it.effect(
-      `a ${verb} with an exec in flight first ends its command, as a cut does, and the exec answers WrongState in the phase ${phase}, saying the ${verb} ended it`,
-      () =>
-        Effect.gen(function* () {
-          const host = yield* runner({ as: "smolvm" });
-          const dev = ref("dev", reached(firstPort));
-
-          yield* finished(host, makes("dev"));
-
-          const pidFile = path.join(host.fake.root("dev") ?? "", "exec.pid");
-
-          const running = yield* Effect.forkChild(
-            Effect.flip(
-              host.operations.exec({
-                machine: dev,
-                argv: [
-                  "/bin/sh",
-                  "-c",
-                  'echo "$$" >"$0.partial" && mv "$0.partial" "$0" && exec sleep 8',
-                  pidFile,
-                ],
-              })
-            )
-          );
-
-          const pid = Number(yield* Effect.eventually(read(pidFile)));
-
-          host.fake.calls.length = 0;
-
-          const report = yield* finished(host, { ...leaving, machine: dev }, 2);
-          const error = yield* Fiber.join(running);
-
-          expect(report.status).toBe("done");
-          expect(error).toStrictEqual(
-            new WrongState({
-              message: `machine dev's ${verb} ended this exec's command first`,
-              machine: "dev",
-              state: phase,
-            })
-          );
-          expect(host.fake.calls.slice(0, 2)).toStrictEqual([
-            "exec dev",
-            `${verb} dev`,
-          ]);
-          expect(() => process.kill(pid, 0)).toThrow("ESRCH");
-        }),
-      30_000
-    );
-  }
 
   it.effect(
     "a machine from a snapshot installs the step's keys without changing the builder",
@@ -1473,7 +1327,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a resize refused up front touches nothing, a running machine's stop included, and says why",
+    "a refused resize leaves the machine running and its opening session free to upgrade",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
@@ -1482,9 +1336,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* finished(host, makes("dev", { machine: grownSizes }));
         const held = host.fake.holdNext("exec");
 
-        const running = yield* Effect.forkChild(
-          host.operations.exec({ machine: dev, argv: ["true"] })
-        );
+        const opening = yield* Effect.forkChild(refusedSession(host, dev));
 
         yield* held.entered;
 
@@ -1500,7 +1352,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         yield* held.release;
-        expect((yield* Fiber.join(running)).exitCode).toBe(0);
+        expect(yield* Fiber.join(opening)).toBe(refusedUpgrade);
         expect(stale.error?._tag).toBe("Unsizable");
         const gone = yield* resizing(initialSizes, 1, ref("gone"));
 
@@ -1688,7 +1540,7 @@ const hooked = (step: LeavingStep, timeoutSeconds = 30): Step => ({
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "only a matching disk gets the clock, start hook and subsequent commands, even on a running VM",
+    "only a matching disk gets the clock, start hook and subsequent sessions, even on a running VM",
     () =>
       Effect.gen(function* () {
         const host = yield* runner({
@@ -1746,12 +1598,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* write(state("machine-id"), "sibling\n");
 
-        const exec = host.operations.exec({
-          machine: ref("dev"),
-          argv: ["/bin/sh", "-c", 'echo command >>"$CLANKERBOX_ROOT/events"'],
-        });
-
-        expect(yield* Effect.flip(exec)).toMatchObject({
+        expect(yield* refusedSession(host)).toMatchObject({
           _tag: "GuestUnavailable",
           reason: "identity",
         });
@@ -1770,7 +1617,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "no command or cleanup crosses a stale, incompatible, cut or malformed handshake",
+    "no session crosses a stale, incompatible, cut or malformed handshake",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
@@ -1805,13 +1652,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
           yield* chmod(guest, 0o700);
 
-          const refused = yield* Effect.flip(
-            host.operations.exec({
-              machine: ref("dev"),
-              argv: ["true"],
-              stdin: "must not arrive",
-            })
-          );
+          const refused = yield* refusedSession(host);
 
           expect(refused).toMatchObject({ _tag: "GuestUnavailable", reason });
           attempts += 1;
@@ -1845,56 +1686,81 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     })
   );
 
-  it.effect("a stop hook sees session cleanup even with a blocked client", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
+  for (const step of [
+    stopping,
+    removing,
+    { _tag: "resize", machine: ref("dev"), to: initialSizes },
+  ] as const) {
+    it.effect(
+      `a ${step._tag} waits for session cleanup before its hook even with a blocked client`,
+      () =>
+        Effect.gen(function* () {
+          const host = yield* runner();
 
-      yield* finished(host, makes("dev"));
-      yield* identified(host);
-      yield* leaveHooks(host);
+          yield* finished(host, makes("dev"));
+          yield* identified(host);
+          yield* leaveHooks(host);
 
-      const guest = rootOf(host, "var/lib/clankerbox/guest");
-      const fs = yield* FileSystem.FileSystem;
-      yield* fs.rename(guest, `${guest}.real`);
-      yield* write(
-        guest,
-        [
-          "#!/bin/sh -e",
-          "read -r nonce",
-          `echo "CBX1 $nonce ${version} dev dev-instance"`,
-          "dd bs=1 count=1 >/dev/null",
-          "echo ready",
-          "cat >/dev/null",
-          "dd if=/dev/zero bs=65536 count=32",
-          `echo cleaned >>"${leftIn(host)}"`,
-        ].join("\n")
-      );
-      yield* chmod(guest, 0o700);
+          const guest = rootOf(host, "var/lib/clankerbox/guest");
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.rename(guest, `${guest}.real`);
+          yield* write(
+            guest,
+            [
+              "#!/bin/sh -e",
+              "read -r nonce",
+              `echo "CBX1 $nonce ${version} dev dev-instance"`,
+              "dd bs=1 count=1 >/dev/null",
+              "echo ready",
+              "cat >/dev/null",
+              "dd if=/dev/zero bs=65536 count=32",
+              `echo cleaned >>"${leftIn(host)}"`,
+            ].join("\n")
+          );
+          yield* chmod(guest, 0o700);
 
-      const blocked = yield* Deferred.make<undefined>();
+          const blocked = yield* Deferred.make<undefined>();
 
-      const client = new Duplex({
-        highWaterMark: 1,
-        read: Function.constVoid,
-        write() {
-          Deferred.doneUnsafe(blocked, Effect.undefined);
-        },
-      });
+          const client = new Duplex({
+            highWaterMark: 1,
+            read: Function.constVoid,
+            write() {
+              Deferred.doneUnsafe(blocked, Effect.undefined);
+            },
+          });
 
-      const session = yield* Effect.forkChild(
-        host.operations.session(
-          ref("dev"),
-          NodeSocket.fromDuplex(Effect.succeed(client))
-        )
-      );
+          const session = yield* Effect.forkChild(
+            Effect.flip(
+              host.operations.session(
+                ref("dev"),
+                NodeSocket.fromDuplex(Effect.succeed(client))
+              )
+            )
+          );
 
-      yield* Deferred.await(blocked);
-      yield* fs.rename(`${guest}.real`, guest);
-      expect((yield* finished(host, hooked(stopping), 2)).status).toBe("done");
-      yield* Fiber.await(session);
-      expect(yield* hooksRun(host)).toStrictEqual(["cleaned", "stop"]);
-    })
-  );
+          yield* Deferred.await(blocked);
+          yield* fs.rename(`${guest}.real`, guest);
+
+          const report = yield* finished(
+            host,
+            { ...step, hook: { timeoutSeconds: 30 } },
+            2
+          );
+
+          expect(report.status).toBe("done");
+          const deleting = step._tag === "remove";
+          expect(yield* Fiber.join(session)).toMatchObject({
+            _tag: "WrongState",
+            machine: "dev",
+            state: deleting ? "deleting" : "stopping",
+          });
+          expect(yield* hooksRun(host)).toStrictEqual([
+            "cleaned",
+            deleting ? "delete" : "stop",
+          ]);
+        })
+    );
+  }
 
   for (const { step, sent, hook, ends } of leavings) {
     it.effect(
@@ -2027,25 +1893,28 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     );
   }
 
-  it.effect("a hook that fails is logged, and its stop goes on", () => {
-    const logged: string[] = [];
+  it.effect(
+    "a hook that exits 124 is logged as an exit, not a timeout, and its stop goes on",
+    () => {
+      const logged: string[] = [];
 
-    return Effect.gen(function* () {
-      const host = yield* runner();
+      return Effect.gen(function* () {
+        const host = yield* runner();
 
-      yield* finished(host, makes("dev"));
-      yield* identified(host);
-      yield* guestHook(host, "stop", "echo the shipper is down\nexit 3");
+        yield* finished(host, makes("dev"));
+        yield* identified(host);
+        yield* guestHook(host, "stop", "echo the shipper is down\nexit 124");
 
-      const report = yield* finished(host, hooked(stopping), 2);
+        const report = yield* finished(host, hooked(stopping), 2);
 
-      expect(report.status).toBe("done");
-      expect(stateOf(host)).toBe("stopped");
-      expect(logged.join("\n")).toContain(
-        "stop dev goes on: its stop hook exited 3; its last output:\nthe shipper is down"
-      );
-    }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
-  });
+        expect(report.status).toBe("done");
+        expect(stateOf(host)).toBe("stopped");
+        expect(logged.join("\n")).toContain(
+          "stop dev goes on: its stop hook exited 124; its last output:\nthe shipper is down"
+        );
+      }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
+    }
+  );
 
   it.effect(
     "a hook past its step's time limit is cut short, logged, and the delete goes on",
@@ -2072,7 +1941,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "delete dev: running its delete hook, if its guest has one and has taken its identity, for at most 1s"
         );
         expect(logged.join("\n")).toContain(
-          "delete dev goes on: its delete hook exited 124, past its 1s limit or by a timeout of its own"
+          "delete dev goes on: its delete hook timed out after 1s;"
         );
       }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
     }
@@ -2108,7 +1977,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(report.status).toBe("done");
         expect(stateOf(host)).toBe("missing");
         expect(logged.join("\n")).toContain(
-          "delete dev goes on: its delete hook exited 124, past its 1s limit or by a timeout of its own, and may still run in the guest: cannot reach the guest"
+          "delete dev goes on: its delete hook timed out after 1s and may still run in the guest: cannot reach the guest"
         );
       }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
     }
@@ -2359,7 +2228,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect("a partial greeting cannot hold a command open forever", () =>
+  it.effect("a partial greeting cannot hold a session open forever", () =>
     Effect.gen(function* () {
       const reading = yield* Deferred.make<undefined>();
 
@@ -2384,11 +2253,7 @@ layer(NodeServices.layer)((it) => {
 
       keptByRuntime(host, "dev");
 
-      const refused = yield* Effect.forkChild(
-        Effect.flip(
-          host.operations.exec({ machine: ref("dev"), argv: ["true"] })
-        )
-      );
+      const refused = yield* Effect.forkChild(refusedSession(host));
 
       yield* Deferred.await(reading);
       yield* TestClock.adjust("30 seconds");

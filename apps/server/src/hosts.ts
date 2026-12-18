@@ -56,7 +56,7 @@ const hostApi = (member: Member) =>
     };
   });
 
-export type HostApi = Effect.Success<ReturnType<typeof hostApi>>;
+type HostApi = Effect.Success<ReturnType<typeof hostApi>>;
 
 export type Reached =
   | {
