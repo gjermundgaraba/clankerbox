@@ -107,9 +107,8 @@ export type Origin = typeof Origin.Type;
 /**
  * A change to a machine that no request asked for, as a read of its runtime found it. A stop is
  * asked for, so it is never one.
- * - `stopped`: a machine asked to run that its runtime stopped, its memory and processes gone. The
- *   control plane doesn't start it again: it rests `failed`, its `error` a `WrongState` saying so,
- *   until a request asks it to run, and a start boots it cold.
+ * - `stopped`: the runtime stopped a machine asked to run. It rests `failed` with `WrongState`.
+ *   The control plane won't start it again without a request.
  * - `started`: one asked to stay stopped that runs, which the control plane stops again.
  * - `lost`: one its runtime no longer has, which can only be deleted.
  *
@@ -127,11 +126,9 @@ export type Unasked = typeof Unasked.Type;
  * what the last request asked for, `phase` what the control plane is doing about it, and `error`
  * why the last step failed, until the next request. A request takes the row out of rest in the
  * write that records it, so a resting `phase` read after a request has seen it. `runtime` names the runtime it was made on.
- * `boots` counts the cold boots the machine ran in that the
- * control plane knows of: its first, each start that booted it from stopped, and each read that
- * found it running while asked to stay stopped. No runtime reports a reboot in place, or a stop and
- * start it made by itself between two reads, so an unchanged count doesn't prove the machine's
- * memory and processes survived.
+ * `boots` counts the first start, successful starts from stopped and unexpected starts
+ * the control plane observes. A stop can preserve memory, and a reboot between reads can
+ * go unnoticed. The count can't tell you whether a process survived.
  * `unasked` is the last change no request asked for, kept until another replaces it.
  */
 export const Machine = Schema.Struct({
