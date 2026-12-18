@@ -1,5 +1,3 @@
-import { BlockList, isIP } from "node:net";
-
 import { ListenerFile, readListener } from "@clankerbox/serving";
 import type { Listener } from "@clankerbox/serving";
 import {
@@ -7,27 +5,18 @@ import {
   describeIssues,
   HostId,
   Invalid,
-  IpAddress,
-  Port,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, FileSystem, Path, Schema } from "effect";
 
-import { defaultMachinePorts } from "../settings.ts";
-import type { HostSettings, ReservedPorts } from "../settings.ts";
+import type { HostSettings } from "../settings.ts";
 import { isRuntimeKey, runtimes, settingsOf } from "./runtimes.ts";
 import type { ChosenRuntime, RuntimeKey } from "./runtimes.ts";
-
-const MachinePorts = Schema.Struct({ first: Port, last: Port }).check(
-  Schema.makeFilter(({ first, last }) => first <= last || "first at most last")
-);
 
 const HostConfigFile = Schema.Struct({
   id: HostId,
   listen: ListenerFile,
-  publish: Schema.optionalKey(Schema.Struct({ address: IpAddress })),
   stateDir: Schema.String,
   bases: Schema.Record(Schema.String, Schema.String),
-  machinePorts: Schema.optionalKey(MachinePorts),
   runtime: Schema.Record(Schema.String, Schema.Unknown),
 });
 
@@ -83,27 +72,6 @@ const chosenRuntime = (
       );
 };
 
-const isEveryAddress = (address: string): boolean =>
-  isIP(address) === 4
-    ? address === "0.0.0.0"
-    : isIP(address) === 6 && new URL(`http://[${address}]`).hostname === "[::]";
-
-const privateAddresses = new BlockList();
-
-privateAddresses.addSubnet("127.0.0.0", 8);
-
-privateAddresses.addSubnet("10.0.0.0", 8);
-
-privateAddresses.addSubnet("172.16.0.0", 12);
-
-privateAddresses.addSubnet("192.168.0.0", 16);
-
-privateAddresses.addSubnet("100.64.0.0", 10);
-
-privateAddresses.addAddress("::1", "ipv6");
-
-privateAddresses.addSubnet("fc00::", 7, "ipv6");
-
 const isUuid = Schema.is(Schema.String.check(Schema.isUUID()));
 
 const resolveFiles = (
@@ -130,8 +98,7 @@ const resolveFiles = (
 
 const resolveConfig = (
   decoded: HostConfigFile,
-  directory: string,
-  ephemeralPorts: ReservedPorts
+  directory: string
 ): Effect.Effect<HostConfig, Invalid, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
     const path = yield* Path.Path;
@@ -156,77 +123,20 @@ const resolveConfig = (
       }
     }
 
-    const machinePorts = decoded.machinePorts ?? defaultMachinePorts;
-    const { listen, publish, ...rest } = decoded;
-
-    const published =
-      publish?.address ?? ("address" in listen ? listen.address : undefined);
-
-    if (published === undefined) {
-      return yield* new Invalid({
-        message: "a socket listener needs publish.address for guest SSH",
-      });
-    }
-
-    if (
-      runtime.name === "boxd" &&
-      !privateAddresses.check(
-        published,
-        isIP(published) === 6 ? "ipv6" : "ipv4"
-      )
-    ) {
-      return yield* new Invalid({
-        message: "use a private or loopback publish.address for Boxd guest SSH",
-      });
-    }
-
-    if (isEveryAddress(published)) {
-      return yield* new Invalid({
-        message:
-          publish === undefined
-            ? `listen.address ${published} is every address, which no client can dial, and machines' SSH ports are published on listen.address unless publish.address is set: set publish.address to the address clients reach this host at`
-            : `publish.address ${published} is every address, which no client can dial: set it to the address clients reach this host at`,
-      });
-    }
-
-    if (
-      machinePorts.first <= ephemeralPorts.last &&
-      machinePorts.last >= ephemeralPorts.first
-    ) {
-      return yield* new Invalid({
-        message: `machinePorts: must stay out of ${ephemeralPorts.first}-${ephemeralPorts.last}, ${ephemeralPorts.owner}`,
-      });
-    }
-
-    const port = "port" in listen ? listen.port : undefined;
-
-    if (
-      port !== undefined &&
-      port >= machinePorts.first &&
-      port <= machinePorts.last
-    ) {
-      return yield* new Invalid({
-        message: `listen.port ${port}: must lie outside ${machinePorts.first}-${machinePorts.last}, the machines' range`,
-      });
-    }
-
     return {
-      ...rest,
-      listen: yield* readListener(listen, relative),
-      publishAddress: published,
+      id: decoded.id,
+      listen: yield* readListener(decoded.listen, relative),
       runtime: {
         name: runtime.name,
         settings: resolveFiles(runtime.settings, relative),
       },
       stateDir: relative(decoded.stateDir),
       bases: new Map(Object.entries(decoded.bases)),
-      machinePorts,
     };
   });
 
 export const loadConfig = (
-  file: string,
-  ephemeralPorts: ReservedPorts
+  file: string
 ): Effect.Effect<HostConfig, Invalid, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -253,11 +163,7 @@ export const loadConfig = (
       )
     );
 
-    return yield* resolveConfig(
-      decoded,
-      path.dirname(resolved),
-      ephemeralPorts
-    ).pipe(
+    return yield* resolveConfig(decoded, path.dirname(resolved)).pipe(
       Effect.mapError(
         (error) =>
           new Invalid({

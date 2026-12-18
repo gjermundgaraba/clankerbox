@@ -813,7 +813,7 @@ export const make = (
         remove: storage.remove,
         probe: (copy) => Effect.flatMap(source(copy), storage.probe),
         publish,
-        make: Effect.fnUntraced(function* (machine, copy, _port, progress) {
+        make: Effect.fnUntraced(function* (machine, copy, progress) {
           yield* storage.acquire(yield* source(copy), progress).pipe(
             Effect.flatMap((vm) => clone(vm, vmOf(machine)).pipe(bounded)),
             Effect.scoped
@@ -837,18 +837,6 @@ export const make = (
       ...(open === undefined ? {} : { shared: yield* share(open) }),
       version: reported,
       checkSize,
-      reach: {
-        _tag: "relayed",
-        dial: (machine) =>
-          inGuest.dial(settings.binary, [
-            "exec",
-            "-i",
-            machine.handle,
-            "nc",
-            "127.0.0.1",
-            "22",
-          ]),
-      },
       admission: {
         admit: Effect.fn("Tart.admit")(({ action, machine, machines }) =>
           Effect.gen(function* () {

@@ -3,6 +3,7 @@ import type { actionsByName } from "@gjermundgaraba/clankerbox-sdk";
 import { Command } from "effect/cli";
 
 import { file } from "./files.ts";
+import { forward } from "./forward.ts";
 import { capacity, hosts } from "./hosts.ts";
 import {
   create,
@@ -23,7 +24,6 @@ import {
   listSnapshots,
   snapshot,
 } from "./snapshots.ts";
-import { ssh, sshKnownHosts, sshProxy } from "./ssh.ts";
 
 export const actionCommands = {
   listMachines: machines,
@@ -60,9 +60,7 @@ export const clankerbox = Command.make("clankerbox").pipe(
     exec,
     terminal,
     file,
-    ssh,
-    sshProxy,
-    sshKnownHosts,
+    forward,
   ])
 );
 

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { Handle, HostHttp, HostInfo, Report } from "@clankerbox/host-contract";
+import { HostHttp, HostInfo, Report } from "@clankerbox/host-contract";
 import type { HostAction, hostActionsByName } from "@clankerbox/host-contract";
 import { mintToken, readCallers } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -29,16 +29,7 @@ import { expect } from "vite-plus/test";
 import { image as boatImage } from "../fake-boat.ts";
 import { startBoatHost } from "../rented.ts";
 import { initialSizes } from "../sizes.ts";
-import {
-  accepts,
-  holding,
-  hostOn,
-  image,
-  presets,
-  suitePorts,
-} from "../support.ts";
-
-const serve = hostOn(suitePorts.routes);
+import { testHost as serve, image, presets } from "../support.ts";
 
 const authorized = { authorization: `Bearer ${Redacted.value(hostToken)}` };
 
@@ -110,56 +101,29 @@ const made = (
       base: "ubuntu",
       binding: createHash("sha256").update(sourceImage).digest("hex"),
     },
-    taken: [],
     machines: [],
   },
 });
-
-const removed = (
-  id: string,
-  { name, instance }: { readonly name: string; readonly instance: string }
-): Omit<Body<"runOperation">, "boot"> => ({
-  id,
-  scope: { resource: "machine", name },
-  sequence: 1,
-  step: { _tag: "remove", machine: { name, instance } },
-});
-
-const keptByRuntime = (
-  fake: Effect.Success<ReturnType<typeof serve>>["fake"],
-  { name, instance }: { readonly name: string; readonly instance: string }
-) => {
-  fake.hold({
-    state: "running",
-    name,
-    root: "",
-    instance,
-    handle: Handle.make(`held-${name}`),
-  });
-};
 
 type Body<N extends HostAction> =
   (typeof hostActionsByName)[N]["input"]["Encoded"];
 
 const bodiesFor = (boot: string) => {
-  const ref = { ...dev, port: 10_022 };
-
   const actions = {
     readHost: {},
-    checkClone: { machine: ref, copy: dev, machines: [], taken: [] },
+    checkClone: { machine: dev, copy: dev, machines: [] },
     readMachines: {
       machines: [{ name: dev.name, instance: dev.instance }],
     },
-    readSizes: { machine: ref },
-    readCapacity: { machines: [ref] },
-    adoptMachines: { machines: [ref] },
+    readSizes: { machine: dev },
+    readCapacity: { machines: [dev] },
     runOperation: { ...made("op-1"), boot },
     waitOperation: { id: "op-1" },
     cancelOperation: { id: "op-1" },
     collectOperation: { id: "op-1" },
   } satisfies { readonly [N in HostAction]: Body<N> };
 
-  return { ...actions, session: { machine: ref } };
+  return { ...actions, session: { machine: dev } };
 };
 
 const finished = (url: string, id: string) =>
@@ -260,7 +224,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const ref = {
           ...dev,
           handle: outcome.handle,
-          port: outcome.endpoint?.port,
         };
 
         const states = yield* post(url, "readMachines", {
@@ -388,128 +351,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             spans: 0,
           },
         ]);
-      })
-  );
-
-  it.effect(
-    "adoptMachines answers what the host holds of each machine: the runtime's handle and the endpoint at this host's address, and nothing of one it doesn't hold",
-    () =>
-      Effect.gen(function* () {
-        const { url } = yield* serve();
-
-        yield* deliver(url, made("op-1"));
-
-        const { outcome } = yield* finished(url, "op-1");
-
-        const gone = {
-          ...dev,
-          name: "gone",
-          port: suitePorts.routes.first + 1,
-        };
-
-        const answer = yield* post(url, "adoptMachines", {
-          machines: [{ ...dev, port: outcome.endpoint?.port }, gone],
-        });
-
-        expect(outcome.handle).toBeDefined();
-        expect(JSON.parse(answer.body)).toStrictEqual({
-          adopted: [
-            {
-              name: dev.name,
-              instance: dev.instance,
-              handle: outcome.handle,
-              endpoint: outcome.endpoint,
-            },
-            {
-              name: gone.name,
-              instance: gone.instance,
-              endpoint: {
-                host: "127.0.0.1",
-                port: suitePorts.routes.first + 1,
-              },
-            },
-          ],
-          unresolved: [],
-        });
-      })
-  );
-
-  it.effect(
-    "adoptMachines on a relayed host reopens each machine's relay, and its remove closes it",
-    () =>
-      Effect.gen(function* () {
-        const { url, fake } = yield* serve({ runtime: { relayed: true } });
-
-        const up = {
-          ...dev,
-          name: "up",
-          port: suitePorts.routes.last - 1,
-        };
-
-        keptByRuntime(fake, up);
-
-        const answer = yield* post(url, "adoptMachines", { machines: [up] });
-        const listening = yield* accepts(up.port);
-
-        yield* deliver(url, removed("op-1", up));
-
-        const report = yield* finished(url, "op-1");
-
-        expect([
-          answer.status < 300,
-          fake.calls.includes("relay up"),
-          listening,
-          report.status,
-          yield* accepts(up.port),
-        ]).toStrictEqual([true, true, true, "done", false]);
-      })
-  );
-
-  it.effect(
-    "a machine whose port another program took while its host was down is reached at another, which adoptMachines answers, and its remove closes it",
-    () =>
-      Effect.gen(function* () {
-        const { url, fake } = yield* serve({ runtime: { relayed: true } });
-
-        const blocked = {
-          ...dev,
-          name: "blocked",
-          port: suitePorts.routes.last,
-        };
-
-        keptByRuntime(fake, blocked);
-
-        const [answer, listening, report] = yield* Effect.scoped(
-          Effect.andThen(
-            holding(blocked.port),
-            Effect.gen(function* () {
-              const adopted = yield* post(url, "adoptMachines", {
-                machines: [blocked],
-              });
-
-              const moved = yield* accepts(suitePorts.routes.first);
-
-              yield* deliver(url, removed("op-1", blocked));
-
-              return [adopted, moved, yield* finished(url, "op-1")] as const;
-            })
-          )
-        );
-
-        expect(JSON.parse(answer.body)).toMatchObject({
-          adopted: [
-            {
-              name: "blocked",
-              endpoint: { host: "127.0.0.1", port: suitePorts.routes.first },
-            },
-          ],
-        });
-        expect([
-          listening,
-          report.status,
-          fake.calls.includes("delete blocked"),
-          yield* accepts(suitePorts.routes.first),
-        ]).toStrictEqual([true, "done", true, false]);
       })
   );
 

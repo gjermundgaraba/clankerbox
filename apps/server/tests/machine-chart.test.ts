@@ -46,15 +46,6 @@ const sizes = { cpu: 2, memoryMiB: 2048, diskGiB: 20 };
 
 const handle = Handle.make("mach-1");
 
-const endpoint = { host: "127.0.0.1", port: 2222 };
-
-const reach = { handle, endpoint };
-
-const elsewhere = {
-  handle: Handle.make("mach-2"),
-  endpoint: { host: "10.0.0.9", port: 3333 },
-};
-
 const rowAt = (state: Leaf, fields?: Partial<Facts>): MachineRow => ({
   ...facts(fields),
   state,
@@ -474,40 +465,28 @@ describe("a report", () => {
     });
   });
 
-  it("a make's handle and endpoint stay on every report, so a later step acts on its VM and another can't take its port", () => {
-    expect(
-      (["done", "failed", "cancelled"] as const).flatMap((status) =>
-        (["making.sent", "deleting.draining"] as const).map((state) => {
-          const told = after(rowAt(state), report(status, reach), "make");
-
-          return { handle: told.handle, endpoint: told.endpoint };
-        })
-      )
-    ).toStrictEqual(Array.from({ length: 6 }, () => reach));
+  it("a make's handle stays on every report, so a later step acts on its VM", () => {
+    for (const status of ["done", "failed", "cancelled"] as const) {
+      for (const state of ["making.sent", "deleting.draining"] as const) {
+        expect(
+          after(rowAt(state), report(status, { handle }), "make").handle
+        ).toBe(handle);
+      }
+    }
   });
 
-  it("a handle and endpoint a running make told stay when a delete drains it", () => {
-    const told = after(rowAt("making.sent"), { type: "ran", ...reach });
-    const deleted = after(told, removal);
-    const moved = { host: "127.0.0.1", port: 3333 };
+  it("a delete keeps a running make's handle whether it arrives before or during draining", () => {
+    const sent = rowAt("making.sent");
+    const ran = { type: "ran", handle } as const;
 
-    expect([
-      deleted.state,
-      after(deleted, { type: "ran", endpoint: moved }, "make").endpoint,
-      after(deleted, cancelled, "make").endpoint,
-      after(deleted, gone, "make").handle,
-    ]).toStrictEqual(["deleting.draining", moved, endpoint, handle]);
-  });
-
-  it("what a restarted host holds of a machine fills its row only while the row is that instance", () => {
-    const row = rowAt("made.settled", {
-      endpoint: { host: "10.0.0.8", port: endpoint.port },
-    });
-
-    expect([
-      after(row, { type: "adopted", instance: row.instance, ...reach }),
-      after(row, { type: "adopted", instance: "other", ...reach }),
-    ]).toStrictEqual([{ ...row, ...reach }, row]);
+    for (const draining of [
+      after(after(sent, ran), removal),
+      after(after(sent, removal), ran, "make"),
+    ]) {
+      expect(draining.state).toBe("deleting.draining");
+      expect(after(draining, cancelled, "make").handle).toBe(handle);
+      expect(after(draining, gone, "make").handle).toBe(handle);
+    }
   });
 });
 
@@ -653,7 +632,7 @@ const edgesEvents = [
   ["ask", ask("stopped")],
   ["resize", resizing],
   ["delete", removal],
-  ["ran", { type: "ran", ...reach }],
+  ["ran", { type: "ran", handle }],
   ["done", done],
   ["failed", failed],
   ["cancelled", cancelled],
@@ -749,7 +728,7 @@ const fixtures = machineChart.leaves.flatMap((state) =>
               prepared,
               error: erred ? earlier : undefined,
               resize: owing ? doubled : undefined,
-              ...reach,
+              handle,
             }),
             op: kind === undefined ? undefined : flight(kind),
           }))
@@ -771,21 +750,20 @@ const prepared = { prepared: true };
 
 const factsWritten: readonly Write[] = [
   [
-    "a make done tells its handle and endpoint, and its machine is still to prepare",
+    "a make done tells its handle, and its machine is still to prepare",
     rowAt("making.sent", prepared),
-    report("done", reach),
-    { state: "made.observing", prepared: false, boots: 1, ...reach },
+    report("done", { handle }),
+    { state: "made.observing", prepared: false, boots: 1, handle },
   ],
   [
-    "a make done prepared tells its host key, and its machine needs no start",
+    "a make that finished preparation needs no start",
     rowAt("making.sent"),
-    report("done", { ...reach, hostKey: "key", prepared: true }),
+    report("done", { handle, prepared: true }),
     {
       state: "made.observing",
       prepared: true,
       boots: 1,
-      ...reach,
-      hostKey: "key",
+      handle,
     },
   ],
   [
@@ -881,10 +859,10 @@ const factsWritten: readonly Write[] = [
     {},
   ],
   [
-    "a start done prepares its machine and tells its host key",
+    "a start done prepares its machine",
     rowAt("made.stepping.starting"),
-    report("done", { hostKey: "key" }),
-    { state: "made.observing", prepared: true, hostKey: "key" },
+    done,
+    { state: "made.observing", prepared: true },
   ],
   [
     "a stop done leaves the machine to prepare again",
@@ -905,10 +883,10 @@ const factsWritten: readonly Write[] = [
     { state: "made.observing", ...sizes },
   ],
   [
-    "a make that fails says why, and keeps the handle and endpoint it told",
+    "a make that fails says why, and keeps the handle it told",
     rowAt("making.sent"),
-    report("failed", reach),
-    { state: "undoing.due", error, ...reach },
+    report("failed", { handle }),
+    { state: "undoing.due", error, handle },
   ],
   [
     "a make cut short says it was",
@@ -921,12 +899,6 @@ const factsWritten: readonly Write[] = [
     rowAt("making.sent"),
     gone,
     { state: "undoing.due", error },
-  ],
-  [
-    "a start that fails keeps the host key it told",
-    rowAt("made.stepping.starting"),
-    report("failed", { hostKey: "key" }),
-    { state: "made.failed", error, hostKey: "key" },
   ],
   [
     "a resize cut short keeps the sizes it told",
@@ -960,10 +932,10 @@ const factsWritten: readonly Write[] = [
     "resize",
   ],
   [
-    "a step done under a delete goes on to the delete, keeping what it told",
+    "a start done under a delete goes on to the delete",
     rowAt("deleting.draining"),
-    report("done", { hostKey: "key" }),
-    { state: "deleting.due", hostKey: "key" },
+    done,
+    { state: "deleting.due" },
     "start",
   ],
   [
@@ -1012,9 +984,7 @@ const factsWritten: readonly Write[] = [
   ],
 ];
 
-const told = report("done", { hostKey: "key" });
-
-const toldPrepared = report("done", { hostKey: "key", prepared: true });
+const toldPrepared = report("done", { prepared: true });
 
 const madeFrom = (desired: Wish) =>
   after(rowAt("making.sent", { desired }), toldPrepared);
@@ -1024,12 +994,7 @@ const representatives: readonly MachineEvent[] = [
   removal,
   resizing,
   ...seens.map((seen) => read(seen)),
-  { type: "ran", ...reach },
-  ...["1", "other"].map((instance): MachineEvent => ({
-    type: "adopted",
-    instance,
-    ...elsewhere,
-  })),
+  { type: "ran", handle },
   done,
   toldPrepared,
   failed,
@@ -1089,41 +1054,14 @@ describe("the chart", () => {
       expect.objectContaining({ type: "@xstate.terminate" }),
     ];
 
-    expect(steps.length).toBeGreaterThan(5000);
     expect(steps.some(({ next }) => next === "removed")).toBe(true);
     expect(steps.map(({ effects }) => effects)).toStrictEqual(
       steps.map(({ next }) => (next === "removed" ? ending : []))
     );
-    expect(steps.filter(({ same }) => same).length).toBeGreaterThan(1000);
+    expect(steps.some(({ same }) => same)).toBe(true);
     expect(
       steps.filter(({ same, next, row }) => same !== (next === row))
     ).toStrictEqual([]);
-  });
-
-  it("takes what a restarted host holds from every leaf, with and without an operation, moving no leaf, beginning and finishing nothing, and writing only its own instance's handle and endpoint", () => {
-    const wrong = fixtures.flatMap(({ row, op }) =>
-      [row.instance, "other"].flatMap((instance) => {
-        const decided = applied(
-          machineChart,
-          row,
-          { type: "adopted", instance, ...elsewhere },
-          op
-        );
-
-        const expected =
-          instance === row.instance ? { ...row, ...elsewhere } : row;
-
-        return decided.next !== "removed" &&
-          !decided.finish &&
-          !("begin" in decided && decided.begin !== undefined) &&
-          JSON.stringify(decided.next) === JSON.stringify(expected)
-          ? []
-          : [[row.state, instance]];
-      })
-    );
-
-    expect(fixtures.length).toBeGreaterThan(100);
-    expect(wrong).toStrictEqual([]);
   });
 
   it("takes every event from every leaf where its table says, and writes nothing for one the table doesn't name", () => {
@@ -1150,7 +1088,7 @@ describe("the chart", () => {
 
   it("a make that reports prepared settles with no start, checked with every event from every leaf", () => {
     const apart = fixtures.flatMap(({ row, op }) => {
-      const { next: plain } = applied(machineChart, row, told, op);
+      const { next: plain } = applied(machineChart, row, done, op);
       const { next: flagged } = applied(machineChart, row, toldPrepared, op);
 
       const expected =
@@ -1182,7 +1120,7 @@ describe("the chart", () => {
   it("past a host's capacity, a create takes the next host, and a remove with none to go to rests undone", () => {
     const row = rowAt("undoing.sent", {
       error: earlier,
-      ...reach,
+      handle,
       prepared: true,
     });
 
@@ -1207,7 +1145,6 @@ describe("the chart", () => {
       state: "making.due",
       error: undefined,
       handle: undefined,
-      endpoint: undefined,
     });
     expect(after(row, done)).toStrictEqual({
       ...row,

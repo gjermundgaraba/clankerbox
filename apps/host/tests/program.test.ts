@@ -59,11 +59,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { handle } = yield* Effect.gen(function* () {
           const runtime = yield* Runtime;
 
-          const made = yield* runtime.make(
-            machine,
-            { _tag: "image", image },
-            10_022
-          );
+          const made = yield* runtime.make(machine, { _tag: "image", image });
 
           const provision = yield* provisioner(runtime);
           yield* provision({ ...machine, handle: made.handle });

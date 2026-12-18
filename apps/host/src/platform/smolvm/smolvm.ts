@@ -80,7 +80,6 @@ export const ramBudget = (hostRamMib: number) =>
 
 export interface Settings {
   readonly prefix: string;
-  readonly publishAddress: string;
   readonly ramBudgetMib: number;
   readonly stateDir: string;
 }
@@ -120,8 +119,6 @@ export const copyName = (copy: Identity): Handle => Handle.make(copy.instance);
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/machine.rs#L1143-L1164
 export const machineName = (machine: Identity): Handle =>
   Handle.make(`cbx-${named(machine)}`);
-
-const forwarded = (port: number) => `${port}:22`;
 
 const observeConcurrency = 8;
 
@@ -203,7 +200,6 @@ export const environment = (settings: Settings) => ({
   SMOLVM_VM_USE_SCOPE: "1",
   SMOLVM_OOM_VICTIM_ORDER: "0",
   SMOLVM_USAGE: "0",
-  SMOLVM_PUBLISH_ADDR: settings.publishAddress,
   SMOLVM_EGRESS_FLOOR: "strict",
   NO_COLOR: "1",
 });
@@ -721,13 +717,12 @@ export const make = (
         yield* removeAll(stub);
       });
 
-    // A create from a pack takes the sizes, network and ports a create from an image does, the
+    // A create from a pack takes the sizes and network a create from an image does, the
     // pack's own sizes only its defaults:
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/machine_spec.rs#L1111-L1239
     const created = Effect.fnUntraced(function* (
       source: readonly [flag: "--image" | "--from", value: string],
-      machine: Identity & Sizes,
-      port: number
+      machine: Identity & Sizes
     ) {
       const handle = machineName(machine);
       yield* Effect.andThen(
@@ -745,8 +740,6 @@ export const make = (
             "--net",
             "--net-backend",
             "virtio-net",
-            "-p",
-            forwarded(port),
             "--storage",
             String(machine.diskGiB),
           ],
@@ -846,11 +839,11 @@ export const make = (
           compatibility,
         } as const;
       }, exporting.withPermits(1)),
-      make: Effect.fnUntraced(function* (machine, copy, port, progress) {
+      make: Effect.fnUntraced(function* (machine, copy, progress) {
         yield* compatible(copy);
         const pack = yield* storage.acquire(copy, progress);
 
-        return yield* created(["--from", pack], machine, port);
+        return yield* created(["--from", pack], machine);
       }, Effect.scoped),
     });
 
@@ -858,7 +851,6 @@ export const make = (
       ...(archives === undefined ? {} : { shared: share(archives) }),
       version,
       checkSize,
-      reach: { _tag: "published" },
       admission: {
         admit: Effect.fn("Smolvm.admit")((activation) =>
           Effect.flatMap(heldMib, (held) =>
@@ -897,13 +889,12 @@ export const make = (
 
         return handle;
       }),
-      make: Effect.fn("Smolvm.make")(function* (machine, origin, port) {
+      make: Effect.fn("Smolvm.make")(function* (machine, origin) {
         return yield* created(
           origin._tag === "image"
             ? ["--image", origin.image]
             : ["--from", yield* packOf(origin.copy)],
-          machine,
-          port
+          machine
         );
       }),
       deleteCopy: Effect.fn("Smolvm.deleteCopy")((copy) =>
@@ -976,7 +967,7 @@ export const make = (
 
 export const layer = (
   settings: typeof SmolvmSettings.Type,
-  config: Pick<HostSettings, "stateDir" | "publishAddress">,
+  config: Pick<HostSettings, "stateDir">,
   lock = boxLock
 ): Layer.Layer<
   Runtime,
@@ -991,7 +982,6 @@ export const layer = (
       return yield* make(
         {
           prefix: settings.prefix,
-          publishAddress: config.publishAddress,
           ramBudgetMib: ramBudget(Math.floor(totalmem() / mib)),
           stateDir: config.stateDir,
         },

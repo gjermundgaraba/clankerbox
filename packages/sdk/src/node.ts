@@ -15,7 +15,7 @@ export type { ExecOptions, ExecStatus } from "./exec.ts";
 
 export { download, FileFailure, readFile, upload, writeFile } from "./files.ts";
 
-export type { Operation, Session } from "./session.ts";
+export type { Operation, Session, TcpConnection } from "./session.ts";
 
 export {
   attachTerminal,

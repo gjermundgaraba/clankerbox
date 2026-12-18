@@ -27,19 +27,13 @@ export const machineRows = (
   ),
 ];
 
-export const machineFields = (machine: Machine, now: DateTime.Utc) => {
-  const { ssh } = machine;
-
-  return [
-    ...machineColumns.map(([label, cell]) => [label, cell(machine, now)]),
-    ["RUNTIME", machine.runtime],
-    ["DESIRED", machine.desired],
-    ["PHASE", machine.phase],
-    ["SSH", ssh === undefined ? "-" : `${ssh.user}@${ssh.host}:${ssh.port}`],
-    ["ERROR", machine.error === undefined ? "-" : errorText(machine.error)],
-    ["HOST_KEY", machine.hostKey ?? "-"],
-    ["LABELS", pairsText(machine.labels)],
-  ];
-};
+export const machineFields = (machine: Machine, now: DateTime.Utc) => [
+  ...machineColumns.map(([label, cell]) => [label, cell(machine, now)]),
+  ["RUNTIME", machine.runtime],
+  ["DESIRED", machine.desired],
+  ["PHASE", machine.phase],
+  ["ERROR", machine.error === undefined ? "-" : errorText(machine.error)],
+  ["LABELS", pairsText(machine.labels)],
+];
 
 export const encodeMachine = Schema.encodeSync(Machine);

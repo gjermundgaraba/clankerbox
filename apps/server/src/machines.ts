@@ -63,12 +63,7 @@ import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
 import { answering, Hosts } from "./hosts.ts";
-import {
-  desiredOf,
-  machineChart,
-  toldNewReach,
-  wants,
-} from "./machine-chart.ts";
+import { desiredOf, machineChart, wants } from "./machine-chart.ts";
 import type { MachineEvent, MachineRow, Fallback } from "./machine-chart.ts";
 import { machineOf, readStates, stateIn, stateOf } from "./machine-view.ts";
 import { collect, cutShort, poll, unreported } from "./operations.ts";
@@ -85,7 +80,6 @@ import type {
 export interface Settings {
   readonly recheck: Duration.Duration;
   readonly failedRowsLast: Duration.Duration;
-  readonly authorizedKeys: string;
   readonly hookTimeoutSeconds: number;
 }
 
@@ -348,15 +342,13 @@ export const make = (
       }
 
       if (!builder || copy.storage !== undefined) {
-        const { machines, taken } = yield* others(store, {
+        const machines = yield* others(store, {
           host,
           name: machine.name,
         });
 
         yield* hosts
-          .call(host, (api) =>
-            api.checkClone({ copy, machines, taken, machine })
-          )
+          .call(host, (api) => api.checkClone({ copy, machines, machine }))
           .pipe(
             Effect.catchTag(
               ["Incompatible", "Unanswered", "Unsent"],
@@ -606,15 +598,10 @@ export const make = (
 
         switch (heard.at) {
           case "running": {
-            const { handle, endpoint } = heard.report.outcome;
+            const { handle } = heard.report.outcome;
 
-            const reach = {
-              ...(handle === undefined ? {} : { handle }),
-              ...(endpoint === undefined ? {} : { endpoint }),
-            };
-
-            if (toldNewReach(found, reach)) {
-              yield* applying(name, { type: "ran", ...reach });
+            if (handle !== undefined && handle !== found.handle) {
+              yield* applying(name, { type: "ran", handle });
             }
 
             return;
@@ -739,7 +726,6 @@ export const make = (
               found,
               op,
               creates.get(found.name)?.build,
-              settings.authorizedKeys,
               settings.hookTimeoutSeconds
             ),
           }),
@@ -815,14 +801,12 @@ export const make = (
         labels,
         host: info.id,
         handle: undefined,
-        endpoint: undefined,
         desired: "running",
         state: "making.due",
         prepared: false,
         error: undefined,
         resize: undefined,
         reservedMiB: undefined,
-        hostKey: undefined,
         undoneAt: undefined,
         boots: 0,
         booting: false,
@@ -970,7 +954,6 @@ export const make = (
         effective: effectiveBuild(
           { ...sizes, source: resolved.source, platform: resolved.platform },
           setup,
-          settings.authorizedKeys,
           store.fingerprint
         ),
       };

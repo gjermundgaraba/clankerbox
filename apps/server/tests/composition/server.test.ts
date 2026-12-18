@@ -16,7 +16,6 @@ import { expect } from "vite-plus/test";
 import { serverLayer } from "../../src/composition/server.ts";
 import {
   clientOf,
-  createWithLogin,
   firstHost,
   plane,
   request,
@@ -297,29 +296,26 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 );
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-  it.effect(
-    "the Node client reaches both management sockets and SSH still publishes the host address",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const address = "127.0.0.2";
+  it.effect("the Node client reaches both management sockets", () =>
+    Effect.gen(function* () {
+      const dir = yield* scratch;
 
-        const planned = yield* plane({
-          runtime: { listen: { socket: path.join(dir, "host") }, address },
-        });
+      const planned = yield* plane({
+        runtime: { listen: { socket: path.join(dir, "host") } },
+      });
 
-        const listen = { socket: path.join(dir, "plane") };
-        yield* Layer.build(
-          serverLayer(planned.settings, listen).pipe(
-            Layer.provide(NodeClient.http)
-          )
-        );
+      const listen = { socket: path.join(dir, "plane") };
+      yield* Layer.build(
+        serverLayer(planned.settings, listen).pipe(
+          Layer.provide(NodeClient.http)
+        )
+      );
 
-        const made = yield* Effect.flatMap(Client.Client, (client) =>
-          createWithLogin(client)
-        ).pipe(Effect.provide(NodeClient.layer(listen)));
+      const made = yield* Effect.flatMap(Client.Client, (client) =>
+        Effect.andThen(seed(client), client.createMachine(request))
+      ).pipe(Effect.provide(NodeClient.layer(listen)));
 
-        expect(made.ssh?.host).toBe(address);
-      })
+      expect(made.machine.state).toBe("running");
+    })
   );
 });

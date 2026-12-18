@@ -71,7 +71,7 @@ export const outcomeOf = (
   removed: boolean
 ): MachineOperation => {
   if (removed) {
-    const { error: _error, ssh: _ssh, ...gone } = machineOf(row, "missing");
+    const { error: _error, ...gone } = machineOf(row, "missing");
 
     return {
       id,

@@ -17,7 +17,6 @@ const started = (lock: string) =>
         { prefix: "/nonexistent/smolvm" },
         {
           stateDir: "/nonexistent/state",
-          publishAddress: "127.0.0.1",
         },
         lock
       )

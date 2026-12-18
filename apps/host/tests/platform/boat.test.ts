@@ -12,7 +12,7 @@ import path from "node:path";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
-import { sshAnswersWithin, WrongState } from "@gjermundgaraba/clankerbox-sdk";
+import { WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import type { Scope } from "effect";
 import {
@@ -23,18 +23,16 @@ import {
   Exit,
   Fiber,
   Layer,
-  Option,
   Redacted,
   Schedule,
   Schema,
-  Stream,
 } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
 import { connected } from "../../src/connection.ts";
-import { prepare, prepareBase, rotate, runSetup } from "../../src/guest.ts";
+import { prepareBase, rotate, runSetup } from "../../src/guest.ts";
 import * as BoatApi from "../../src/platform/boat/api.ts";
 import {
   BoatSettings,
@@ -107,11 +105,7 @@ const made = (runtime: Interface, name: string) =>
   Effect.gen(function* () {
     const machine = { name, instance: instanceOf(name), ...initialSizes };
 
-    const { handle } = yield* runtime.make(
-      machine,
-      { _tag: "image", image },
-      10_022
-    );
+    const { handle } = yield* runtime.make(machine, { _tag: "image", image });
 
     return { ...machine, handle };
   });
@@ -159,7 +153,7 @@ describe("the boat runtime over fake boat", () => {
           const guest = yield* enrolled(runtime, machine);
           yield* prepareBase(guest, machine);
           yield* rotate(guest, machine);
-          yield* runSetup(guest, machine, { script }, undefined);
+          yield* runSetup(guest, machine, { script });
 
           expect(
             readFileSync(
@@ -319,7 +313,6 @@ describe("the boat runtime over fake boat", () => {
             status: { _tag: "Exited", code: 255 },
             stderr: "Host key verification failed.\n",
           });
-          expect(yield* prepare(guest, machine)).toBe(after);
         })
       ),
     30_000
@@ -422,64 +415,6 @@ describe("the boat runtime over fake boat", () => {
         })
       ),
     20_000
-  );
-
-  it.live(
-    "the relay's dial carries bytes both ways",
-    () =>
-      onBoat(({ runtime }) =>
-        Effect.gen(function* () {
-          const machine = yield* made(runtime, "dev");
-
-          if (runtime.reach._tag !== "relayed") {
-            return yield* Effect.die("boat's reach is relayed");
-          }
-
-          const expected = "SSH-2.0-fake-boat\r\nping\n";
-          const sent = Stream.make(new TextEncoder().encode("ping\n"));
-
-          const answered = yield* runtime.reach
-            .dial(machine)(Stream.concat(sent, Stream.never))
-            .pipe(
-              Stream.decodeText,
-              Stream.scan(
-                () => "",
-                (sofar, chunk) => sofar + chunk
-              ),
-              Stream.takeUntil((sofar) => sofar.length >= expected.length),
-              Stream.runLast,
-              Effect.timeout("5 seconds")
-            );
-
-          expect(answered).toStrictEqual(Option.some(expected));
-        })
-      ),
-    30_000
-  );
-
-  it.live(
-    "the relay's dial ends when the guest closes its end",
-    () =>
-      onBoat(({ runtime }) =>
-        Effect.gen(function* () {
-          const machine = yield* made(runtime, "dev");
-
-          if (runtime.reach._tag !== "relayed") {
-            return yield* Effect.die("boat's reach is relayed");
-          }
-
-          const answered = yield* runtime.reach
-            .dial(machine)(Stream.make(new TextEncoder().encode("ping\n")))
-            .pipe(
-              Stream.decodeText,
-              Stream.mkString,
-              Effect.timeout("5 seconds")
-            );
-
-          expect(answered).toBe("SSH-2.0-fake-boat\r\nping\n");
-        })
-      ),
-    30_000
   );
 
   it.live(
@@ -622,7 +557,7 @@ describe("the boat runtime over fake boat", () => {
             ...grownSizes,
           };
 
-          const copy = yield* restarted.make(machine, origin, 10_022);
+          const copy = yield* restarted.make(machine, origin);
 
           expect(startsSince(boat, from)).toBe(1);
           expect(
@@ -1182,7 +1117,7 @@ describe("each boat goal from each state boat holds", () => {
   );
 
   it.live(
-    "after a timed-out start the relay gives up at the SSH deadline and exec waits for every file",
+    "after a timed-out start exec waits for every file",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -1214,17 +1149,6 @@ describe("each boat goal from each state boat holds", () => {
             expect(yield* Effect.flip(Fiber.join(starting))).toMatchObject({
               _tag: "Internal",
             });
-
-            if (runtime.reach._tag !== "relayed") {
-              return yield* Effect.die("boat's reach is relayed");
-            }
-
-            const dial = yield* endedWithin(
-              Stream.runDrain(runtime.reach.dial(machine)(Stream.empty)),
-              sshAnswersWithin
-            );
-
-            expect(failureOf(dial)).toMatchObject({ _tag: "Internal" });
           }).pipe(Effect.provide(TestClock.layer()));
 
           sandbox.hydratingFor = 2;
@@ -1476,8 +1400,7 @@ describe("a boat make of sizes no type gives", () => {
               memoryMiB: 4096,
               diskGiB: 80,
             },
-            { _tag: "image", image },
-            10_022
+            { _tag: "image", image }
           )
         );
 
@@ -1514,8 +1437,7 @@ describe("a boat make of a type the account's plan no longer offers", () => {
         const refused = yield* Effect.flip(
           runtime.make(
             { name: "dev", instance: bx1.instance, ...initialSizes },
-            { _tag: "image", image },
-            10_022
+            { _tag: "image", image }
           )
         );
 

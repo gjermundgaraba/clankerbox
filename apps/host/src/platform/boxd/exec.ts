@@ -7,7 +7,7 @@ import type { ClientDuplexStream, StatusObject } from "@grpc/grpc-js";
 import { Deferred, Effect, Exit, Fiber, Queue, Stream } from "effect";
 import type { Cause, Scope } from "effect";
 
-import type { Command, Dial, Execution, Target } from "../../runtime.ts";
+import type { Command, Execution } from "../../runtime.ts";
 
 export interface Chunk {
   readonly data?: Uint8Array;
@@ -122,39 +122,15 @@ export const exec = Effect.fnUntraced(function* (
   return { output: Stream.fromQueue(stdout), exitCode: Fiber.join(reader) };
 });
 
-const checked =
-  (open: Open, vmId: string, argv: readonly string[]): Dial =>
-  (input) =>
-    Stream.unwrap(
-      Effect.map(exec(open, vmId, { argv, input }), ({ output, exitCode }) =>
-        Stream.onEnd(
-          output,
-          Effect.flatMap(exitCode, (code) =>
-            code === 0 ? Effect.void : Effect.fail(failed())
-          )
-        )
-      )
-    );
+export const ready = Effect.fnUntraced(function* (open: Open, vmId: string) {
+  const { output, exitCode } = yield* exec(open, vmId, {
+    argv: ["true"],
+    input: Stream.empty,
+  });
 
-export const ready = (open: Open, vmId: string) =>
-  Stream.runDrain(checked(open, vmId, ["true"])(Stream.empty));
+  yield* Stream.runDrain(output);
 
-const ssh = [
-  "set -eu",
-  "cd /var/lib/clankerbox",
-  '[ -n "$1" ]',
-  '[ "$(cat initialized)" = "$1" ]',
-  '[ "$(cat instance)" = "$1" ]',
-  '[ "$(cat machine-id)" = "$2" ]',
-  "exec /usr/sbin/sshd -i",
-].join("\n");
-
-export const dial = (open: Open, machine: Target): Dial =>
-  checked(open, machine.handle, [
-    "/bin/sh",
-    "-c",
-    ssh,
-    "clankerbox-ssh",
-    machine.instance,
-    machine.name,
-  ]);
+  if ((yield* exitCode) !== 0) {
+    return yield* failed();
+  }
+}, Effect.scoped);

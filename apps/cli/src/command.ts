@@ -2,11 +2,12 @@ import {
   Client,
   RequestId,
   newRequestId,
+  ClankerboxError,
   clankerboxErrors,
   Invalid,
   retryable,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { ClankerboxError, Labels } from "@gjermundgaraba/clankerbox-sdk";
+import type { Labels } from "@gjermundgaraba/clankerbox-sdk";
 import type { FileSystem, Path, PlatformError } from "effect";
 import {
   Console,
@@ -15,14 +16,12 @@ import {
   DateTime,
   Duration,
   Effect,
-  Match,
   Option,
   Runtime,
   Schema,
 } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import type { HttpClient } from "effect/http";
-import type { ChildProcessSpawner } from "effect/process";
 
 import { loadConfig } from "./config.ts";
 import { parseSeconds } from "./units.ts";
@@ -48,38 +47,21 @@ export class Exited extends Data.TaggedError("Exited")<{
   }
 }
 
-export class SpawnFailed extends Schema.TaggedError<
-  SpawnFailed,
-  { readonly brand: unique symbol }
->()("SpawnFailed", {
-  message: Schema.String,
-  program: Schema.String,
-}) {}
-
-const failures = [...clankerboxErrors, SpawnFailed] as const;
-
-const Failure = Schema.Union(failures);
-
-export type Failure = typeof Failure.Type;
-
-const encodeFailure = Schema.encodeSync(Failure);
+const encodeFailure = Schema.encodeSync(ClankerboxError);
 
 export const ErrorDocument = Schema.Union(
-  failures.map(({ fields: { _tag, ...fields } }) =>
+  clankerboxErrors.map(({ fields: { _tag, ...fields } }) =>
     Schema.Struct({ ...fields, tag: _tag, retryable: Schema.Boolean })
   )
 );
 
-const errorDocument = (error: Failure) => {
+const errorDocument = (error: ClankerboxError) => {
   const { _tag, ...fields } = encodeFailure(error);
 
   return {
     ...fields,
     tag: _tag,
-    retryable: Match.value(error).pipe(
-      Match.tag("SpawnFailed", () => false),
-      Match.orElse(retryable)
-    ),
+    retryable: retryable(error),
   };
 };
 
@@ -99,7 +81,7 @@ export const fail =
     json: boolean,
     writeJson: (text: string) => Effect.Effect<void> = Console.log
   ) =>
-  (error: Failure) =>
+  (error: ClankerboxError) =>
     json
       ? Effect.andThen(
           writeJson(JSON.stringify({ error: errorDocument(error) })),
@@ -245,11 +227,7 @@ export const pairsText = (
         .map(([key, value]) => `${key}=${value}`)
         .join(" ");
 
-type Services =
-  | FileSystem.FileSystem
-  | Path.Path
-  | ChildProcessSpawner.ChildProcessSpawner
-  | HttpClient.HttpClient;
+type Services = FileSystem.FileSystem | Path.Path | HttpClient.HttpClient;
 
 export const withClient = <A, R>(
   flags: ClientFlags,
@@ -265,10 +243,6 @@ export const withClient = <A, R>(
     );
 
     const config = yield* loadConfig(flags.config);
-
-    if (config.sshWarning !== undefined) {
-      yield* Console.error(config.sshWarning);
-    }
 
     const client = yield* Client.make(config.connection, {
       timeout: Option.getOrUndefined(Option.map(timeout, Duration.seconds)),

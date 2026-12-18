@@ -12,8 +12,6 @@ export * from "./release.ts";
 
 export * from "./setup.ts";
 
-export * from "./ssh.ts";
-
 export * from "./describe.ts";
 
 export * from "./sizes.ts";

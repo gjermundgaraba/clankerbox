@@ -1,13 +1,12 @@
 import type { Report } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { accepts } from "@gjermundgaraba/clankerbox-host/testing";
 import {
   GuestUnavailable,
   Internal,
   retryable,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { DateTime, Duration, Effect, Logger, Option, Schedule } from "effect";
+import { DateTime, Duration, Effect, Option, Schedule } from "effect";
 import { expect, vi } from "vite-plus/test";
 
 import { machineChart } from "../src/machine-chart.ts";
@@ -18,9 +17,7 @@ import {
   at,
   callsTo,
   clientOf,
-  createWithLogin,
   eventually,
-  patched,
   pause,
   plane,
   request,
@@ -68,14 +65,6 @@ const killedPlane = (options?: Parameters<typeof plane>[0]) =>
 
 const counted = (calls: readonly string[], call: string) =>
   calls.filter((seen) => seen === call).length;
-
-const heard = (lines: string[]) =>
-  Logger.make(({ message }) => {
-    lines.push(String(message));
-  });
-
-const adoptsOf = (lines: readonly string[], name: string) =>
-  lines.filter((line) => line.startsWith(`adopt ${name}: `)).length;
 
 const unsent = (
   store: Started["store"],
@@ -218,18 +207,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a control plane killed after a make's running report holds the make's handle in its row at restart, and finishes on that machine",
     () =>
       Effect.gen(function* () {
-        const { client, asking, fake, restart, first } = yield* killedPlane();
-
-        yield* createWithLogin(client);
+        const { asking, fake, restart, first } = yield* killedPlane();
 
         const preparing = fake.holdNext("exec");
 
         const {
           machine: { id: copy },
-        } = yield* asking.createMachine({
-          ...request,
-          snapshot: "keyed",
-        });
+        } = yield* asking.createMachine(request);
 
         yield* preparing.entered;
 
@@ -672,7 +656,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, first, fake, planned, restart } = yield* killedPlane();
         const [host] = planned.hosts;
 
-        const { id: dev } = yield* createWithLogin(client);
+        const {
+          machine: { id: dev },
+        } = yield* client.createMachine(request);
+
         fake.calls.length = 0;
 
         const source = Option.getOrThrow(yield* first.store.findMachine(dev));
@@ -682,13 +669,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           name: "copy",
           instance: "unsent",
           handle: undefined,
-          endpoint: undefined,
           state: "making.due",
           prepared: false,
-          hostKey: undefined,
         });
         yield* unsent(first.store, host!.operations.boot, "copy", "unknown");
-        yield* client.deleteSnapshot({ id: "keyed" });
+        yield* client.deleteSnapshot({ id: request.snapshot });
 
         const second = yield* restart;
 
@@ -697,7 +682,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ({ phase }) => ["settled", "failed"].includes(phase)
         );
 
-        yield* eventually(second.store.copies, (copies) => copies.length === 1);
+        yield* eventually(second.store.copies, (copies) => copies.length === 0);
 
         expect([...at(copy), copy.error]).toStrictEqual([
           "running",
@@ -778,130 +763,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         host!.fake.calls.filter((call) => call === `stop ${dev}`)
       ).toHaveLength(2);
     })
-  );
-
-  it.effect(
-    "a relayed host that restarts is told the machines it holds, once, and reaches each again where its row says",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* running({
-          recheck: Duration.millis(50),
-          runtime: { runtime: { relayed: true } },
-        });
-
-        const client = yield* clientOf(served.url);
-        const [host] = served.hosts;
-
-        const made = yield* createWithLogin(client);
-
-        host!.fake.calls.length = 0;
-        yield* restartedHost(host!);
-        yield* eventually(
-          Effect.sync(() => [...host!.fake.calls]),
-          (calls) => calls.includes(`relay ${made.id}`)
-        );
-        yield* Effect.sleep(Duration.millis(200));
-
-        const read = yield* client.getMachine({ id: made.id });
-
-        expect(
-          host!.fake.calls.filter((call) => call.startsWith("relay"))
-        ).toStrictEqual([`relay ${made.id}`]);
-        expect(read.ssh).toStrictEqual(made.ssh);
-        expect(yield* accepts(made.ssh?.port ?? 0)).toBe(true);
-      })
-  );
-
-  it.effect(
-    "a published host that restarts is told the machines it holds once",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* running({ recheck: Duration.millis(50) });
-        const client = yield* clientOf(served.url);
-        const [host] = served.hosts;
-        yield* seed(client);
-        const lines: string[] = [];
-
-        const {
-          machine: { id: dev },
-        } = yield* client.createMachine(request);
-
-        yield* restartedHost(host!, { logger: heard(lines) });
-        yield* eventually(
-          Effect.sync(() => adoptsOf(lines, dev)),
-          (adopts) => adopts > 0
-        );
-        yield* Effect.sleep(Duration.millis(300));
-
-        expect(adoptsOf(lines, dev)).toBe(1);
-      })
-  );
-
-  it.effect(
-    "a host that restarts while its runtime can't find one machine has every other row filled at once, and is adopted again until it finds that one, then no more",
-    () =>
-      Effect.gen(function* () {
-        const served = yield* running({ recheck: Duration.millis(50) });
-        const client = yield* clientOf(served.url);
-        const [host] = served.hosts;
-        yield* seed(client);
-        const lines: string[] = [];
-
-        const handleOf = (name: string) =>
-          Effect.map(served.store.findMachine(name), (found) =>
-            Option.getOrUndefined(Option.map(found, ({ handle }) => handle))
-          );
-
-        const {
-          machine: { id: ok },
-        } = yield* client.createMachine(request);
-
-        const {
-          machine: { id: broken },
-        } = yield* client.createMachine(request);
-
-        const before = [yield* handleOf(ok), yield* handleOf(broken)];
-
-        for (const name of [ok, broken]) {
-          yield* patched(served.store, name, { handle: undefined });
-        }
-
-        host!.fake.failFind(
-          broken,
-          new Internal({ message: "database is locked" })
-        );
-        yield* restartedHost(host!, { logger: heard(lines) });
-
-        const okHandle = yield* eventually(
-          handleOf(ok),
-          (handle) => handle !== undefined
-        );
-
-        yield* eventually(
-          Effect.sync(() => adoptsOf(lines, broken)),
-          (adopts) => adopts > 2
-        );
-
-        const unfound = yield* handleOf(broken);
-
-        host!.fake.mendFind(broken);
-
-        const recovered = yield* eventually(
-          handleOf(broken),
-          (handle) => handle !== undefined
-        );
-
-        const adopted = adoptsOf(lines, broken);
-
-        yield* Effect.sleep(Duration.millis(300));
-
-        expect([okHandle, unfound, recovered]).toStrictEqual([
-          before[0],
-          undefined,
-          before[1],
-        ]);
-        expect(adoptsOf(lines, broken)).toBe(adopted);
-      })
   );
 
   it.effect(

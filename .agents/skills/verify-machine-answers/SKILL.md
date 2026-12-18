@@ -1,6 +1,6 @@
 ---
 name: verify-machine-answers
-description: Model-check, with TLA+ and TLC, that a clankerbox machine request's answer is true under every interleaving of concurrent requests, a control plane crash, a host restart, a partition and lost, repeated or late delivery of operations. Use when a change touches apps/server/src/chart.ts, machine-chart.ts, machines.ts, driver.ts, operations.ts, the store's advance, apps/host/src/operations.ts, apps/host/src/recheck.ts, or the SDK client's wait, before calling it done.
+description: Model-check, with TLA+ and TLC, that a clankerbox machine request's answer is true under every interleaving of concurrent requests, a control plane crash, a host restart, a partition and lost, repeated or late delivery of operations. Use when a change touches apps/server/src/chart.ts, machine-chart.ts, machines.ts, driver.ts, operations.ts, the store's advance, apps/host/src/operations.ts, or the SDK client's wait, before calling it done.
 ---
 
 # Verify machine answers
@@ -114,7 +114,7 @@ A pass covers this scope, and only it:
 - **The table holds what the model holds of a row**: its leaf, wish, `prepared`
   and whether it has an error, and a make's report that it prepared the
   machine. A key it lacks is an event the chart leaves unhandled. `resize`,
-  `ran`, `adopted`, a report's `fallback` and the rest of what a report
+  `ran`, a report's `fallback` and the rest of what a report
   tells rest on `machine-chart.test.ts`.
 - **`MachineAnswers.cfg`**: one client beside the creator, with one of each
   fault: a step or read that fails, a control plane crash, a partition, a host
@@ -208,7 +208,7 @@ Each model part stands for this code:
 | `Send`, `Cut`                    | `apps/server/src/operations.ts` `poll`                                     |
 | `Collect`                        | `machine-chart.ts` `reported`, `lost`; `machines.ts` `following`; `operations.ts` `poll`, `collect`; `store.advance` |
 | `Deliver`, `Repeat`, `Lose`      | `apps/host/src/operations.ts` `run`, its boot and sequence fence           |
-| `HostStep`, `HostFail`           | `apps/host/src/operations.ts` `perform`, and `claimed`, `made` for a make, which may report it prepared |
+| `HostStep`, `HostFail`           | `apps/host/src/operations.ts` `perform`, and `made` for a make, which may report it prepared |
 | `HostCancel`                     | `apps/host/src/operations.ts` `cancel`, `ended`                            |
 | `HostRestart`                    | a new process: `Operations.boot`, empty `entries` and `scopes`             |
 | `Crash`, `Revive`                | a new process: the store stays, `creates` goes; `machines.ts` start-up     |

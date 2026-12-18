@@ -9,8 +9,6 @@ import type { FileSystem, Path } from "effect";
 import type { HttpServer } from "effect/http";
 
 import * as Operations from "../operations.ts";
-import * as Relay from "../platform/relay.ts";
-import * as Reach from "../reach.ts";
 import type { CannotStart, Runtime } from "../runtime.ts";
 import type { HostSettings } from "../settings.ts";
 import { routes } from "./routes.ts";
@@ -37,13 +35,11 @@ export const hostLayer = <E, R>(
   runtime: Layer.Layer<Runtime, E, R>,
   listen: Listener
 ): Layer.Layer<
-  HttpServer.HttpServer | Operations.Operations | Reach.Reaches | Runtime,
+  HttpServer.HttpServer | Operations.Operations | Runtime,
   HostError | CannotStart | E,
   R | FileSystem.FileSystem | Path.Path
 > =>
   serve("host", listen, routes(config), refuseUnrouted).pipe(
     Layer.provideMerge(Operations.layer(config)),
-    Layer.provideMerge(Reach.layer(config.publishAddress, config.machinePorts)),
-    Layer.provide(Relay.layer),
     Layer.provideMerge(runtime)
   );

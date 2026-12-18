@@ -5,7 +5,6 @@ import {
   describeIssues,
   HostId,
   Invalid,
-  readAuthorizedKeys,
   Client,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, FileSystem, Path, Schema, Tuple } from "effect";
@@ -22,7 +21,6 @@ const member = { id: HostId, draining: Schema.optionalKey(Schema.Boolean) };
 const ServerConfigFile = Schema.Struct({
   listen: ListenerFile,
   stateDir: Schema.String,
-  authorizedKeys: Schema.String,
   hookTimeout: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   hosts: Schema.Array(
     Client.ConnectionFile.mapMembers(Tuple.map(Schema.fieldsAssign(member)))
@@ -93,9 +91,6 @@ export const loadConfig = (
       ),
       recheck: defaultRecheck,
       failedRowsLast: defaultFailedRowsLast,
-      authorizedKeys: yield* readAuthorizedKeys(
-        relative(decoded.authorizedKeys)
-      ),
       hookTimeoutSeconds: decoded.hookTimeout ?? defaultHookTimeoutSeconds,
     };
   });

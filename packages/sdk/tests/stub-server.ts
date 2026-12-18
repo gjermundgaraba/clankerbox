@@ -48,10 +48,6 @@ type MachineStep = Step<Machine, Phase>;
 
 export type BuildStep = Step<SnapshotOperation, SnapshotOperation["status"]>;
 
-export type Refusals = {
-  readonly [N in Client.ServerAction]?: Answered<N>;
-};
-
 export interface StubServerOptions {
   readonly bases?: readonly string[];
   readonly runtimeVersion?: string;
@@ -61,7 +57,9 @@ export interface StubServerOptions {
   readonly snapshots?: readonly Snapshot[];
   readonly operations?: readonly SnapshotOperation[];
   readonly savedCreate?: MachineOperation;
-  readonly refuse?: Refusals;
+  readonly refuse?: {
+    readonly [N in Client.ServerAction]?: Answered<N>;
+  };
   readonly answerAfter?: {
     readonly [N in Client.ServerAction]?: Duration.Duration;
   };

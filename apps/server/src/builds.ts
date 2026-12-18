@@ -42,7 +42,6 @@ export const effectiveBuild = (
     diskGiB,
   }: Sizes & Pick<MachineRow, "source" | "platform">,
   setup: Setup | undefined,
-  authorizedKeys: string,
   digest: (input: string) => string
 ) =>
   digest(
@@ -58,7 +57,6 @@ export const effectiveBuild = (
       setup === undefined
         ? null
         : (setup.timeoutSeconds ?? defaultSetupTimeoutSeconds),
-      authorizedKeys,
     ])
   );
 

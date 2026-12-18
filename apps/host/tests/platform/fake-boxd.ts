@@ -134,8 +134,6 @@ export const fakeBoxd = Effect.fnUntraced(function* (dir: string) {
   const root = (id: string) => path.join(dir, "disks", id);
   const bin = writeStubs(dir);
   furnish(root(image), bin);
-  mkdirSync(path.join(root(image), "etc/ssh"));
-  writeFileSync(path.join(root(image), "etc/ssh/ssh_host_ed25519_key"), "");
   writeFileSync(
     path.join(root(image), "etc/passwd"),
     "root:x:0:0:root:/root:/bin/sh\n"

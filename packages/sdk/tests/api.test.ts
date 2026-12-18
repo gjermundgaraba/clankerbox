@@ -5,11 +5,10 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
   Http,
   Invalid,
-  PublicKeys,
+  IpAddress,
   version,
   versionHeader,
 } from "../src/index.ts";
-import { operatorKey } from "./keys.ts";
 import { stubServer } from "./stub-server.ts";
 import type { StubServer } from "./stub-server.ts";
 
@@ -139,67 +138,15 @@ describe("api", () => {
     expect(answer.body).not.toContain(marker);
   });
 
-  const decodeKeys = Schema.decodeUnknownExit(PublicKeys);
+  it("an IP address accepts bare IPv4 and IPv6 literals, not hostnames", () => {
+    const isAddress = Schema.is(IpAddress);
 
-  it.each([
-    ["an ed25519", operatorKey],
-    ["an RSA", "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQExample me@laptop"],
-    [
-      "an ecdsa-sha2-nistp256",
-      "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYExample=",
-    ],
-    [
-      "a hardware sk-ssh-ed25519@openssh.com",
-      "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tExample== yubikey",
-    ],
-    [
-      "a hardware sk-ecdsa-sha2-nistp256@openssh.com",
-      "sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20Example",
-    ],
-    [
-      "an ssh-ed25519-cert-v01@openssh.com certificate",
-      "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tExample me",
-    ],
-    [
-      "an ecdsa-sha2-nistp256-cert-v01@openssh.com certificate",
-      "ecdsa-sha2-nistp256-cert-v01@openssh.com AAAAKGVjZHNhLXNoYTItbmlzdHAyNTYtY2VydC12MDFAb3BlbnNzaC5jb20Example",
-    ],
-  ] as const)(
-    "authorized keys take %s public key, as a .pub file holds it",
-    (_kind, key) => {
-      expect(decodeKeys(`${key}\n`)._tag).toBe("Success");
+    for (const address of ["100.64.0.7", "fd7a:115c:a1e0::7", "::1"]) {
+      expect(isAddress(address), address).toBe(true);
     }
-  );
 
-  it("authorized keys take blank lines, so two .pub files concatenated are one value", () => {
-    const rsa = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQExample me@laptop";
-
-    expect(decodeKeys(`${operatorKey}\n\n${rsa}\n\n`)._tag).toBe("Success");
-    expect(decodeKeys(`${operatorKey}\n${rsa}`)._tag).toBe("Success");
-  });
-
-  it.each([
-    [
-      "an OpenSSH private key",
-      "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----\n",
-    ],
-    [
-      "a PEM private key",
-      "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n",
-    ],
-    [
-      "a PuTTY key",
-      "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nPrivate-Lines: 1\nAAAAIExample\n",
-    ],
-    ["a .netrc", "machine example.com login me password hunter2\n"],
-    ["a key line with authorized_keys options", `restrict ${operatorKey}\n`],
-    [
-      "a public key followed by anything else",
-      `${operatorKey}\nmachine example.com login me\n`,
-    ],
-    ["an empty file", ""],
-    ["blank lines alone", "\n \n"],
-  ] as const)("authorized keys refuse %s", (_what, text) => {
-    expect(decodeKeys(text)._tag).toBe("Failure");
+    for (const address of ["example.com", "localhost", "100.64.0.7 ", ""]) {
+      expect(isAddress(address), address).toBe(false);
+    }
   });
 });

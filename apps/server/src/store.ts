@@ -7,7 +7,6 @@ import {
   HostError,
   Labels,
   NotFound,
-  SshEndpoint,
   RuntimeName,
   Sizes,
   Unasked,
@@ -139,14 +138,12 @@ export const Facts = Schema.Struct({
   handle: UndefinedFromNull(Handle),
   runtime: RuntimeName,
   labels: UndefinedFromNull(Schema.fromJsonString(Labels)),
-  endpoint: UndefinedFromNull(Schema.fromJsonString(SshEndpoint)),
   desired: Desired.pick(["running", "stopped"]),
   prepared: Schema.BooleanFromBit,
   resize: UndefinedFromNull(Schema.fromJsonString(Sizes)),
   reservedMiB: UndefinedFromNull(Schema.Int),
   source: Schema.fromJsonString(Source),
   owner: UndefinedFromNull(Schema.String),
-  hostKey: UndefinedFromNull(Schema.String),
   undoneAt: UndefinedFromNull(Schema.DateTimeUtcFromString),
   boots: Schema.Int,
   booting: Schema.BooleanFromBit,
@@ -164,7 +161,6 @@ export type Peer = Pick<
   | "memoryMiB"
   | "reservedMiB"
   | "diskGiB"
-  | "endpoint"
   | "state"
 >;
 
@@ -356,13 +352,6 @@ export interface Interface {
     resource: K,
     name: string
   ) => Effect.Effect<Option.Option<OperationOn<K>>, Internal>;
-  readonly hostBoot: (
-    host: string
-  ) => Effect.Effect<Option.Option<string>, Internal>;
-  readonly recordBoot: (
-    host: string,
-    boot: string
-  ) => Effect.Effect<void, Internal>;
 }
 
 export class Store extends Context.Service<Store, Interface>()(

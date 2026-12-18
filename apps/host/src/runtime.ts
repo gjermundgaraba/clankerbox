@@ -169,14 +169,6 @@ export const missingCopy = (
     copy: copy.name,
   });
 
-export type Dial = (
-  input: Stream.Stream<Uint8Array>
-) => Stream.Stream<Uint8Array, RuntimeError>;
-
-export type Reach =
-  | { readonly _tag: "published" }
-  | { readonly _tag: "relayed"; readonly dial: (machine: Target) => Dial };
-
 export interface Admission {
   readonly admit: (activation: Activation) => Effect.Effect<void, RoomError>;
 }
@@ -195,7 +187,6 @@ export interface SharedCopies {
   readonly make: (
     machine: Identity & Sizes,
     copy: Verified,
-    port: number,
     progress: Progress
   ) => Effect.Effect<
     Made,
@@ -207,7 +198,6 @@ export interface Interface {
   readonly shared?: SharedCopies;
   readonly traits: RuntimeTraits;
   readonly version: string;
-  readonly reach: Reach;
   readonly checkSize: (sizes: Sizes) => Unsizable | undefined;
   readonly admission: Admission | undefined;
   readonly find: (
@@ -224,8 +214,7 @@ export interface Interface {
   ) => Effect.Effect<readonly Reading[], RuntimeError>;
   readonly make: (
     machine: Identity & Sizes,
-    origin: Origin,
-    hostSshPort: number
+    origin: Origin
   ) => Effect.Effect<
     Made,
     RoomError | StateError | Unsizable | Invalid | GuestUnavailable

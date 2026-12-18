@@ -39,7 +39,6 @@ import {
   ramBudget,
 } from "../../../src/platform/smolvm/smolvm.ts";
 import type { Probes, Settings } from "../../../src/platform/smolvm/smolvm.ts";
-import * as Reach from "../../../src/reach.ts";
 import { Runtime } from "../../../src/runtime.ts";
 import type {
   Held,
@@ -87,10 +86,6 @@ const callsEnded: Probes = {
   uid: 0,
   ended: () => Effect.succeed(true),
   firstAclHolder: () => Effect.undefined,
-};
-
-const everyPortFree: Reach.RelaysInterface = {
-  bind: () => Effect.succeedSome(() => Effect.void),
 };
 
 const runtimeOf = (
@@ -149,12 +144,6 @@ const status = (state: string): Reply => ({
     name: "cbx-dev-01234567",
     state,
     cpus: 2,
-    ports: 1,
-    ...(state === "running" && {
-      published_ports: [
-        { host: 10_000, guest: 22, guest_listening: "listening" },
-      ],
-    }),
   }),
 });
 
@@ -175,7 +164,6 @@ const heldBy = (pid: number): Reply => ({
     state: "stopped",
     pid,
     cpus: 2,
-    ports: 1,
   }),
 });
 
@@ -263,7 +251,6 @@ layer(NodeServices.layer)((it) => {
               SMOLVM_VM_USE_SCOPE: "1",
               SMOLVM_OOM_VICTIM_ORDER: "0",
               SMOLVM_USAGE: "0",
-              SMOLVM_PUBLISH_ADDR: "100.64.0.10",
               SMOLVM_EGRESS_FLOOR: "strict",
               NO_COLOR: "1",
             },
@@ -547,13 +534,13 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "create makes the machine with its sizes and published port, then boots it",
+    "create makes the machine with its sizes and private networking, then boots it",
     () =>
       Effect.gen(function* () {
         const spawner = scripted(() => {});
         const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-        yield* runtime.make(machine, fromImage, 10_000);
+        yield* runtime.make(machine, fromImage);
 
         expect(smolvmArgs(spawner.calls)).toStrictEqual([
           [
@@ -570,8 +557,6 @@ layer(NodeServices.layer)((it) => {
             "--net",
             "--net-backend",
             "virtio-net",
-            "-p",
-            "10000:22",
             "--storage",
             "20",
           ],
@@ -593,11 +578,10 @@ layer(NodeServices.layer)((it) => {
         const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
         const error = yield* Effect.flip(
-          runtime.make(
-            machine,
-            { _tag: "image", image: "mirror.gcr.io/library/ubuntu@sha256:00" },
-            10_000
-          )
+          runtime.make(machine, {
+            _tag: "image",
+            image: "mirror.gcr.io/library/ubuntu@sha256:00",
+          })
         );
 
         expect(error._tag).toBe("Internal");
@@ -1391,8 +1375,6 @@ layer(NodeServices.layer)((it) => {
     instance: "abcdefabcdefabcdefabcdefabcdefab",
   });
 
-  const copyPort = 10_001;
-
   it.effect("a later smolvm release starts and reports its version", () =>
     Effect.gen(function* () {
       const runtime = yield* runtimeOf(
@@ -1459,7 +1441,7 @@ layer(NodeServices.layer)((it) => {
         const model = smolvmModel();
         const runtime = yield* runtimeOf(yield* prepared(), model.spawner);
 
-        model.vms.set("other", { state: "migrating", forwards: [] });
+        model.vms.set("other", { state: "migrating" });
 
         yield* admitOn(runtime)({
           action: "createMachine",
@@ -1498,7 +1480,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a stopped builder packs its workspace without booting, and a new machine boots from the pack at its own sizes and port",
+    "a stopped builder packs its workspace without booting, and a new machine boots from the pack at its own sizes",
     () =>
       Effect.gen(function* () {
         const model = smolvmModel();
@@ -1509,7 +1491,6 @@ layer(NodeServices.layer)((it) => {
 
         model.vms.set(machineName(machine), {
           state: "stopped",
-          forwards: ["10000:22"],
         });
 
         const handle = yield* runtime.publish(machine, buildRef);
@@ -1518,8 +1499,7 @@ layer(NodeServices.layer)((it) => {
 
         yield* runtime.make(
           { ...copy, memoryMiB: 1024 },
-          fromCopy({ ...buildRef, handle }),
-          copyPort
+          fromCopy({ ...buildRef, handle })
         );
 
         expect(handle).toBe(buildRef.handle);
@@ -1533,7 +1513,6 @@ layer(NodeServices.layer)((it) => {
         ).toStrictEqual(["machine create", "machine start"]);
         expect(model.vms.get(machineName(copy))).toStrictEqual({
           state: "running",
-          forwards: ["10001:22"],
           sizes: { "--cpus": 2, "--mem": 1024, "--storage": 20 },
           unpacked: "cbx-dev-01234567",
         });
@@ -1550,7 +1529,7 @@ layer(NodeServices.layer)((it) => {
       const settings = yield* prepared();
       const runtime = yield* runtimeOf(settings, model.spawner);
 
-      model.vms.set(machineName(machine), { state: "stopped", forwards: [] });
+      model.vms.set(machineName(machine), { state: "stopped" });
       model.faults.reply = ({ args }) =>
         args[0] === "pack" ? locked : undefined;
 
@@ -1601,41 +1580,32 @@ layer(NodeServices.layer)((it) => {
   );
 });
 
-const withoutHandle = (name: string, port: number): MachineRef => ({
+const withoutHandle = (name: string): MachineRef => ({
   name,
   instance: name.padEnd(32, "0"),
   cpu: 1,
   memoryMiB: 1024,
   diskGiB: 10,
-  port,
 });
 
 const operationsOver = (runtime: Interface) =>
-  Layer.build(
-    Operations.layer({
-      id: "smolvm",
-      bases: new Map([["ubuntu", image]]),
-    }).pipe(
-      Layer.provide(Reach.layer("127.0.0.1", { first: 10_100, last: 10_109 })),
-      Layer.provideMerge(Layer.succeed(Runtime, runtime)),
-      Layer.provide(Layer.succeed(Reach.Relays, everyPortFree))
-    )
-  ).pipe(Effect.map(Context.get(Operations.Operations)));
+  Operations.make({ id: "smolvm", bases: new Map([["ubuntu", image]]) }).pipe(
+    Effect.provideService(Runtime, runtime)
+  );
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "a host whose smolvm can't read the status of one machine with no handle reads the others, counts its capacity, makes another machine and adopts the rest",
+    "a host whose smolvm can't read the status of one machine with no handle reads the others, counts its capacity and makes another machine",
     () =>
       Effect.gen(function* () {
         const model = smolvmModel();
         const runtime = yield* runtimeOf(yield* prepared(), model.spawner);
-        const dev = withoutHandle("dev", 10_000);
-        const two = withoutHandle("two", 10_001);
+        const dev = withoutHandle("dev");
+        const two = withoutHandle("two");
 
         for (const each of [dev, two]) {
           model.vms.set(machineName(each), {
             state: "running",
-            forwards: [`${each.port}:22`],
           });
         }
 
@@ -1663,7 +1633,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const read = yield* operations.read([dev, two]);
         const capacity = yield* operations.capacity([dev, two]);
-        const adopted = yield* operations.adopt([dev, two]);
 
         const before = model.spawner.calls.length;
 
@@ -1710,7 +1679,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               base: "ubuntu",
               binding: createHash("sha256").update(image).digest("hex"),
             },
-            taken: [10_000, 10_001],
             machines: [dev, two],
           },
         });
@@ -1729,10 +1697,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           unread: ["two"],
           limit: 4096,
         });
-        expect([
-          adopted.adopted.map(({ name, handle }) => [name, handle]),
-          adopted.unresolved,
-        ]).toStrictEqual([[["dev", machineName(dev)]], ["two"]]);
         expect([made.status, made.error]).toStrictEqual(["done", undefined]);
         expect(
           model.vms.has(

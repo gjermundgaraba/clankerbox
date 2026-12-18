@@ -71,10 +71,7 @@ describe("machines", () => {
       })
     );
 
-    const held = machine("dev", {
-      ssh: { user: "admin", host: "100.64.0.7", port: 10_022 },
-      hostKey: "ssh-ed25519 AAAAexample",
-    });
+    const held = machine("dev");
 
     const failing = machine("other", {
       phase: "failed",
@@ -85,7 +82,7 @@ describe("machines", () => {
     });
 
     it.effect(
-      "machines shows sizes with their units, marks a failed machine, and leaves the SSH login to get",
+      "machines shows sizes with their units and marks a failed machine",
       () =>
         Effect.gen(function* () {
           const dir = yield* scratch;
@@ -133,7 +130,7 @@ describe("machines", () => {
     );
 
     it.effect(
-      "get reads one machine a field a line, with what it was asked to be, its last error and its host key",
+      "get reads one machine a field a line, with what it was asked to be and its last error",
       () =>
         Effect.gen(function* () {
           const dir = yield* scratch;
@@ -165,25 +162,17 @@ describe("machines", () => {
               ["DISK", "10G"],
               ["DESIRED", "running"],
               ["PHASE", "settled"],
-              ["SSH", "admin@100.64.0.7:10022"],
               ["ERROR", "-"],
-              ["HOST_KEY", "ssh-ed25519 AAAAexample"],
             ])
           );
           expect(yield* fields("other")).toStrictEqual(
             expect.arrayContaining([
               ["STATE", "running (failed)"],
               ["PHASE", "failed"],
-              ["SSH", "-"],
               ["ERROR", "ScriptFailed: preparation exited 3"],
-              ["HOST_KEY", "-"],
             ])
           );
-          expect(JSON.parse(json.stdout)).toMatchObject({
-            id: "dev",
-            ssh: held.ssh,
-            hostKey: held.hostKey,
-          });
+          expect(JSON.parse(json.stdout)).toMatchObject({ id: "dev" });
           expect([
             gone.code,
             decodeJsonError(gone.stdout).error.tag,

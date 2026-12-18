@@ -123,10 +123,8 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
 
 ## Tests
 
-- Every port a test of any package listens on is in one table, the host's
-  `tests/port-slot.ts`, and each test file that loads it claims a slot of its
-  own, since test files run at once and a port one file's machine frees is
-  free for another's to take.
+- Let the OS choose test ports at bind time. Test files run together; a port
+  checked free before a bind can be taken by another test.
 - Each runtime passes `apps/host/tests/runtime-contract.ts` over its own fake
   provider.
 - `vp run test:live` in `apps/host`, with
@@ -186,9 +184,8 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   from the world rides on its event. Fibers do what takes time, and tell the
   chart what they found as an event. A leaf's name is stored.
 - **A machine's row is intent and progress; the VM is always read.** The row
-  keeps what was asked (`desired`), its chart's leaf (`state`), and the progress
-  no runtime can tell again (`prepared`, the host key, the `handle` and the
-  `endpoint`). What the VM is doing is read from its host, never stored. A
+  keeps what was asked (`desired`), its chart's leaf (`state`), and progress
+  such as `prepared` and the `handle`. What the VM is doing is read from its host, never stored. A
   request takes the row out of rest in the write that records it, and a client
   waits by reading.
 - **The wire says whether a 503 may have run.** A server site that refuses

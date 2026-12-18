@@ -3,11 +3,9 @@ import path from "node:path";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { hostKeySetup } from "@gjermundgaraba/clankerbox-host/testing";
-import { readAuthorizedKeys, readToken } from "@gjermundgaraba/clankerbox-sdk";
+import { readToken } from "@gjermundgaraba/clankerbox-sdk";
 import { http } from "@gjermundgaraba/clankerbox-sdk/node";
 import { mkdir, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
 import { Console, Duration, Effect, FileSystem, Layer, Logger } from "effect";
 
 import { serverLayer } from "../src/composition/server.ts";
@@ -30,11 +28,11 @@ const parsed = () => {
 };
 
 const webRecipe = (run: string) => `#!/bin/sh
-${hostKeySetup}echo web-recipe >"${run}/recipe-ran"
+echo web-recipe >"${run}/recipe-ran"
 `;
 
 const slowRecipe = (run: string) => `#!/bin/sh
-${hostKeySetup}touch "${run}/setup-began"
+touch "${run}/setup-began"
 while [ ! -e "${run}/setup-go" ]; do sleep 0.05; done
 echo slow-recipe >"${run}/recipe-ran"
 `;
@@ -106,18 +104,11 @@ const serve = Effect.gen(function* () {
     memberOf(run)
   );
 
-  const keys = path.join(run, "server-keys.pub");
-
-  if (!(yield* fs.exists(keys))) {
-    yield* write(keys, `${operatorKey}\n`);
-  }
-
   const settings = {
     stateDir: path.join(run, "server-state"),
     hosts,
     recheck: Duration.seconds(2),
     failedRowsLast: defaultFailedRowsLast,
-    authorizedKeys: yield* readAuthorizedKeys(keys),
     hookTimeoutSeconds: defaultHookTimeoutSeconds,
   };
 

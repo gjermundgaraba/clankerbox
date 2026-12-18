@@ -1,19 +1,18 @@
-import type { Adopted, MachineState } from "@clankerbox/host-contract";
+import type { MachineState } from "@clankerbox/host-contract";
 import type {
   Internal,
   Unreported,
   Usage,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { Cause, DateTime, Effect, Option } from "effect";
+import { Cause, DateTime, Effect } from "effect";
 import type { Duration } from "effect";
 
-import { advancing } from "./chart.ts";
 import { unread } from "./hosts.ts";
 import type { Fresh, Interface as Hosts } from "./hosts.ts";
 import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { readStates } from "./machine-view.ts";
-import { charged, mayHoldVm, refOf } from "./steps.ts";
+import { charged, mayHoldVm } from "./steps.ts";
 import type { Interface as Store } from "./store.ts";
 
 export interface CapacityRead {
@@ -80,76 +79,13 @@ export const capacity = (
     return { usage: usage.flat(), unreported };
   });
 
-const holding = (store: Store, { name, ...reach }: Adopted) =>
-  advancing(store, machineChart)(name, { type: "adopted", ...reach });
-
-const adopted = (store: Store, hosts: Hosts, host: string, boot: string) =>
-  Effect.gen(function* () {
-    const known = yield* store.hostBoot(host);
-
-    if (Option.contains(known, boot)) {
-      return;
-    }
-
-    const rows = yield* store.machines;
-
-    const told = yield* hosts
-      .call(host, (api) =>
-        api.adoptMachines({
-          machines: rows
-            .filter(
-              (found) =>
-                found.host === host &&
-                machineChart.stageOf(found.state) === "made"
-            )
-            .map(refOf),
-        })
-      )
-      .pipe(
-        Effect.tap(({ adopted: held }) =>
-          Effect.forEach(held, (each) => holding(store, each))
-        ),
-        Effect.flatMap(({ unresolved }) =>
-          unresolved.length === 0
-            ? Effect.succeed(true)
-            : Effect.as(
-                Effect.logWarning(
-                  `host ${host} couldn't find ${unresolved.join(", ")}, so the next recheck gives it its machines again`
-                ),
-                false
-              )
-        ),
-        Effect.catch(({ message }) =>
-          Effect.as(
-            Effect.logWarning(
-              `couldn't give host ${host} its machines, so the next recheck tries again: ${message}`
-            ),
-            false
-          )
-        )
-      );
-
-    if (told) {
-      yield* store.recordBoot(host, boot);
-    }
-  });
-
 export const recheckHosts = (
   store: Store,
   hosts: Hosts,
   failedRowsLast: Duration.Duration
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
-    const reached = yield* hosts.reachAll;
-
-    yield* Effect.forEach(
-      reached,
-      ({ member, info }) =>
-        info === undefined
-          ? Effect.void
-          : adopted(store, hosts, member.id, info.boot),
-      { discard: true }
-    );
+    yield* hosts.reachAll;
 
     const now = yield* DateTime.now;
 

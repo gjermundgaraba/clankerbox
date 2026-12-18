@@ -16,15 +16,12 @@ import {
   symlink,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
 import { Deferred, Effect, Exit, Fiber, Logger, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
 import { connected } from "../src/connection.ts";
 import {
-  addMissingKeys,
-  hostKeyIn,
   identityScript,
   leave,
   newIdentity,
@@ -63,7 +60,7 @@ const prepare = (
       "/bin/sh",
       [
         "-c",
-        `${identityScript}\n${rotateScript}\nset -- machine\n${startScript}`,
+        `${identityScript}\n${rotateScript}\n${startScript}`,
         "prepare",
         instance,
         "dev",
@@ -180,7 +177,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ].join("\n");
 
         const error = yield* Effect.flip(
-          runSetup(guest, machine, { script, timeoutSeconds: 30 }, undefined)
+          runSetup(guest, machine, { script, timeoutSeconds: 30 })
         );
 
         const copy = (yield* readFile(
@@ -197,7 +194,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* isMissing(copy)).toBe(true);
 
         const ok = yield* Effect.exit(
-          runSetup(guest, machine, { script: "#!/bin/sh\ntrue\n" }, undefined)
+          runSetup(guest, machine, { script: "#!/bin/sh\ntrue\n" })
         );
 
         expect(Exit.isSuccess(ok)).toBe(true);
@@ -212,19 +209,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const root = fake.root(machine.name) ?? "";
         const secret = "token-7c2d5b";
 
-        yield* runSetup(
-          guest,
-          machine,
-          {
-            script: [
-              "#!/bin/sh",
-              `: ${secret}`,
-              `grep -rlF "${secret.slice(0, 6)}""${secret.slice(6)}" "$CLANKERBOX_ROOT" >"$CLANKERBOX_ROOT/holding" || true`,
-              'echo "$0" >"$CLANKERBOX_ROOT/held-at"',
-            ].join("\n"),
-          },
-          undefined
-        );
+        yield* runSetup(guest, machine, {
+          script: [
+            "#!/bin/sh",
+            `: ${secret}`,
+            `grep -rlF "${secret.slice(0, 6)}""${secret.slice(6)}" "$CLANKERBOX_ROOT" >"$CLANKERBOX_ROOT/holding" || true`,
+            'echo "$0" >"$CLANKERBOX_ROOT/held-at"',
+          ].join("\n"),
+        });
 
         const heldAt = (yield* readFile(path.join(root, "held-at"))).trim();
 
@@ -250,14 +242,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           '#!/bin/sh\nprintf "%s|" "$@" >"$CLANKERBOX_ROOT/interpreted"\nexec /bin/sh "$2"\n'
         );
         yield* chmod(interpreter, 0o755);
-        yield* runSetup(
-          guest,
-          machine,
-          {
-            script: `#!${interpreter}  -e  two words \nif [ -x "$0" ]; then echo executable; else echo plain; fi >"$CLANKERBOX_ROOT/mode"\n`,
-          },
-          undefined
-        );
+        yield* runSetup(guest, machine, {
+          script: `#!${interpreter}  -e  two words \nif [ -x "$0" ]; then echo executable; else echo plain; fi >"$CLANKERBOX_ROOT/mode"\n`,
+        });
 
         const [argument, script, rest] = (yield* readFile(
           path.join(root, "interpreted")
@@ -268,12 +255,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(rest).toBe("");
         expect(yield* readFile(path.join(root, "mode"))).toBe("plain\n");
 
-        yield* runSetup(
-          guest,
-          machine,
-          { script: 'echo "$0" >"$CLANKERBOX_ROOT/unshebanged"\n' },
-          undefined
-        );
+        yield* runSetup(guest, machine, {
+          script: 'echo "$0" >"$CLANKERBOX_ROOT/unshebanged"\n',
+        });
 
         expect(
           path.dirname((yield* readFile(path.join(root, "unshebanged"))).trim())
@@ -314,12 +298,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* write(held, "held");
 
           const setup = yield* Effect.forkChild(
-            runSetup(
-              stalled,
-              machine,
-              { script, timeoutSeconds: 1 },
-              undefined
-            ).pipe(Effect.flip)
+            runSetup(stalled, machine, { script, timeoutSeconds: 1 }).pipe(
+              Effect.flip
+            )
           );
 
           yield* Deferred.await(blocked);
@@ -359,7 +340,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           const script = `${shebang}\necho "$0" >"$CLANKERBOX_ROOT/held-at"\nsleep 30\n`;
 
           const cut = yield* Effect.forkChild(
-            runSetup(guest, machine, { script, timeoutSeconds: 60 }, undefined)
+            runSetup(guest, machine, { script, timeoutSeconds: 60 })
           );
 
           const cutAt = (yield* waitFor(heldAt, "\n")).trim();
@@ -376,7 +357,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* remove(heldAt).pipe(Effect.ignore);
 
           const late = yield* Effect.flip(
-            runSetup(guest, machine, { script, timeoutSeconds: 1 }, undefined)
+            runSetup(guest, machine, { script, timeoutSeconds: 1 })
           );
 
           const lateAt = (yield* readFile(heldAt)).trim();
@@ -404,15 +385,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const late = yield* Effect.forkChild(
           Effect.flip(
-            runSetup(
-              guest,
-              machine,
-              {
-                script: `#!/bin/sh\necho "$0" >"$CLANKERBOX_ROOT/held-at"\nsleep 30\n`,
-                timeoutSeconds: 1,
-              },
-              undefined
-            )
+            runSetup(guest, machine, {
+              script: `#!/bin/sh\necho "$0" >"$CLANKERBOX_ROOT/held-at"\nsleep 30\n`,
+              timeoutSeconds: 1,
+            })
           )
         );
 
@@ -453,23 +429,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           '#!/bin/sh\nprintf "%s|" "$@" >"$CLANKERBOX_ROOT/interpreted"\n'
         );
         yield* chmod(interpreter, 0o755);
-        yield* runSetup(
-          guest,
-          machine,
-          { script: `#!${interpreter}  -e  -u * \ntrue\n` },
-          undefined
-        );
+        yield* runSetup(guest, machine, {
+          script: `#!${interpreter}  -e  -u * \ntrue\n`,
+        });
 
         const [first, second, third, script] = (yield* readFile(
           path.join(root, "interpreted")
         )).split("|");
 
-        yield* runSetup(
-          guest,
-          machine,
-          { script: '#!/bin/sh -e -u\necho "$0" >"$CLANKERBOX_ROOT/ran"\n' },
-          undefined
-        );
+        yield* runSetup(guest, machine, {
+          script: '#!/bin/sh -e -u\necho "$0" >"$CLANKERBOX_ROOT/ran"\n',
+        });
 
         expect([first, second, third]).toStrictEqual(["-e", "-u", "*"]);
         expect(path.dirname(script ?? "")).toBe("/dev/fd");
@@ -486,7 +456,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { runtime, machine } = yield* based;
         const argvs: Array<readonly string[]> = [];
         const script = "#!/bin/sh\ntrue setup-value-91c3\n";
-        const keyBody = operatorKey.split(" ")[1] ?? operatorKey;
 
         const recording = connected({
           ...runtime,
@@ -498,14 +467,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         yield* prepareBase(recording, machine);
-        yield* runSetup(recording, machine, { script }, `\n${operatorKey}\n\n`);
-        yield* runSetup(
-          recording,
-          machine,
-          { script: "#!/bin/sh\ntrue\n" },
-          undefined
-        );
-        yield* addMissingKeys(recording, machine, `${operatorKey}\n\n`);
+        yield* runSetup(recording, machine, { script });
         yield* rotate(recording, machine);
         yield* newIdentity(recording, machine);
         yield* prepareGuest(recording, machine);
@@ -515,18 +477,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         for (const argv of argvs) {
           const command = argv.join(" ");
           expect(command).not.toContain("setup-value-91c3");
-          expect(command).not.toContain(keyBody);
           expect(command).not.toContain("admin");
         }
       })
   );
 
   it.effect(
-    "a prepared base has the login user with passwordless sudo and sshd refusing root, however often it is prepared",
+    "a base with sshd gets passwordless sudo for admin and refuses root login without starting sshd",
     () =>
       Effect.gen(function* () {
         const { guest, fake, machine } = yield* based;
         const root = fake.root(machine.name) ?? "";
+        const sshd = path.join(root, "usr/sbin/sshd");
+        yield* mkdir(path.dirname(sshd));
+        yield* write(sshd, "#!/bin/sh\nexit 1\n");
+        yield* chmod(sshd, 0o755);
 
         yield* prepareBase(guest, machine);
 
@@ -537,7 +502,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ]);
 
         yield* prepareBase(guest, machine);
-
+        yield* prepareGuest(guest, machine);
         expect(
           yield* Effect.all([
             readFile(path.join(root, "etc/passwd")),
@@ -574,51 +539,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a setup runs as the login user, in its home, with the step's keys already installed",
-    () =>
-      Effect.gen(function* () {
-        const { guest, fake, machine } = yield* based;
-        const root = fake.root(machine.name) ?? "";
-
-        yield* prepareBase(guest, machine);
-        yield* runSetup(
-          guest,
-          machine,
-          {
-            script: [
-              "#!/bin/sh",
-              'pwd >"$CLANKERBOX_ROOT/setup-cwd"',
-              'cp "$HOME/.ssh/authorized_keys" "$CLANKERBOX_ROOT/keys-seen"',
-            ].join("\n"),
-          },
-          operatorKey
-        );
-
-        expect(yield* readFile(path.join(root, "setup-cwd"))).toBe(
-          `${path.join(root, "home/admin")}\n`
-        );
-        expect(yield* readFile(path.join(root, "keys-seen"))).toBe(
-          `\n${operatorKey}\n`
-        );
-      })
-  );
-
-  it.effect(
     "a setup that runs past its timeout is cut off, without returning any output",
     () =>
       Effect.gen(function* () {
         const { guest, machine } = yield* preparedForSetup;
 
         const error = yield* Effect.flip(
-          runSetup(
-            guest,
-            machine,
-            {
-              script: "#!/bin/sh\necho started\nsleep 30\n",
-              timeoutSeconds: 1,
-            },
-            undefined
-          )
+          runSetup(guest, machine, {
+            script: "#!/bin/sh\necho started\nsleep 30\n",
+            timeoutSeconds: 1,
+          })
         );
 
         expect(error).toMatchObject({ _tag: "ScriptFailed", script: "setup" });
@@ -655,7 +585,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "aaaa1111\n"
         );
         expect(yield* read(where.root, "started")).toBe("dev\n");
-        expect(hostKeyIn(output)).toBeUndefined();
       })
   );
 
@@ -696,27 +625,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     })
   );
 
-  it.effect(
-    "host keys are re-minted after the reseed, and the new public key is printed last",
-    () =>
-      Effect.gen(function* () {
-        const where = yield* guestFiles();
+  it.effect("inherited host keys are replaced after reseeding", () =>
+    Effect.gen(function* () {
+      const where = yield* guestFiles();
 
-        yield* withHostKeys(where.root);
+      yield* withHostKeys(where.root);
 
-        const { code, output } = yield* prepare(where, "aaaa1111");
-        const printed = hostKeyIn(output);
+      const { code, output } = yield* prepare(where, "aaaa1111");
 
-        expect(code, output).toBe(0);
-        expect(yield* calls(where.root)).toStrictEqual([
-          `perl ${where.root}/dev/urandom`,
-          `ssh-keygen -q -t ed25519 -N  -f ${where.root}/etc/ssh/ssh_host_ed25519_key`,
-        ]);
-        expect(printed).toMatch(/^ssh-ed25519 AAAA[0-9a-f]+$/u);
-        expect(`${printed} root@stub\n`).toBe(
-          yield* read(where.root, "etc/ssh/ssh_host_ed25519_key.pub")
-        );
-      })
+      expect(code, output).toBe(0);
+      expect(yield* calls(where.root)).toStrictEqual([
+        `perl ${where.root}/dev/urandom`,
+        `ssh-keygen -q -t ed25519 -N  -f ${where.root}/etc/ssh/ssh_host_ed25519_key`,
+      ]);
+    })
   );
 
   it.effect("a new identity leaves one new Ed25519 host key and no other", () =>
@@ -756,9 +678,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         "ssh_host_ed25519_key.pub",
         "sshd_config",
       ]);
-      expect(hostKeyIn(output)).toMatch(/^ssh-ed25519 /u);
-      expect(derived.stdout.split(" ").slice(0, 2).join(" ")).toBe(
-        hostKeyIn(output)
+      expect(derived.stdout).toMatch(/^ssh-ed25519 /u);
+      const key = yield* readFile(path.join(ssh, "ssh_host_ed25519_key.pub"));
+      expect(key.split(" ").slice(0, 2)).toStrictEqual(
+        derived.stdout.trim().split(" ").slice(0, 2)
       );
     })
   );
@@ -774,13 +697,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* hook(root, "start", `echo start >>"$CLANKERBOX_ROOT/starts"`);
         yield* rotate(guest, machine);
 
-        const first = yield* prepareGuest(guest, machine);
-        const second = yield* prepareGuest(guest, machine);
+        const key = "etc/ssh/ssh_host_ed25519_key.pub";
+        const minted = yield* read(root, key);
+        yield* prepareGuest(guest, machine);
+        yield* prepareGuest(guest, machine);
 
         expect(yield* read(root, "dev/random")).toMatch(/^[0-9a-f]{128}$/u);
         expect(yield* read(root, "starts")).toBe("start\nstart\n");
-        expect(first).toMatch(/^ssh-ed25519 AAAA[0-9a-f]+$/u);
-        expect(second).toBe(first);
+        expect(yield* read(root, key)).toBe(minted);
       })
   );
 
@@ -791,10 +715,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       yield* withHostKeys(where.root);
 
       const first = yield* prepare(where, "aaaa1111");
+      expect(first.code, first.output).toBe(0);
+      const key = "etc/ssh/ssh_host_ed25519_key.pub";
+      const before = yield* read(where.root, key);
       const second = yield* prepare(where, "bbbb2222");
 
       expect(second.code, second.output).toBe(0);
-      expect(hostKeyIn(second.output)).not.toBe(hostKeyIn(first.output));
+      expect(yield* read(where.root, key)).not.toBe(before);
       expect(yield* read(where.root, "var/lib/clankerbox/instance")).toBe(
         "bbbb2222\n"
       );
@@ -836,12 +763,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     Effect.gen(function* () {
       const where = yield* guestFiles();
 
-      yield* hook(where.root, "start", `echo "sshd wouldn't start"; exit 2`);
+      yield* hook(where.root, "start", `echo "hook failed"; exit 2`);
 
       const { code, output } = yield* prepare(where, "aaaa1111");
 
       expect(code).toBe(2);
-      expect(output).toContain("sshd wouldn't start");
+      expect(output).toContain("hook failed");
     })
   );
 
@@ -871,14 +798,4 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       expect(yield* other.settled).not.toContain("hup");
     })
   );
-
-  it("hostKeyIn takes the last marker line and refuses anything that isn't a key", () => {
-    expect(
-      hostKeyIn(
-        "clankerbox-host-key: ssh-rsa AAAAold\nlog\nclankerbox-host-key: ssh-ed25519 AAAAnew=\n"
-      )
-    ).toBe("ssh-ed25519 AAAAnew=");
-    expect(hostKeyIn("clankerbox-host-key: not a key\n")).toBeUndefined();
-    expect(hostKeyIn("no key here\n")).toBeUndefined();
-  });
 });

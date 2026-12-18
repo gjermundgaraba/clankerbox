@@ -9,14 +9,10 @@ import { Command, Flag } from "effect/cli";
 import { loadConfig } from "./composition/config.ts";
 import { hostLayer } from "./composition/host.ts";
 import { runtimeLayer } from "./composition/runtimes.ts";
-import { ephemeralPorts } from "./platform/ephemeral-ports.ts";
 
 const run = (file: string) =>
   Effect.gen(function* () {
-    const config = yield* loadConfig(
-      file,
-      yield* ephemeralPorts(process.platform)
-    );
+    const config = yield* loadConfig(file);
 
     return yield* Layer.launch(
       hostLayer(config, runtimeLayer(config.runtime, config), config.listen)
@@ -28,7 +24,7 @@ const host = Command.make(
   {
     config: Flag.String("config").pipe(
       Flag.withDescription(
-        "The host config file: its ID, runtime, address, state dir and bases."
+        "The host config file: its ID, runtime, listener, state dir and bases."
       )
     ),
   },

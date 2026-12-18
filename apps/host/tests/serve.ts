@@ -7,14 +7,13 @@ import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Effect, Logger } from "effect";
 
 import { loadConfig } from "../src/composition/config.ts";
-import { ephemeralPorts } from "../src/platform/ephemeral-ports.ts";
 import { fakeRuntime } from "./fake-runtime.ts";
 import type { FakeRuntimeName } from "./fake-runtime.ts";
 import { runServe, serveHost, taking } from "./serving.ts";
 import { presets, image as ubuntu, startHost } from "./support.ts";
 
 const usage =
-  "usage: serve.ts <run-dir> <host-id> [smolvm|tart|fixed] [ram-budget-mib], with CLANKERBOX_FAKE_FAIL_FIND (names whose search fails) and CLANKERBOX_HOST_CONFIG (a host config whose listen, publish address and credentials the host takes) optional";
+  "usage: serve.ts <run-dir> <host-id> [smolvm|tart|fixed] [ram-budget-mib], with CLANKERBOX_FAKE_FAIL_FIND (names whose search fails) and CLANKERBOX_HOST_CONFIG (a host config whose listener and credentials the host takes) optional";
 
 const [runArg, idArg, runtimeArg = "smolvm", budgetArg] = process.argv.slice(2);
 
@@ -51,22 +50,6 @@ const failingFinds = (process.env["CLANKERBOX_FAKE_FAIL_FIND"] ?? "")
   .split(",")
   .filter((name) => name !== "");
 
-const configured = (socket: string) =>
-  Effect.gen(function* () {
-    const file = process.env["CLANKERBOX_HOST_CONFIG"];
-
-    if (file === undefined) {
-      return { listen: { socket }, address: "127.0.0.1" };
-    }
-
-    const config = yield* loadConfig(
-      file,
-      yield* ephemeralPorts(process.platform)
-    ).pipe(Effect.orDie);
-
-    return { listen: config.listen, address: config.publishAddress };
-  });
-
 runServe(
   Effect.gen(function* () {
     const { run, id, runtime, ramBudgetMib } = yield* Effect.try(parsed);
@@ -78,14 +61,18 @@ runServe(
         const dir = path.join(yield* scratch, "host");
         const kept = path.join(run, "runtimes", id);
 
-        const listening = yield* configured(socket);
+        const file = process.env["CLANKERBOX_HOST_CONFIG"];
+
+        const listen =
+          file === undefined
+            ? { socket }
+            : (yield* loadConfig(file).pipe(Effect.orDie)).listen;
 
         const host = yield* startHost(dir, {
           id,
           as: runtime,
           bases: new Map([[base, image]]),
-
-          ...listening,
+          listen,
           logger: Logger.consolePretty({ colors: false }),
           http: NodeHttpClient.layerNodeHttp,
           fake: fakeRuntime({

@@ -75,7 +75,7 @@ it.effect(
           Effect.gen(function* () {
             const runtime = yield* start;
             yield* faults.dropAnswer("make");
-            const { handle } = yield* runtime.make(source, fromImage, 2222);
+            const { handle } = yield* runtime.make(source, fromImage);
             const target = { ...source, handle };
 
             yield* runtime.stop(target);
@@ -143,13 +143,13 @@ it.effect(
           for (let i = 1; i < 65; i += 1) {
             const absent = machine(i);
             yield* Effect.asVoid(faults.landLate);
-            yield* Effect.flip(runtime.make(absent, fromImage, 2222));
+            yield* Effect.flip(runtime.make(absent, fromImage));
             yield* runtime.delete({ ...absent, handle: undefined });
           }
 
           const release = yield* faults.landLate;
           expect(
-            yield* Effect.flip(runtime.make(late, fromImage, 2222))
+            yield* Effect.flip(runtime.make(late, fromImage))
           ).toMatchObject({ _tag: "Internal" });
           yield* runtime.delete({ ...late, handle: undefined });
 
@@ -158,8 +158,8 @@ it.effect(
       );
 
       const runtime = yield* start;
-      yield* Effect.flip(runtime.make(late, fromImage, 2222));
-      yield* Effect.flip(runtime.make(neverSent, fromImage, 2222));
+      yield* Effect.flip(runtime.make(late, fromImage));
+      yield* Effect.flip(runtime.make(neverSent, fromImage));
       expect(forks).toHaveLength(65);
       yield* land;
 
@@ -215,12 +215,12 @@ it.effect("never forks a public, timed, foreign or sleeping base", () =>
     ]) {
       n += 1;
       vms.set(image, { ...base, ...drift });
-      yield* Effect.flip(runtime.make(machine(n), fromImage, 2222));
+      yield* Effect.flip(runtime.make(machine(n), fromImage));
     }
 
     vms.set(image, base);
     publicRoutes.add(image);
-    yield* Effect.flip(runtime.make(machine(n + 1), fromImage, 2222));
+    yield* Effect.flip(runtime.make(machine(n + 1), fromImage));
     expect(forks).toStrictEqual([]);
     expect(vms.get(image)).toStrictEqual(base);
   })
@@ -256,7 +256,7 @@ it.effect(
       yield* Effect.scoped(
         Effect.gen(function* () {
           const runtime = yield* start;
-          yield* Effect.flip(runtime.make(child, fromImage, 2222));
+          yield* Effect.flip(runtime.make(child, fromImage));
         })
       );
       const restarted = yield* start;

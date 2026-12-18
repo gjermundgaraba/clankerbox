@@ -9,13 +9,12 @@ node=$(command -v node)
 sockets=$(sudo mktemp -d /run/cbx.XXXXXXXX)
 state=$(sudo mktemp -d /srv/cbx.XXXXXXXX)
 mkdir -p "$dir/home/.config/clankerbox"
-ssh-keygen -q -t ed25519 -N '' -f "$dir/key"
 cat > "$dir/host.json" <<JSON
-{ "id": "smolvm-1", "listen": { "socket":"$sockets/host" }, "publish": { "address":"127.0.0.1" }, "stateDir": "$state",
+{ "id": "smolvm-1", "listen": { "socket":"$sockets/host" }, "stateDir": "$state",
   "bases": { "ubuntu": "$image" }, "runtime": { "smolvm": { "prefix": "$prefix" } } }
 JSON
 cat > "$dir/server.json" <<JSON
-{ "listen": { "socket":"$sockets/server" }, "stateDir": "state", "authorizedKeys": "key.pub",
+{ "listen": { "socket":"$sockets/server" }, "stateDir": "state",
   "hosts": [{ "id": "smolvm-1", "socket":"$sockets/host" }] }
 JSON
 echo "{\"socket\":\"$sockets/server\"}" > "$dir/home/.config/clankerbox/config.json"
@@ -46,7 +45,7 @@ start_host
 start_server
 trap finish EXIT
 
-cb() { sudo env HOME="$dir/home" XDG_CONFIG_HOME="$dir/home/.config" CLANKERBOX_SSH_CONFIG=false "$node" apps/cli/dist/clankerbox.mjs "$@"; }
+cb() { sudo env HOME="$dir/home" XDG_CONFIG_HOME="$dir/home/.config" "$node" apps/cli/dist/clankerbox.mjs "$@"; }
 
 wait_until_host_listed_up() {
   for _ in $(seq 60); do
@@ -230,7 +229,34 @@ if cb file download "$second" /root/marker - --user admin; then exit 1; fi
   jq -e '[.testResults[].assertionResults[] | select(.status == "passed")] | length == 1' "$dir/session.json"
   awk 'NR==1 { min=$1 } $1>max { max=$1 } $1<min { min=$1 } END { if (!NR) { print "No RSS samples for smolvm exec"; exit 1 } print "smolvm exec RSS (KiB):", min, "to", max, "over", NR, "samples" }' "$dir/bridge-rss"
 )
+cb exec "$second" --timeout 60s -- perl -MIO::Socket::INET -e '
+  my $server = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 22, Listen => 1) or die $!;
+  $| = 1;
+  print "ready\n";
+  my $client = $server->accept or die $!;
+  open my $id, "<", "/var/lib/clankerbox/machine-id" or die $!;
+  my $body = <$id>;
+  while (<$client>) { last if /^\r?$/ }
+  print $client "HTTP/1.0 200 OK\r\n\r\n$body";
+' >"$dir/guest-ready" &
+service=$!
+for _ in {1..60}; do
+  [[ -s "$dir/guest-ready" ]] && break
+  sleep .25
+done
+grep -qx ready "$dir/guest-ready"
+cb forward "$second" 22 >"$dir/address" &
+forward=$!
+for _ in {1..60}; do
+  [[ -s "$dir/address" ]] && break
+  sleep .25
+done
+grep -Eq '^127\.0\.0\.1:[0-9]+$' "$dir/address"
+test "$(curl --max-time 10 -fsS "http://$(cat "$dir/address")/")" = "$second"
+wait "$service"
+echo "Forwarded HTTP from the second guest's loopback port 22"
 cb stop "$second"
+if wait "$forward"; then exit 1; else test "$?" = 1; fi
 vm=$(sm data-dir --name "$native")
 [[ "$vm" == "$state/"* ]]
 disk=$(sudo find "$vm" -maxdepth 1 \( -name storage.qcow2 -o -name storage.raw \))

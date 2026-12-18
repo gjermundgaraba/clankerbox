@@ -25,12 +25,9 @@ import {
   connection,
   emptyAnswer,
   hostConfig,
-  hostOn,
+  testHost as started,
   loopbackServer,
-  suitePorts,
 } from "../support.ts";
-
-const started = hostOn(suitePorts.host);
 
 const refused = (
   settings: HostSettings & { readonly port?: number },

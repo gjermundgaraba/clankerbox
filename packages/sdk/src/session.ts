@@ -1,4 +1,4 @@
-import { connect, constants } from "node:http2";
+import { connect } from "node:http2";
 import type { ClientHttp2Session, ClientHttp2Stream } from "node:http2";
 import { duplexPair } from "node:stream";
 
@@ -19,6 +19,7 @@ import {
 import type { Scope } from "effect";
 import type { Socket } from "effect/socket";
 
+import { Port } from "./resources.ts";
 import { attach, pump } from "./session-http.ts";
 
 const streams = 16;
@@ -99,16 +100,25 @@ export interface Operation {
   readonly result: Effect.Effect<void, Failure>;
 }
 
-/** An operation holds a slot until its output is drained or its scope closes. */
+/**
+ * Ending input still allows reading and vice versa. Await result after both
+ * ends for a clean close, not confirmation the peer acted on the bytes.
+ */
+export type TcpConnection = Omit<Operation, "accepted">;
+
+type AdmissionError = SessionClosed | SessionBusy | InvalidOperation;
+
+/** A stream holds a slot until its output is drained or its scope closes. */
 export interface Session {
+  readonly closed: Effect.Effect<void>;
+  /** Dial a TCP port on the guest's IPv4 loopback. */
+  readonly connect: (
+    port: number
+  ) => Effect.Effect<TcpConnection, AdmissionError | Failure, Scope.Scope>;
   readonly open: (
     kind: string,
     traffic?: "bulk" | "interactive"
-  ) => Effect.Effect<
-    Operation,
-    SessionClosed | SessionBusy | InvalidOperation,
-    Scope.Scope
-  >;
+  ) => Effect.Effect<Operation, AdmissionError, Scope.Scope>;
 }
 
 export const exchange = Effect.fnUntraced(function* <E>(
@@ -147,6 +157,7 @@ export const exchange = Effect.fnUntraced(function* <E>(
 const operation = Effect.fnUntraced(function* (
   stream: ClientHttp2Stream,
   id: number,
+  tcp: boolean,
   release: () => void
 ): Effect.fn.Return<Operation, never, Scope.Scope> {
   let request: ClientHttp2Stream | undefined = stream;
@@ -165,8 +176,6 @@ const operation = Effect.fnUntraced(function* (
       request = undefined;
       abandoned = source.readableLength > 0;
       release();
-      source.close(constants.NGHTTP2_CANCEL);
-      source.destroy();
       Deferred.doneUnsafe(drained, Effect.undefined);
     }
   };
@@ -191,13 +200,25 @@ const operation = Effect.fnUntraced(function* (
     );
   };
 
-  request.on("error", lost);
-  request.once("close", lost);
-  request.once("end", lost);
-
   const wake = () => {
     readable.openUnsafe();
   };
+
+  request.on("error", lost);
+  request.once("end", tcp ? wake : lost);
+  request.once("close", () => {
+    if (
+      tcp &&
+      request?.rstCode === 0 &&
+      !request.aborted &&
+      request.readableEnded &&
+      request.writableFinished
+    ) {
+      settle(Effect.undefined);
+    } else {
+      lost();
+    }
+  });
 
   request.once("response", (headers) => {
     const status = headers[":status"];
@@ -211,6 +232,12 @@ const operation = Effect.fnUntraced(function* (
     }
   });
   request.once("trailers", (headers) => {
+    if (tcp) {
+      lost();
+
+      return;
+    }
+
     const answer = headers["x-outcome"];
 
     if (answer === "ok" && Deferred.isDoneUnsafe(accepted)) {
@@ -263,6 +290,10 @@ const operation = Effect.fnUntraced(function* (
             return yield* new OperationCancelled({ id });
           }
 
+          return yield* Cause.done();
+        }
+
+        if (tcp && source.readableEnded) {
           return yield* Cause.done();
         }
 
@@ -347,18 +378,18 @@ const validKind = Schema.is(
   Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/u))
 );
 
-const operations = (client: ClientHttp2Session): Session => {
+const validPort = Schema.is(Port);
+
+type Operations = Omit<Session, "closed">;
+
+const operations = (client: ClientHttp2Session): Operations => {
   let active = 0;
   let bulk = 0;
 
-  const open = Effect.fnUntraced(function* (
-    kind: string,
-    traffic: "bulk" | "interactive" = "bulk"
+  const start = Effect.fnUntraced(function* (
+    target: string | number,
+    traffic: "bulk" | "interactive"
   ) {
-    if (!validKind(kind)) {
-      return yield* new InvalidOperation();
-    }
-
     if (client.closed || client.destroyed) {
       return yield* new SessionClosed();
     }
@@ -371,8 +402,21 @@ const operations = (client: ClientHttp2Session): Session => {
       return yield* new SessionBusy();
     }
 
-    const request = yield* Effect.try({
-      try: () => client.request({ ":method": "POST", ":path": `/${kind}` }),
+    const tcp = Predicate.isNumber(target);
+
+    const headers = tcp
+      ? { ":method": "CONNECT", ":authority": `127.0.0.1:${target}` }
+      : { ":method": "POST", ":path": `/${target}` };
+
+    const { request, controller } = yield* Effect.try({
+      try: () => {
+        const abort = new AbortController();
+
+        return {
+          request: client.request(headers, { signal: abort.signal }),
+          controller: abort,
+        };
+      },
       catch: () => new SessionClosed(),
     });
 
@@ -388,7 +432,8 @@ const operations = (client: ClientHttp2Session): Session => {
       bulk += 1;
     }
 
-    return yield* operation(request, request.id, () => {
+    return yield* operation(request, request.id, tcp, () => {
+      controller.abort();
       active -= 1;
 
       if (traffic === "bulk") {
@@ -397,7 +442,23 @@ const operations = (client: ClientHttp2Session): Session => {
     });
   }, Effect.uninterruptible);
 
-  return { open };
+  return {
+    open: (kind, traffic = "bulk") =>
+      validKind(kind) ? start(kind, traffic) : new InvalidOperation(),
+    connect: (port) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          if (!validPort(port)) {
+            return yield* new InvalidOperation();
+          }
+
+          const tcp = yield* start(port, "bulk");
+          yield* restore(tcp.accepted).pipe(Effect.onError(() => tcp.cancel));
+
+          return tcp;
+        })
+      ),
+  };
 };
 
 const heartbeat = (client: ClientHttp2Session) =>
@@ -420,7 +481,7 @@ const heartbeat = (client: ClientHttp2Session) =>
 
 const runSession = Effect.fnUntraced(function* <E>(
   open: Effect.Effect<Socket.Socket, E, Scope.Scope>,
-  ready: Deferred.Deferred<Session, E | SessionClosed>
+  ready: Deferred.Deferred<Operations, E | SessionClosed>
 ) {
   const socket = yield* open.pipe(
     Effect.onError((cause) => Deferred.failCause(ready, cause))
@@ -465,7 +526,7 @@ const runSession = Effect.fnUntraced(function* <E>(
 
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
-      client.destroy();
+      client.destroy(new SessionClosed());
       tunnel.destroy();
       peer.destroy();
     })
@@ -484,14 +545,16 @@ const runSession = Effect.fnUntraced(function* <E>(
 export const session = Effect.fnUntraced(function* <E>(
   open: Effect.Effect<Socket.Socket, E, Scope.Scope>
 ): Effect.fn.Return<Session, E | SessionClosed, Scope.Scope> {
-  const ready = yield* Deferred.make<Session, E | SessionClosed>();
+  const ready = yield* Deferred.make<Operations, E | SessionClosed>();
 
   const worker = yield* runSession(open, ready).pipe(
     Effect.ensuring(Deferred.fail(ready, new SessionClosed())),
     Effect.forkScoped
   );
 
-  return yield* Deferred.await(ready).pipe(
+  const link = yield* Deferred.await(ready).pipe(
     Effect.onError(() => Fiber.interrupt(worker))
   );
+
+  return { ...link, closed: Effect.asVoid(Fiber.await(worker)) };
 });

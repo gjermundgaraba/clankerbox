@@ -61,7 +61,7 @@ import type {
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_7b;
+export const applicationId = 0x63_62_78_7c;
 
 const receiptLifetime = Duration.toMillis(Duration.days(7));
 const keyBytes = 32;
@@ -90,7 +90,6 @@ const schema = `CREATE TABLE machines (
     disk_gib INTEGER NOT NULL,
     host TEXT NOT NULL,
     handle TEXT,
-    endpoint TEXT,
     desired TEXT NOT NULL,
     state TEXT NOT NULL,
     prepared INTEGER NOT NULL,
@@ -99,7 +98,6 @@ const schema = `CREATE TABLE machines (
     reserved_mib INTEGER,
     source TEXT NOT NULL,
     owner TEXT UNIQUE REFERENCES snapshot_operations(id),
-    host_key TEXT,
     undone_at TEXT,
     labels TEXT,
     runtime TEXT NOT NULL,
@@ -191,10 +189,6 @@ const schema = `CREATE TABLE machines (
     "to" TEXT
   ) STRICT;
   CREATE INDEX operation_on ON operations(resource,name,sequence);
-  CREATE TABLE hosts (
-    id TEXT PRIMARY KEY,
-    boot TEXT NOT NULL
-  ) STRICT;
   CREATE TABLE sequence (
     one INTEGER PRIMARY KEY CHECK (one = 1),
     last INTEGER NOT NULL
@@ -321,7 +315,6 @@ const peerOf = Schema.decodeUnknownSync(
       "memoryMiB",
       "reservedMiB",
       "diskGiB",
-      "endpoint",
     ]),
     state: Schema.Literals(machineChart.leaves),
   })
@@ -368,10 +361,6 @@ const encodeOutcome = Schema.encodeSync(
 );
 
 const idOf = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }));
-
-const decodeBoot = Schema.decodeUnknownSync(
-  Schema.Struct({ boot: Schema.String })
-);
 
 const insertInto = (
   table: string,
@@ -513,7 +502,7 @@ export const open = (
       });
 
     const selectPeers = yield* prepare(
-      "SELECT name,instance,handle,cpu,memory_mib,reserved_mib,disk_gib,endpoint,state FROM machines WHERE host=? AND name<>?"
+      "SELECT name,instance,handle,cpu,memory_mib,reserved_mib,disk_gib,state FROM machines WHERE host=? AND name<>?"
     );
 
     const selectMachines = yield* prepare(
@@ -677,12 +666,6 @@ export const open = (
        UNION SELECT owner AS id FROM machines WHERE owner > ?
        UNION SELECT build AS id FROM retirements WHERE build > ?
        ORDER BY id LIMIT 32`
-    );
-
-    const selectBoot = yield* prepare("SELECT boot FROM hosts WHERE id = ?");
-
-    const upsertBoot = yield* prepare(
-      "INSERT INTO hosts (id, boot) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET boot = excluded.boot"
     );
 
     const { key: fingerprintKey, digest } = yield* readKey;
@@ -1375,20 +1358,6 @@ export const open = (
             ? Option.none()
             : Option.some(tables[resource].operation(row));
         }).pipe(Effect.withSpan("Store.operationOn")),
-      hostBoot: Effect.fn("Store.hostBoot")((host) =>
-        sql(`read host ${host}'s boot`, () => {
-          const row = selectBoot.get(host);
-
-          return row === undefined
-            ? Option.none()
-            : Option.some(decodeBoot(row).boot);
-        })
-      ),
-      recordBoot: Effect.fn("Store.recordBoot")((host, boot) =>
-        sql(`record host ${host}'s boot`, () => {
-          upsertBoot.run(host, boot);
-        })
-      ),
     };
 
     return store;

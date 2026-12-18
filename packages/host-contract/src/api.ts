@@ -10,13 +10,10 @@ import {
   Machine,
   Missing,
   Name,
-  Port,
-  PublicKeys,
   Reading,
   Setup,
   Size,
   Sizes,
-  SshEndpoint,
   WrongState,
   Unsizable,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -45,7 +42,6 @@ export type Ref = typeof Ref.Type;
 export const MachineRef = Schema.Struct({
   ...identity,
   ...Sizes.fields,
-  port: Schema.optionalKey(Port),
 });
 
 export type MachineRef = typeof MachineRef.Type;
@@ -110,7 +106,6 @@ const hooked = {
 };
 
 export const Clone = Schema.Struct({
-  taken: Schema.Array(Port),
   machine: MachineRef,
   copy: CopyRef,
   ...otherMachinesOnHost,
@@ -125,8 +120,6 @@ export const Step = Schema.Union([
     builder: Schema.optionalKey(
       Schema.Struct({ setup: Schema.optionalKey(Setup) })
     ),
-    authorizedKeys: Schema.optionalKey(PublicKeys),
-    taken: Schema.Array(Port),
     ...otherMachinesOnHost,
   }),
   Schema.TaggedStruct("start", {
@@ -175,8 +168,6 @@ export const Outcome = Schema.Struct({
   storage: Schema.optionalKey(Verified),
   buildStep: Schema.optionalKey(Schema.Literals(["preparation", "setup"])),
   handle: Schema.optionalKey(Handle),
-  endpoint: Schema.optionalKey(SshEndpoint),
-  hostKey: Schema.optionalKey(Schema.String),
   sizes: Schema.optionalKey(Sizes),
   prepared: Schema.optionalKey(Schema.Literal(true)),
   stoppedForResize: Schema.optionalKey(Schema.Literal(true)),
@@ -211,22 +202,6 @@ export const HostInfo = Schema.Struct({
 export type HostInfo = typeof HostInfo.Type;
 
 const ById = Schema.Struct({ id: Schema.String });
-
-const Machines = Schema.Struct({ machines: Schema.Array(MachineRef) });
-
-export const Adopted = Schema.Struct({
-  ...identity,
-  endpoint: Schema.optionalKey(SshEndpoint),
-});
-
-export type Adopted = typeof Adopted.Type;
-
-export const Adoption = Schema.Struct({
-  adopted: Schema.Array(Adopted),
-  unresolved: Schema.Array(Name),
-});
-
-export type Adoption = typeof Adoption.Type;
 
 const read = { caller: Action.Anyone, readOnly: true } as const;
 
@@ -276,16 +251,8 @@ export const HostHttp = ActionHttp.make(
       error: [Invalid, Internal] as const,
       description:
         "Read this host's resources, counting the machines given and the ones booting.",
-      input: Machines,
+      input: Schema.Struct({ machines: Schema.Array(MachineRef) }),
       success: Schema.Array(Reading),
-    }),
-    Action.make("adoptMachines", {
-      ...write,
-      error: [Invalid, Internal] as const,
-      description:
-        "Give a host that started the machines it holds, so it reaches each again, and answer what it holds of each it could resolve.",
-      input: Machines,
-      success: Adoption,
     }),
     Action.make("runOperation", {
       ...write,

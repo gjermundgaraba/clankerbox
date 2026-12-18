@@ -213,7 +213,7 @@ export const runInGuest = Effect.fnUntraced(function* (
 
   if (ending._tag === "exited") {
     if (ending.code === 0) {
-      return output;
+      return;
     }
 
     return yield* new ScriptFailed({

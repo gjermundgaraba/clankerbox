@@ -4,7 +4,6 @@ import { mintToken } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
 import { Effect, Redacted } from "effect";
 import type { Schema } from "effect";
 import { expect } from "vite-plus/test";
@@ -15,19 +14,17 @@ import { defaultFailedRowsLast, defaultRecheck } from "../../src/settings.ts";
 const config = {
   listen: { socket: "server.sock" },
   stateDir: "state",
-  authorizedKeys: "id.pub",
   hosts: [
     { id: "linux", socket: "linux.sock" },
     { id: "mac", socket: "mac.sock", draining: true },
   ],
 };
 
-const load = (contents: Schema.Json, keys = `${operatorKey}\n`) =>
+const load = (contents: Schema.Json) =>
   Effect.gen(function* () {
     const dir = yield* scratch;
     const file = path.join(dir, "server.json");
 
-    yield* write(path.join(dir, "id.pub"), keys);
     yield* write(file, JSON.stringify(contents));
 
     return { file, loaded: loadConfig(file) };
@@ -41,7 +38,7 @@ const guarded = (dir: string) =>
 
 layer(NodeServices.layer)((it) => {
   it.effect(
-    "a server config resolves its state dir and authorized keys against its own directory, and a host drains only when it says so",
+    "a server config resolves its state dir against its own directory, and a host drains only when it says so",
     () =>
       Effect.gen(function* () {
         const { file, loaded } = yield* load(config);
@@ -63,7 +60,6 @@ layer(NodeServices.layer)((it) => {
           ],
           recheck: defaultRecheck,
           failedRowsLast: defaultFailedRowsLast,
-          authorizedKeys: `${operatorKey}\n`,
           hookTimeoutSeconds: 120,
         });
       })
@@ -75,28 +71,6 @@ layer(NodeServices.layer)((it) => {
 
       expect((yield* loaded).hookTimeoutSeconds).toBe(45);
     })
-  );
-
-  it.effect(
-    "a server config whose authorizedKeys holds a private key is refused",
-    () =>
-      Effect.gen(function* () {
-        const secret = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ";
-
-        const { file, loaded } = yield* load(
-          config,
-          `-----BEGIN OPENSSH PRIVATE KEY-----\n${secret}\n-----END OPENSSH PRIVATE KEY-----\n`
-        );
-
-        const error = yield* Effect.flip(loaded);
-        const keys = path.join(file, "..", "id.pub");
-
-        expect([error._tag, error.file]).toStrictEqual(["Invalid", keys]);
-        expect(error.message).toContain(
-          `authorized keys ${keys}: each line that isn't blank is a public key`
-        );
-        expect(error.message).not.toContain(secret);
-      })
   );
 
   it.effect("an absolute state dir stays as it is", () =>
@@ -143,12 +117,7 @@ layer(NodeServices.layer)((it) => {
           { ...config, hosts: [{ id: "not a host id", socket: "a" }] },
           { ...config, hosts: [{ id: "linux" }] },
           { listen: config.listen, hosts: config.hosts },
-          {
-            listen: config.listen,
-            stateDir: config.stateDir,
-            hosts: config.hosts,
-          },
-          { ...config, authorizedKeys: "missing.pub" },
+          { ...config, authorizedKeys: "id.pub" },
           { ...config, recheck: 30 },
           { ...config, hookTimeout: 0 },
           { ...config, hookTimeout: 1.5 },
@@ -156,19 +125,15 @@ layer(NodeServices.layer)((it) => {
           { ...config, hosts: [{ ...config.hosts[0], kind: "linux" }] },
         ];
 
-        const errors = [
-          yield* Effect.flip(loadConfig(unparsed)),
-          ...(yield* Effect.forEach(contents, (each) =>
-            Effect.flatMap(load(each), ({ loaded }) => Effect.flip(loaded))
-          )),
-        ];
-
-        expect(errors.map(({ _tag }) => _tag)).toStrictEqual(
-          errors.map(() => "Invalid")
-        );
-        expect(errors.map(({ file }) => file === undefined)).not.toContain(
-          true
-        );
+        for (const { file, loaded } of [
+          { file: unparsed, loaded: loadConfig(unparsed) },
+          ...(yield* Effect.forEach(contents, load)),
+        ]) {
+          expect(yield* Effect.flip(loaded)).toMatchObject({
+            _tag: "Invalid",
+            file,
+          });
+        }
       })
   );
 

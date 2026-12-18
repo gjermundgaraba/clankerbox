@@ -5,7 +5,7 @@ import { layer } from "@effect/vitest";
 import { Arbitrary, Effect, FileSystem, Schema } from "effect";
 import { expect } from "vite-plus/test";
 
-import { Name, packRecipe, readAuthorizedKeys } from "../src/index.ts";
+import { Name, packRecipe } from "../src/index.ts";
 import {
   chmod,
   exists,
@@ -20,7 +20,6 @@ import {
   write,
   writeBytes,
 } from "./files.ts";
-import { operatorKey } from "./keys.ts";
 
 const recipe = (setup: string) =>
   Effect.gen(function* () {
@@ -385,43 +384,6 @@ layer(NodeServices.layer)((it) => {
 
         expect(error.message).toContain("has no setup.sh");
         expect(exitCode).toBe(0);
-      })
-  );
-
-  it.effect(
-    "authorized keys are their file's text with its line endings as \\n, and a file that isn't public keys or a missing path is Invalid naming it",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-
-        const [pub, windows, secret, missing] = [
-          "id.pub",
-          "crlf.pub",
-          "id",
-          "missing",
-        ].map((name) => path.join(dir, name));
-
-        yield* write(pub ?? "", `${operatorKey}\n`);
-        yield* write(windows ?? "", `${operatorKey}\r\n\r\n${operatorKey}\r\n`);
-        yield* write(secret ?? "", "-----BEGIN OPENSSH PRIVATE KEY-----\n");
-
-        expect(yield* readAuthorizedKeys(pub ?? "")).toBe(`${operatorKey}\n`);
-        expect(yield* readAuthorizedKeys(windows ?? "")).toBe(
-          `${operatorKey}\n\n${operatorKey}\n`
-        );
-
-        for (const [file, says] of [
-          [
-            secret,
-            `authorized keys ${secret}: each line that isn't blank is a public key`,
-          ],
-          [missing, `couldn't read authorized keys ${missing}`],
-        ] as const) {
-          const error = yield* Effect.flip(readAuthorizedKeys(file ?? ""));
-
-          expect([error._tag, error.file]).toStrictEqual(["Invalid", file]);
-          expect(error.message).toContain(says);
-        }
       })
   );
 

@@ -6,14 +6,14 @@ clankerbox gives people and coding agents persistent development machines. Build
 - A host runs one runtime: `smolvm` for Linux guests on Linux, `tart` for macOS guests on a Mac, [`boxd`](#boxd) for private Linux machines, or `boat` for Linux sandboxes in a [boat](https://boat.dev/) account.
 - Clients talk to one control plane, `clankerbox-server`. Ask for a snapshot by name and keep the machine ID it returns. You don't choose a host or track versions.
 - A [snapshot](#named-snapshots) starts from an operator base or another snapshot. A private builder runs any setup, then stops. Only a successful save changes what new machines get. Rebuilding or deleting a snapshot never changes existing machines or child snapshots.
-- Each machine exposes only SSH, reported as a `host:port` with the guest's host key. That key is Ed25519: each new machine replaces the image's host keys with one new Ed25519 key. A Linux guest serves only that key, and a macOS guest on Tart all three, since its sshd makes new RSA and ECDSA keys beside it at its first connection.
+- Use the same verified machine session to run commands, transfer files, share terminals and [reach a guest service](#reach-a-service-on-the-machine). No machine needs a published port.
 - Management connections use HTTPS with an operator-issued token or a private local Unix socket. See [Management access](#management-access).
 
 ## When something fails
 
 | What fails | What you see |
 | --- | --- |
-| The control plane is down | Running machines keep running. Open SSH sessions stay up. A new `ssh` fails, since it asks the control plane where the machine is. Every other command fails `Unavailable`. A step a host already has runs to its end. |
+| The control plane is down | Running machines keep running. Machine sessions and forwards disconnect. New requests fail `Unavailable`. A step a host already has runs to its end. |
 | The control plane comes back | It checks outstanding work by ID. If the builder still needed a setup script that was lost in the restart, the build fails rather than guessing or running setup twice. |
 | A host is unreachable | Its machines read `unknown`, phase `waiting`. A request on one stays saved, and its wait reads on as through an outage of the control plane, ending `Unavailable` once the host has been unreachable for two minutes; it acts when the host is back. |
 | A host restarts | Its VMs stay up. A step it held ends, and the control plane decides afresh from the VM's state. A restart cuts open sessions. An interrupted command may have run. A host that is shutting down refuses new requests before they reach its runtime. A create it held is undone. A smolvm host that starts, or whose create's boot is cut short or fails, removes the VM smolvm runs to seed an image for a machine's first boot when the smolvm call that ran it has ended. |
@@ -85,7 +85,7 @@ Install the new release into its own prefix, as above, point `runtime.smolvm.pre
 
 Choose separately for clients calling the control plane and the control plane calling each host. The caller gets full access to that API. Keep credentials and sockets out of guests and browsers. A private address, including loopback, does not replace authentication.
 
-**Local socket.** Run both ends as the same OS account. Create a private directory owned by that account (mode `0700`). Use a socket path that resolves to at most 103 bytes. Keep the directory under trusted parents. For example, set `"listen": { "socket": "/run/clankerbox/server.sock" }` on the control plane and use `{ "socket": "/run/clankerbox/server.sock" }` as the CLI config. To use a local host, set its own `listen.socket`, give it an explicit `publish.address` for guest SSH and use `{ "id": "smolvm-1", "socket": "/run/clankerbox/host.sock" }` in the control plane's `hosts`. No token or certificate is needed.
+**Local socket.** Run both ends as the same OS account. Create a private directory owned by that account (mode `0700`). Use a socket path that resolves to at most 103 bytes. Keep the directory under trusted parents. For example, set `"listen": { "socket": "/run/clankerbox/server.sock" }` on the control plane and use `{ "socket": "/run/clankerbox/server.sock" }` as the CLI config. To use a local host, set its own `listen.socket` and use `{ "id": "smolvm-1", "socket": "/run/clankerbox/host.sock" }` in the control plane's `hosts`. No token or certificate is needed.
 
 **HTTPS.** Set the listener's address, port, TLS certificate and private key (PEM files), and a nonempty file of authorized callers. Paths are relative to the config file. If Node does not already trust the issuing CA, set `NODE_EXTRA_CA_CERTS` on the calling process to the CA file. Use a certificate valid for the name or IP in the caller's URL.
 
@@ -122,12 +122,11 @@ A host process runs one runtime from one JSON config file:
 ```
 
 - `id` is short and lowercase. The control plane's config names the host by it.
-- `listen` sets [management access](#management-access). Machines publish SSH on `publish.address`, defaulting to the listener IP. For a socket or wildcard listener, set `publish.address` to an IP clients can reach, not `0.0.0.0` or `::`.
+- `listen` sets [management access](#management-access).
 - `stateDir`, relative to the config, holds the runtime's files. On smolvm it is at most 52 bytes and outside every home directory, such as `/srv/clankerbox/smolvm`.
 - `bases` maps names clients ask for to images. On smolvm and Tart, pin them by digest. Use the same digest on hosts offering the same base name. The reference images are smolvm's `ubuntu` above and Tart's `macos`, `ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9`, Cirrus's Xcode 27.2 on macOS 27, whose 140 GB ASIF disk takes a `diskGiB` of 130 or more: 130 GiB is the disk it already holds, which the host leaves as it is, as the 140 GB that GiB rounds up to falls below the bytes the ASIF disk holds, which Tart refuses as a shrink.
 - `runtime` names the host's one runtime, with its settings: `{ "smolvm": {prefix, archives?} }`, smolvm's install, `{ "tart": {binary, archives?} }`, the `tart` executable of a versioned install, [`boxd`](#boxd), or `{ "boat": {apiKeyFile, api?, environment?} }`, a boat account (see below).
 - A smolvm host admits machines up to its RAM budget: physical RAM less smolvm's own reserve for the host, 6% of it, but at least 8 GiB and at most a quarter. That is at most 94% of it, below `smolvm.slice`'s cap of 97% (see Install), which leaves room for each VM's own memory beside its guest's.
-- `machinePorts: {first, last}`, optional, is the range machines' SSH ports come from, 10000–19999 by default; `listen.port` lies outside it. A host refuses to start with machine ports in its box's ephemeral ports: on Linux the box's own `net.ipv4.ip_local_port_range`, read as the host starts, or the default 32768–60999 where it can't be read, and 49152–65535 on macOS. A Linux box set to hand out every port from 1024 up, as `1024 65535`, leaves machines only the privileged ports below 1024: narrow its range first, as with `sysctl -w net.ipv4.ip_local_port_range="32768 60999"`, and keep it across a boot with the line `net.ipv4.ip_local_port_range = 32768 60999` in a file under `/etc/sysctl.d/`. A smolvm machine's VM publishes its own port at each boot, so its host can't hold the port while the machine is stopped: a `start` whose port another program has taken since answers `Capacity`, naming the port, and records nothing on the VM: free the port and ask again. A program that takes it in the moment between the host's check and the boot fails the boot `Internal` with smolvm's own words instead.
 
 A boat host drives one boat account:
 
@@ -139,7 +138,7 @@ A boat host drives one boat account:
 - A make, and a start that boat gives a new machine, wait for boat to copy every file of its snapshot onto the disk (`hydrated`) before the host prepares the guest. boat runs a sandbox before then, and programs started meanwhile have been seen to lose the sockets they made. A clone of a large build, or a start of a machine with a large home, waits for all of it, inside the step's 10 minutes (see below): a make that runs past them fails and its machine is deleted, and a start that does fails with the sandbox left running at boat until the next `start`, which finds it restored, or a `delete`, which waits for the restore to end.
 - A build saves the stopped builder's disk as a boat snapshot, `cbx-<instance>`. Check [what boat saves](https://docs.boat.dev/snapshots/whats-saved) before choosing where setup writes files. The host waits up to two hours for `ready` before using the snapshot. A save can continue at boat after that timeout and cost money until deleted. boat keeps snapshots after their sandbox is gone and won't delete one still saving. Reserve the `cbx-` prefix for the host. If a save goes unanswered, the host keeps its reservation even when boat reports no such snapshot: the save may still arrive. Keep the host's state directory. Cleanup targets only that reservation.
 - Every sandbox is made with no account secrets, no command history, no idle stop and no expiry, though boat may still stop a sandbox that fails, which then reads stopped. Setups and commands reach the guest over SSH from the host, never through boat's API. The host keeps its own SSH key in `stateDir`, in a folder and a file its user alone can read, and refuses to start, saying how to mend it, when it finds either open to its group or others, as OpenSSH refuses such a key at every command.
-- A boat guest's sshd also answers on boat's public address, with key-only login. clankerbox never hands that address to a client, which reaches the machine through its host, and can't close it, since boat resets a guest's firewall rules on every start.
+- Boat also exposes the guest’s SSH server on a public address with key-only login. The host needs it for transport. Restrict login keys in images and setups. Boat resets firewall rules on each start.
 
 boat bills each provider call a step makes there, a make, start, stop, delete, resize or publication, so each provider call runs whole, its requests and its polls together. A host stop (see Deploy) cuts the step short as on any runtime, but only once the provider call in flight has ended. The time limit is 10 minutes except for the two-hour save.
 
@@ -158,7 +157,6 @@ Before creating the base:
 - Use a clean organization and member without ambient variables, credentials or integrations. [Isolation doesn't exclude injected environment variables](https://docs.boxd.sh/guides/env-secrets.md). Use a member key, not an organization key that shares machines. Keep the key file readable by the host user alone.
 - Require [proxy sign-in](https://docs.boxd.sh/guides/proxy-sign-in.md) by default in the organization. Disable provider SSH. Use isolated, private machines without exposed ports or peer networks.
 - Use a dedicated Debian or Ubuntu VM made from a [machine spec](https://docs.boxd.sh/guides/machine-specs.md).
-- Bind the host's SSH relay to loopback or an interface on a restricted private network. This applies to the listener's address too if you omit `publish.address`. Anyone using SSH remotely must already have private connectivity. Do not forward those ports publicly.
 
 Before handing the base to the host, set each proxy to **On**, not **Org default**. The default protects the base at first boot; explicit sign-in stays with its forks. Check [both idle timers](https://docs.boxd.sh/guides/suspend-resume.md): turning off standby alone can still leave hibernation enabled. For a base with only the default proxy:
 
@@ -174,7 +172,6 @@ Pin the stopped base by UUID in the host config. A UUID identifies the VM, not a
 ```json
 {
   "bases": { "ubuntu": "018f1aa6-9265-7a02-8da3-d09dd864fe07" },
-  "publish": { "address": "100.64.0.10" },
   "runtime": {
     "boxd": {
       "apiKeyFile": "boxd-key",
@@ -236,7 +233,6 @@ One process runs from one JSON config file:
     "callers": "server.callers"
   },
   "stateDir": "state",
-  "authorizedKeys": "authorized_keys.pub",
   "hosts": [
     {
       "id": "smolvm-1",
@@ -252,7 +248,6 @@ One process runs from one JSON config file:
 - `hosts` is in placement order. A base build needs a host offering that base and platform. A local snapshot needs its original host. A shared snapshot can supply a machine or child build on any compatible host with access to the same store.
 - `draining: true` excludes the host from new base builds. It still runs existing machines and accepts clones and child builds from its snapshots.
 - `stateDir`, relative to the config, holds `server.db` and the private `server.db.key` used to compare build inputs without storing scripts. Back them up and restore them together. The server refuses an incompatible database rather than migrating or resetting it. Use a fresh directory for a new installation and reuse it on restart. One process holds it at a time.
-- `authorizedKeys`, relative to the config, is a public-key file, such as an `id_ed25519.pub`, or several concatenated: each line that isn't blank is `<type> <base64> [comment]`, so a private key or any other file is refused. The control plane reads the file on startup. Each new machine gets missing keys; removing a key from this file does not revoke it from existing disks or snapshots. To rotate keys, update the file, restart the server and remove obsolete keys in the guests and images too.
 - `hookTimeout`, a whole number of seconds above 0, is how long a machine's guest hook may run before its stop or delete (see Writing a setup), 120 unless set.
 - To add a host, add its line and restart the control plane. Machines keep running through the restart, and clients need nothing.
 
@@ -313,13 +308,11 @@ Publication is success. Cleanup can take longer and a builder can still cost mon
 
 ### Work on a machine
 
-The machine above keeps its own disk. Log in as `admin` with a key in the server's `authorizedKeys` file, or run commands through the host with `exec`.
+The machine keeps its disk when you stop it. Use `exec` to run a command or [start a terminal](#shared-terminals) to reconnect later.
 
 ```sh
 clankerbox machines --label app=web
 clankerbox get "$id"
-clankerbox ssh "$id" -- uptime
-ssh "$id.cbx"
 clankerbox exec "$id" --user admin -- uptime
 clankerbox file upload "$id" ./input.bin /tmp/input.bin --user admin
 clankerbox file download "$id" /tmp/input.bin ./copy.bin --user admin
@@ -349,8 +342,18 @@ clankerbox capacity
   - The guest tracks the direct child, its descendants and processes carrying a random `CLANKERBOX_EXEC` mark. It sends TERM and gives them five seconds before forcing an end. A descendant that strips the mark and loses its parent can escape discovery. A command that exits normally can leave a service running if the service closes the command's pipes.
   - Cleanup needs `/bin/sh`, `awk` and `date`, plus `grep` and `xargs` on Linux or `ps` on macOS.
 - `--label` tags a machine on `create`. A machine takes at most 16 labels; a key is a name like a resource's, and a value up to 63 characters. A key that isn't a name is refused `Invalid`, naming it, before anything is sent.
-- `ssh` pins the machine's host key and logs in as `admin`. `get` shows the login under `SSH` while the machine runs, and while its host can't be read (`STATE` `unknown`), if it was last read running and is asked to run still, as its VM may run then; a machine with no host key on record has none, and `ssh` answers `WrongState` saying so. The control plane can't tell whether a client reaches a host it can't, so it shows the login; where the runtime's endpoint is the host's relay, as on Tart and boat, a host that doesn't answer leaves that login dead too, as the relay runs in the host. So `ssh` and `ssh-proxy` give up on an endpoint that hasn't connected and sent its banner within 15 s of the dial, which follows a read of the machine, itself up to 10 s on a host that doesn't answer: `ssh` with ssh's own `Connection timed out during banner exchange`, naming the address, and `ssh-proxy`, and so an ssh through the SSH config clankerbox keeps, with `Unavailable`, naming the machine and the address. That config sets no `ConnectTimeout`, as one would end ssh while the proxy still reads the machine, naming none. Once the endpoint has sent its banner, both `ssh` and that config have ssh ask a quiet endpoint whether it is there every 30 s and end the session, saying `Timeout, server not responding`, after 4 asks go unanswered, so a relay that holds a dead host's connection open ends the session within two and a half minutes, and a network that drops for less than two minutes doesn't end one. `ssh` sets them ahead of your arguments, so a later `-o ServerAliveInterval` doesn't change them; in the config, a `ServerAliveInterval` or `ServerAliveCountMax` of your own for the machine comes first and wins.
-- Plain OpenSSH reaches machines as `<id>.cbx`, so `ssh "$id.cbx"`, scp, rsync and tools that run ssh work. On the default client config, commands keep `~/.ssh/clankerbox` with one `Host *.cbx` block, as `admin`, and end `~/.ssh/config` with `Match all` and `Include clankerbox`, so your own entries come first and win. `exec` suppresses SSH config warnings to keep the command’s stderr intact. Each connection runs `clankerbox ssh-proxy` and `clankerbox ssh-known-hosts` for the machine's current endpoint and host key, so nothing goes stale when a port changes, and the connection goes straight to the machine's host. Both run through your login shell, `$SHELL` as of the command that wrote the file (`/bin/sh` without one), so `clankerbox` must be on the `PATH` that shell sets up, even for an app started outside a terminal. `CLANKERBOX_SSH_CONFIG=false` removes both.
+
+### Reach a service on the machine
+
+If the app listens on the guest’s `127.0.0.1:8080`, run:
+
+```sh
+clankerbox forward "$id" 8080 --local 3000
+```
+
+Open `http://127.0.0.1:3000` on your computer. Omit `--local` to choose a free port automatically. The printed address (`host` and `port` with `--json`) means the local listener is ready. Each connection dials the guest separately. A refused connection doesn't stop the listener. Ctrl-C or loss of the machine session closes it and its connections.
+
+**Anyone who can reach that local port can use the service.** This can include other users on your computer and web pages. Forward only on a trusted device and keep the app's own access controls. The browser needs no fleet credentials. The forward carries TCP bytes unchanged, including HTTP headers and WebSocket upgrades. If you run your own SSH server in the guest, you can forward port 22 the same way. Configure logins and verify the server key yourself.
 
 ### Shared terminals
 
@@ -374,17 +377,17 @@ clankerbox terminal follow "$id" "$term" --user admin --timeout-ms 5000
 
 Setup runs once as `admin` in its home on a private builder. Linux holds the script in memory in `/dev/shm`. On macOS the interpreter reads a pipe at `/dev/fd/3`, so it must accept a non-seekable script. Neither platform saves the script in the snapshot. Anything the script writes to disk can reach every clone.
 
-Keep `/var/lib/clankerbox` for the host. Only a new disk gets a new identity and the matching guest and Clankermux executables. Each connection uses the runtime’s private VM agent or Boat’s pinned SSH session. The host checks the disk’s machine ID, instance and guest version on that connection before sending work. This catches misdirected commands, not a malicious guest administrator. The guest program opens no port.
+Keep `/var/lib/clankerbox` for the host. Only a new disk gets a new identity and the matching guest and Clankermux executables. Each connection uses the runtime’s private VM agent or Boat’s pinned SSH session. The host checks the disk’s machine ID, instance and guest version on that connection before sending work. This catches misdirected commands, not a malicious guest administrator. The guest program listens on no port. A new disk gets fresh entropy. If the image contains SSH host keys, preparation replaces them with a new Ed25519 key so clones don’t share a private key.
 
 Before setup, clankerbox prepares the guest as root:
 
-- on smolvm, Boxd and boat, it installs `openssh-server`, `sudo`, `perl` and `libnss-myhostname` with `apt-get`, creates `admin` where the image lacks it, and sets `PermitRootLogin no`. An image without `apt-get` is refused: build on a Debian or Ubuntu image;
+- on smolvm, Boxd and boat, it installs `sudo`, `perl` and `libnss-myhostname` with `apt-get`, creates `admin` where the image lacks it, and disables SSH root login where sshd is present. An image without `apt-get` is refused: build on a Debian or Ubuntu image;
 - on Tart, whose bases ship `admin`, it sets the clock and resolvers after verification on each boot (see Run a host);
-- it gives `admin` passwordless `sudo`, and installs each key of the server config's `authorizedKeys` that its `~/.ssh/authorized_keys` lacks, so the snapshot holds them.
+- it gives `admin` passwordless `sudo`.
 
 A setup that needs root uses `sudo`. It may:
 
-- write `/etc/clankerbox/start`, run as root after each boot: idempotent, daemonizing what it launches, and exiting 0 once it's up. clankerbox relaunches sshd itself, before the hook runs;
+- write `/etc/clankerbox/start`, run as root after each boot: idempotent, daemonizing what it launches, and exiting 0 once it's up;
 - write `/etc/clankerbox/new-identity`, run when a clone gets its new identity, to reset per-machine state of its own;
 - write `/etc/clankerbox/stop` and `/etc/clankerbox/delete`, each run as root before its step and only while the machine runs, to finish the guest's work, such as flushing what it ships. Each runs under the control plane's `hookTimeout`, 120 seconds unless the server config sets it, so a hook bounds its own work below that. A stop keeps no memory, so nothing a hook leaves in memory survives it. A hook runs only in a guest that has taken its own identity, so a clone whose make ends before then runs none, while one whose `start` hook fails, later in the make, runs its `delete` as it is undone. A stop or delete of a machine that isn't running runs none, so work needed before every delete belongs in `stop` too. A hook may run more than once, and a host stop may cut it short, so it must be idempotent. If a hook times out or the host cuts it short, the host asks the guest to end it and its descendants over a separate verified connection. One that fails or runs past its time is logged on the host, and the step goes on. Builders skip working-machine hooks, so a parent snapshot's startup and shutdown scripts don't change the disk of a child snapshot.
 
@@ -444,10 +447,9 @@ Start the control plane again, and delete each leftover in the provider's consol
 | From | To | Port | For |
 | --- | --- | --- | --- |
 | Clients | The control plane | its `listen.port` | every command |
-| The control plane | Each host | its `listen.port` | steps and reads |
-| Clients that run `ssh` | Each host | its `machinePorts` | SSH straight to machines |
+| The control plane | Each host | its `listen.port` | steps, reads and sessions |
 
-Clients never need a host's API port. The control plane and each host refuse any request that carries an `Origin` header, as every request a browser sends does, `Invalid` naming it: a web page whose name was rebound to their address, in a browser on any machine that reaches them, could otherwise act on every machine. A proxy in front of either must not add `Origin`. The control plane logs one line when a host stops answering, and one when it answers again. On a smolvm or Tart host, guests can reach the box's public addresses: a host API listening on one is in reach of its own guests, which its token then keeps out, and anything else listening there has only its own guard. Keep the host's API on a private address where the control plane can reach it, and for smolvm and Tart only, publish machines' SSH on the public one with `publish.address`. On macOS with the application firewall on, allow incoming connections for each new `node` binary, which allows them for every program that `node` runs.
+Clients need only the control plane. Both management APIs refuse requests with an `Origin` header to keep browser pages out. A proxy in front of either must not add `Origin`. The control plane logs one line when a host stops answering, and one when it answers again. On a smolvm or Tart host, guests can reach the box's public addresses: a host API listening on one is in reach of its own guests, which its token then keeps out, and anything else listening there has only its own guard. Keep the host's API on a private address where the control plane can reach it. On macOS with the application firewall on, allow incoming connections for each new `node` binary, which allows them for every program that `node` runs.
 
 **Machine sessions.** Proxies on either hop must pass HTTP/1.1 `Upgrade: clankerbox-session` on `POST /session` and leave the connection open for bidirectional traffic. No extra port is needed. A session gives operator access, not read-only terminal access.
 
@@ -455,7 +457,7 @@ Clients never need a host's API port. The control plane and each host refuse any
 
 `@gjermundgaraba/clankerbox-sdk` holds the API's schemas, errors and the client. Use `{ url, token }` for HTTPS, where `token` is a `Redacted` client credential. The Node transport also accepts `{ socket }` with an absolute path. SDK 1.2.3 talks to a control plane of release 1.2.x, which refuses other releases. It runs in Node, through `./node`, not in a browser page: the browser blocks its calls to another origin, as the control plane serves no CORS, and the control plane refuses the rest, which carry `Origin`. The SDK takes Effect and `@effect/platform-node` `~4.2.0` and `@gjermundgaraba/effect-actions` `>=0.40.0 <0.41.0` as peer dependencies: upgrade them together.
 
-`NodeClient.session(connection, id)` opens a verified connection for one Effect scope. Share it across commands, file transfers and terminal viewers within that scope. A session does not keep a machine awake. Stopping, deleting or resizing a running machine cuts the connection. After a disconnect, open a fresh session explicitly: unfinished work may have run and is never replayed.
+`NodeClient.session(connection, id)` opens a verified connection for one Effect scope. Share it across commands, file transfers, forwarded connections and terminal viewers within that scope. A session does not keep a machine awake. Stopping, deleting or resizing a running machine cuts the connection. After a disconnect, open a fresh session explicitly: unfinished work may have run and is never replayed.
 
 ```ts
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -528,6 +530,22 @@ program.pipe(
 - `NodeClient.exec(session, options)` accepts an optional byte stream as `stdin`. It waits for each output callback to finish before consuming more. Keep the callbacks interruptible. `timeoutSeconds` includes output draining. The SDK allows another 30 s for cleanup and the reply, then interrupts the operation even if an output callback is stalled.
 - The result is `Exited` with `code`, `Signaled` with `signal`, `TimedOut` with `confirmed`, or `NotStarted` with `reason`. If you get `OperationInterrupted` instead, the outcome is unknown. Do not retry blindly.
 - `client.listMachines()` lists every machine and takes `{ labels }` to filter by labels.
+
+### Connect to a guest port
+
+`session.connect(8080)` opens one connection to the guest’s IPv4 loopback, not a listener. Give each connection its own Effect scope so you can cancel it without closing the session. If you're sharing an app with others, authenticate viewers yourself and relay only that service, never the machine session.
+
+For a small request where the service waits for EOF before replying:
+
+```ts
+const tcp = yield * session.connect(8080);
+yield * tcp.write(request);
+yield * tcp.end;
+yield * Stream.runForEach(tcp.output, consume);
+yield * tcp.result;
+```
+
+For full-duplex protocols, read and write concurrently so neither side stalls waiting for the other to read. `end` finishes sending. The end of `output` means the peer finished sending, not that the connection closed cleanly. Wait for `result` after both directions finish. Even a clean close doesn't confirm what the service did with your bytes.
 
 ### Attach a viewer
 

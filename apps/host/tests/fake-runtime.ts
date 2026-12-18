@@ -96,7 +96,6 @@ export interface Preset {
     ramBudgetMib: number | undefined
   ) => readonly Reading[];
   readonly owned: boolean;
-  readonly relayed: boolean;
   readonly cut: "ends" | "leaves";
   readonly stopsOnItsOwn: boolean;
 }
@@ -120,7 +119,6 @@ export const presets = {
         ? allotted(running, unread)
         : budgeted(running, unread, ramBudgetMib),
     owned: false,
-    relayed: false,
     cut: "ends",
     stopsOnItsOwn: false,
   },
@@ -131,7 +129,6 @@ export const presets = {
     admit: () => Effect.void,
     capacity: allotted,
     owned: false,
-    relayed: true,
     cut: "leaves",
     stopsOnItsOwn: false,
   },
@@ -142,7 +139,6 @@ export const presets = {
     admit: undefined,
     capacity: allotted,
     owned: true,
-    relayed: false,
     cut: "leaves",
     stopsOnItsOwn: true,
   },
@@ -158,11 +154,8 @@ export interface FakeOptions {
   readonly traits?: RuntimeTraits | undefined;
   readonly owned?: Preset["owned"];
   readonly ramBudgetMib?: number | undefined;
-  readonly relayed?: boolean | undefined;
   readonly onCall?: ((call: string) => void) | undefined;
 }
-
-export const hostKeySetup = "ssh-keygen -A\n";
 
 const macLogin = "admin:x:501:20::/Users/admin:/bin/zsh\n";
 
@@ -418,15 +411,12 @@ export const fakeRuntime = (options: FakeOptions) => {
   const lateMakes = lateLandings();
   const dropped = new Set<Dropped>();
   let quotaOn = false;
-  const relayed = options.relayed ?? preset.relayed;
   const { admit } = preset;
 
   const record = (entry: string) => {
     calls.push(entry);
     options.onCall?.(entry);
   };
-
-  let stubs: string | undefined;
 
   const inject = <O extends Operation>(
     operation: O,
@@ -733,8 +723,6 @@ export const fakeRuntime = (options: FakeOptions) => {
         writeStubs(options.dir, preset.uname)
       );
 
-      stubs = bin;
-
       const room = Effect.suspend(() =>
         quotaOn
           ? Effect.fail(
@@ -753,6 +741,7 @@ export const fakeRuntime = (options: FakeOptions) => {
           furnish(root, bin);
 
           if (preset.uname === "Darwin") {
+            await mkdir(path.join(root, "home", "admin"), { recursive: true });
             await writeFile(path.join(root, "etc", "passwd"), macLogin);
           }
 
@@ -810,12 +799,7 @@ export const fakeRuntime = (options: FakeOptions) => {
             sha256: "0".repeat(64),
           } as const;
         }),
-        make: Effect.fnUntraced(function* (
-          machine,
-          { instance },
-          _port,
-          progress
-        ) {
+        make: Effect.fnUntraced(function* (machine, { instance }, progress) {
           progress({ phase: "download", done: 1, total: 2 });
           yield* call("download", machine, Effect.void);
           progress(undefined);
@@ -828,16 +812,6 @@ export const fakeRuntime = (options: FakeOptions) => {
         ...(options.shared === true ? { shared } : {}),
         version: "fake",
         checkSize: options.checkSize ?? (() => undefined),
-        reach: relayed
-          ? {
-              _tag: "relayed",
-              dial: (machine) => {
-                record(`relay ${machine.name}`);
-
-                return (input) => input;
-              },
-            }
-          : { _tag: "published" },
         admission:
           admit === undefined
             ? undefined
@@ -1207,7 +1181,6 @@ export const fakeRuntime = (options: FakeOptions) => {
     },
     searches,
     removals,
-    stubs: () => stubs,
     failNext: <O extends Operation>(operation: O, error: FailureOf<O>) => {
       inject(operation, { kind: "fail", error });
     },

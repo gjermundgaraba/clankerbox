@@ -139,7 +139,7 @@ layer(NodeServices.layer)((it) => {
             reason: "incompatible",
           });
           expect(
-            yield* Effect.flip(shared.make(machine, incompatible, 0, quiet))
+            yield* Effect.flip(shared.make(machine, incompatible, quiet))
           ).toMatchObject({ reason: "incompatible" });
         }
 
@@ -147,11 +147,10 @@ layer(NodeServices.layer)((it) => {
 
         const [first, second] = yield* Effect.all(
           [
-            shared.make(machine, copy, 0, quiet),
+            shared.make(machine, copy, quiet),
             shared.make(
               { ...machine, name: "second", instance: "3".repeat(32) },
               copy,
-              0,
               quiet
             ),
           ],
@@ -175,7 +174,7 @@ layer(NodeServices.layer)((it) => {
         objects.clear();
         const restarted = yield* open(b);
         const next = { ...machine, name: "next", instance: "4".repeat(32) };
-        const use = restarted.shared.make(next, copy, 0, quiet);
+        const use = restarted.shared.make(next, copy, quiet);
 
         const damaged = Effect.gen(function* () {
           expect(yield* Effect.flip(use)).toMatchObject({
@@ -214,9 +213,7 @@ layer(NodeServices.layer)((it) => {
         const copy = yield* publish;
         const { shared } = yield* open(b);
         expect(
-          yield* Effect.flip(
-            shared.make({ ...machine, cpu: 1 }, copy, 0, quiet)
-          )
+          yield* Effect.flip(shared.make({ ...machine, cpu: 1 }, copy, quiet))
         ).toMatchObject({ _tag: "Unsizable" });
         b.hooks.kickstart = (vm) => {
           b.exited.set(vm, 1);
@@ -227,7 +224,7 @@ layer(NodeServices.layer)((it) => {
         };
 
         const late = yield* Effect.flip(
-          shared.make({ ...machine, name: "limit" }, copy, 0, quiet)
+          shared.make({ ...machine, name: "limit" }, copy, quiet)
         );
 
         expect(late._tag).toBe("Internal");
@@ -243,7 +240,7 @@ layer(NodeServices.layer)((it) => {
         const { b, open, publish } = yield* fixture();
         const copy = yield* publish;
         const { shared } = yield* open(b);
-        const made = yield* shared.make(machine, copy, 0, quiet);
+        const made = yield* shared.make(machine, copy, quiet);
         const staged = path.resolve(b.dirOf(".."), ".clankerbox-mac");
         const [marker] = readdirSync(staged);
         assert.isDefined(marker);
@@ -289,12 +286,7 @@ layer(NodeServices.layer)((it) => {
         const restarted = yield* open(b);
         expect(readdirSync(staged)).toStrictEqual([]);
         expect(existsSync(b.dirOf(source))).toBe(false);
-        yield* restarted.shared.make(
-          { ...machine, name: "next" },
-          copy,
-          0,
-          quiet
-        );
+        yield* restarted.shared.make({ ...machine, name: "next" }, copy, quiet);
 
         b.elsewhere.add({ name: "tart", args: `tart clone ${source} another` });
         expect(yield* Effect.flip(open(b, 1))).toMatchObject({

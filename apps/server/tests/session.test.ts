@@ -1,5 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import type { Socket } from "node:net";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -12,7 +16,15 @@ import {
   writeFile,
 } from "@gjermundgaraba/clankerbox-sdk/node";
 import type { Operation, Session } from "@gjermundgaraba/clankerbox-sdk/node";
-import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
+import {
+  Deferred,
+  Effect,
+  Fiber,
+  FileSystem,
+  Predicate,
+  Queue,
+  Stream,
+} from "effect";
 import { expect } from "vite-plus/test";
 
 import { sessionMachine, shippedMachine } from "./support.ts";
@@ -36,7 +48,7 @@ const machine = Effect.gen(function* () {
   };
 });
 
-const bytes = (op: Operation) =>
+const bytes = (op: Pick<Operation, "output">) =>
   Effect.map(Stream.runCollect(op.output), (parts) => Buffer.concat(parts));
 
 const discard = () => Effect.void;
@@ -248,6 +260,115 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "OperationFailed"
         );
         expect(original.equals(yield* readFile(link, file))).toBe(true);
+      })
+  );
+
+  it.effect(
+    "guest forwarding keeps both half-closes independent and frees a stalled socket and its slot on cancellation",
+    () =>
+      Effect.gen(function* () {
+        const { connect } = yield* sessionMachine;
+        const link = yield* connect;
+        const peers: Socket[] = [];
+        const accepted = yield* Queue.unbounded<Socket>();
+
+        const server = createServer({ allowHalfOpen: true }, (peer) => {
+          peers.push(peer);
+          Queue.offerUnsafe(accepted, peer);
+        });
+
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            server.close();
+
+            for (const peer of peers) {
+              peer.destroy();
+            }
+          })
+        );
+
+        const port = yield* Effect.promise(async () => {
+          server.listen(0, "127.0.0.1");
+          await once(server, "listening");
+          const address = server.address();
+
+          if (address === null || Predicate.isString(address)) {
+            throw new Error("expected a TCP listener");
+          }
+
+          return address.port;
+        });
+
+        const dial = Effect.gen(function* () {
+          const tcp = yield* link.connect(port);
+          const peer = yield* Queue.take(accepted);
+
+          const received = Effect.promise(
+            async () => await buffer(peer.iterator({ destroyOnReturn: false }))
+          );
+
+          return { tcp, peer, received };
+        });
+
+        const request = randomBytes(131_073);
+        const reply = randomBytes(131_075);
+        const guestFirst = yield* dial;
+        yield* Effect.replicateEffect(dial, 13, { discard: true });
+
+        const closed = yield* Deferred.make<undefined>();
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const stalled = yield* dial;
+            yield* stalled.tcp.end;
+            yield* stalled.received;
+            stalled.peer.on("error", () => {});
+            stalled.peer.once("close", () => {
+              Deferred.doneUnsafe(closed, Effect.undefined);
+            });
+            stalled.peer.end(Buffer.alloc(16 * 1024 * 1024));
+            const read = yield* Stream.toPull(stalled.tcp.output);
+            yield* read;
+
+            guestFirst.peer.end(reply);
+            expect((yield* bytes(guestFirst.tcp)).equals(reply)).toBe(true);
+            expect(stalled.peer.writableLength).toBeGreaterThan(0);
+            expect((yield* Effect.flip(link.open("exec")))._tag).toBe(
+              "SessionBusy"
+            );
+          })
+        );
+        yield* Deferred.await(closed);
+
+        const clientFirst = yield* dial;
+
+        for (const { tcp, received } of [guestFirst, clientFirst]) {
+          const reading = yield* Effect.forkChild(received);
+          yield* tcp.write(request);
+          yield* tcp.end;
+          expect((yield* Fiber.join(reading)).equals(request)).toBe(true);
+        }
+
+        clientFirst.peer.end(reply);
+        expect((yield* bytes(clientFirst.tcp)).equals(reply)).toBe(true);
+        yield* guestFirst.tcp.result;
+        yield* clientFirst.tcp.result;
+
+        const cut = yield* dial;
+        yield* cut.tcp.write(request.subarray(0, 7));
+        yield* Effect.promise(async () => {
+          await once(cut.peer, "readable");
+        });
+        const reading = buffer(cut.peer);
+        yield* cut.tcp.cancel;
+        yield* Effect.promise(async () => {
+          await expect(reading).rejects.toMatchObject({ code: "ECONNRESET" });
+        });
+
+        server.close();
+        expect(yield* Effect.flip(link.connect(port))).toMatchObject({
+          _tag: "OperationRefused",
+          status: 502,
+        });
       })
   );
 

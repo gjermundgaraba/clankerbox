@@ -349,10 +349,11 @@ const boatHost = (
       const api = yield* apiOf(run, program);
       const dir = path.join(yield* scratch, "host");
 
-      const config = {
-        ...hostConfig(path.join(dir, "state"), undefined, id),
-        bases: new Map([["ubuntu", image]]),
-      };
+      const config = hostConfig(
+        path.join(dir, "state"),
+        id,
+        new Map([["ubuntu", image]])
+      );
 
       const context = yield* Layer.build(
         hostLayer(

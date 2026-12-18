@@ -94,12 +94,11 @@ Each: what Tart does, where, and what of ours depends on it.
   (`proxy` and `pipe`, ControlSocket.swift; openai/tart#1411). Before it,
   every `tart exec` left its vsock connection to the guest agent open, and with
   it a file descriptor in `tart run` and in Virtualization.framework's VM
-  process, which crashes once it runs out of them. Ours: every probe, exec, end
-  script and relay connection is a `tart exec`, so a VM running long under an
+  process, which crashes once it runs out of them. Ours: every probe, script and machine
+  session uses `tart exec`, so a VM running long under an
   older Tart would crash.
 - `tart exec` asks the guest agent for 64 KiB HTTP/2 windows from 2.41.1
-  (`targetWindowSize`, GuestAgentChannel.swift; see "Exec" below). Ours: every
-  exec and the relay's ssh run over it.
+  (`targetWindowSize`, GuestAgentChannel.swift; see "Exec" below).
 - Clone refuses an existing destination unless `--overwrite`
   (`rejectExistingDestination`, Commands/Clone.swift). Ours:
   native names carry the row's instance, so a clone never meets one, and
@@ -347,8 +346,7 @@ Each: what Tart does, where, and what of ours depends on it.
   and `Setpgid` in internal/rpc/exec.go), which holds neither a descendant
   that left the group nor, unmeasured, what `sudo -n` runs. That is read from
   source and not yet measured. On 2.41.1, before it, a silent command, one
-  with a child and a writing loop's orphaned shell, over the relay its `nc`
-  and `sshd-session` too, all ran on 15 s after the client was killed by KILL,
+  with a child and a writing loop's orphaned shell all ran on 15 s after the client was killed by KILL,
   TERM or INT, until the session next wrote. Keep the fake's raw cut
   distinct from guest supervision. On 2.42.0, after killing `tart exec`,
   an independent check confirmed an ordinary command and its TERM-ignoring
@@ -357,18 +355,13 @@ Each: what Tart does, where, and what of ours depends on it.
   when the guest detected the loss. Repeat that check on an upgrade.
   For host-owned setup and hooks, check that a second `tart exec` can
   still reach the guest to end a cut script and that root's `ps -axEww`
-  shows every user's environment. SSH clients connect
-  over ssh through the relay (`tart exec -i <vm> nc 127.0.0.1 22`), whose
-  window keeps it at about 20 MiB; the relay ends a connection by closing
-  the exec's stdin.
+  shows every user's environment.
 - From 2.41.1 `tart exec` asks the guest agent for 64 KiB HTTP/2 windows
   (`targetWindowSize`, GuestAgentChannel.swift), so at most 64 KiB of
   guest output is in flight per stream, against virtio-vsock dropping whole
   blocks of fast output from macOS 12–15 guests (openai/tart#1347). Tahoe
-  guests didn't lose any, and Golden Gate guests are unmeasured. Ours: the
-  pinned base is a Golden Gate guest; the relay's guest-to-host direction
-  (ssh downloads) runs under that window, and its throughput at 2.42.0 is
-  unmeasured.
+  guests didn't lose any. Check large transfers in both directions over a
+  machine session on the pinned Golden Gate base.
 - An exec before the VM runs fails at once (exit 2); one sent while it boots
   blocks until the agent is up, or fails after about 30 s with
   `GRPCConnectionPoolError … is the Tart Guest Agent running?`. Alone a stock
@@ -407,8 +400,7 @@ times, and the disk's capacity and format)
 - macOS refuses writes to `/dev/urandom` and reseeds on a write to
   `/dev/random`. Ours: preparation's seed write.
 - There is no `/etc/environment` and no `pam_env`; ssh sessions read
-  `/etc/zshenv`, which the base doesn't ship, and exec and `sudo -n bash` read
-  neither.
+  `/etc/zshenv`, which the base doesn't ship. Neither exec nor `sudo -n bash` reads it.
 - The Mac's application firewall, off on the base, prompts when on once per
   new binary and holds its connections until answered; an "Allow incoming
   connections" entry matches by signing identifier.
@@ -422,8 +414,8 @@ times, and the disk's capacity and format)
 
 ## Verify
 
-- Unit: `vp test` in `apps/host` (`platform/tart/tart.test.ts`, `platform/relay.test.ts`,
-  `config.test.ts`), then `vp run --no-cache ready`. Change the fake's answers
+- Unit: `vp test` in `apps/host` (`platform/tart/tart.test.ts`,
+  `composition/config.test.ts`), then `vp run --no-cache ready`. Change the fake's answers
   only to match Tart's real output at the target.
 - On the base, in the private `TART_HOME`: `tart list`'s `Disk` of the cached
   image, for README's capacity and `diskGiB` floor; a clone, `tart set

@@ -5,8 +5,6 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { createServer as createTcpServer } from "node:net";
-import type { Server as TcpServer, Socket } from "node:net";
 import path from "node:path";
 
 import { Duration, Effect, Layer, Option, Redacted, Schema } from "effect";
@@ -38,12 +36,6 @@ export interface FakeRequest {
   readonly body: string;
 }
 
-interface Relay {
-  readonly server: TcpServer;
-  readonly port: number;
-  readonly sockets: Set<Socket>;
-}
-
 export interface FakeSandbox {
   readonly id: string;
   readonly name: string | undefined;
@@ -61,7 +53,7 @@ export interface FakeSandbox {
   failed: boolean;
   cancelled: boolean;
   stoppedAt: number | undefined;
-  relay: Relay;
+  sshPort: number;
 }
 
 export interface FakeSnapshot {
@@ -221,35 +213,6 @@ const rekey = async (root: string) => {
     hostKeyFile(root),
     `ssh-ed25519 AAAA${randomBytes(12).toString("hex")} root@stub\n`
   );
-};
-
-const listen = async (): Promise<Relay> => {
-  const sockets = new Set<Socket>();
-
-  const server = createTcpServer((socket) => {
-    sockets.add(socket);
-    socket.on("close", () => {
-      sockets.delete(socket);
-    });
-    socket.on("error", () => {
-      socket.destroy();
-    });
-    socket.write("SSH-2.0-fake-boat\r\n");
-    socket.pipe(socket);
-  });
-
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-
-  return { server, port: portOf(server), sockets };
-};
-
-const close = (relay: Relay) => {
-  relay.server.close();
-
-  for (const socket of relay.sockets) {
-    socket.destroy();
-  }
 };
 
 const rawBody = async (request: IncomingMessage) => {
@@ -531,6 +494,7 @@ export const fakeBoat = (
 
     let quotaOn = false;
     let starts = 0;
+    let nextPort = 20_000;
     let queue = Promise.resolve();
 
     const stubs = writeStubs(options.dir);
@@ -621,6 +585,8 @@ export const fakeBoat = (
 
       await rekey(root);
 
+      nextPort += 1;
+
       const sandbox: FakeSandbox = {
         id,
         name: made.name,
@@ -638,7 +604,7 @@ export const fakeBoat = (
         failed: failingNext,
         cancelled: cancellingNext,
         stoppedAt: undefined,
-        relay: await listen(),
+        sshPort: nextPort,
       };
 
       sandboxes.set(id, sandbox);
@@ -754,7 +720,6 @@ export const fakeBoat = (
 
     const removed = (sandbox: FakeSandbox) => {
       sandboxes.delete(sandbox.id);
-      close(sandbox.relay);
       void guests.end(sandbox.root);
     };
 
@@ -819,8 +784,8 @@ export const fakeBoat = (
         return resumed(sandbox);
       }
 
-      close(sandbox.relay);
-      sandbox.relay = await listen();
+      nextPort += 1;
+      sandbox.sshPort = nextPort;
       sandbox.type = type;
       sandbox.inPassing = "provisioning";
       sandbox.hydratingFor = hydratingNext;
@@ -891,9 +856,9 @@ export const fakeBoat = (
         body: {
           type: "ssh_key.configured",
           success: true,
-          machineIp: `fd00::${sandbox.relay.port.toString(16)}`,
+          machineIp: `fd00::${sandbox.sshPort.toString(16)}`,
           sshUser: login,
-          sshEndpoint: `127.0.0.1:${sandbox.relay.port}`,
+          sshEndpoint: `127.0.0.1:${sandbox.sshPort}`,
           hostKey,
         },
       };
@@ -935,7 +900,6 @@ export const fakeBoat = (
 
       if (sandbox !== undefined) {
         sandboxes.delete(id);
-        close(sandbox.relay);
         await guests.end(sandbox.root);
         await rm(sandbox.root, { recursive: true, force: true });
       }
@@ -1358,7 +1322,7 @@ export const fakeBoat = (
 
     const admitted = async (asked: Asked): Promise<Admission> => {
       const sandbox = [...sandboxes.values()].find(
-        ({ relay }) => relay.port === asked.port
+        ({ sshPort }) => sshPort === asked.port
       );
 
       if (sandbox?.running !== true) {
@@ -1441,10 +1405,6 @@ export const fakeBoat = (
       () =>
         Effect.callback((finish) => {
           http.closeAllConnections();
-
-          for (const sandbox of sandboxes.values()) {
-            close(sandbox.relay);
-          }
 
           http.close(() => {
             finish(Effect.void);

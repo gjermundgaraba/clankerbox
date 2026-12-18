@@ -4,17 +4,11 @@ import path from "node:path";
 
 import { hashToken, readCallers } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  eventually,
-  startHost,
-  suitePorts,
-  hostKeySetup,
-} from "@gjermundgaraba/clankerbox-host/testing";
+import { eventually, startHost } from "@gjermundgaraba/clankerbox-host/testing";
 import type {
   FakeRuntimeName,
   TestHost,
 } from "@gjermundgaraba/clankerbox-host/testing";
-import { planeRange } from "@gjermundgaraba/clankerbox-host/testing/port-slot";
 import { Client, version } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   SnapshotRequest,
@@ -24,7 +18,6 @@ import type {
 } from "@gjermundgaraba/clankerbox-sdk";
 import { http, session } from "@gjermundgaraba/clankerbox-sdk/node";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
 import {
   testTls,
   callerToken,
@@ -62,16 +55,9 @@ import type {
 } from "../src/store.ts";
 import { standard } from "./resources.ts";
 
-export {
-  eventually,
-  hostKeySetup,
-  pause,
-} from "@gjermundgaraba/clankerbox-host/testing";
+export { eventually, pause } from "@gjermundgaraba/clankerbox-host/testing";
 
-export const restartedHost = (
-  host: TestHost,
-  options?: Parameters<typeof startHost>[1]
-) =>
+export const restartedHost = (host: TestHost) =>
   Effect.gen(function* () {
     yield* host.dispose;
 
@@ -79,7 +65,6 @@ export const restartedHost = (
       fake: host.fake,
       id: host.id,
       port: Number(new URL(host.url).port),
-      ...options,
     });
   });
 
@@ -102,19 +87,6 @@ export const seed = Effect.fnUntraced(function* (
     client.getOperation({ id }),
     (op) => op.status === "published" && !op.cleanupPending
   );
-});
-
-export const createWithLogin = Effect.fnUntraced(function* (
-  client: Client.Interface
-) {
-  yield* seed(client, {
-    ...web,
-    name: "keyed",
-    setup: { script: `#!/bin/sh\n${hostKeySetup}`, timeoutSeconds: 30 },
-  });
-
-  return (yield* client.createMachine({ ...request, snapshot: "keyed" }))
-    .machine;
 });
 
 export const at = ({ state, desired, phase }: Machine) => [
@@ -195,20 +167,6 @@ export const started = (
     return served;
   });
 
-let nextRange = 0;
-
-const portRange = () => {
-  const { planes } = suitePorts;
-
-  const first =
-    planes.first +
-    (nextRange % ((planes.last - planes.first + 1) / planeRange)) * planeRange;
-
-  nextRange += 1;
-
-  return { first, last: first + planeRange - 1 };
-};
-
 export const plane = (options?: {
   readonly hosts?: ReadonlyArray<{
     readonly id: string;
@@ -233,7 +191,6 @@ export const plane = (options?: {
       startHost(path.join(dir, id), {
         id,
         ...(as === undefined ? {} : { as }),
-        ports: portRange(),
         ...options?.runtime,
         ...own,
       })
@@ -263,7 +220,6 @@ export const plane = (options?: {
       ],
       recheck: options?.recheck ?? quiet,
       failedRowsLast: options?.failedRowsLast ?? defaultFailedRowsLast,
-      authorizedKeys: `${operatorKey}\n`,
       hookTimeoutSeconds:
         options?.hookTimeoutSeconds ?? defaultHookTimeoutSeconds,
     };
@@ -387,13 +343,8 @@ export const stubHost = (
         asked.push(incoming.url ?? "");
         response.writeHead(status, { "content-type": "application/json" });
 
-        const other =
-          incoming.url === "/host/adoptMachines"
-            ? { adopted: [], unresolved: [] }
-            : [];
-
         response.end(
-          JSON.stringify(incoming.url === "/host/readHost" ? answer() : other)
+          JSON.stringify(incoming.url === "/host/readHost" ? answer() : [])
         );
       });
 
