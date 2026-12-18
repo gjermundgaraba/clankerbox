@@ -232,6 +232,7 @@ export interface Interface {
   readonly start: (
     machine: Target
   ) => Effect.Effect<void, RoomError | StateError | GuestUnavailable>;
+  readonly sealBuilder?: { readonly argv: readonly [string, ...string[]] };
   readonly settle?: Effect.Effect<{
     readonly argv: readonly [string, ...string[]];
   }>;

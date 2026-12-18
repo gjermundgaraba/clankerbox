@@ -857,6 +857,14 @@ export const make = (
         if (step.builder === undefined) {
           yield* newIdentity(guest, ref);
           yield* readied(progress, ref);
+        } else if (runtime.sealBuilder !== undefined) {
+          yield* runInGuest(
+            guest,
+            "preparation",
+            ref,
+            runtime.sealBuilder,
+            Duration.seconds(30)
+          );
         }
 
         progress.outcome = { ...progress.outcome, prepared: true };

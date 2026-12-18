@@ -266,8 +266,7 @@ export default config({
       },
     },
     {
-      files: ["apps/host/src/platform/boxd/*.ts"],
-      excludeFiles: ["apps/host/src/platform/boxd/claims.ts"],
+      files: ["apps/host/src/platform/boxd/{api,exec,wire,protocol}.ts"],
       rules: {
         "fence/allowed-imports": [
           "error",
