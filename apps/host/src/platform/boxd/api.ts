@@ -196,19 +196,45 @@ export const fromClients = Effect.fnUntraced(function* (
       });
     }
 
-    for (const kind of ["env", "secret"]) {
-      const { vars } = yield* account(
-        "ListVars",
-        { org: organization, kind },
-        noVars
-      );
+    const { orgs } = yield* account(
+      "ListOrgs",
+      {},
+      Schema.Struct({
+        orgs: Schema.Array(
+          Schema.Struct({ id: Schema.String, slug: Schema.String })
+        ),
+      })
+    );
 
-      if (vars.length !== 0) {
-        return yield* new Internal({
-          message: "Boxd organization must have no variables or secrets",
-        });
-      }
+    const slug = orgs.find((org) => org.id === organization)?.slug;
+
+    if (slug === undefined || slug.length === 0) {
+      return yield* new Internal({
+        message: "Boxd did not identify the configured organization",
+      });
     }
+
+    const empty = (org: string, kind: string) =>
+      Effect.gen(function* () {
+        const { vars } = yield* account("ListVars", { org, kind }, noVars);
+
+        if (vars.length !== 0) {
+          return yield* new Internal({
+            message:
+              "Boxd organization and member must have no variables or secrets",
+          });
+        }
+      });
+
+    yield* Effect.all(
+      [
+        empty(slug, "env"),
+        empty(slug, "secret"),
+        empty("", "env"),
+        empty("", "secret"),
+      ],
+      { concurrency: 4, discard: true }
+    );
   });
 
   yield* privateAccount;

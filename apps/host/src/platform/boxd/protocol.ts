@@ -14,6 +14,7 @@ const rpc = (requestType: string, responseType = "Empty") => ({
 const methods = {
   Whoami: rpc("Empty", "WhoamiResponse"),
   GetOrgMachineLimit: rpc("Empty", "GetOrgMachineLimitResponse"),
+  ListOrgs: rpc("Empty", "ListOrgsResponse"),
   ListVars: rpc("ListVarsRequest", "VarListReply"),
   GetOrgProxyAuthDefault: rpc("Org", "GetOrgProxyAuthDefaultResponse"),
   ListProxies: rpc("ListProxiesRequest", "ListProxiesResponse"),
@@ -48,6 +49,8 @@ const nested = {
       vmCount: field(4, "uint32"),
     },
   },
+  ListOrgsResponse: { fields: { orgs: repeated(1, "OrgSummary") } },
+  OrgSummary: { fields: { id: field(1, "string"), slug: field(4, "string") } },
   ListVarsRequest: {
     fields: { org: field(1, "string"), kind: field(2, "string") },
   },

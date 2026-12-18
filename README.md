@@ -153,14 +153,23 @@ The host exits 130 on SIGINT or SIGTERM and 1 when it fails.
 
 Use one host, one private organization, one member and one region. **Only this host may start or change the snapshot sources.** [A Boxd fork](https://docs.boxd.sh/guides/fork.md) copies running processes unless its source is stopped. The host checks before it forks, but Boxd cannot make the fork conditional on that check. Never start, edit or replace a base or published builder from the console or another writer. Keep standby, hibernation, expiry and automations off.
 
-Before the first boot:
+Before creating the base:
 
 - Use a clean organization and member without ambient variables, credentials or integrations. [Isolation doesn't exclude injected environment variables](https://docs.boxd.sh/guides/env-secrets.md). Use a member key, not an organization key that shares machines. Keep the key file readable by the host user alone.
-- Require [proxy sign-in](https://docs.boxd.sh/guides/proxy-sign-in.md) by default in the organization and explicitly on every source route. Disable provider SSH. Use isolated, private machines without exposed ports or peer networks.
-- Pin each base to the UUID of a dedicated stopped Debian or Ubuntu VM made from a [machine spec](https://docs.boxd.sh/guides/machine-specs.md). A UUID identifies the VM, not a revision of its disk. The host never deletes this base.
+- Require [proxy sign-in](https://docs.boxd.sh/guides/proxy-sign-in.md) by default in the organization. Disable provider SSH. Use isolated, private machines without exposed ports or peer networks.
+- Use a dedicated Debian or Ubuntu VM made from a [machine spec](https://docs.boxd.sh/guides/machine-specs.md).
 - Bind the host's SSH relay to loopback or an interface on a restricted private network. This applies to the listener's address too if you omit `publish.address`. Anyone using SSH remotely must already have private connectivity. Do not forward those ports publicly.
 
-For example, replace the corresponding fields in the host config. The IDs below are examples.
+Before handing the base to the host, set each proxy to **On**, not **Org default**. The default protects the base at first boot; explicit sign-in stays with its forks. Check [both idle timers](https://docs.boxd.sh/guides/suspend-resume.md): turning off standby alone can still leave hibernation enabled. For a base with only the default proxy:
+
+```sh
+boxd machine proxy set-auth --vm "$base" --auth on
+boxd machine config set "$base" auto-suspend.timeout 0
+boxd machine config set "$base" auto-hibernate.timeout 0
+boxd machine stop "$base"
+```
+
+Pin the stopped base by UUID in the host config. A UUID identifies the VM, not a revision of its disk. The host never deletes this base. The IDs below are examples.
 
 ```json
 {

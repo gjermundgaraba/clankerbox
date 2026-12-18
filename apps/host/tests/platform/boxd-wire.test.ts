@@ -77,8 +77,17 @@ it.effect(
       answer("ListVms", (_, send) => {
         send(null, inventory);
       });
-      answer("ListVars", (_, send) => {
-        send(null, "");
+      let tainted: string | undefined;
+      answer("ListOrgs", (_, send) => {
+        send(null, "ChIKCW9yZy1vdGhlciIFb3RoZXIKFAoLb3JnLWV4YW1wbGUiBWNsZWFu");
+      });
+      answer("ListVars", ({ request }, send) => {
+        send(
+          null,
+          request.toString("base64") === tainted
+            ? "ChcKBFRFU1QSBnNlY3JldBoHcHJpdmF0ZQ=="
+            : ""
+        );
       });
       answer("ListExposedPorts", (_, send) => {
         send(null, ports);
@@ -140,6 +149,13 @@ it.effect(
       ports = "CgA=";
       yield* Effect.flip(api.check(id));
       ports = "";
+
+      for (const scope of ["CgVjbGVhbhIGc2VjcmV0", "CgASBnNlY3JldA=="]) {
+        tainted = scope;
+        assert.isTrue(yield* Effect.isFailure(api.check(id)));
+      }
+
+      tainted = undefined;
       signIn = "";
       yield* Effect.flip(api.check(id));
       missing = true;
