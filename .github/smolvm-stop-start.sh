@@ -241,16 +241,17 @@ cb exec "$second" --timeout 60s -- perl -MIO::Socket::INET -e '
 ' >"$dir/guest-ready" &
 service=$!
 for _ in {1..60}; do
-  grep -qx ready "$dir/guest-ready" && break
+  [[ -s "$dir/guest-ready" ]] && break
   sleep .25
 done
 grep -qx ready "$dir/guest-ready"
 cb forward "$second" 22 >"$dir/address" &
 forward=$!
 for _ in {1..60}; do
-  grep -q '^127\.0\.0\.1:' "$dir/address" && break
+  [[ -s "$dir/address" ]] && break
   sleep .25
 done
+grep -Eq '^127\.0\.0\.1:[0-9]+$' "$dir/address"
 test "$(curl --max-time 10 -fsS "http://$(cat "$dir/address")/")" = "$second"
 wait "$service"
 echo "Forwarded HTTP from the second guest's loopback port 22"

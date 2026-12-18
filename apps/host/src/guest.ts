@@ -49,16 +49,14 @@ export const prepareBase = (
   runtime: GuestRuntime,
   machine: Target
 ): Effect.Effect<void, GuestError | ScriptFailed> =>
-  Effect.asVoid(
-    runInGuest(
-      runtime,
-      "preparation",
-      machine,
-      {
-        argv: ["/bin/sh", "-c", baseScript, "clankerbox-base"],
-      },
-      baseTimeout
-    )
+  runInGuest(
+    runtime,
+    "preparation",
+    machine,
+    {
+      argv: ["/bin/sh", "-c", baseScript, "clankerbox-base"],
+    },
+    baseTimeout
   );
 
 // A guest's /dev/shm may be mounted noexec. Linux passes the rest of a `#!` line as one
@@ -154,7 +152,7 @@ export const runSetup = (
     },
     timeout,
     unhold(runtime, machine)
-  ).pipe(Effect.asVoid);
+  );
 };
 
 export const identityScript = [
@@ -218,41 +216,37 @@ export const rotate = (
   runtime: GuestRuntime,
   machine: Target
 ): Effect.Effect<void, GuestError | ScriptFailed> =>
-  Effect.asVoid(
-    runInGuest(
-      runtime,
-      "preparation",
-      machine,
-      {
-        argv: ["/bin/sh", "-c", rotateScript, "clankerbox-rotate"],
-        stdin: Hex.encode(
-          globalThis.crypto.getRandomValues(new Uint8Array(seedBytes))
-        ),
-      },
-      preparationTimeout
-    )
+  runInGuest(
+    runtime,
+    "preparation",
+    machine,
+    {
+      argv: ["/bin/sh", "-c", rotateScript, "clankerbox-rotate"],
+      stdin: Hex.encode(
+        globalThis.crypto.getRandomValues(new Uint8Array(seedBytes))
+      ),
+    },
+    preparationTimeout
   );
 
 export const newIdentity = (
   runtime: GuestRuntime,
   machine: Target
 ): Effect.Effect<void, GuestError | ScriptFailed> =>
-  Effect.asVoid(
-    runInGuest(
-      runtime,
-      "preparation",
-      machine,
-      {
-        argv: [
-          "/bin/sh",
-          "-c",
-          newIdentityScript,
-          "clankerbox-new-identity",
-          machine.instance,
-        ],
-      },
-      preparationTimeout
-    )
+  runInGuest(
+    runtime,
+    "preparation",
+    machine,
+    {
+      argv: [
+        "/bin/sh",
+        "-c",
+        newIdentityScript,
+        "clankerbox-new-identity",
+        machine.instance,
+      ],
+    },
+    preparationTimeout
   );
 
 export const prepare = (
@@ -265,7 +259,7 @@ export const prepare = (
     machine,
     { argv: ["/bin/sh", "-c", startScript, "clankerbox-start"] },
     preparationTimeout
-  ).pipe(Effect.asVoid);
+  );
 
 const leaveScript = [
   "root=${CLANKERBOX_ROOT-}",

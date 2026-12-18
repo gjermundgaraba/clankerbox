@@ -13,7 +13,7 @@ import {
 import { Duration, Effect, Stream } from "effect";
 import { assert, describe, expect } from "vite-plus/test";
 
-import { markName, runInGuest } from "../src/exec.ts";
+import { markName, ran } from "../src/exec.ts";
 import type { GuestRuntime } from "../src/exec.ts";
 import { leave, newIdentity } from "../src/guest.ts";
 import {
@@ -75,22 +75,22 @@ exec env -i /bin/sh -c 'trap ": >termed; exit 0" TERM; echo ready; sleep 30 & wa
       Effect.gen(function* () {
         const { guest, machine } = yield* madeOn("tart");
 
-        const pid = Number(
-          yield* runInGuest(
-            guest,
-            "preparation",
-            machine,
-            {
-              argv: [
-                "/bin/sh",
-                "-c",
-                "sleep 30 </dev/null >/dev/null 2>&1 & echo $!",
-              ],
-            },
-            Duration.seconds(10)
-          )
+        const { ending, output } = yield* ran(
+          guest,
+          machine,
+          {
+            argv: [
+              "/bin/sh",
+              "-c",
+              "sleep 30 </dev/null >/dev/null 2>&1 & echo $!",
+            ],
+          },
+          Duration.seconds(10),
+          "preparation"
         );
 
+        expect(ending).toStrictEqual({ _tag: "exited", code: 0 });
+        const pid = Number(output);
         expect(statOf(pid)?.state ?? "gone").not.toMatch(/^(?:gone|Z)$/u);
         process.kill(pid, "SIGKILL");
       })

@@ -57,10 +57,7 @@ import { standard } from "./resources.ts";
 
 export { eventually, pause } from "@gjermundgaraba/clankerbox-host/testing";
 
-export const restartedHost = (
-  host: TestHost,
-  options?: Parameters<typeof startHost>[1]
-) =>
+export const restartedHost = (host: TestHost) =>
   Effect.gen(function* () {
     yield* host.dispose;
 
@@ -68,7 +65,6 @@ export const restartedHost = (
       fake: host.fake,
       id: host.id,
       port: Number(new URL(host.url).port),
-      ...options,
     });
   });
 
