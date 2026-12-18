@@ -4,7 +4,7 @@ import {
   SnapshotOperation,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { DateTime } from "effect";
-import { Effect, Path, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { Argument, Command } from "effect/cli";
 
 import {
@@ -53,8 +53,7 @@ export const createSnapshot = Command.make(
     printResource(flags, {
       call: (client) =>
         Effect.gen(function* () {
-          const path = yield* Path.Path;
-          const request = yield* readSnapshotFile(path.resolve(flags.file));
+          const request = yield* readSnapshotFile(flags.file);
 
           const requestId = yield* requestFor(flags);
 

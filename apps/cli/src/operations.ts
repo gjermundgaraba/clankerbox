@@ -18,6 +18,9 @@ const operationView = {
             ["MACHINE", op.machine.id],
             ["COMMAND", op.command],
             ["PHASE", op.machine.phase],
+            ...(op.machine.hooks === undefined
+              ? []
+              : [["HOOKS", op.machine.hooks]]),
           ]
         : [
             ["SNAPSHOT", op.name],
@@ -72,7 +75,11 @@ export const lookupRequest = Command.make(
   (flags) =>
     printResource(flags, {
       call: (client) => client.lookupRequest({ requestId: flags.requestId }),
-      ...operationView,
+      encode: Schema.encodeSync(actionsByName.lookupRequest.success),
+      text: (answer) =>
+        "savedHooks" in answer
+          ? table([["SAVED HOOKS", answer.savedHooks]])
+          : operationView.text(answer),
     })
 ).pipe(Command.withDescription(actionsByName.lookupRequest.description));
 
@@ -92,7 +99,7 @@ const follow = Command.make(
 
 export const operation = Command.make("operation").pipe(
   Command.withDescription(
-    "Inspect or follow a machine change or snapshot build."
+    "Look up a request or follow a machine change or snapshot build."
   ),
   Command.withSubcommands([getOperation, lookupRequest, follow])
 );

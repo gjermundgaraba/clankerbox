@@ -1,16 +1,13 @@
-import type { SnapshotRequest } from "@gjermundgaraba/clankerbox-sdk";
+import type { Invalid, SnapshotRequest } from "@gjermundgaraba/clankerbox-sdk";
 import {
-  describeFileError,
-  describeIssues,
-  Invalid,
-  Name,
   readSetup,
   SnapshotSource,
   Sizes,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect, FileSystem, Path, Schema } from "effect";
-import { Yaml } from "effect/encoding";
+import type { FileSystem } from "effect";
+import { Effect, Path, Schema } from "effect";
 
+import { namedFile } from "./named-file.ts";
 import { parseSeconds } from "./units.ts";
 
 const SnapshotFile = Schema.Struct({
@@ -20,49 +17,15 @@ const SnapshotFile = Schema.Struct({
   setup: Schema.optionalKey(Schema.NonEmptyString),
 });
 
-const decodeSnapshotFile = Schema.decodeUnknownEffect(SnapshotFile);
-
-const decodeName = Schema.decodeUnknownEffect(Name);
-
-const extensions = new Set([".yaml", ".yml"]);
+const read = namedFile("snapshot", SnapshotFile);
 
 export const readSnapshotFile = (
   file: string
 ): Effect.Effect<SnapshotRequest, Invalid, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-
-    const invalid = (message: string) =>
-      new Invalid({ message: `snapshot file ${file}: ${message}`, file });
-
-    const extension = path.extname(file);
-
-    if (!extensions.has(extension)) {
-      return yield* invalid("a snapshot file's name ends .yaml or .yml");
-    }
-
-    const name = yield* decodeName(path.basename(file, extension)).pipe(
-      Effect.mapError((error) =>
-        invalid(`its stem names the snapshot: ${describeIssues(error)}`)
-      )
-    );
-
-    const text = yield* fs
-      .readFileString(file)
-      .pipe(Effect.mapError((error) => invalid(describeFileError(error))));
-
-    const parsed = yield* Effect.fromResult(Yaml.parse(text)).pipe(
-      Effect.mapError(({ message }) => invalid(message))
-    );
-
-    const { setup, setupTimeout, ...fields } = yield* decodeSnapshotFile(
-      parsed,
-      {
-        onExcessProperty: "error",
-        errors: "all",
-      }
-    ).pipe(Effect.mapError((error) => invalid(describeIssues(error))));
+    const { name, fields: snapshot, invalid } = yield* read(file);
+    const { setup, setupTimeout, ...fields } = snapshot;
 
     if (setup === undefined) {
       if (setupTimeout !== undefined) {

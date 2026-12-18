@@ -4,7 +4,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, layer } from "@effect/vitest";
 import { Capacity, ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
 import { ticking } from "@gjermundgaraba/clankerbox-sdk/testing/clock";
-import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import {
+  scratch,
+  writeBytes,
+} from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   machine,
   snapshot,
@@ -33,6 +36,43 @@ describe("commands", () => {
   });
 
   layer(NodeServices.layer)((it) => {
+    it.effect(
+      "invalid hook files identify the file without printing rejected values",
+      () =>
+        Effect.gen(function* () {
+          const dir = yield* scratch;
+          const config = yield* writeConfig(dir);
+          const file = path.join(dir, "api.yaml");
+
+          for (const yaml of [
+            "strat: rejected-marker",
+            "start: {argv: [ok], timeoutSeconds: 1, env: rejected-marker}",
+            "start: *rejected-marker",
+            "start: {argv: [rejected-marker-\u00FF], timeoutSeconds: 1}",
+          ]) {
+            yield* writeBytes(file, Buffer.from(yaml, "latin1"));
+
+            const result = yield* cli([
+              "hooks",
+              "save",
+              file,
+              "--config",
+              config,
+              "--json",
+            ]);
+
+            expect(result.code).toBe(1);
+            expect(result.stdout + result.stderr).not.toContain(
+              "rejected-marker"
+            );
+            expect(decodeJsonError(result.stdout).error).toMatchObject({
+              tag: "Invalid",
+              file,
+            });
+          }
+        })
+    );
+
     it.effect(
       "a read exits 1 when the control plane doesn't answer, saying which one and printing no list",
       () =>

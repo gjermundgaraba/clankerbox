@@ -124,7 +124,7 @@ export const clientFlags = {
   ),
 };
 
-export const mutationFlags = {
+export const requestFlags = {
   requestId: Flag.String("request-id").pipe(
     Flag.withSchema(RequestId),
     Flag.withDescription(
@@ -134,6 +134,10 @@ export const mutationFlags = {
   ),
 
   ...clientFlags,
+};
+
+export const mutationFlags = {
+  ...requestFlags,
   timeout: Flag.String("timeout").pipe(
     Flag.withMetavar("DURATION"),
     Flag.withDescription(
@@ -153,7 +157,7 @@ export type MutationFlags = Command.Command.Config.Infer<typeof mutationFlags>;
 
 export const requestFor = Effect.fnUntraced(function* ({
   requestId,
-}: MutationFlags) {
+}: Command.Command.Config.Infer<typeof requestFlags>) {
   if (Option.isSome(requestId)) {
     return requestId.value;
   }
