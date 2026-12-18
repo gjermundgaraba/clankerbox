@@ -649,7 +649,7 @@ export const executed = (
 
 export type Leaving = "stop" | "delete";
 
-const leavingPhase = {
+export const leavingPhase = {
   stop: "stopping",
   delete: "deleting",
 } as const satisfies Record<Leaving, string>;
