@@ -84,7 +84,11 @@ Go-aheads and limits people set for agents in this project, such as a release th
   `dev`, without environment secrets or snapshots: “no need to ask. run however
   many you want.” Delete each test VM and verify removal. This does not cover
   existing machines.
-- Gjermund Garaba, 18 December 2026, on checking the Boxd dev account and running up to six small disposable paid VMs for LOO-1191: “no need to ask, just run em”. Only if the account is already private and suitable. Use the existing dev key, change no account settings, leave existing machines untouched, and verify all test VMs are deleted. Stop before creating anything if the privacy checks fail.
+- Gjermund Garaba, 2026-12-18, on paid Boxd checks in the private dev
+  organization: “Yes, and dont ask for this again, you can use paid boxes
+  without asking going forward.” Use disposable test VMs. Check privacy before
+  creating any, change no account settings, leave existing machines untouched,
+  and delete each test VM and verify removal.
 
 ## Enforced rules
 
