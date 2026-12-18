@@ -18,7 +18,8 @@ report what is new and optional separately, and don't commit unless asked.
   `https://docs.boat.dev/llms-full.txt`. Download each into its own empty
   folder and read it there.
 - The live suite, `apps/host/tests/live/boat.test.ts`, run as AGENTS.md's
-  Tests section says.
+  Tests section says. Check its Standing rules for the scope of paid checks.
+  The permission for disposable VMs alone does not cover saving snapshots.
 
 ## Facts the adapter pins
 
