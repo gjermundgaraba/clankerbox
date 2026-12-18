@@ -2,17 +2,12 @@ import { parseFrame, StreamFramer } from "@gjermundgaraba/clankermux/proto";
 import type * as Mux from "@gjermundgaraba/clankermux/proto";
 import { Data, Effect, Schema, Stream } from "effect";
 
+import { argument } from "./guest-options.ts";
 import { exchange, frameMetadata } from "./session.ts";
 import type { Session } from "./session.ts";
 
 const maxFrame = 1_048_576;
 const maxTail = 65_536;
-
-const argument = Schema.String.check(
-  Schema.makeFilter(
-    (value: string) => value.isWellFormed() && !value.includes("\0")
-  )
-);
 
 const user = Schema.optionalKey(argument.check(Schema.isNonEmpty()));
 const uuid = Schema.String.check(Schema.isUUID());

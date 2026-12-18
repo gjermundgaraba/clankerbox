@@ -17,7 +17,7 @@ import type {
   Busy,
   Unsizable,
   Transfer,
-  OperationResult,
+  actionsByName,
   MachineOperation,
   Internal,
   Hooks,
@@ -191,7 +191,7 @@ export type CopyFacts = typeof CopyFacts.Type;
 
 export interface Receipt {
   readonly original: string;
-  readonly operation: OperationResult | SavedHooks;
+  readonly operation: typeof actionsByName.lookupRequest.success.Type;
 }
 
 export interface CommandIdentity {
@@ -285,7 +285,7 @@ export interface Interface {
     read?: Read
   ) => Effect.Effect<MachineRow, Conflict | Internal>;
   readonly saveHooks: (
-    input: Hooks & { readonly requestId: string }
+    input: typeof actionsByName.saveHooks.input.Type
   ) => Effect.Effect<SavedHooks, Conflict | Internal>;
   readonly getHooks: (
     name: string

@@ -1,7 +1,7 @@
 import { Duration, Effect, Schema, Stream } from "effect";
 
 import { endTimeout, replyTimeout } from "./api.ts";
-import { maxExecOptionsBytes } from "./resources.ts";
+import { maxExecOptionsBytes } from "./guest-options.ts";
 import { frameMetadata, OperationInterrupted } from "./session.ts";
 import type { Operation, Session } from "./session.ts";
 

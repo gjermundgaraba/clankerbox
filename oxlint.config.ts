@@ -351,7 +351,7 @@ export default config({
           "error",
           {
             allow: [
-              "^\\./(api|client|errors|exec|files|resources|session|session-http|terminal)\\.ts$",
+              "^\\./(api|client|errors|exec|files|guest-options|resources|session|session-http|terminal)\\.ts$",
               "^effect$",
               "^@gjermundgaraba/clankermux/proto$",
               "^@effect/platform-node/(NodeHttpClient|NodeSocket)$",

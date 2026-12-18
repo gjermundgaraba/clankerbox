@@ -1,6 +1,7 @@
 import { Result, Schema } from "effect";
 
 import { Desired, HostError } from "./errors.ts";
+import { argument, maxExecOptionsBytes } from "./guest-options.ts";
 import { HostId, Name, RequestId, RuntimeName } from "./ids.ts";
 import { isBareIPAddress } from "./reach.ts";
 import { Size, Sizes } from "./sizes.ts";
@@ -348,16 +349,6 @@ export const Reading = Schema.Union([
 ]);
 
 export type Reading = typeof Reading.Type;
-
-export const maxExecOptionsBytes = 4_194_304;
-
-const argument = Schema.String.check(
-  Schema.makeFilter(
-    (text) =>
-      (text.isWellFormed() && !text.includes("\0")) ||
-      "an argument must be valid Unicode without NUL"
-  )
-);
 
 const command = Schema.optionalKey(
   Schema.Struct({
