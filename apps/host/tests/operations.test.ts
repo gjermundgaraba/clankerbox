@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { Duplex } from "node:stream";
 import { setFlagsFromString } from "node:v8";
@@ -7,6 +8,7 @@ import type { Step } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import { layer } from "@effect/vitest";
+import * as SDK from "@gjermundgaraba/clankerbox-sdk";
 import {
   endTimeout,
   Internal,
@@ -34,11 +36,12 @@ import {
   FileSystem,
   Function,
   Logger,
+  Path,
   Scope,
   Stream,
 } from "effect";
 import { TestClock } from "effect/testing";
-import { expect } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 
 import { Handle } from "../src/runtime.ts";
 import { fakeRuntime } from "./fake-runtime.ts";
@@ -1178,6 +1181,62 @@ const leavings = [
   { step: "remove", sent: removing, hook: "delete", ends: "missing" },
 ] as const;
 
+const guestBuild = (build: string) =>
+  [
+    "#!/bin/bash",
+    "set -o pipefail",
+    '"$CLANKERBOX_ROOT/var/lib/clankerbox/native" "$@" | {',
+    "  read -r tag nonce old id instance || exit 1",
+    `  echo "$tag $nonce ${build} $id $instance"`,
+    "  cat",
+    "}",
+    "",
+  ].join("\n");
+
+const older = guestBuild("0.48.0");
+
+const oldGuest = Effect.gen(function* () {
+  const before = yield* runner();
+
+  yield* finished(before, makes("dev"));
+  yield* identified(before);
+
+  const guest = rootOf(before, "var/lib/clankerbox/guest");
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.rename(guest, rootOf(before, "var/lib/clankerbox/native"));
+  yield* write(guest, older);
+  yield* chmod(guest, 0o700);
+
+  const file = path.join(before.dir, "release");
+  const release = "0.49.0";
+  const current = guestBuild(release);
+  yield* write(file, current);
+  yield* write(
+    `${file}.sha256`,
+    createHash("sha256").update(current).digest("hex")
+  );
+
+  yield* Effect.acquireRelease(
+    Effect.sync(() => vi.spyOn(SDK, "version", "get").mockReturnValue(release)),
+    (spy) =>
+      Effect.sync(() => {
+        spy.mockRestore();
+      })
+  );
+
+  const host = yield* runner({ fake: before.fake }).pipe(
+    Effect.updateService(Path.Path, (paths) => ({
+      ...paths,
+      fromFileUrl: (url) =>
+        url.pathname.endsWith("-clankermux")
+          ? paths.fromFileUrl(url)
+          : Effect.succeed(file),
+    }))
+  );
+
+  return { host, guest, current, file };
+});
+
 const notRunning = [
   { step: "remove", before: stopping, sent: removing, ends: "missing" },
   { step: "stop", before: stopping, sent: stopping, ends: "stopped" },
@@ -1264,19 +1323,53 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
+    "concurrent first sessions on an older guest upgrade before admission",
+    () =>
+      Effect.gen(function* () {
+        const { host, guest, current } = yield* oldGuest;
+        const admission = refusedSession(host);
+
+        expect(
+          yield* Effect.all([admission, admission], { concurrency: 2 })
+        ).toStrictEqual([refusedUpgrade, refusedUpgrade]);
+        expect(yield* read(guest)).toBe(current);
+      })
+  );
+
+  it.effect(
+    "a session refuses a different instance reached between inspection and install",
+    () =>
+      Effect.gen(function* () {
+        const { host, guest } = yield* oldGuest;
+
+        const redirected = [
+          older,
+          'if [ "$1" = --run ]; then echo sibling >"$CLANKERBOX_ROOT/var/lib/clankerbox/instance"; fi',
+        ].join("\n");
+
+        yield* write(guest, redirected);
+
+        expect(yield* refusedSession(host)).toMatchObject({
+          _tag: "GuestUnavailable",
+          reason: "identity",
+        });
+        expect(yield* read(guest)).toBe(redirected);
+      })
+  );
+
+  it.effect(
     "no session crosses a stale, incompatible, cut or malformed handshake",
     () =>
       Effect.gen(function* () {
-        const host = yield* runner();
-
-        yield* finished(host, makes("dev"));
-
-        const guest = rootOf(host, "var/lib/clankerbox/guest");
+        const { host, guest } = yield* oldGuest;
         const opened = rootOf(host, "opened");
 
         const cases = [
           [`echo "CBX1 stale ${version} dev dev-instance"`, "not-ready"],
-          ['echo "CBX1 $nonce old dev dev-instance"', "version"],
+          ['echo "CBX1 $nonce 0.47.0 dev dev-instance"', "version"],
+          ['echo "CBX1 $nonce 0.48.0-dev dev dev-instance"', "version"],
+          ['echo "CBX1 $nonce 0.100.0 dev dev-instance"', "version"],
+          ['echo "CBX1 $nonce 0.48.0 dev sibling"', "identity"],
           [`echo "CBX0 $nonce ${version} dev dev-instance"`, "version"],
           [`echo "CBX1 $nonce ${version} dev dev-instance extra"`, "not-ready"],
           ['printf "%0600d\\n" 0', "not-ready"],
@@ -1312,17 +1405,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a start verifies identity even without a hook, and runs a hook as the original instance",
+    "start verifies the older guest even without a hook and retries a failed update before running one",
     () =>
       Effect.gen(function* () {
-        const host = yield* runner();
-
-        yield* finished(host, makes("dev"));
+        const { host, guest, current, file } = yield* oldGuest;
         yield* identified(host, "sibling-instance");
         expect((yield* finished(host, starting, 2)).error).toMatchObject({
           _tag: "GuestUnavailable",
           reason: "identity",
         });
+
+        expect(yield* read(guest)).toBe(older);
 
         yield* identified(host);
         yield* guestHook(
@@ -1330,14 +1423,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "start",
           [
             'test "$(cat "$CLANKERBOX_ROOT/var/lib/clankerbox/instance")" = dev-instance',
-            'echo started >"$CLANKERBOX_ROOT/started"',
+            'cat "$CLANKERBOX_ROOT/var/lib/clankerbox/guest" >"$CLANKERBOX_ROOT/started"',
           ].join("\n")
         );
 
-        const report = yield* finished(host, starting, 3);
+        yield* write(file, current.slice(0, -1));
+        expect((yield* finished(host, starting, 3)).error).toMatchObject({
+          _tag: "GuestUnavailable",
+        });
+        expect(yield* read(guest)).toBe(older);
+        expect(yield* exists(rootOf(host, "started"))).toBe(false);
 
-        expect(report.status).toBe("done");
-        expect(yield* read(rootOf(host, "started"))).toBe("started\n");
+        yield* write(file, current);
+        expect((yield* finished(host, starting, 4)).status).toBe("done");
+        expect(yield* read(rootOf(host, "started"))).toBe(current);
       })
   );
 
@@ -1483,17 +1582,19 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   }
 
   it.effect(
-    "a hook cut short ends its step cancelled, leaving the VM running",
+    "a cancelled stop ends its hook on an older guest without updating it or stopping the VM",
     () =>
       Effect.gen(function* () {
-        const host = yield* runner();
+        const { host, guest } = yield* oldGuest;
 
-        yield* finished(host, makes("dev"));
-        yield* identified(host);
         yield* guestHook(
           host,
           "stop",
-          `echo stop >>"${leftIn(host)}"\nexec sleep 30`
+          [
+            `trap 'echo ended >>"${leftIn(host)}"; exit 0' TERM`,
+            `echo stop >>"${leftIn(host)}"`,
+            "sleep 30 & wait",
+          ].join("\n")
         );
 
         const operation = delivery(hooked(stopping), 2);
@@ -1505,6 +1606,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const report = yield* ended(host, operation.id);
 
         expect(report.status).toBe("cancelled");
+        expect(yield* hooksRun(host)).toStrictEqual(["stop", "ended"]);
+        expect(yield* read(guest)).toBe(older);
         expect(stateOf(host)).toBe("running");
         expect(host.fake.calls).not.toContain("stop dev");
       })
