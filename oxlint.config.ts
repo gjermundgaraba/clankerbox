@@ -254,6 +254,31 @@ export default config({
       },
     },
     {
+      files: ["apps/host/src/platform/boxd/claims.ts"],
+      rules: {
+        "fence/allowed-imports": [
+          "error",
+          {
+            allow: [...runtimeImports, "^node:sqlite$"],
+            because: "the Boxd claim store alone owns the host's SQLite file",
+          },
+        ],
+      },
+    },
+    {
+      files: ["apps/host/src/platform/boxd/*.ts"],
+      excludeFiles: ["apps/host/src/platform/boxd/claims.ts"],
+      rules: {
+        "fence/allowed-imports": [
+          "error",
+          {
+            allow: [...runtimeImports, "^@grpc/(grpc-js|proto-loader)$"],
+            because: "the Boxd adapter speaks the provider's gRPC protocol",
+          },
+        ],
+      },
+    },
+    {
       files: ["apps/host/src/platform/archives/store.ts"],
       rules: {
         "fence/allowed-imports": [
