@@ -11,9 +11,8 @@ import {
   version,
   versionHeader,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { http } from "@gjermundgaraba/clankerbox-sdk/node";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import { hostToken, postTo } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import {
   Effect,
@@ -25,7 +24,6 @@ import {
   Schedule,
   Schema,
 } from "effect";
-import { HttpBody, HttpClient } from "effect/http";
 import { expect } from "vite-plus/test";
 
 import { image as boatImage } from "../fake-boat.ts";
@@ -54,28 +52,7 @@ const bump = (part: 1 | 2) =>
 
 const routes = [...HostHttp.actions, { name: "session" }] as const;
 
-const post = Effect.fnUntraced(function* (
-  url: string,
-  name: string,
-  body: unknown,
-  headers: Record<string, string> = versioned(version)
-) {
-  const client = HttpClient.withScope(yield* HttpClient.HttpClient);
-  const upgrade = name === "session";
-  const path = upgrade ? "/session" : `/host/${name}`;
-
-  const response = yield* client.post(`${url}${path}`, {
-    headers: upgrade
-      ? { connection: "Upgrade", upgrade: "clankerbox-session", ...headers }
-      : headers,
-    body: HttpBody.jsonUnsafe(body),
-  });
-
-  return {
-    status: response.status,
-    body: response.status === 101 ? "" : yield* response.text,
-  };
-}, Effect.provide(http));
+const post = postTo("host", versioned(version));
 
 const decodeReport = Schema.decodeUnknownSync(Schema.fromJsonString(Report));
 

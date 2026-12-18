@@ -9,6 +9,24 @@ import { expect } from "vite-plus/test";
 import { session } from "../src/session.ts";
 
 it.effect(
+  "a refused open releases its transport before the caller scope ends",
+  () =>
+    Effect.gen(function* () {
+      const released = yield* Deferred.make<undefined>();
+
+      const refused = session(
+        Effect.andThen(
+          Effect.addFinalizer(() => Deferred.succeed(released, undefined)),
+          Effect.fail("refused")
+        )
+      );
+
+      expect(yield* Effect.flip(refused)).toBe("refused");
+      expect(yield* Deferred.isDone(released)).toBe(true);
+    })
+);
+
+it.effect(
   "interrupting blocked input cancels its operation; a peer reset after output leaves an unknown outcome",
   () =>
     Effect.gen(function* () {
@@ -26,7 +44,7 @@ it.effect(
       );
 
       const client = yield* session(
-        yield* NodeSocket.fromDuplex(Effect.succeed(wire))
+        NodeSocket.fromDuplex(Effect.succeed(wire))
       );
 
       const cancelled = yield* Deferred.make<number>();

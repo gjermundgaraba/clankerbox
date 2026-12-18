@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 mod session;
-pub use session::{CHUNK, refuse, write};
+pub use session::{CHUNK, accept, finish, refuse, write};
 
 const MAX_IDENTITY: usize = 62;
 const BUILD: &str = env!("CLANKERBOX_VERSION");

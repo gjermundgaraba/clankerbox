@@ -9,12 +9,14 @@ import {
   version,
   versionHeader,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { http } from "@gjermundgaraba/clankerbox-sdk/node";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import {
+  callerToken,
+  postTo,
+} from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Effect, Exit, Fiber, Layer, Redacted, Schema } from "effect";
-import { FetchHttpClient, HttpBody, HttpClient } from "effect/http";
+import { FetchHttpClient } from "effect/http";
 import { expect } from "vite-plus/test";
 
 import { doubled } from "../resources.ts";
@@ -39,28 +41,7 @@ const bump = (part: 1 | 2) =>
 
 const routes = [...Http.actions, { name: "session" }] as const;
 
-const post = Effect.fnUntraced(function* (
-  url: string,
-  name: string,
-  body: Schema.Json,
-  headers: Record<string, string> = versioned(version)
-) {
-  const client = HttpClient.withScope(yield* HttpClient.HttpClient);
-  const upgrade = name === "session";
-  const path = upgrade ? "/session" : `/api/${name}`;
-
-  const response = yield* client.post(`${url}${path}`, {
-    headers: upgrade
-      ? { connection: "Upgrade", upgrade: "clankerbox-session", ...headers }
-      : headers,
-    body: HttpBody.jsonUnsafe(body),
-  });
-
-  return {
-    status: response.status,
-    body: response.status === 101 ? "" : yield* response.text,
-  };
-}, Effect.provide(http));
+const post = postTo("api", versioned(version));
 
 const createRaw = (url: string, headers?: Record<string, string>) =>
   post(
@@ -361,6 +342,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(yield* store.machines).toStrictEqual(row);
         expect(hosts[0]!.fake.calls).toStrictEqual(calls);
+
+        const valid = yield* post(url, "session", body, {
+          ...versioned(version),
+          connection: "keep-alive, Upgrade",
+        });
+
+        expect(valid.status).toBe(101);
       })
   );
 

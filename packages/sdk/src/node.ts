@@ -114,12 +114,9 @@ export const session = Effect.fn("Client.session")(function* (
   connection: Client.Connection,
   id: string
 ) {
-  const transport = yield* Layer.build(http);
-
-  const socket = yield* Effect.provideContext(
-    openSession(connection, id),
-    transport
+  return yield* connected(
+    Effect.flatMap(Layer.build(http), (transport) =>
+      Effect.provideContext(openSession(connection, id), transport)
+    )
   );
-
-  return yield* connected(socket);
 });

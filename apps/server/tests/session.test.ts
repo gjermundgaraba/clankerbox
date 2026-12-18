@@ -167,11 +167,19 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const link = yield* connect;
         const data = randomBytes(16_384);
 
-        const first = yield* delayed(link, data);
-
         const rest = yield* Effect.forEach(Array.from({ length: 14 }), () =>
           delayed(link, data)
         );
+
+        const empty = yield* delayed(link, Buffer.alloc(0));
+        const refused = yield* link.open("unknown");
+
+        expect(yield* Effect.flip(refused.accepted)).toMatchObject({
+          _tag: "OperationRefused",
+          status: 404,
+        });
+
+        const final = yield* delayed(link, data);
 
         expect((yield* Effect.flip(link.open("echo")))._tag).toBe(
           "SessionBusy"
@@ -179,7 +187,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const other = yield* link.open("echo", "interactive");
 
         yield* other.accepted;
-        expect(yield* bytes(first)).toStrictEqual(data);
+        expect(yield* bytes(empty)).toStrictEqual(Buffer.alloc(0));
+        expect(yield* bytes(final)).toStrictEqual(data);
         const last = yield* link.open("disconnect");
 
         yield* interrupted(last);

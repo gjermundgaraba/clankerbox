@@ -160,7 +160,7 @@ native=$(sm ls --json | jq -er --arg id "$second" '.[] | .name | select(startswi
   done > "$dir/bridge-rss"
   wait "$test_pid"
   jq -e '[.testResults[].assertionResults[] | select(.status == "passed")] | length == 1' "$dir/session.json"
-  awk 'NR==1 { min=$1 } $1>max { max=$1 } $1<min { min=$1 } END { print "smolvm exec RSS (KiB):", min, "to", max, "over", NR, "samples" }' "$dir/bridge-rss"
+  awk 'NR==1 { min=$1 } $1>max { max=$1 } $1<min { min=$1 } END { if (!NR) exit 1; print "smolvm exec RSS (KiB):", min, "to", max, "over", NR, "samples" }' "$dir/bridge-rss"
 )
 sm exec --name "$native" --user root -- sh -ec '
   cd /var/lib/clankerbox

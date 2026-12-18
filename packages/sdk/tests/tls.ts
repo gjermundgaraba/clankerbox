@@ -1,6 +1,9 @@
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 
-import { Redacted } from "effect";
+import { Effect, Redacted } from "effect";
+import { HttpBody, HttpClient } from "effect/http";
+
+import { http } from "../src/node.ts";
 
 export const testTls = {
   cert: `-----BEGIN CERTIFICATE-----
@@ -25,3 +28,30 @@ setDefaultCACertificates([...getCACertificates(), testTls.cert]);
 
 export const callerToken = Redacted.make(`cbx_${"a".repeat(64)}`);
 export const hostToken = Redacted.make(`cbxh_${"b".repeat(64)}`);
+
+export const postTo = (
+  prefix: "api" | "host",
+  defaults: Record<string, string>
+) =>
+  Effect.fnUntraced(function* (
+    url: string,
+    name: string,
+    body: unknown,
+    headers: Record<string, string> = defaults
+  ) {
+    const client = HttpClient.withScope(yield* HttpClient.HttpClient);
+    const upgrade = name === "session";
+    const path = upgrade ? "/session" : `/${prefix}/${name}`;
+
+    const response = yield* client.post(`${url}${path}`, {
+      headers: upgrade
+        ? { connection: "Upgrade", upgrade: "clankerbox-session", ...headers }
+        : headers,
+      body: HttpBody.jsonUnsafe(body),
+    });
+
+    return {
+      status: response.status,
+      body: response.status === 101 ? "" : yield* response.text,
+    };
+  }, Effect.provide(http));

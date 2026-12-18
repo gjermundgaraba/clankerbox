@@ -8,14 +8,13 @@ import {
   Data,
   Deferred,
   Effect,
-  Exit,
   Fiber,
   Latch,
   Schema,
   Semaphore,
-  Scope,
   Stream,
 } from "effect";
+import type { Scope } from "effect";
 import type { Socket } from "effect/socket";
 
 import { attach, pump } from "./session-http.ts";
@@ -60,6 +59,11 @@ type Failure =
   | OperationRefused
   | OperationFailed;
 
+/**
+ * Read output while writing: a full output window can stall input. A result
+ * confirms the guest's outcome, not that the caller has consumed the bytes.
+ * Cancellation abandons unread output and does not confirm process exit.
+ */
 export interface Operation {
   readonly id: number;
   readonly accepted: Effect.Effect<void, Failure>;
@@ -72,6 +76,7 @@ export interface Operation {
   readonly result: Effect.Effect<void, Failure>;
 }
 
+/** An operation holds a slot until its output is drained or its scope closes. */
 export interface Session {
   readonly open: (
     kind: string,
@@ -89,16 +94,34 @@ const operation = Effect.fnUntraced(function* (
   release: () => void
 ): Effect.fn.Return<Operation, never, Scope.Scope> {
   let request: ClientHttp2Stream | undefined = stream;
-  const scope = yield* Scope.fork(yield* Effect.scope);
-  const cancel = Scope.close(scope, Exit.void);
+  const drained = yield* Deferred.make<undefined>();
   const accepted = yield* Deferred.make<undefined, Failure>();
   const outcome = yield* Deferred.make<undefined, Failure>();
   const result = Deferred.await(outcome);
   const readable = yield* Latch.make();
 
+  let abandoned = false;
+
+  const finish = () => {
+    const source = request;
+
+    if (source) {
+      request = undefined;
+      abandoned = source.readableLength > 0;
+      release();
+      source.close(constants.NGHTTP2_CANCEL);
+      source.destroy();
+      Deferred.doneUnsafe(drained, Effect.undefined);
+    }
+  };
+
   const settle = (answer: Effect.Effect<undefined, Failure>) => {
-    Deferred.doneUnsafe(accepted, answer);
+    if (request?.readableLength === 0) {
+      finish();
+    }
+
     Deferred.doneUnsafe(outcome, answer);
+    Deferred.doneUnsafe(accepted, answer);
     readable.openUnsafe();
   };
 
@@ -142,15 +165,17 @@ const operation = Effect.fnUntraced(function* (
       lost();
     }
   });
-  yield* Scope.addFinalizer(
-    scope,
-    Effect.sync(() => {
-      settle(new OperationCancelled({ id }));
-      request?.close(constants.NGHTTP2_CANCEL);
-      request?.destroy();
-      request = undefined;
-      release();
-    })
+
+  const cancel = Effect.sync(() => {
+    finish();
+    settle(new OperationCancelled({ id }));
+  });
+
+  yield* Effect.forkScoped(
+    Effect.onInterrupt(Deferred.await(drained), () => cancel),
+    {
+      startImmediately: true,
+    }
   );
 
   const output = Stream.fromEffectRepeat(
@@ -158,19 +183,23 @@ const operation = Effect.fnUntraced(function* (
       while (true) {
         const source = request;
 
-        if (!source) {
-          return yield* Effect.andThen(result, new OperationCancelled({ id }));
-        }
-
         readable.closeUnsafe();
-        const bytes: unknown = source.read();
+        const bytes: unknown = source?.read();
 
         if (bytes instanceof Uint8Array) {
+          if (source?.readableLength === 0 && Deferred.isDoneUnsafe(outcome)) {
+            finish();
+          }
+
           return bytes;
         }
 
-        if (Deferred.isDoneUnsafe(outcome)) {
-          yield* Effect.ensuring(result, cancel);
+        if (!source || Deferred.isDoneUnsafe(outcome)) {
+          yield* result;
+
+          if (abandoned) {
+            return yield* new OperationCancelled({ id });
+          }
 
           return yield* Cause.done();
         }
@@ -325,10 +354,14 @@ const heartbeat = (client: ClientHttp2Session) =>
     })
   );
 
-const runSession = Effect.fnUntraced(function* (
-  socket: Socket.Socket,
-  ready: Deferred.Deferred<Session, SessionClosed>
+const runSession = Effect.fnUntraced(function* <E>(
+  open: Effect.Effect<Socket.Socket, E, Scope.Scope>,
+  ready: Deferred.Deferred<Session, E | SessionClosed>
 ) {
+  const socket = yield* open.pipe(
+    Effect.onError((cause) => Deferred.failCause(ready, cause))
+  );
+
   const upstream = yield* attach(socket);
   const stop = yield* Deferred.make<undefined>();
   const [tunnel, peer] = duplexPair({ highWaterMark: chunk });
@@ -377,23 +410,24 @@ const runSession = Effect.fnUntraced(function* (
     pump(upstream, downstream),
     pump(downstream, upstream),
     Deferred.await(stop),
-    heartbeat(client),
+    Deferred.await(ready).pipe(
+      Effect.timeout(deadline),
+      Effect.andThen(heartbeat(client))
+    ),
   ]);
 }, Effect.scoped);
 
-export const session = Effect.fnUntraced(function* (
-  socket: Socket.Socket
-): Effect.fn.Return<Session, SessionClosed, Scope.Scope> {
-  const ready = yield* Deferred.make<Session, SessionClosed>();
+export const session = Effect.fnUntraced(function* <E>(
+  open: Effect.Effect<Socket.Socket, E, Scope.Scope>
+): Effect.fn.Return<Session, E | SessionClosed, Scope.Scope> {
+  const ready = yield* Deferred.make<Session, E | SessionClosed>();
 
-  const worker = yield* runSession(socket, ready).pipe(
+  const worker = yield* runSession(open, ready).pipe(
     Effect.ensuring(Deferred.fail(ready, new SessionClosed())),
     Effect.forkScoped
   );
 
   return yield* Deferred.await(ready).pipe(
-    Effect.timeout(deadline),
-    Effect.mapError(() => new SessionClosed()),
     Effect.onError(() => Fiber.interrupt(worker))
   );
 });

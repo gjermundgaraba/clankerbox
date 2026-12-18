@@ -1,21 +1,17 @@
 use bytes::Bytes;
-use clankerbox_guest::{CHUNK, refuse, run, write};
-use h2::{Reason, RecvStream, SendStream, server::SendResponse};
-use http::{HeaderMap, HeaderValue, Request, Response};
+use clankerbox_guest::{CHUNK, accept, finish, refuse, run, write};
+use h2::{Reason, RecvStream, server::SendResponse};
+use http::Request;
 use std::{future::poll_fn, process::ExitCode};
 use tokio::sync::Notify;
 
 static RELEASED: Notify = Notify::const_new();
 
-fn accept(mut reply: SendResponse<Bytes>) -> Result<SendStream<Bytes>, h2::Error> {
-    reply.send_response(Response::new(()), false)
-}
-
 async fn fixture(
     request: Request<RecvStream>,
     reply: SendResponse<Bytes>,
 ) -> Result<(), h2::Error> {
-    let (mut output, outcome) = match request.uri().path() {
+    let (output, success) = match request.uri().path() {
         "/disconnect" => std::process::exit(1),
         "/stall" => {
             let mut output = accept(reply)?;
@@ -32,7 +28,7 @@ async fn fixture(
         "/released" => {
             let mut output = accept(reply)?;
             tokio::select! {
-                _ = RELEASED.notified() => (output, "ok"),
+                _ = RELEASED.notified() => (output, true),
                 _ = poll_fn(|cx| output.poll_reset(cx)) => return Ok(()),
             }
         }
@@ -49,13 +45,11 @@ async fn fixture(
                     break;
                 }
             }
-            (output, if fail { "failed" } else { "ok" })
+            (output, !fail)
         }
         _ => return refuse(request, reply).await,
     };
-    let mut trailers = HeaderMap::new();
-    trailers.insert("x-outcome", HeaderValue::from_static(outcome));
-    output.send_trailers(trailers)
+    finish(output, success)
 }
 
 fn main() -> ExitCode {

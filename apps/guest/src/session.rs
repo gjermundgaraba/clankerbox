@@ -3,7 +3,7 @@ use h2::{
     Ping, PingPong, Reason, RecvStream, SendStream,
     server::{Builder, Connection, SendResponse},
 };
-use http::{Method, Request, Response, StatusCode};
+use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use std::error::Error;
 use std::future::poll_fn;
 use std::pin::pin;
@@ -27,6 +27,17 @@ pub async fn refuse(
     *response.status_mut() = StatusCode::NOT_FOUND;
     reply.send_response(response, true)?;
     Ok(())
+}
+
+pub fn accept(mut reply: SendResponse<Bytes>) -> Result<SendStream<Bytes>, h2::Error> {
+    reply.send_response(Response::new(()), false)
+}
+
+pub fn finish(mut output: SendStream<Bytes>, success: bool) -> Result<(), h2::Error> {
+    let mut trailers = HeaderMap::new();
+    let outcome = if success { "ok" } else { "failed" };
+    trailers.insert("x-outcome", HeaderValue::from_static(outcome));
+    output.send_trailers(trailers)
 }
 
 pub async fn write(out: &mut SendStream<Bytes>, mut bytes: Bytes) -> Result<(), h2::Error> {
@@ -82,14 +93,7 @@ where
         let uri = request.uri();
         if operations.len() >= STREAMS as usize {
             reply.send_reset(Reason::REFUSED_STREAM);
-        } else if request.method() != Method::POST
-            || uri.scheme_str() != Some("http")
-            || !matches!(
-                uri.authority().map(|a| a.as_str()),
-                Some("guest.invalid" | "guest.invalid:80")
-            )
-            || uri.query().is_some()
-        {
+        } else if request.method() != Method::POST || uri.query().is_some() {
             let _ = refuse(request, reply).await;
         } else {
             operations.spawn(handle(request, reply));

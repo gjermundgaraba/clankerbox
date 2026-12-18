@@ -4,10 +4,8 @@ import {
   ByteSize,
   Duration,
   Effect,
-  Exit,
   Schema,
   SchemaAST,
-  Scope,
   Stream,
 } from "effect";
 import {
@@ -36,7 +34,9 @@ export const hostSessionWait = Duration.minutes(1);
 
 export const isSessionUpgrade = (headers: Readonly<Record<string, string>>) =>
   headers["upgrade"] === sessionProtocol &&
-  headers["connection"]?.toLowerCase() === "upgrade";
+  (headers["connection"] ?? "")
+    .split(",")
+    .some((token) => token.trim().toLowerCase() === "upgrade");
 
 export interface SessionContract<A, E> {
   readonly input: Schema.Codec<A, unknown>;
@@ -70,54 +70,44 @@ export const sessionClient = <A, E extends Error>(
       Schema.Union([contract.error, Action.Unauthenticated])
     );
 
-    return Effect.fnUntraced(
-      function* (input: A) {
-        const request = yield* body(post, input).pipe(
-          Effect.mapError(
-            () => new Invalid({ message: "invalid session target" })
-          )
-        );
+    return Effect.fnUntraced(function* (input: A) {
+      const request = yield* body(post, input).pipe(
+        Effect.mapError(
+          () => new Invalid({ message: "invalid session target" })
+        )
+      );
 
-        const response = yield* client.execute(request);
+      const response = yield* client.execute(request);
 
-        if (response.status === 101 && isSessionUpgrade(response.headers)) {
-          return yield* response.upgrade;
-        }
+      if (response.status === 101 && isSessionUpgrade(response.headers)) {
+        return yield* response.upgrade;
+      }
 
-        const unexpected = () =>
-          new HttpClientError.HttpClientError({
-            reason: new HttpClientError.StatusCodeError({
-              request,
-              response,
-              description: "expected a session upgrade or a typed refusal",
-            }),
-          });
+      const unexpected = () =>
+        new HttpClientError.HttpClientError({
+          reason: new HttpClientError.StatusCodeError({
+            request,
+            response,
+            description: "expected a session upgrade or a typed refusal",
+          }),
+        });
 
-        if (response.status < 400) {
-          return yield* unexpected();
-        }
+      if (response.status < 400) {
+        return yield* unexpected();
+      }
 
-        const error = yield* refusal(response).pipe(
-          Effect.provideService(
-            HttpIncomingMessage.MaxBodySize,
-            sessionBodyLimit
-          ),
-          Effect.mapError(unexpected)
-        );
+      const error = yield* refusal(response).pipe(
+        Effect.provideService(
+          HttpIncomingMessage.MaxBodySize,
+          sessionBodyLimit
+        ),
+        Effect.mapError(unexpected)
+      );
 
-        return yield* Effect.fail(
-          sessionStatus(error) === response.status ? error : unexpected()
-        );
-      },
-      (effect) =>
-        Effect.gen(function* () {
-          const scope = yield* Scope.fork(yield* Effect.scope);
-
-          return yield* Scope.provide(effect, scope).pipe(
-            Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause)))
-          );
-        })
-    );
+      return yield* Effect.fail(
+        sessionStatus(error) === response.status ? error : unexpected()
+      );
+    });
   });
 
 const timeout = Duration.sum(
