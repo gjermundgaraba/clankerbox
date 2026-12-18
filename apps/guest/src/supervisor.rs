@@ -112,9 +112,7 @@ pub async fn supervise(fd: OwnedFd) -> io::Result<ExitCode> {
     let socket = Socket::from(fd);
     socket.set_nonblocking(true)?;
     let mut control = UnixStream::from_std(socket)?;
-    let mut random = [0; 16];
-    File::open("/dev/urandom")?.read_exact(&mut random)?;
-    let mark = format!("{:032x}", u128::from_ne_bytes(random));
+    let mark = crate::random_id()?;
     let null = File::options().read(true).write(true).open("/dev/null")?;
     let (failure, writer) = io::pipe()?;
     let mut child = spawn(

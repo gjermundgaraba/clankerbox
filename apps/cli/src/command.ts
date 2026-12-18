@@ -7,9 +7,10 @@ import {
   retryable,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { ClankerboxError, Labels } from "@gjermundgaraba/clankerbox-sdk";
-import type { FileSystem, Path } from "effect";
+import type { FileSystem, Path, PlatformError } from "effect";
 import {
   Console,
+  Context,
   Data,
   DateTime,
   Duration,
@@ -25,6 +26,17 @@ import type { ChildProcessSpawner } from "effect/process";
 
 import { loadConfig } from "./config.ts";
 import { parseSeconds } from "./units.ts";
+
+export class LocalProcess extends Context.Service<
+  LocalProcess,
+  {
+    readonly env: Readonly<Record<string, string | undefined>>;
+    readonly write: (
+      stream: "stdout" | "stderr",
+      chunk: string | Uint8Array
+    ) => Effect.Effect<void, PlatformError.PlatformError>;
+  }
+>()("@gjermundgaraba/clankerbox/LocalProcess") {}
 
 export class Exited extends Data.TaggedError("Exited")<{
   readonly code: number;

@@ -31,8 +31,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { TestConsole } from "effect/testing";
 
 import { dispatch } from "../src/clankerbox.ts";
-import { ErrorDocument } from "../src/command.ts";
-import { ExecProcess } from "../src/machines/exec.ts";
+import { ErrorDocument, LocalProcess } from "../src/command.ts";
 import { Dial } from "../src/ssh.ts";
 
 export const serverUrl = "https://cbx.test";
@@ -103,7 +102,7 @@ export interface CliRun {
 }
 
 export interface CliOptions {
-  readonly write?: ExecProcess["Service"]["write"];
+  readonly write?: LocalProcess["Service"]["write"];
   readonly server?: Endpoint;
   readonly spawner?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
   readonly env?: Readonly<Record<string, string>>;
@@ -156,7 +155,7 @@ export const cli = (
             ConfigProvider.layer(
               ConfigProvider.fromEnv({ env: { ...options?.env } })
             ),
-            Layer.succeed(ExecProcess, {
+            Layer.succeed(LocalProcess, {
               env: options?.env ?? {},
               write:
                 options?.write ??

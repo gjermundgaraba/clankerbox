@@ -10,6 +10,8 @@ import {
   Effect,
   Fiber,
   Latch,
+  Option,
+  Predicate,
   Schema,
   Semaphore,
   Stream,
@@ -22,6 +24,27 @@ import { attach, pump } from "./session-http.ts";
 const streams = 16;
 const chunk = 16 * 1024;
 const deadline = "10 seconds";
+
+export const frameMetadata = (
+  encoded: Option.Option<string>,
+  limit: number
+) => {
+  if (Option.isNone(encoded)) {
+    return;
+  }
+
+  const size = Buffer.byteLength(encoded.value);
+
+  if (size > limit) {
+    return;
+  }
+
+  const request = Buffer.alloc(4 + size);
+  request.writeUInt32BE(size);
+  request.write(encoded.value, 4);
+
+  return request;
+};
 
 export class SessionBusy extends Data.TaggedError("SessionBusy") {}
 
@@ -45,9 +68,9 @@ export class OperationRefused extends Data.TaggedError("OperationRefused")<
   Identity & { readonly status: number }
 > {}
 
-export class OperationFailed extends Data.TaggedError(
-  "OperationFailed"
-)<Identity> {}
+export class OperationFailed extends Data.TaggedError("OperationFailed")<
+  Identity & { readonly detail?: string }
+> {}
 
 export class InputBusy extends Data.TaggedError("InputBusy")<Identity> {}
 
@@ -160,7 +183,13 @@ const operation = Effect.fnUntraced(function* (
     if (answer === "ok" && Deferred.isDoneUnsafe(accepted)) {
       settle(Effect.undefined);
     } else if (answer === "failed") {
-      settle(new OperationFailed({ id }));
+      const detail = headers["x-reason"];
+      settle(
+        new OperationFailed({
+          id,
+          ...(Predicate.isString(detail) ? { detail } : {}),
+        })
+      );
     } else {
       lost();
     }

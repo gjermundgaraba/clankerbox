@@ -321,6 +321,8 @@ clankerbox get "$id"
 clankerbox ssh "$id" -- uptime
 ssh "$id.cbx"
 clankerbox exec "$id" --user admin -- uptime
+clankerbox file upload "$id" ./input.bin /tmp/input.bin --user admin
+clankerbox file download "$id" /tmp/input.bin ./copy.bin --user admin
 clankerbox stop "$id"
 clankerbox resize "$id" --cpu 4 --memory-mib 8192 --disk-gib 80
 clankerbox start "$id"
@@ -337,6 +339,10 @@ clankerbox capacity
 - A `resize` of a boat machine changes its type, which spends a start (see Run a host). A running machine's stop for a resize closes its sessions and runs its stop hook, its start counts in `boots`, and one that finds no room rests `failed` with `Capacity`. smolvm grows the guest's filesystem at the next boot, boat gives the disk of the type, and on a Mac the base's Tart guest agent grows APFS at the next boot. Only a confirmed stop for the resize lets it restart the machine. If the host restarts and loses the result, the control plane reads back the allocation. Matching sizes can confirm a stopped machine's resize, but can't prove why a running machine stopped. In that case the resize fails without a restart. A start checks the actual allocation before admitting the machine. If the allocation is unreadable after a failed or interrupted resize, `get` shows the last known sizes. Admission and `capacity` count the higher RAM request for a running machine until the control plane confirms the allocation.
 - A machine's delete that fails runs again at the next check.
 - A request on a machine whose host can't be reached stays saved, and its wait reads on, failing `Unavailable` once the host has been unreachable for two minutes; it acts once the host answers.
+- `file upload` and `file download` copy one regular file. Give an absolute guest path and an existing parent directory. Use `--user` to select a guest account instead of root. Reads follow symlinks. A destination cannot be a symlink.
+  - **Replacing a file changes its permissions.** A copy goes to a private file in the destination directory, then replaces the name in one rename. You need room for both files and permission to rename there. The new file belongs to the writing account, without the old execute bit. Other hard links still refer to the old contents.
+  - A cut upload can leave the old file or the complete new one. Check before retrying. A crash can leave a private temporary file.
+  - Use `-` as the local download path for raw stdout. Check the exit status before using the result: a pipe can receive a prefix on failure. Upload from a file, not stdin, since a pipe can end without telling the CLI the producer failed.
 - `exec` runs a program directly, as root unless you name a guest account with `--user`. Use `--cwd` to choose a directory and `-- sh -c '…'` for shell syntax. Pass secrets on stdin with `--stdin` or use `--env NAME` to read a local variable. A value in `--env NAME=VALUE` is visible on your command line.
   - Without `--stdin`, the command sees EOF. stdout and stderr carry the original bytes separately. The CLI exits with the command's code, 128 plus its signal, or 124 on timeout. To distinguish a timeout from a program that exits 124, use `--json`. Expect one line per `Stdout` or `Stderr` event with base64 `data`, then a final status or error. If stdout stays blocked through the timeout and the 30 s cleanup and reply allowance, the CLI exits 1 without waiting for that last line.
   - A timeout, cancellation or lost session tells the guest to end unfinished work. A silent connection loss can take over a minute to detect and clean up. A disconnect isn't confirmation. On `TimedOut` with `confirmed: false`, the guest couldn't confirm cleanup either.
@@ -431,7 +437,7 @@ Clients never need a host's API port. The control plane and each host refuse any
 
 `@gjermundgaraba/clankerbox-sdk` holds the API's schemas, errors and the client. Use `{ url, token }` for HTTPS, where `token` is a `Redacted` client credential. The Node transport also accepts `{ socket }` with an absolute path. SDK 1.2.3 talks to a control plane of release 1.2.x, which refuses other releases. It runs in Node, through `./node`, not in a browser page: the browser blocks its calls to another origin, as the control plane serves no CORS, and the control plane refuses the rest, which carry `Origin`. The SDK takes Effect and `@effect/platform-node` `~4.2.0` and `@gjermundgaraba/effect-actions` `>=0.40.0 <0.41.0` as peer dependencies: upgrade them together.
 
-`NodeClient.session(connection, id)` opens a verified connection for one Effect scope. Call `NodeClient.exec` as many times as you need within that scope. A session does not keep a machine awake. Stopping, deleting or resizing a running machine cuts the connection. After a disconnect, open a fresh session explicitly: unfinished work may have run and is never replayed.
+`NodeClient.session(connection, id)` opens a verified connection for one Effect scope. Share it across commands and file transfers within that scope. A session does not keep a machine awake. Stopping, deleting or resizing a running machine cuts the connection. After a disconnect, open a fresh session explicitly: unfinished work may have run and is never replayed.
 
 ```ts
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -465,6 +471,15 @@ const program = Effect.gen(function* () {
   });
 
   const session = yield* NodeClient.session(connection, machine.id);
+  const file = { path: "/tmp/message", user: "admin" };
+  yield* NodeClient.writeFile(session, {
+    ...file,
+    data: new TextEncoder().encode("hello"),
+  });
+  yield* Console.log(
+    new TextDecoder().decode(yield* NodeClient.readFile(session, file))
+  );
+
   const status = yield* NodeClient.exec(session, {
     argv: ["uname", "-s"],
     stdout: (bytes) => Console.log(Buffer.from(bytes).toString("base64")),
@@ -491,6 +506,7 @@ program.pipe(
 - `machine.boots` counts the cold boots a machine ran in that the control plane knows of, so a program that kept the count it last read knows its memory and processes are gone when the count has risen. No runtime reports a reboot in place, or a stop and start it makes by itself between two reads, so an unchanged count doesn't prove the machine's memory and processes survived. `machine.unasked` is the last change no request asked for, with when a read found it: a machine its runtime `stopped` while it was asked to run, one that `started` while asked to stay stopped, which the control plane stops again, or one `lost`. A stop is asked for, so it is never one. A machine its runtime stopped is never started again by the control plane: it rests `failed`, its `error` a `WrongState` saying nothing will start it, until a request starts it. Such a machine is intact, its disk kept, and not broken: answer `failed` with an `unasked` stop with `start`, never a delete and a create again, which loses its disk.
 - Save `newRequestId()` before sending if you need recovery after a crash. Use `client.lookupRequest({ requestId })` to recover the operation, then `client.followOperation({ id })` to wait. If omitted, the SDK generates an ID and includes it in build and machine change errors. While a receipt exists, the same request ID with changed input is a `Conflict`, even if the new input would join the same operation.
 - Track a machine change or build with `client.getOperation({ id })`. Inspect the current name with `client.getSnapshot({ id: "web" })`. The operation tells you whether your build published, even if a different build has since replaced it.
+- `readFile` and `writeFile` take whole files in memory. For larger files, pass a byte stream to `NodeClient.upload(session, { path, user, source })` or consume the stream from `NodeClient.download(session, { path, user })`. A failed source never replaces the destination. Consume a download to the end to confirm success. Stopping early cancels that transfer, not the session.
 - `NodeClient.exec(session, options)` accepts an optional byte stream as `stdin`. It waits for each output callback to finish before consuming more. Keep the callbacks interruptible. `timeoutSeconds` includes output draining. The SDK allows another 30 s for cleanup and the reply, then interrupts the operation even if an output callback is stalled.
 - The result is `Exited` with `code`, `Signaled` with `signal`, `TimedOut` with `confirmed`, or `NotStarted` with `reason`. If you get `OperationInterrupted` instead, the outcome is unknown. Do not retry blindly.
 - `client.listMachines()` lists every machine and takes `{ labels }` to filter by labels.
