@@ -16,7 +16,7 @@ const keep = (chunks: Uint8Array[]) => (chunk: Uint8Array) =>
   });
 
 export const probe = Effect.fnUntraced(function* (
-  guest: ReturnType<typeof connected>,
+  guest: Effect.Success<ReturnType<typeof connected>>,
   {
     machine,
     ...options

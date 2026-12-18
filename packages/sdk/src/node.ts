@@ -125,8 +125,9 @@ export const layer = (
   Client.layer(connection, options).pipe(Layer.provide(http));
 
 /**
- * Open one verified machine connection in this scope. An interruption never
- * retries the work: open a new session explicitly to continue.
+ * Open one verified machine connection in this scope. The host may update the guest
+ * before accepting the session. After an interruption, open a new session explicitly.
+ * The SDK never replays work.
  */
 export const session = Effect.fn("Client.session")(function* (
   connection: Client.Connection,

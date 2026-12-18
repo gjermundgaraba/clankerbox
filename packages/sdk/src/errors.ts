@@ -159,9 +159,11 @@ export class ScriptFailed extends Schema.TaggedError<
 
 const guestGuidance = {
   identity: "guest identity mismatch; check the VM assigned to this machine",
-  version: "incompatible guest version; align the guest build with the host",
+  version:
+    "incompatible guest version; use a host release that supports this guest, without downgrading",
   transport: "cannot reach the guest; restore runtime access",
-  "not-ready": "guest is not ready; inspect guest startup",
+  "not-ready":
+    "guest is not ready; check startup and free disk space for the update before retrying explicitly",
 };
 
 /** The host could not verify the guest. This does not mean the disk is missing. */
@@ -217,8 +219,9 @@ export class Capacity extends Schema.TaggedError<
 
 /**
  * No usable reply, or a wait that ended with the request saved. Retry only if
- * `readOnly`: the control plane may already have recorded a mutation. A refusal
- * before sending or recording anything (`Action.Unavailable`) is safe to retry.
+ * `readOnly`: the control plane may have recorded a mutation or the host may have
+ * updated a guest. A refusal before sending or recording anything (`Action.Unavailable`)
+ * is safe to retry.
  */
 export class Unavailable extends Schema.TaggedError<
   Unavailable,

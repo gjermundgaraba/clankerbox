@@ -145,9 +145,10 @@ export const openSession = Effect.fnUntraced(
       url: "socket" in connection ? connection.socket : connection.url,
       timeout,
       timedOut: `timed out after ${Duration.format(timeout)}`,
-      readOnly: true,
+      readOnly: false,
       what: `session ${id}`,
-      check: "open a fresh session",
+      check:
+        "the host may have updated the guest; open a new session explicitly",
     }).pipe(
       Effect.catchTag(
         "Unconfirmed",

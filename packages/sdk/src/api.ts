@@ -108,7 +108,7 @@ export const Http = ActionHttp.make(
       ...write,
       error: changing,
       description:
-        "Ask for a machine to run: start it, booting it fresh from its disk, and prepare it again, also when it runs already.",
+        "Start the machine if stopped. Run startup preparation even if the machine is already running.",
       input: machineId,
       success: MachineOperation,
     }),
@@ -116,7 +116,7 @@ export const Http = ActionHttp.make(
       ...write,
       error: changing,
       description:
-        "Ask for a machine to stay stopped: a power-off that keeps its disk and ends its processes; a start boots it fresh. Competing lifecycle changes are refused as Busy.",
+        "Stop the machine and keep its disk. Processes may or may not survive a stop and start. Competing lifecycle changes are refused as Busy.",
       input: machineId,
       success: MachineOperation,
     }),
@@ -124,7 +124,7 @@ export const Http = ActionHttp.make(
       ...write,
       error: changing,
       description:
-        "Grow a machine without shrinking CPU, memory or disk. A running machine stops first, losing memory and processes, then starts again. A stopped machine stays stopped.",
+        "Grow a machine without shrinking CPU, memory or disk. A running machine stops first, then starts again. Processes may be lost. A stopped machine stays stopped.",
       input: Schema.Struct({ ...ResizeRequest.fields, requestId: RequestId }),
       success: MachineOperation,
     }),

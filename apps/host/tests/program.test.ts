@@ -20,7 +20,7 @@ import { Redacted, Duration, Effect, Layer, Schedule } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
-import { provisioner } from "../src/connection.ts";
+import { connected } from "../src/connection.ts";
 import { Runtime } from "../src/runtime.ts";
 import { image, fakeBoat } from "./fake-boat.ts";
 import { runningCommand } from "./operations-kit.ts";
@@ -61,7 +61,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
           const made = yield* runtime.make(machine, { _tag: "image", image });
 
-          const provision = yield* provisioner(runtime);
+          const { provision } = yield* connected(runtime);
           yield* provision({ ...machine, handle: made.handle });
 
           return made;

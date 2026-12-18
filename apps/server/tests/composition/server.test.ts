@@ -181,36 +181,42 @@ layer(NodeServices.layer, { excludeTestServices: true })(
       60_000
     );
 
-    it.effect(
-      "stopping cuts a pending session upgrade at once and the client hears Unavailable",
-      () =>
-        Effect.gen(function* () {
-          const { client, host, url, crash } = yield* withClient();
-          yield* seed(client);
+    for (const stopped of ["control plane", "host"]) {
+      it.effect(
+        `stopping the ${stopped} cuts a pending session upgrade without inviting a retry`,
+        () =>
+          Effect.gen(function* () {
+            const { client, host, url, crash } = yield* withClient();
+            yield* seed(client);
 
-          const {
-            machine: { id },
-          } = yield* client.createMachine(request);
+            const {
+              machine: { id },
+            } = yield* client.createMachine(request);
 
-          const launch = host.fake.holdNext("exec");
+            const launch = host.fake.holdNext("exec");
 
-          const opening = yield* Effect.forkChild(
-            Effect.flip(sessionAt(url, id))
-          );
+            const opening = yield* Effect.forkChild(
+              Effect.flip(sessionAt(url, id))
+            );
 
-          yield* launch.entered;
-          const [took] = yield* Effect.timed(crash);
-          yield* launch.release;
+            yield* launch.entered;
 
-          expect(Duration.toMillis(took)).toBeLessThan(5000);
-          expect(yield* Fiber.join(opening)).toMatchObject({
-            _tag: "Unavailable",
-            action: "session",
-            id,
-            readOnly: true,
-          });
-        })
-    );
+            const [took] = yield* Effect.timed(
+              stopped === "host" ? host.dispose : crash
+            );
+
+            yield* launch.release;
+
+            expect(Duration.toMillis(took)).toBeLessThan(5000);
+            expect(yield* Fiber.join(opening)).toMatchObject({
+              _tag: "Unavailable",
+              action: "session",
+              id,
+              readOnly: false,
+            });
+          })
+      );
+    }
 
     it.effect(
       "stopping cuts held reads at once: a slow reader gets the whole 503 and the SDK reports retryable Unavailable",

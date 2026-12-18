@@ -21,6 +21,7 @@ export interface Invocation {
 export type Launcher =
   | (Invocation & {
       readonly mark: string;
+      readonly leaving: boolean;
       readonly beforeDispatch: Effect.Effect<void>;
     })
   | { readonly end: string };
@@ -127,7 +128,7 @@ export const ran = Effect.fnUntraced(function* (
   machine: Target,
   invocation: Invocation,
   timeout: Duration.Duration,
-  script?: "setup" | "preparation",
+  script: "setup" | "preparation" | "leave",
   onFailure: Effect.Effect<unknown> = Effect.void
 ) {
   const output = tail();
@@ -142,6 +143,7 @@ export const ran = Effect.fnUntraced(function* (
   const command = {
     ...invocation,
     mark,
+    leaving: script === "leave",
     beforeDispatch: Effect.sync(() => {
       dispatched = true;
     }),
@@ -170,7 +172,7 @@ export const ran = Effect.fnUntraced(function* (
     )
   );
 
-  if (!dispatched && script !== undefined && Option.isNone(code)) {
+  if (!dispatched && script !== "leave" && Option.isNone(code)) {
     return yield* new GuestUnavailable({ reason: "not-ready" });
   }
 

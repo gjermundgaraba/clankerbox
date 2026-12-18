@@ -126,7 +126,7 @@ export class Machines extends Context.Service<Machines, Interface>()(
 
 export const stoppedUnasked = (machine: string) =>
   new WrongState({
-    message: `${machine} was stopped by its runtime, not by a request. Its memory and processes are gone, and nothing will start it again: start it to boot it cold`,
+    message: `${machine} was stopped by its runtime, not by a request. It won't restart automatically. Start it to use the same disk, then check which processes survived`,
     machine,
     state: "stopped",
   });

@@ -1302,9 +1302,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             boots: 1,
           }))
         );
-        expect(rested[0]?.error?.message).toContain(
-          "nothing will start it again"
-        );
         expect(at(still)).toStrictEqual(["stopped", "running", "failed"]);
         expect(at(started)).toStrictEqual(["running", "running", "settled"]);
         expect(started.boots).toBe(2);

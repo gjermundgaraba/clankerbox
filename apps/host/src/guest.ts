@@ -290,5 +290,6 @@ export const leave = (
         machine.instance,
       ],
     },
-    Duration.seconds(timeoutSeconds)
+    Duration.seconds(timeoutSeconds),
+    "leave"
   );
