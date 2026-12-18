@@ -26,7 +26,11 @@ const provider = Effect.gen(function* () {
     Effect.provide(NodeServices.layer)
   );
 
-  return { ...fake, start };
+  const emptyState = make(fake.api, { ...host, stateDir: `${dir}/empty` }).pipe(
+    Effect.provide(NodeServices.layer)
+  );
+
+  return { ...fake, start, emptyState };
 }).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
 
 runtimeContract({
@@ -35,14 +39,17 @@ runtimeContract({
   sizes,
   larger,
   fixture: Effect.gen(function* () {
-    const { start, faults, forks, unmarked } = yield* provider;
+    const { start, faults, forks, unmarked, vms } = yield* provider;
 
     return {
       runtime: yield* Effect.orDie(start),
       faults,
       unmarked,
-      dispatches: (instance: string) =>
-        forks.filter((sent) => sent === instance).length,
+      inventory: (instance: string) => ({
+        dispatches: forks.filter((sent) => sent === instance).length,
+        disks: [...vms.values()].filter((vm) => vm.instance === instance)
+          .length,
+      }),
     };
   }),
 });
@@ -60,7 +67,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       for (const published of [false, true]) {
-        const { start, vms, forks, faults } = yield* provider;
+        const { start, vms, forks, faults, emptyState } = yield* provider;
         const source = machine(1);
         const copy = { name: "web", instance: machine(2).instance };
 
@@ -85,6 +92,13 @@ it.effect(
         const derived = { ...copy, handle: runtime.derivedCopyHandle(copy) };
 
         expect(forks).toStrictEqual([source.instance]);
+        const wiped = yield* emptyState;
+
+        yield* Effect.flip(
+          published ? wiped.deleteCopy(derived) : wiped.delete(builder)
+        );
+
+        expect(vms.has(builder.handle)).toBe(true);
 
         if (published) {
           yield* Effect.flip(runtime.start(builder));
@@ -93,7 +107,7 @@ it.effect(
           yield* runtime.delete({ ...source, handle: undefined });
           yield* runtime.checkCopy({ ...derived, ...sizes });
         } else {
-          yield* runtime.deleteCopy(derived);
+          yield* runtime.deleteCopy({ ...derived, unconfirmed: true });
         }
 
         expect(vms.get(builder.handle)).toMatchObject({
@@ -159,6 +173,7 @@ it.effect(
       const foreign = randomUUID();
 
       vms.set(duplicate, { ...child, id: duplicate });
+      yield* Effect.flip(runtime.find(late));
       vms.set(foreign, {
         ...child,
         id: foreign,
@@ -209,4 +224,50 @@ it.effect("never forks a public, timed, foreign or sleeping base", () =>
     expect(forks).toStrictEqual([]);
     expect(vms.get(image)).toStrictEqual(base);
   })
+);
+
+it.effect(
+  "a returned UUID with no creation mark stays unresolved across restart without authorizing deletion",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* scratch;
+      const { api, vms } = yield* fakeBoxd(dir);
+      const child = machine(1);
+
+      const start = make(
+        {
+          ...api,
+          fork: (source, instance) =>
+            api.fork(source, instance).pipe(
+              Effect.tap((id) =>
+                Effect.sync(() => {
+                  const vm = vms.get(id);
+
+                  if (vm !== undefined) {
+                    vms.set(id, { ...vm, instance: undefined });
+                  }
+                })
+              )
+            ),
+        },
+        { id: "boxd", stateDir: dir, bases: new Map([["ubuntu", image]]) }
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* start;
+          yield* Effect.flip(runtime.make(child, fromImage, 2222));
+        })
+      );
+      const restarted = yield* start;
+
+      const error = yield* Effect.flip(
+        restarted.delete({ ...child, handle: undefined })
+      );
+
+      const id = [...vms.keys()].find((key) => key !== image);
+      expect(id).toBeDefined();
+      expect(error.message).toContain(id);
+      expect(vms.size).toBe(2);
+    }).pipe(Effect.provide(NodeServices.layer))
 );

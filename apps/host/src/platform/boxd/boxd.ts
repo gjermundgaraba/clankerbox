@@ -15,7 +15,6 @@ import {
   Layer,
   RcMap,
   Schedule,
-  Schema,
   Semaphore,
   Stream,
 } from "effect";
@@ -36,15 +35,7 @@ import * as Claims from "./claims.ts";
 import * as Exec from "./exec.ts";
 import { ownership } from "./ownership.ts";
 
-const Uuid = Schema.String.check(Schema.isUUID());
-
-export const BoxdSettings = Schema.Struct({
-  apiKeyFile: Schema.NonEmptyString,
-  organization: Uuid,
-  region: Schema.Literals(["fra", "nyc"]),
-});
-
-export type BoxdSettings = typeof BoxdSettings.Type;
+export const BoxdSettings = Api.Settings;
 
 type Host = Pick<HostSettings, "id" | "stateDir" | "bases">;
 
@@ -363,7 +354,8 @@ export const make = Effect.fnUntraced(function* (api: Api.Api, host: Host) {
   });
 
   const observed = Effect.fnUntraced(function* (
-    machine: Target
+    machine: Target,
+    listed?: Api.Vm
   ): Effect.fn.Return<MachineState, Internal> {
     const claim = yield* claims.get(machine.instance);
 
@@ -371,7 +363,7 @@ export const make = Effect.fnUntraced(function* (api: Api.Api, host: Host) {
       return "unknown";
     }
 
-    const vm = yield* held.read(claim, machine.handle);
+    const vm = yield* held.read(claim, machine.handle, listed);
 
     if (vm === undefined) {
       return "missing";
@@ -404,25 +396,40 @@ export const make = Effect.fnUntraced(function* (api: Api.Api, host: Host) {
     sizes: (machine) => Effect.map(held.machine(machine), sizesOf),
     find: held.find,
     observe: (machines) =>
-      Effect.map(
-        Effect.forEach(
-          machines,
-          (machine) =>
-            observed(machine).pipe(
-              Effect.orElseSucceed(() => "unknown" as const),
-              Effect.map((state) => [machine.name, state] as const)
-            ),
-          { concurrency: 4 }
-        ),
-        (entries) => new Map(entries)
-      ),
+      Effect.gen(function* () {
+        const inventory =
+          machines.length > 1
+            ? new Map((yield* api.list).map((vm) => [vm.id, vm]))
+            : undefined;
+
+        return yield* Effect.map(
+          Effect.forEach(
+            machines,
+            (machine) =>
+              observed(machine, inventory?.get(machine.handle)).pipe(
+                Effect.orElseSucceed(() => "unknown" as const),
+                Effect.map((state) => [machine.name, state] as const)
+              ),
+            { concurrency: 4 }
+          ),
+          (entries) => new Map(entries)
+        );
+      }),
     publish: (machine, copy) => exclusive(machine, publish(machine, copy)),
     delete: held.retire,
     deleteCopy: (copy) =>
-      Effect.andThen(
-        checkHandle(copy),
-        Effect.flatMap(claims.retireCopy(copy.instance), held.remove)
-      ),
+      Effect.gen(function* () {
+        yield* checkHandle(copy);
+        const claim = yield* claims.retireCopy(copy.instance);
+
+        if (claim === undefined && copy.unconfirmed !== true) {
+          return yield* new Internal({
+            message: `No Boxd ownership record for published copy ${copy.instance}`,
+          });
+        }
+
+        yield* held.remove(claim);
+      }),
     exec: (machine, command) =>
       Effect.andThen(
         running(machine),

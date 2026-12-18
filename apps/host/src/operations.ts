@@ -350,10 +350,10 @@ export const make = (
     const booting = new Map<string, MachineRef>();
     const inFlight = new Map<string, Set<InFlight>>();
 
-    const found = (machine: Ref) =>
+    const found = (machine: Ref, purpose?: "remove") =>
       machine.handle === undefined
         ? runtime
-            .find(machine)
+            .find(machine, purpose)
             .pipe(
               inTime(
                 `the ${traits.runtime} runtime's search for machine ${machine.name}`
@@ -406,9 +406,10 @@ export const make = (
           return yield* (yield* shared(copy)).remove(copy.storage);
         }
 
-        return yield* runtime.deleteCopy(
-          targetOf(copy, yield* copyHandle(copy))
-        );
+        return yield* runtime.deleteCopy({
+          ...targetOf(copy, yield* copyHandle(copy)),
+          ...(copy.handle === undefined ? { unconfirmed: true as const } : {}),
+        });
       });
 
     const heldOf = (machine: MachineRef) =>
@@ -858,6 +859,7 @@ export const make = (
           yield* newIdentity(guest, ref);
           yield* readied(progress, ref);
         } else if (runtime.sealBuilder !== undefined) {
+          progress.outcome = { ...progress.outcome, buildStep: "preparation" };
           yield* runInGuest(
             guest,
             "preparation",
@@ -945,7 +947,7 @@ export const make = (
           return Effect.gen(function* () {
             const { name, instance } = step.machine;
             yield* execsEnded(name, "delete");
-            const handle = yield* found(step.machine);
+            const handle = yield* found(step.machine, "remove");
 
             const machine =
               handle === undefined ? undefined : targetOf(step.machine, handle);

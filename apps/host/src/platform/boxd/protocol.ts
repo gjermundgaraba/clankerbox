@@ -109,6 +109,7 @@ const nested = {
   ForkVmRequest: {
     fields: {
       sourceVmId: field(1, "string"),
+      name: field(2, "string"),
       config: field(3, "VmConfig"),
       isolated: field(6, "bool"),
       labels: map(7),

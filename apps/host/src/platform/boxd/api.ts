@@ -2,15 +2,16 @@ import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import type { Client } from "@grpc/grpc-js";
 import { Effect, Schema } from "effect";
 
-import { CannotStart } from "../../runtime.ts";
 import type { Sizes } from "../../runtime.ts";
 import { authorize, connect, open, unary } from "./wire.ts";
 
-export interface Settings {
-  readonly apiKeyFile: string;
-  readonly organization: string;
-  readonly region: string;
-}
+export const Settings = Schema.Struct({
+  apiKeyFile: Schema.NonEmptyString,
+  organization: Schema.NonEmptyString,
+  region: Schema.Literals(["fra", "nyc"]),
+});
+
+export type Settings = typeof Settings.Type;
 
 export interface Vm extends Sizes {
   readonly id: string;
@@ -120,7 +121,7 @@ const routes = Schema.Struct({
 });
 
 const limits = Schema.Struct({
-  orgId: uuid,
+  orgId: Schema.NonEmptyString,
   maxVms: Schema.Int,
   vmCount: Schema.Int,
 });
@@ -131,10 +132,12 @@ const noPorts = Schema.Struct({ forwards: Schema.Array(Schema.Unknown) });
 export const fromClients = Effect.fnUntraced(function* (
   { organization, region }: Pick<Settings, "organization" | "region">,
   home: Client,
-  regional: Client
+  regional: Client,
+  inventory: Client
 ) {
   const account = unary(home);
   const call = unary(regional);
+  const fleet = unary(inventory);
 
   const { userId } = yield* account(
     "Whoami",
@@ -156,7 +159,26 @@ export const fromClients = Effect.fnUntraced(function* (
       });
     }
 
-    return { limit: maxVms, used: vmCount };
+    if (region === "fra") {
+      return { limit: maxVms, used: vmCount };
+    }
+
+    const { vms } = yield* fleet(
+      "ListVms",
+      { allContexts: true },
+      Schema.Struct({
+        vms: Schema.Array(
+          Schema.Struct({ billingOrgId: Schema.String, region: Schema.String })
+        ),
+      })
+    );
+
+    return {
+      limit: maxVms,
+      used: vms.filter(
+        (vm) => vm.billingOrgId === organization && vm.region === region
+      ).length,
+    };
   });
 
   yield* quota;
@@ -208,14 +230,18 @@ export const fromClients = Effect.fnUntraced(function* (
   });
 
   const check = Effect.fnUntraced(function* (vm: string) {
-    yield* privateAccount;
-    const { forwards } = yield* call("ListExposedPorts", { vm }, noPorts);
+    const [{ forwards }, { proxies }] = yield* Effect.all(
+      [
+        call("ListExposedPorts", { vm }, noPorts),
+        call("ListProxies", { vm }, routes),
+        privateAccount,
+      ],
+      { concurrency: 3 }
+    );
 
     if (forwards.length !== 0) {
       return yield* new Internal({ message: "Boxd machine has exposed ports" });
     }
-
-    const { proxies } = yield* call("ListProxies", { vm }, routes);
 
     if (
       !proxies.some((proxy) => proxy.isDefault) ||
@@ -238,7 +264,7 @@ export const fromClients = Effect.fnUntraced(function* (
     quota,
     get,
     check,
-    list: call(
+    list: fleet(
       "ListVms",
       { allContexts: true, owner: userId },
       Schema.Struct({ vms: Schema.Array(machine) })
@@ -248,6 +274,7 @@ export const fromClients = Effect.fnUntraced(function* (
         "ForkVm",
         {
           sourceVmId,
+          name: `cbx-${instance}`,
           config: { network: { ssh: false } },
           isolated: true,
           labels: { [mark]: instance },
@@ -284,17 +311,16 @@ export const fromClients = Effect.fnUntraced(function* (
 export type Api = Effect.Success<ReturnType<typeof fromClients>>;
 
 export const make = Effect.fnUntraced(function* (settings: Settings) {
-  if (settings.region !== "fra" && settings.region !== "nyc") {
-    return yield* new CannotStart({
-      message: "Expected a Boxd region of fra or nyc",
-    });
-  }
-
   const auth = yield* authorize(settings.apiKeyFile);
   const home = yield* connect("boxd.sh:9443", auth);
 
-  const regional =
-    settings.region === "fra" ? home : yield* connect("nyc.boxd.sh:9443", auth);
+  const address =
+    settings.region === "fra" ? "boxd.sh:9443" : "nyc.boxd.sh:9443";
 
-  return yield* fromClients(settings, home, regional);
+  const regional =
+    settings.region === "fra" ? home : yield* connect(address, auth);
+
+  const inventory = yield* connect(address, auth, "inventory");
+
+  return yield* fromClients(settings, home, regional, inventory);
 });

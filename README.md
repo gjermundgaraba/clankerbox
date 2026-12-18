@@ -169,18 +169,18 @@ For example, replace the corresponding fields in the host config. The IDs below 
   "runtime": {
     "boxd": {
       "apiKeyFile": "boxd-key",
-      "organization": "019ba6eb-cbc5-78d3-8066-33ccca934d4b",
+      "organization": "org-example",
       "region": "fra"
     }
   }
 }
 ```
 
-Use `fra` or `nyc`. The key path is relative to the config. Choose 1, 2, 4 or 8 CPUs with 4096 MiB per CPU and exactly 100 GiB of disk. A larger machine first boots at the source size, stops, grows and boots again. Services in the image may therefore start twice, once undersized. ClankerBox runs setup only at the requested size. The disk cannot grow.
+Set `organization` to the key’s exact organization ID, not its display name. Use `fra` or `nyc`. The key path is relative to the config. Choose 1, 2, 4 or 8 CPUs with 4096 MiB per CPU and exactly 100 GiB of disk. A larger machine first boots at the source size, stops, grows and boots again. Services in the image may therefore start twice, once undersized. ClankerBox runs setup only at the requested size. The disk cannot grow.
 
 A published snapshot retains the stopped builder instead of taking a Boxd memory snapshot. It occupies a machine slot and incurs storage charges until the name is removed or replaced and its last dependent create finishes. New machines keep independent disks. The host that holds the source must be available to create another machine from it.
 
-Keep the host's state directory with this host, member, organization and region. Its ownership records distinguish working disks, retained sources and pending deletes. If a fork's reply is lost, the host looks for the original instance; it does not repeat the fork. A missing or ambiguous match isn't permission to adopt or delete a VM. Preserve the records and check the reported instance against the provider before resolving any leftovers.
+Keep the host's state directory with this host, member, organization and region. Keep the member's full regional inventory under 64 MiB including both current and original machine specs. An oversized inventory blocks discovery and cleanup of late forks; the host logs failed inventory reads. Its ownership records distinguish working disks, retained sources and pending deletes. If a fork's reply is lost, the host looks for the original instance; it does not repeat the fork. A missing or ambiguous match isn't permission to adopt or delete a VM. Preserve the records and check the reported instance against the provider before resolving any leftovers.
 
 ### Share snapshots
 

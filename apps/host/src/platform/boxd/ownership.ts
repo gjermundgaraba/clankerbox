@@ -2,15 +2,15 @@ import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Result, Schedule, Schema } from "effect";
 
 import { Handle, timeoutFail } from "../../runtime.ts";
-import type { Identity, Interface, Target } from "../../runtime.ts";
+import type { Interface, Target } from "../../runtime.ts";
 import type { Api, Vm } from "./api.ts";
 import type { Claim, Claims } from "./claims.ts";
 
 const uuid = Schema.is(Schema.String.check(Schema.isUUID()));
 
-const unverified = (instance: string) =>
+const unverified = (instance: string, id?: string) =>
   new Internal({
-    message: `Boxd cannot verify a unique fork for instance ${instance}`,
+    message: `Boxd cannot verify a unique fork for instance ${instance}${id === undefined ? "" : ` at ${id}`}`,
   });
 
 export const ownership = (
@@ -27,15 +27,19 @@ export const ownership = (
     vm.source === claim.source &&
     vm.instance === claim.instance;
 
-  const read = Effect.fnUntraced(function* (claim: Claim, id: string) {
+  const read = Effect.fnUntraced(function* (
+    claim: Claim,
+    id: string,
+    listed?: Vm
+  ) {
     if (!uuid(id) || (claim.vm !== undefined && claim.vm !== id)) {
-      return yield* unverified(claim.instance);
+      return yield* unverified(claim.instance, id);
     }
 
-    const vm = yield* api.get(id);
+    const vm = listed ?? (yield* api.get(id));
 
     if (vm !== undefined && !matches(claim, id, vm)) {
-      return yield* unverified(claim.instance);
+      return yield* unverified(claim.instance, id);
     }
 
     return vm;
@@ -45,7 +49,7 @@ export const ownership = (
     const vm = yield* read(claim, id);
 
     if (vm === undefined) {
-      return yield* unverified(claim.instance);
+      return yield* unverified(claim.instance, id);
     }
 
     yield* claims.bind(claim.instance, vm.id);
@@ -65,6 +69,10 @@ export const ownership = (
       return yield* read(claim, claim.vm);
     }
 
+    if (claim.candidate !== undefined) {
+      return yield* bind(claim, claim.candidate);
+    }
+
     const [candidate, ...others] =
       listed ??
       (yield* api.list).filter((vm) => vm.instance === claim.instance);
@@ -80,29 +88,23 @@ export const ownership = (
     return yield* bind(claim, candidate.id);
   });
 
-  const find = Effect.fnUntraced(function* ({ instance }: Identity) {
+  const find: Interface["find"] = Effect.fnUntraced(function* (
+    { instance },
+    purpose
+  ) {
     const claim = yield* claims.get(instance);
 
     if (claim === undefined || claim.copy !== undefined) {
       return undefined;
     }
 
-    if (claim.vm !== undefined && !claim.retiring) {
-      return Handle.make(claim.vm);
+    if (purpose === "remove" || (claim.vm !== undefined && !claim.retiring)) {
+      return claim.vm === undefined ? undefined : Handle.make(claim.vm);
     }
 
-    const found = yield* locate(claim).pipe(
-      timeoutFail("2 seconds", () => unverified(instance)),
-      Effect.map((vm) => vm?.id),
-      Effect.catch((error) =>
-        Effect.as(
-          Effect.logWarning(`Boxd discovery of ${instance}: ${error.message}`),
-          claim.vm
-        )
-      )
-    );
+    const found = yield* locate(claim);
 
-    return found === undefined ? undefined : Handle.make(found);
+    return found === undefined ? undefined : Handle.make(found.id);
   });
 
   const active = Effect.fnUntraced(function* ({ instance, handle }: Target) {
@@ -133,7 +135,10 @@ export const ownership = (
   const fork = Effect.fnUntraced(function* (source: string, instance: string) {
     yield* claims.reserve(instance, source);
     const result = yield* Effect.result(api.fork(source, instance));
-    const claim = yield* claims.get(instance);
+
+    const claim = yield* Result.isFailure(result)
+      ? claims.get(instance)
+      : claims.reported(instance, result.success);
 
     if (claim === undefined || claim.retiring) {
       return yield* unverified(instance);

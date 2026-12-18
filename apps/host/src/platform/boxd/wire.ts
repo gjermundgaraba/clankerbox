@@ -42,7 +42,11 @@ export const authorize = Effect.fnUntraced(function* (file: string) {
   return credentials.combineChannelCredentials(credentials.createSsl(), bearer);
 });
 
-export const connect = (address: string, auth: ChannelCredentials) =>
+export const connect = (
+  address: string,
+  auth: ChannelCredentials,
+  purpose?: "inventory"
+) =>
   Effect.acquireRelease(
     Effect.sync(
       () =>
@@ -50,6 +54,8 @@ export const connect = (address: string, auth: ChannelCredentials) =>
           "grpc.enable_retries": 0,
           "grpc.enable_http_proxy": 0,
           "grpc.max_send_message_length": 4 * 1024 * 1024,
+          "grpc.max_receive_message_length":
+            (purpose === "inventory" ? 64 : 4) * 1024 * 1024,
         })
     ),
     (client) =>

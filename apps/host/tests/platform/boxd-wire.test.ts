@@ -9,12 +9,12 @@ import { connect } from "../../src/platform/boxd/wire.ts";
 
 const source = "11111111-1111-4111-8111-111111111111";
 const id = "22222222-2222-4222-8222-222222222222";
-const organization = "33333333-3333-4333-8333-333333333333";
+const organization = "org-example";
 const instance = "cbx-guest";
 
 // Encoded with https://github.com/boxd-sh/sdk/blob/ff7d49358ab828dc26141fa58e72adb4f3587014/proto/api.proto
 const machine =
-  "CiQyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIqB1J1bm5pbmc4gICAgJADeAGAAYCAgIAQugEkMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzwgEsCgRmb3JrIiQxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTHQAQGSAhcKDGNieC1pbnN0YW5jZRIHbXV0YWJsZZoCGwgBIhcKDGNieC1pbnN0YW5jZRIHcmVuYW1lZKICHQgBIhkKDGNieC1pbnN0YW5jZRIJY2J4LWd1ZXN0yAIB0gIDbnlj2gIFbGludXg=";
+  "CiQyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIqB1J1bm5pbmc4gICAgJADeAGAAYCAgIAQugELb3JnLWV4YW1wbGXCASwKBGZvcmsiJDExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMdABAZICFwoMY2J4LWluc3RhbmNlEgdtdXRhYmxlmgIbCAEiFwoMY2J4LWluc3RhbmNlEgdyZW5hbWVkogIdCAEiGQoMY2J4LWluc3RhbmNlEgljYngtZ3Vlc3TIAgHSAgNueWPaAgVsaW51eA==";
 
 const explicit =
   "CjUoATokMjIyMjIyMjItMjIyMi00MjIyLTgyMjItMjIyMjIyMjIyMjIyUAFaAm9uYgVwcm94eQ==";
@@ -23,7 +23,7 @@ const inherited =
   "CjUoATokMjIyMjIyMjItMjIyMi00MjIyLTgyMjItMjIyMjIyMjIyMjIyUAFaAm9uYgVwcm94eQo4KAA6JDIyMjIyMjIyLTIyMjItNDIyMi04MjIyLTIyMjIyMjIyMjIyMlABWgdpbmhlcml0YgNvcmc=";
 
 const fork =
-  "CiQxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEaBCoCCAAwAToZCgxjYngtaW5zdGFuY2USCWNieC1ndWVzdEAA";
+  "CiQxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTESDWNieC1jYngtZ3Vlc3QaBCoCCAAwAToZCgxjYngtaW5zdGFuY2USCWNieC1ndWVzdEAA";
 
 it.effect(
   "reads immutable Boxd provenance, requires private routes and never replays a lost fork",
@@ -59,10 +59,23 @@ it.effect(
         send(null, "CgZtZW1iZXI=");
       });
       answer("GetOrgMachineLimit", (_, send) => {
-        send(null, "CiQzMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzMYZCAE");
+        send(null, "CgtvcmctZXhhbXBsZRhkIAQ=");
       });
       answer("GetOrgProxyAuthDefault", (_, send) => {
         send(null, signIn);
+      });
+
+      const inventory = Buffer.concat([
+        Buffer.from(
+          "ChS6AQtvcmctZXhhbXBsZdICA255YwoSugEJb3JnLW90aGVy0gIDbnlj",
+          "base64"
+        ),
+        Buffer.from([18, 128, 128, 128, 2]),
+        Buffer.alloc(4 * 1024 * 1024),
+      ]).toString("base64");
+
+      answer("ListVms", (_, send) => {
+        send(null, inventory);
       });
       answer("ListVars", (_, send) => {
         send(null, "");
@@ -99,14 +112,15 @@ it.effect(
       const api = yield* fromClients(
         { organization, region: "nyc" },
         client,
-        client
+        client,
+        yield* connect(address, credentials.createInsecure(), "inventory")
       );
 
       assert.strictEqual(
         api.account,
         JSON.stringify([organization, "member", "nyc"])
       );
-      assert.deepStrictEqual(yield* api.quota, { limit: 100, used: 4 });
+      assert.deepStrictEqual(yield* api.quota, { limit: 100, used: 1 });
       assert.deepStrictEqual(yield* api.get(id), {
         id,
         source,

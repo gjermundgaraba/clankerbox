@@ -159,7 +159,7 @@ layer(NodeServices.layer)((it) => {
           runtime: {
             boxd: {
               apiKeyFile: "boxd-key",
-              organization: "019ba6eb-cbc5-78d3-8066-33ccca934d4b",
+              organization: "org-example",
               region: "fra",
             },
           },

@@ -16,6 +16,7 @@ const Claim = Schema.Struct({
   instance: Schema.String,
   source: Schema.NullOr(Schema.String),
   vm: OptionalId,
+  candidate: OptionalId,
   copy: OptionalId,
   retiring: Schema.BooleanFromBit,
 });
@@ -41,6 +42,7 @@ const initialize = (db: DatabaseSync, host: string, account: string) => {
         instance TEXT PRIMARY KEY,
         source TEXT CHECK(source IS NOT NULL OR (vm IS NULL AND retiring=1)),
         vm TEXT UNIQUE,
+        candidate TEXT CHECK(candidate IS NULL OR (vm IS NULL AND source IS NOT NULL)),
         copy TEXT UNIQUE CHECK(copy IS NULL OR vm IS NOT NULL),
         retiring INTEGER NOT NULL DEFAULT 0 CHECK(retiring IN (0,1))
       ) STRICT`);
@@ -77,8 +79,12 @@ const claims = (db: DatabaseSync) => {
   const byInstance = db.prepare("SELECT * FROM claims WHERE instance=?");
   const byCopy = db.prepare("SELECT * FROM claims WHERE copy=?");
 
-  const bind = db.prepare(`UPDATE claims SET vm=?
-    WHERE instance=? AND (vm IS NULL OR vm=?) RETURNING *`);
+  const reported = db.prepare(
+    `UPDATE claims SET candidate=? WHERE instance=? AND vm IS NULL AND candidate IS NULL RETURNING *`
+  );
+
+  const bind = db.prepare(`UPDATE claims SET vm=?,candidate=NULL
+    WHERE instance=? AND (vm IS NULL OR vm=?) AND (candidate IS NULL OR candidate=?) RETURNING *`);
 
   const transfer = db.prepare(`UPDATE claims SET copy=?
     WHERE instance=? AND vm=? AND copy IS NULL AND retiring=0`);
@@ -100,9 +106,13 @@ const claims = (db: DatabaseSync) => {
       sql(`read ${instance}`, () => claimOf(byInstance.get(instance))),
     copied: (copy: string) =>
       sql(`read copy ${copy}`, () => claimOf(byCopy.get(copy))),
+    reported: (instance: string, id: string) =>
+      sql(`record fork response ${id} for ${instance}`, () =>
+        claimOf(reported.all(id, instance)[0])
+      ),
     bind: (instance: string, vm: string) =>
       sql(`bind ${instance}`, () => {
-        const bound = claimOf(bind.all(vm, instance, vm)[0]);
+        const bound = claimOf(bind.all(vm, instance, vm, vm)[0]);
 
         if (!bound) {
           throw new Error("no reservation or already bound to another VM");
@@ -123,9 +133,10 @@ const claims = (db: DatabaseSync) => {
         );
 
         if (
-          !retired &&
           vm !== undefined &&
-          byInstance.get(instance)?.["copy"] === null
+          (retired?.source === null ||
+            (retired === undefined &&
+              byInstance.get(instance)?.["copy"] === null))
         ) {
           throw new Error("the handle doesn't match the claimed VM");
         }
