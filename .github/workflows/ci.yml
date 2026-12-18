@@ -38,7 +38,7 @@ jobs:
         working-directory: apps/guest
         run: |
           cargo fmt --check
-          cargo clippy --locked -- -D warnings
+          cargo clippy --locked --all-targets -- -D warnings
           for guest in ../host/guests/linux-{x64,arm64}; do
             file "$guest" | grep -Eq 'static-pie linked|statically linked'
           done

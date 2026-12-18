@@ -150,13 +150,16 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
 - **Service and Layer in one file.** A service's `make` and `layer` live in
   its file. An adapter's live in the adapter, and the SDK's Node Layer is in
   `node.ts` so `.` loads no Node.
-- **Operations are contracts.** The client API is one effect-actions contract,
+- **Operations are contracts.** For request and reply, the client API is one effect-actions contract,
   `packages/sdk/src/api.ts`, and the host API another,
   `packages/host-contract/src/api.ts`. The server's routes, the client's methods
   and the CLI's commands are derived from the first; `actionCommands` in
   `apps/cli/src/clankerbox.ts` fails to type-check when an action has
   no command, and each service method's errors are the contract's
-  `Declared<action>`.
+  `Declared<action>`. Machine sessions need simultaneous binary traffic in both directions,
+  so their upgrade sits beside the actions under the same guards. Only the SDK
+  and guest interpret the streams. The two relays must be able to abort without
+  waiting for a blocked peer to drain.
 - **Errors carry context.** Each failure a caller can act on is its own tagged
   error with fields. The client sets `action`; `id` is the resource the error
   is about, and `made` the machine a create made or may have

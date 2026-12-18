@@ -137,8 +137,36 @@ cb start "$second"
 test "$(cb exec "$second" -- cat /root/marker)" = private
 echo "Two machines kept independent edits across snapshot replacement, deletion and restart"
 
-cb stop "$second"
 native=$(sm ls --json | jq -er --arg id "$second" '.[] | .name | select(startswith("cbx-" + $id + "-"))')
+(
+  cd apps/guest
+  cargo build --locked --release --target-dir target --target x86_64-unknown-linux-musl --example session
+  sm exec --name "$native" --user root -i -- sh -ec '
+    cd /var/lib/clankerbox
+    cat > session
+    chmod 700 session
+    mv guest shipped
+    mv session guest
+  ' <target/x86_64-unknown-linux-musl/release/examples/session
+)
+(
+  cd apps/server
+  sudo env "PATH=$PATH" CLANKERBOX_LIVE=1 CLANKERBOX_GUEST_PREBUILT=1 CLANKERBOX_TEST_SOCKET="$sockets/server" CLANKERBOX_TEST_MACHINE="$second" \
+    vp test run tests/session.test.ts -t 'a blocked transfer' --reporter=default --reporter=json --outputFile.json="$dir/session.json" &
+  test_pid=$!
+  while kill -0 "$test_pid" 2>/dev/null; do
+    ps -eww -o rss=,args= | awk -v cmd="$prefix/smolvm machine exec --name $native " 'index($0, cmd) && $2 ~ /\/smolvm$/ { print $1 }'
+    sleep 0.05
+  done > "$dir/bridge-rss"
+  wait "$test_pid"
+  jq -e '[.testResults[].assertionResults[] | select(.status == "passed")] | length == 1' "$dir/session.json"
+  awk 'NR==1 { min=$1 } $1>max { max=$1 } $1<min { min=$1 } END { print "smolvm exec RSS (KiB):", min, "to", max, "over", NR, "samples" }' "$dir/bridge-rss"
+)
+sm exec --name "$native" --user root -- sh -ec '
+  cd /var/lib/clankerbox
+  mv shipped guest
+'
+cb stop "$second"
 vm=$(sm data-dir --name "$native")
 [[ "$vm" == "$state/"* ]]
 disk=$(sudo find "$vm" -maxdepth 1 \( -name storage.qcow2 -o -name storage.raw \))
