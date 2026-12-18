@@ -8,17 +8,9 @@ import {
 } from "@gjermundgaraba/clankerbox-host/testing";
 import { Client, version, versionHeader } from "@gjermundgaraba/clankerbox-sdk";
 import * as NodeClient from "@gjermundgaraba/clankerbox-sdk/node";
-import { read, scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
-import {
-  Redacted,
-  Duration,
-  Effect,
-  Fiber,
-  Layer,
-  Logger,
-  Schedule,
-} from "effect";
+import { Redacted, Duration, Effect, Fiber, Layer, Logger } from "effect";
 import { expect } from "vite-plus/test";
 
 import { serverLayer } from "../../src/composition/server.ts";
@@ -29,6 +21,7 @@ import {
   plane,
   request,
   seed,
+  sessionAt,
   running,
   withClient,
 } from "../support.ts";
@@ -190,93 +183,38 @@ layer(NodeServices.layer, { excludeTestServices: true })(
     );
 
     it.effect(
-      "the client of an exec a control plane's stop cuts that reads slowly reads the control plane's whole 503 once the stop has ended",
+      "stopping cuts a pending session upgrade at once and the client hears Unavailable",
       () =>
         Effect.gen(function* () {
-          const dir = yield* scratch;
-          const began = path.join(dir, "began");
-          const served = yield* running();
-          const client = yield* clientOf(served.url);
-
+          const { client, host, url, crash } = yield* withClient();
           yield* seed(client);
 
           const {
-            machine: { id: dev },
+            machine: { id },
           } = yield* client.createMachine(request);
 
-          const exec = yield* connection(served.url);
+          const launch = host.fake.holdNext("exec");
 
-          const execInput = JSON.stringify({
-            id: dev,
-            argv: ["/bin/sh", "-c", `: >"${began}"; sleep 30`],
-          });
-
-          exec.socket.write(
-            requestHead("execMachine", Buffer.byteLength(execInput)) + execInput
+          const opening = yield* Effect.forkChild(
+            Effect.flip(sessionAt(url, id))
           );
 
-          yield* read(began).pipe(
-            Effect.retry(Schedule.spaced(Duration.millis(20)))
-          );
-
-          exec.socket.pause();
-
-          yield* served.crash;
-
-          exec.socket.resume();
-
-          const closed = yield* exec.closedWithin(Duration.seconds(1));
-
-          exec.socket.destroy();
-
-          expect({ answer: emptyAnswer(exec.read()), closed }).toStrictEqual({
-            answer: "HTTP/1.1 503 Service Unavailable",
-            closed: true,
-          });
-        }),
-      60_000
-    );
-
-    it.effect(
-      "a control plane told to stop cuts a request still open at once, and its client hears Unavailable, the action maybe run",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const began = path.join(dir, "began");
-          const { url, crash } = yield* running();
-          const client = yield* clientOf(url);
-
-          yield* seed(client);
-
-          const {
-            machine: { id: dev },
-          } = yield* client.createMachine(request);
-
-          const exec = yield* Effect.forkChild(
-            Effect.flip(
-              client.execMachine({
-                id: dev,
-                argv: ["/bin/sh", "-c", `: >"${began}"; sleep 30`],
-              })
-            )
-          );
-
-          yield* read(began).pipe(
-            Effect.retry(Schedule.spaced(Duration.millis(20)))
-          );
-
+          yield* launch.entered;
           const [took] = yield* Effect.timed(crash);
+          yield* launch.release;
 
           expect(Duration.toMillis(took)).toBeLessThan(5000);
-          expect(yield* Fiber.join(exec)).toMatchObject({
+          expect(yield* Fiber.join(opening)).toMatchObject({
             _tag: "Unavailable",
-            readOnly: false,
+            action: "session",
+            id,
+            readOnly: true,
           });
         })
     );
 
     it.effect(
-      "a read held open when the control plane stops is cut at once, and its client hears Unavailable, retryable",
+      "stopping cuts held reads at once: a slow reader gets the whole 503 and the SDK reports retryable Unavailable",
       () =>
         Effect.gen(function* () {
           const served = yield* running();
@@ -291,6 +229,13 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           yield* Effect.forkChild(Effect.exit(client.stopMachine({ id: dev })));
           yield* stopping.entered;
 
+          const slow = yield* connection(served.url);
+          const input = JSON.stringify({ id: dev, holdSeconds: 5 });
+          slow.socket.write(
+            requestHead("getMachine", Buffer.byteLength(input)) + input
+          );
+          slow.socket.pause();
+
           const heldRead = yield* Effect.forkChild(
             Effect.flip(client.getMachine({ id: dev, holdSeconds: 5 }))
           );
@@ -301,6 +246,14 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           yield* stopping.release;
 
+          slow.socket.resume();
+          const closed = yield* slow.closedWithin(Duration.seconds(1));
+          slow.socket.destroy();
+
+          expect({ answer: emptyAnswer(slow.read()), closed }).toStrictEqual({
+            answer: "HTTP/1.1 503 Service Unavailable",
+            closed: true,
+          });
           expect(Duration.toMillis(took)).toBeLessThan(5000);
           expect(yield* Fiber.join(heldRead)).toMatchObject({
             _tag: "Unavailable",

@@ -1,27 +1,24 @@
-import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import {
-  Capacity,
-  GuestUnavailable,
-  Internal,
-} from "@gjermundgaraba/clankerbox-sdk";
+import { Capacity, Internal } from "@gjermundgaraba/clankerbox-sdk";
 import {
   mkdir,
   read,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { stubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
+import { testTls } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   hostKeySetup,
   withClient,
   seed,
   web,
 } from "@gjermundgaraba/clankerbox-server/testing";
-import { Effect, Fiber, Schedule, Schema, Sink, Stdio, Stream } from "effect";
+import { Effect, Schema, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect, vi } from "vite-plus/test";
 
 import { renderSshConfig } from "../src/ssh-config.ts";
@@ -618,140 +615,131 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "exec runs in the VM as the user named with its env and stdin, exits with the command's code, and is WrongState on a stopped machine",
+    "exec preserves the pipes, status, environment and working directory, and distinguishes a stopped machine",
     () =>
       Effect.gen(function* () {
-        const { dir, run, makeMachine } = yield* setUp();
-
+        const { dir, run, makeMachine, url } = yield* setUp();
         const id = yield* makeMachine;
+        const config = path.join(dir, "clankerbox");
+        yield* mkdir(config);
+        yield* writeConfig(config, url);
+        const ca = path.join(dir, "ca.pem");
+        yield* write(ca, testTls.cert);
 
-        const stdio = Stdio.layerTest({
-          stdin: Stream.make(new TextEncoder().encode("secret")),
-        });
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-        const exec = (args: readonly string[]) =>
-          cli(
-            [
-              "exec",
-              id,
-              "--json",
-              "--config",
-              path.join(dir, "config.json"),
-              ...args,
-            ],
-            { http, stdio }
+        const input = Buffer.alloc(
+          80 * 1024,
+          Buffer.from([0xef, 0xbb, 0xbf, 0, 0xff])
+        );
+
+        const exec = Effect.fnUntraced(function* (args: readonly string[]) {
+          const child = yield* spawner.spawn(
+            ChildProcess.make(
+              process.execPath,
+              [
+                path.join(import.meta.dirname, "../dist/clankerbox.mjs"),
+                "exec",
+                id,
+                ...args,
+              ],
+              {
+                env: {
+                  HOME: dir,
+                  XDG_CONFIG_HOME: dir,
+                  SHELL: "fish",
+                  CLANKERBOX_SSH_CONFIG: "true",
+                  NODE_EXTRA_CA_CERTS: ca,
+                  TOKEN: "t=1",
+                  EMPTY: "",
+                },
+                stdin: Stream.succeed(input),
+              }
+            )
           );
 
-        yield* exec(["--", "useradd", "user"]);
+          return yield* Effect.all(
+            {
+              code: child.exitCode,
+              stdout: Stream.runCollect(child.stdout).pipe(
+                Effect.map((bytes) => Buffer.concat(bytes))
+              ),
+              stderr: Stream.mkString(Stream.decodeText(child.stderr)),
+            },
+            { concurrency: "unbounded" }
+          );
+        }, Effect.scoped);
 
-        const ran = yield* exec([
-          "--user",
-          "user",
+        const plain = yield* exec([
+          "--cwd",
+          "/",
           "--env",
-          "TOKEN=t-1",
+          "TOKEN",
+          "--env",
+          "EMPTY",
+          "--env",
+          "MODE=a=b",
           "--stdin",
           "--",
-          "/bin/sh",
-          "-c",
-          'printf "%s %s %s" "$CLANKERBOX_USER" "$TOKEN" "$(cat)"; exit 3',
+          "sh",
+          "-uc",
+          'cat; printf "%s:%s:%s:%s" "$PWD" "$TOKEN" "$EMPTY" "$MODE" >&2; exit 3',
         ]);
+
+        expect(plain).toStrictEqual({
+          code: 3,
+          stdout: input,
+          stderr: "/:t=1::a=b",
+        });
+
+        const json = yield* exec([
+          "--json",
+          "--",
+          "sh",
+          "-c",
+          "cat; printf a; printf b >&2; kill -TERM $$",
+        ]);
+
+        expect(json.code).toBe(143);
+        expect(json.stderr).toBe("");
+
+        const lines = json.stdout
+          .toString()
+          .trimEnd()
+          .split("\n")
+          .map((line): unknown => JSON.parse(line));
+
+        expect(lines.pop()).toStrictEqual({ _tag: "Signaled", signal: 15 });
+        expect(lines).toHaveLength(2);
+        expect(lines).toContainEqual({ _tag: "Stdout", data: "YQ==" });
+        expect(lines).toContainEqual({ _tag: "Stderr", data: "Yg==" });
+
+        const refused = yield* exec([
+          "--user",
+          "cbx-no-such-user",
+          "--json",
+          "--",
+          "true",
+        ]);
+
+        expect(refused.code).toBe(1);
+        expect(JSON.parse(refused.stdout.toString())).toStrictEqual({
+          _tag: "NotStarted",
+          reason: "user",
+        });
+
+        const timed = yield* exec(["--timeout", "1s", "--", "sleep", "30"]);
+        expect(timed.code).toBe(124);
 
         yield* run(["stop", id]);
 
-        const stopped = yield* exec(["--", "true"]);
+        const stopped = yield* exec(["--json", "--", "true"]);
 
-        expect(ran.code).toBe(3);
-        expect(JSON.parse(ran.stdout)).toStrictEqual({
-          exitCode: 3,
-          output: "user t-1 secret",
-          truncated: false,
-        });
         expect(stopped.code).toBe(1);
-        expect(decodeJsonError(stopped.stdout).error).toMatchObject({
+        expect(decodeJsonError(stopped.stdout.toString()).error).toMatchObject({
           tag: "WrongState",
           state: "stopped",
         });
-      })
-  );
-
-  it.effect(
-    "exec past its --timeout whose end its host couldn't confirm exits 124 with the output, says on stderr why the command may still run, and --json shows it",
-    () =>
-      Effect.gen(function* () {
-        const { dir, hosts, makeMachine } = yield* setUp();
-
-        const id = yield* makeMachine;
-
-        const fake = hosts[0]?.fake;
-        const began = path.join(fake?.root(id) ?? "", "began");
-
-        const unended = (flags: readonly string[]) =>
-          Effect.gen(function* () {
-            const printed: string[] = [];
-
-            const stdio = Stdio.layerTest({
-              stdout: () =>
-                Sink.forEachArray((chunks) =>
-                  Effect.sync(() => {
-                    printed.push(
-                      ...chunks.map((chunk) => Buffer.from(chunk).toString())
-                    );
-                  })
-                ),
-            });
-
-            rmSync(began, { force: true });
-
-            const ran = yield* Effect.forkChild(
-              cli(
-                [
-                  "exec",
-                  id,
-                  ...flags,
-                  "--timeout",
-                  "1s",
-                  "--config",
-                  path.join(dir, "config.json"),
-                  "--",
-                  "sh",
-                  "-c",
-                  'echo owed; : >"$CLANKERBOX_ROOT/began"; sleep 30',
-                ],
-                { http, stdio }
-              )
-            );
-
-            yield* Effect.sync(() => existsSync(began)).pipe(
-              Effect.repeat({
-                until: (found) => found,
-                schedule: Schedule.spaced("20 millis"),
-              })
-            );
-            fake?.failNext(
-              "exec",
-              new Internal({ message: "the guest went away" })
-            );
-
-            return { ...(yield* Fiber.join(ran)), printed: printed.join("") };
-          });
-
-        const why = new GuestUnavailable({ reason: "transport" }).message;
-        const plain = yield* unended([]);
-        const json = yield* unended(["--json"]);
-
-        expect([plain.code, plain.printed]).toStrictEqual([124, "owed\n"]);
-        expect(plain.stderr).toBe(
-          `clankerbox: the command ran past its timeout and may still run in ${id}: ${why}`
-        );
-        expect([json.code, JSON.parse(json.stdout)]).toStrictEqual([
-          124,
-          {
-            exitCode: 124,
-            output: "owed\n",
-            truncated: false,
-            mayStillRun: why,
-          },
-        ]);
       })
   );
 

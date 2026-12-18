@@ -22,7 +22,7 @@ import type {
   Invalid,
   Machine,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { http } from "@gjermundgaraba/clankerbox-sdk/node";
+import { http, session } from "@gjermundgaraba/clankerbox-sdk/node";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
 import {
@@ -302,6 +302,9 @@ export const clientOf = (
     Effect.provide(http)
   );
 
+export const sessionAt = (url: string, id: string) =>
+  session({ url, token: callerToken }, id);
+
 export const firstHost = (served: Pick<Plane, "hosts">): TestHost => {
   const [host] = served.hosts;
 
@@ -346,8 +349,14 @@ export const stubHost = (
       const server = createServer(testTls, (incoming, response) => {
         asked.push(incoming.url ?? "");
         response.writeHead(status, { "content-type": "application/json" });
+
+        const other =
+          incoming.url === "/host/adoptMachines"
+            ? { adopted: [], unresolved: [] }
+            : [];
+
         response.end(
-          JSON.stringify(incoming.url === "/host/readHost" ? answer() : [])
+          JSON.stringify(incoming.url === "/host/readHost" ? answer() : other)
         );
       });
 

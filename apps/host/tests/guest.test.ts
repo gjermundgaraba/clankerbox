@@ -22,7 +22,6 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
 import { connected } from "../src/connection.ts";
-import { runCommand } from "../src/exec.ts";
 import {
   addMissingKeys,
   hostKeyIn,
@@ -481,12 +480,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "every guest call runs the one launcher, so none shows in its arguments a value it was given",
+    "setup and hooks keep their inputs off the runtime command line",
     () =>
       Effect.gen(function* () {
         const { runtime, machine } = yield* based;
         const argvs: Array<readonly string[]> = [];
-        const given = ["admin", "env-value-5be1", "argv-word-91c3"];
+        const script = "#!/bin/sh\ntrue setup-value-91c3\n";
         const keyBody = operatorKey.split(" ")[1] ?? operatorKey;
 
         const recording = connected({
@@ -499,12 +498,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         yield* prepareBase(recording, machine);
-        yield* runSetup(
-          recording,
-          machine,
-          { script: "#!/bin/sh\ntrue\n" },
-          `\n${operatorKey}\n\n`
-        );
+        yield* runSetup(recording, machine, { script }, `\n${operatorKey}\n\n`);
         yield* runSetup(
           recording,
           machine,
@@ -516,32 +510,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* newIdentity(recording, machine);
         yield* prepareGuest(recording, machine);
         yield* leave(recording, machine, "stop", 10);
-        yield* runCommand(recording, {
-          machine,
-          user: "admin",
-          argv: ["/bin/echo", "argv-word-91c3", ""],
-          env: { TOKEN: "env-value-5be1" },
-        });
+        expect(argvs).not.toHaveLength(0);
 
-        const shown = argvs.flatMap((argv) =>
-          [...given, keyBody].filter((value) =>
-            argv.some((argument) => argument.includes(value))
-          )
-        );
-
-        expect(argvs).toHaveLength(9);
-        expect(shown).toStrictEqual([]);
-        expect(
-          new Set(argvs.map((argv) => argv.slice(0, -1).join("\0"))).size
-        ).toBe(1);
-        expect(
-          new Set(
-            argvs.map(
-              (argv) =>
-                /^CLANKERBOX_EXEC=[0-9a-f]{32}$/u.exec(argv.at(-1) ?? "")?.[0]
-            )
-          )
-        ).toStrictEqual(new Set(argvs.map((argv) => argv.at(-1))));
+        for (const argv of argvs) {
+          const command = argv.join(" ");
+          expect(command).not.toContain("setup-value-91c3");
+          expect(command).not.toContain(keyBody);
+          expect(command).not.toContain("admin");
+        }
       })
   );
 

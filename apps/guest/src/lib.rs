@@ -7,10 +7,14 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
+mod command;
+mod exec;
 mod session;
-pub use session::{CHUNK, accept, finish, refuse, write};
+mod supervisor;
+pub use exec::handle;
+pub use session::{CHUNK, Cleanup, accept, finish, refuse, write};
 
 const MAX_IDENTITY: usize = 62;
 const BUILD: &str = env!("CLANKERBOX_VERSION");
@@ -69,20 +73,54 @@ fn authorize() -> io::Result<(File, File)> {
     Ok((input, output))
 }
 
+fn one_shot(launcher: &std::ffi::OsStr, arg: Option<std::ffi::OsString>) -> ExitCode {
+    let Ok((_, output)) = authorize() else {
+        return ExitCode::FAILURE;
+    };
+    if launcher == "--end" {
+        let _ = command::end().stderr(output).exec();
+        return ExitCode::FAILURE;
+    }
+    let Some(mark) = arg
+        .as_ref()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix("CLANKERBOX_EXEC="))
+        .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    else {
+        return ExitCode::FAILURE;
+    };
+    if launcher == "--run"
+        && let Some(options) = command::Options::read()
+    {
+        let root = env::var("CLANKERBOX_ROOT").unwrap_or_default();
+        if Path::new(&format!("{root}/var/run/clankerbox-ended/{mark}")).exists() {
+            return ExitCode::from(143);
+        }
+        command::launch(options, Some((mark, output)));
+    }
+    ExitCode::FAILURE
+}
+
 pub fn run<F>(handle: impl Fn(Request<RecvStream>, SendResponse<Bytes>) -> F) -> ExitCode
 where
-    F: Future<Output = Result<(), h2::Error>> + Send + 'static,
+    F: Future<Output = Cleanup> + Send + 'static,
 {
     let mut command = env::args_os().skip(1);
     if let Some(launcher) = command.next() {
-        if let Ok((_, output)) = authorize() {
-            let _ = Command::new(launcher).args(command).stderr(output).exec();
+        if launcher == "--supervise" {
+            return supervisor::inherited()
+                .and_then(supervisor::supervise)
+                .unwrap_or(ExitCode::FAILURE);
         }
-        return ExitCode::FAILURE;
+        if launcher == "--launch" {
+            let _ = supervisor::inherited().and_then(supervisor::launch);
+            return ExitCode::FAILURE;
+        }
+        return one_shot(&launcher, command.next());
     }
 
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
+        .enable_all()
         .build()
     else {
         return ExitCode::FAILURE;

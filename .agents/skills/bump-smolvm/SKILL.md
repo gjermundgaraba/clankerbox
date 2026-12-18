@@ -402,7 +402,7 @@ as it is.
   exit trap and may leave its file in `/dev/shm` (`setupRunner` in
   `apps/host/src/guest.ts`); `start` scripts must redirect output when they daemonize with `setsid -f`. A
   guest script that passes its timeout, or a step cut short, has `exec.ts`
-  end its command in the guest, as README's `exec` bullet says, and then ends
+  end its command in the guest, over a second connection and then ends
   the client, so smolvm kills what is left: measured with 1.34.1, a client
   killed by TERM or KILL, a host timeout and a host stop each left none of a
   cut command's processes in the guest.

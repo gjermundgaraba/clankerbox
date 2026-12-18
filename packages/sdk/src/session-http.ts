@@ -16,15 +16,36 @@ import {
 } from "effect/http";
 import { Socket } from "effect/socket";
 
-import { actionsByName as actions, readTimeout, replyTimeout } from "./api.ts";
+import { readTimeout, replyTimeout } from "./api.ts";
 import { settle, transport } from "./client.ts";
 import type { Connection } from "./client.ts";
-import { Invalid, located } from "./errors.ts";
+import {
+  GuestUnavailable,
+  Internal,
+  Invalid,
+  located,
+  Missing,
+  NotFound,
+  NotMade,
+  Unavailable,
+  Unconfirmed,
+  WrongState,
+} from "./errors.ts";
 import { Name } from "./ids.ts";
 
 export const session = {
   input: Schema.Struct({ id: Name }),
-  error: Schema.Union([...actions.execMachine.error, Action.Unavailable]),
+  error: Schema.Union([
+    Invalid,
+    NotFound,
+    NotMade,
+    Missing,
+    GuestUnavailable,
+    WrongState,
+    Unconfirmed,
+    Internal,
+    Action.Unavailable,
+  ]),
 };
 
 export const sessionPath = "/session";
@@ -127,7 +148,12 @@ export const openSession = Effect.fnUntraced(
       readOnly: true,
       what: `session ${id}`,
       check: "open a fresh session",
-    });
+    }).pipe(
+      Effect.catchTag(
+        "Unconfirmed",
+        ({ message }) => new Unavailable({ message, readOnly: false })
+      )
+    );
   },
   (effect, _connection, id) =>
     Effect.mapError(effect, (error) =>

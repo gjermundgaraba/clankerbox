@@ -261,7 +261,9 @@ const operation = Effect.fnUntraced(function* (
         yield* send(bytes.subarray(offset, offset + chunk));
       }
     },
-    Effect.onInterrupt(() => cancel),
+    Effect.onInterrupt(() =>
+      Deferred.isDoneUnsafe(outcome) ? Effect.void : cancel
+    ),
     writer.withPermitsIfAvailable(1),
     Effect.flatMap((option) =>
       Effect.fromOption(option, () => new InputBusy({ id }))

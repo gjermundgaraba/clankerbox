@@ -252,6 +252,7 @@ reported the evidence.
 The fake stands in for the VM, so this proves none of:
 
 - a VM's boot or stop under smolvm or Tart;
+- Boxd's hosted behavior, including whether a disconnect ends guest work;
 - what boat's real API answers, which only its live suite under
   `apps/host/tests/live/` shows, on the operator's account;
 - what a real host copies from a stopped builder;
@@ -265,7 +266,9 @@ The fake stands in for the VM, so this proves none of:
   is its own process and outlives the host, so the restarted host finds its
   machines there and each reads as it was, such as `running`.
 
-Proving those takes a Linux host with KVM and the pinned smolvm
+For paid Boxd and Boat checks, follow [Standing rules](../../../AGENTS.md#standing-rules).
+
+Proving local VM behavior takes a Linux host with KVM and the pinned smolvm
 (`bump-smolvm`), or a Mac with Tart (`bump-tart`), running
 `clankerbox-host --config` behind `clankerbox-server --config`.
 CI also checks smolvm builds and stop/start on KVM.

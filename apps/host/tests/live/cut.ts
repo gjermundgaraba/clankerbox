@@ -2,9 +2,10 @@ import { endTimeout } from "@gjermundgaraba/clankerbox-sdk";
 import { Clock, Duration, Effect, Fiber, Logger, Schedule } from "effect";
 import { Hex } from "effect/encoding";
 
-import { markName, runCommand } from "../../src/exec.ts";
-import type { GuestRuntime } from "../../src/exec.ts";
+import type { connected } from "../../src/connection.ts";
+import { markName } from "../../src/exec.ts";
 import type { Target } from "../../src/runtime.ts";
+import { probe } from "../guest-session.ts";
 
 const cutAfter = Duration.seconds(10);
 
@@ -50,7 +51,7 @@ const named = (seen: Seen, pids: readonly string[]) =>
   );
 
 export const ended = {
-  exitCode: 124,
+  status: { _tag: "TimedOut", confirmed: true },
   withinEndTimeout: true,
   warnings: [],
   survivors: [],
@@ -59,7 +60,7 @@ export const ended = {
 };
 
 export const endsACutCommand = (
-  runtime: GuestRuntime,
+  runtime: ReturnType<typeof connected>,
   machine: Target,
   note: (line: string) => Effect.Effect<void>
 ) =>
@@ -69,8 +70,8 @@ export const endsACutCommand = (
 
     const inGuest = (script: string) =>
       Effect.map(
-        runCommand(runtime, { machine, argv: ["/bin/sh", "-c", script] }),
-        ({ output }) => output
+        probe(runtime, { machine, argv: ["/bin/sh", "-c", script] }),
+        ({ stdout }) => stdout
       );
 
     const facts = yield* inGuest(
@@ -129,7 +130,7 @@ export const endsACutCommand = (
     ]);
 
     const beside = yield* Effect.forkChild(
-      runCommand(runtime, {
+      probe(runtime, {
         machine,
         argv: ["/bin/sh", "-c", command("beside")],
       }).pipe(Effect.provide(warnings))
@@ -138,7 +139,7 @@ export const endsACutCommand = (
     const began = yield* Clock.currentTimeMillis;
 
     const cut = yield* Effect.forkChild(
-      runCommand(runtime, {
+      probe(runtime, {
         machine,
         argv: ["/bin/sh", "-c", command("cut")],
         timeoutSeconds: Duration.toSeconds(cutAfter),
@@ -177,7 +178,7 @@ export const endsACutCommand = (
     const survivors = named(after, holding(after, cutMark));
 
     yield* note(
-      `the timed-out exec answered ${answered.exitCode} ${afterTimeout} ms after its ${Duration.format(cutAfter)} timeout, of the ${Duration.format(endTimeout)} an end may take; at once after, the cut's mark is held by ${survivors.join(", ") || "nothing"}, and the beside command's by ${named(after, holding(after, besideMark)).join(", ")}; warnings: ${warned.join(" | ") || "none"}`
+      `the timed-out exec answered ${answered.status._tag} ${afterTimeout} ms after its ${Duration.format(cutAfter)} timeout, of the ${Duration.format(endTimeout)} an end may take; at once after, the cut's mark is held by ${survivors.join(", ") || "nothing"}, and the beside command's by ${named(after, holding(after, besideMark)).join(", ")}; warnings: ${warned.join(" | ") || "none"}`
     );
 
     if (survivors.length > 0) {
@@ -208,7 +209,7 @@ export const endsACutCommand = (
     yield* inGuest(`rm -rf "${dir}"`);
 
     return {
-      exitCode: answered.exitCode,
+      status: answered.status,
       withinEndTimeout:
         afterTimeout >= 0 &&
         afterTimeout <= Duration.toMillis(Duration.sum(endTimeout, startSlack)),

@@ -1,4 +1,3 @@
-import { createServer } from "node:net";
 import path from "node:path";
 
 import { hashToken } from "@clankerbox/serving/callers";
@@ -12,24 +11,21 @@ import {
   scratch,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { testTls, hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
-  Redacted,
-  Duration,
-  Effect,
-  Fiber,
-  Option,
-  Layer,
-  Schedule,
-  Schema,
-} from "effect";
+  testTls,
+  hostToken,
+  postTo,
+} from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import { Redacted, Duration, Effect, Layer, Schedule } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
 import { provisioner } from "../src/connection.ts";
 import { Runtime } from "../src/runtime.ts";
 import { image, fakeBoat } from "./fake-boat.ts";
+import { runningCommand } from "./operations-kit.ts";
 import { initialSizes } from "./sizes.ts";
+import { freePort } from "./support.ts";
 
 const installed = process.env["CLANKERBOX_HOST_PROGRAM"];
 
@@ -40,43 +36,14 @@ const program =
 
 const stopBound = Duration.seconds(3);
 
-const decodePort = Schema.decodeUnknownOption(
-  Schema.Struct({ port: Schema.Finite })
-);
-
-const freePort = Effect.callback<number>((resume) => {
-  const server = createServer();
-
-  server.listen({ host: "127.0.0.1", port: 0 }, () => {
-    const { port } = Option.getOrThrow(
-      decodePort(server.address(), { onExcessProperty: "ignore" })
-    );
-
-    server.close(() => {
-      resume(Effect.succeed(port));
-    });
-  });
+const post = postTo("host", {
+  [versionHeader]: version,
+  authorization: `Bearer ${Redacted.value(hostToken)}`,
 });
-
-const post = (url: string, action: string, body: unknown) =>
-  Effect.promise(
-    async () =>
-      await fetch(`${url}/host/${action}`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          [versionHeader]: version,
-          authorization: `Bearer ${Redacted.value(hostToken)}`,
-        },
-        body: JSON.stringify(body),
-      })
-        .then((response) => response.status)
-        .catch(() => 0)
-  );
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "the host program told to stop with SIGTERM ends at once with an exec still running, ending its command in the guest first, TERM first, and exits 130",
+    "on SIGTERM the host ends a session command with TERM before exiting 130",
     () =>
       Effect.gen(function* () {
         const dir = yield* scratch;
@@ -136,7 +103,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const port = yield* freePort;
         const url = `https://127.0.0.1:${port}`;
         const config = path.join(dir, "host.json");
-        const began = path.join(dir, "began");
         const termed = path.join(dir, "termed");
 
         yield* write(path.join(dir, "key"), `${fake.apiKey}\n`);
@@ -175,7 +141,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         yield* post(url, "readHost", {}).pipe(
-          Effect.filterOrFail((status) => status === 200),
+          Effect.filterOrFail(({ status }) => status === 200),
           Effect.retry({
             schedule: Schedule.spaced(Duration.millis(100)),
             times: 600,
@@ -185,22 +151,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           )
         );
 
-        const exec = yield* Effect.forkChild(
-          post(url, "execMachine", {
-            machine: { ...machine, handle },
-            argv: [
-              "/bin/sh",
-              "-c",
-              `trap 'echo termed >"${termed}"; exit 0' TERM; : >"${began}"; sleep 30 & wait`,
-            ],
-          })
-        );
-
-        yield* read(began).pipe(
-          Effect.retry({
-            schedule: Schedule.spaced(Duration.millis(20)),
-            times: 1000,
-          })
+        yield* runningCommand(
+          url,
+          { ...machine, handle },
+          `echo termed >"${termed}"; exit 0`
         );
 
         const [took, code] = yield* Effect.timed(
@@ -217,7 +171,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(Duration.toMillis(took)).toBeLessThan(
           Duration.toMillis(stopBound)
         );
-        expect(yield* Fiber.join(exec)).not.toBe(200);
         expect(yield* read(termed)).toBe("termed\n");
       }),
     120_000

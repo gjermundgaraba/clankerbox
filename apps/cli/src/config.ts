@@ -6,6 +6,8 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Config, Effect, FileSystem, Option, Path, Schema } from "effect";
 
+import { syncSshConfig } from "./ssh-config.ts";
+
 const decodeConfig = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Client.ConnectionFile)
 );
@@ -13,6 +15,7 @@ const decodeConfig = Schema.decodeUnknownEffect(
 export interface LoadedConfig {
   readonly file: string;
   readonly connection: Client.Connection;
+  readonly sshWarning: string | undefined;
 }
 
 const defaultPath = Effect.gen(function* () {
@@ -72,8 +75,9 @@ export const loadConfig = (
 
     const relative = (given: string) => path.resolve(path.dirname(file), given);
 
-    return {
-      file,
-      connection: yield* Client.readConnection(config, relative, "caller"),
-    };
+    const connection = yield* Client.readConnection(config, relative, "caller");
+
+    const sshWarning = Option.isNone(flag) ? yield* syncSshConfig : undefined;
+
+    return { file, connection, sshWarning };
   });

@@ -92,7 +92,6 @@ const app = Action.implement(
       listHosts: () =>
         Effect.map(hosts.reachAll, (reached) => reached.map(listed)),
       getCapacity: () => machines.capacity,
-      execMachine: machines.exec,
     };
   })
 );

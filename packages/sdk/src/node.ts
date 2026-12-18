@@ -9,6 +9,10 @@ import { Invalid } from "./errors.ts";
 import { openSession } from "./session-http.ts";
 import { session as connected } from "./session.ts";
 
+export { exec } from "./exec.ts";
+
+export type { ExecOptions, ExecStatus } from "./exec.ts";
+
 export type { Operation, Session } from "./session.ts";
 
 /** Require a private directory and a filesystem path that fits both Darwin and Linux Unix sockets. */

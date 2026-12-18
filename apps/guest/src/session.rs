@@ -15,6 +15,11 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+pub enum Cleanup {
+    Confirmed,
+    Unconfirmed,
+}
+
 pub const CHUNK: usize = 16 * 1024;
 const STREAMS: u32 = 16;
 const HEARTBEAT: Duration = Duration::from_secs(30);
@@ -76,20 +81,27 @@ pub(super) async fn serve<F>(
     handle: impl Fn(Request<RecvStream>, SendResponse<Bytes>) -> F,
 ) -> Result<(), Box<dyn Error>>
 where
-    F: Future<Output = Result<(), h2::Error>> + Send + 'static,
+    F: Future<Output = Cleanup> + Send + 'static,
 {
     let mut connection = timeout(Duration::from_secs(60), open()).await??;
     let mut heartbeat = pin!(heartbeat(connection.ping_pong().unwrap()));
     let mut operations = JoinSet::new();
-    loop {
+    let mut clean = true;
+    let result = loop {
         let next = tokio::select! {
             biased;
-            result = &mut heartbeat => return result,
-            Some(_) = operations.join_next() => continue,
+            result = &mut heartbeat => break result,
+            Some(done) = operations.join_next() => {
+                clean &= matches!(done, Ok(Cleanup::Confirmed));
+                continue;
+            },
             next = connection.accept() => next,
         };
-        let Some(next) = next else { return Ok(()) };
-        let (request, mut reply) = next?;
+        let (request, mut reply) = match next {
+            Some(Ok(pair)) => pair,
+            Some(Err(error)) => break Err(error.into()),
+            None => break Ok(()),
+        };
         let uri = request.uri();
         if operations.len() >= STREAMS as usize {
             reply.send_reset(Reason::REFUSED_STREAM);
@@ -98,5 +110,16 @@ where
         } else {
             operations.spawn(handle(request, reply));
         }
+    };
+    drop(connection);
+    timeout(Duration::from_secs(15), async {
+        while let Some(done) = operations.join_next().await {
+            clean &= matches!(done, Ok(Cleanup::Confirmed));
+        }
+    })
+    .await?;
+    if !clean {
+        return Err("unconfirmed operation".into());
     }
+    result
 }

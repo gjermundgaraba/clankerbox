@@ -28,6 +28,7 @@ import {
   pause,
   request,
   seed,
+  sessionAt,
   restartedHost,
   withClient,
   web,
@@ -763,37 +764,31 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a request on a machine whose create failed says so, with its error, as a list shows it failed",
     () =>
       Effect.gen(function* () {
-        const { client, fake } = yield* served();
+        const { client, fake, url } = yield* served();
 
         fake.failNext("admit", new Capacity({ message: "no room" }));
         const dev = failedId(yield* Effect.flip(client.createMachine(request)));
 
-        const answers = yield* Effect.forEach(
-          [
-            Effect.asVoid(client.startMachine({ id: dev })),
-            Effect.asVoid(client.stopMachine({ id: dev })),
-            Effect.asVoid(client.execMachine({ id: dev, argv: ["true"] })),
-            Effect.asVoid(client.resizeMachine({ id: dev, ...doubled })),
-          ],
-          (asked) =>
-            Effect.map(Effect.flip(asked), ({ _tag, message }) => [
-              _tag,
-              message,
-            ])
-        );
+        const errors = [
+          yield* Effect.flip(client.startMachine({ id: dev })),
+          yield* Effect.flip(client.stopMachine({ id: dev })),
+          yield* Effect.flip(sessionAt(url, dev)),
+          yield* Effect.flip(client.resizeMachine({ id: dev, ...doubled })),
+        ];
 
         const [listed] = yield* client.listMachines();
-
-        const why = [
-          "NotFound",
-          `machine ${dev}'s create failed, so there is no machine ${dev}: no room; delete it, or create it again`,
-        ];
 
         expect(listed).toMatchObject({
           phase: "failed",
           error: { message: "no room" },
         });
-        expect(answers).toStrictEqual(Array.from({ length: 4 }, () => why));
+
+        for (const error of errors) {
+          expect(error).toMatchObject({
+            _tag: "NotFound",
+            message: `machine ${dev}'s create failed, so there is no machine ${dev}: no room; delete it, or create it again`,
+          });
+        }
       })
   );
 
@@ -1147,42 +1142,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "exec runs a command in the machine through its host, as the user named, with its env and stdin",
+    "opening a session waits for a step in flight on the machine, and answers for the state it leaves",
     () =>
       Effect.gen(function* () {
-        const { client } = yield* served();
-
-        const {
-          machine: { id: dev },
-        } = yield* client.createMachine(request);
-
-        yield* client.execMachine({ id: dev, argv: ["useradd", "user"] });
-
-        const executed = yield* client.execMachine({
-          id: dev,
-          argv: [
-            "/bin/sh",
-            "-c",
-            'printf "%s %s %s" "$CLANKERBOX_USER" "$TOKEN" "$(cat)"',
-          ],
-          user: "user",
-          env: { TOKEN: "t-1" },
-          stdin: "secret",
-        });
-
-        expect(executed).toStrictEqual({
-          exitCode: 0,
-          output: "user t-1 secret",
-          truncated: false,
-        });
-      })
-  );
-
-  it.effect(
-    "exec waits for a step in flight on the machine, and answers for the state it leaves",
-    () =>
-      Effect.gen(function* () {
-        const { client, asking, fake } = yield* served();
+        const { client, asking, fake, url } = yield* served();
 
         const {
           machine: { id: dev },
@@ -1193,17 +1156,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* asking.stopMachine({ id: dev });
         yield* entered;
 
-        const executing = yield* Effect.forkChild(
-          Effect.flip(client.execMachine({ id: dev, argv: ["true"] }))
+        const opening = yield* Effect.forkChild(
+          Effect.flip(sessionAt(url, dev))
         );
 
         yield* pause;
 
-        const early = executing.pollUnsafe();
+        const early = opening.pollUnsafe();
 
         yield* release;
 
-        const error = yield* Fiber.join(executing);
+        const error = yield* Fiber.join(opening);
 
         expect(early).toBeUndefined();
         expect(error).toMatchObject({
@@ -1216,10 +1179,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "exec in a machine being made is NotMade at once, and in none NotFound",
+    "opening a session in a machine being made is NotMade at once, and in none NotFound",
     () =>
       Effect.gen(function* () {
-        const { client, asking, fake } = yield* served();
+        const { asking, fake, url } = yield* served();
         const { entered, release } = fake.holdNext("create");
 
         const {
@@ -1228,13 +1191,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* entered;
 
-        const making = yield* Effect.flip(
-          client.execMachine({ id: dev, argv: ["true"] })
-        );
+        const making = yield* Effect.flip(sessionAt(url, dev));
 
-        const none = yield* Effect.flip(
-          client.execMachine({ id: "other", argv: ["true"] })
-        );
+        const none = yield* Effect.flip(sessionAt(url, "other"));
 
         const calls = [...fake.calls];
 

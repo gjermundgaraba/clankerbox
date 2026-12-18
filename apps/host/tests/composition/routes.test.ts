@@ -157,7 +157,6 @@ const bodiesFor = (boot: string) => {
     waitOperation: { id: "op-1" },
     cancelOperation: { id: "op-1" },
     collectOperation: { id: "op-1" },
-    execMachine: { machine: ref, argv: ["true"] },
   } satisfies { readonly [N in HostAction]: Body<N> };
 
   return { ...actions, session: { machine: ref } };
@@ -511,31 +510,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           fake.calls.includes("delete blocked"),
           yield* accepts(suitePorts.routes.first),
         ]).toStrictEqual([true, "done", true, false]);
-      })
-  );
-
-  it.effect(
-    "an exec whose argument, user or environment value holds a NUL is refused and runs nothing",
-    () =>
-      Effect.gen(function* () {
-        const { url, fake } = yield* serve();
-
-        const refused = yield* Effect.forEach(
-          [
-            { argv: ["/bin/echo", "a\0b"] },
-            { argv: ["/bin/true"], user: "a\0b" },
-            { argv: ["/bin/true"], env: { TOKEN: "a\0b" } },
-          ],
-          (command) => post(url, "execMachine", { machine: dev, ...command })
-        );
-
-        expect(
-          refused.map(
-            ({ status, body }) =>
-              status === 400 && body.includes('"_tag":"InvalidInput"')
-          )
-        ).toStrictEqual([true, true, true]);
-        expect(fake.calls).toStrictEqual([]);
       })
   );
 

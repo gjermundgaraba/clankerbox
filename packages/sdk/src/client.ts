@@ -16,19 +16,12 @@ import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 
 import {
   actionsByName as actions,
-  execWait,
   Http,
   longestHold,
   replyTimeout,
 } from "./api.ts";
 import type { Declared } from "./api.ts";
-import {
-  Internal,
-  Invalid,
-  located,
-  Unavailable,
-  Unconfirmed,
-} from "./errors.ts";
+import { Internal, Invalid, located, Unavailable } from "./errors.ts";
 import type { ClankerboxError } from "./errors.ts";
 import { newRequestId } from "./ids.ts";
 import { version, versionHeader } from "./release.ts";
@@ -133,8 +126,8 @@ type Input<N extends ServerAction> = Actions[N]["input"]["Type"];
 
 /**
  * What a call of `N` fails with: an error the action declares, which always includes `Invalid`, or
- * no reply, or a reply the client couldn't use. `Unconfirmed` and the built-in `Action.Unavailable`
- * arrive as `Unavailable`.
+ * no reply, or a reply the client couldn't use. The built-in `Action.Unavailable`
+ * arrives as `Unavailable`.
  */
 export type ErrorOf<N extends ServerAction> =
   | Declared<N>
@@ -147,10 +140,10 @@ export interface Options {
    * How long a mutation or followOperation may take, its reply and its wait for its machine or build to
    * rest together, unbounded by default, as a snapshot build can take hours. One that outlasts it
    * fails `Unavailable`: one whose reply hadn't come may have run, and one whose wait it cut is saved
-   * and still acts on the server. Individual reads and exec calls do not use this limit.
+   * and still acts on the server. Individual reads do not use this limit.
    */
   readonly timeout?: Duration.Duration | undefined;
-  /** Base time to wait for a reply, `replyTimeout` by default, before adding a read hold or exec budget. */
+  /** Base time to wait for a reply, `replyTimeout` by default, before adding a read hold. */
   readonly replyTimeout?: Duration.Duration | undefined;
   /** Answer a mutation as soon as the server has recorded it, instead of waiting for its rest. */
   readonly noWait?: boolean | undefined;
@@ -264,8 +257,7 @@ const cutByStopOrProxy: ReadonlySet<number> = new Set([502, 503, 504]);
 const isUndeclared = (error: unknown): error is Undeclared =>
   HttpClientError.isHttpClientError(error) ||
   Schema.isSchemaError(error) ||
-  Schema.is(Action.BuiltIn)(error) ||
-  Schema.is(Unconfirmed)(error);
+  Schema.is(Action.BuiltIn)(error);
 
 const fromHttp = (
   failure: HttpClientError.HttpClientError,
@@ -313,7 +305,6 @@ const fromUndeclared = (
       }),
     Forbidden: (failure) => unexpected(context, failure),
     Unavailable: ({ message }) => new Unavailable({ message, readOnly: true }),
-    Unconfirmed: ({ message }) => new Unavailable({ message, readOnly: false }),
   });
 
 export const settle = <A, E, R>(
@@ -576,11 +567,6 @@ export const make = (
         );
       });
 
-    const execMachine: Interface["execMachine"] = (input) =>
-      send("execMachine", input, input.id, {
-        timeout: Duration.sum(execWait(input.timeoutSeconds), reply),
-      });
-
     return {
       listHosts: (input) => send("listHosts", input ?? {}),
       getCapacity: (input) => send("getCapacity", input ?? {}),
@@ -595,7 +581,6 @@ export const make = (
           ({ id }) =>
             follow({ id }, "getOperation", deadline)
       ),
-      execMachine,
       createMachine: submission("createMachine", identified),
       startMachine: submission("startMachine", identified),
       stopMachine: submission("stopMachine", identified),

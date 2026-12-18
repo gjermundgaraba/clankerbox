@@ -31,7 +31,7 @@ jobs:
           run-install: false
       - &install
         run: vp install --frozen-lockfile
-      - name: Install the guest shells the host's tests run the launcher under
+      - name: Install the guest shells the host's tests run the cleanup script under
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh busybox-static
       - run: vp run --filter ./apps/host --fail-if-no-match test
       - name: Check the Rust guest

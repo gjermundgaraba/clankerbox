@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use clankerbox_guest::{CHUNK, accept, finish, refuse, run, write};
+use clankerbox_guest::{CHUNK, Cleanup, accept, finish, refuse, run, write};
 use h2::{Reason, RecvStream, server::SendResponse};
 use http::Request;
 use std::{future::poll_fn, process::ExitCode};
@@ -53,5 +53,8 @@ async fn fixture(
 }
 
 fn main() -> ExitCode {
-    run(fixture)
+    run(|request, reply| async {
+        let _ = fixture(request, reply).await;
+        Cleanup::Confirmed
+    })
 }

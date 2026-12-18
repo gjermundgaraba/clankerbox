@@ -1,4 +1,5 @@
 import {
+  endTimeout,
   GuestUnavailable,
   Internal,
   version,
@@ -7,11 +8,23 @@ import {
   attach,
   boundedWrites,
 } from "@gjermundgaraba/clankerbox-sdk/session-http";
-import { Deferred, Effect, FileSystem, Path, Pull, Stream } from "effect";
+import {
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Path,
+  Pull,
+  Scope,
+  Stream,
+} from "effect";
 import { Hex } from "effect/encoding";
 import type { Socket } from "effect/socket";
 
-import type { Launcher } from "./exec.ts";
+import { markName } from "./exec.ts";
+import type { Invocation, Launcher } from "./exec.ts";
 import { identityScript } from "./guest.ts";
 import { inTime, timeoutFail } from "./runtime.ts";
 import type { Command, Interface as Runtime, Target } from "./runtime.ts";
@@ -234,10 +247,10 @@ const handshake = Effect.fnUntraced(
         output: Stream.fromPull(Effect.succeed(pull)),
         exitCode: task.exitCode,
       },
-      dispatch: (stdin = "", rest: Stream.Stream<Uint8Array> = Stream.empty) =>
+      dispatch: (input: Stream.Stream<Uint8Array>) =>
         Deferred.succeed(
           accepted,
-          Stream.concat(Stream.make(encoder.encode(`+${stdin}`)), rest)
+          Stream.concat(Stream.make(encoder.encode("+")), input)
         ),
     };
   },
@@ -254,6 +267,18 @@ const acceptedPipe = (accept: Effect.Effect<Socket.Socket, Internal>) =>
     inTime("the session upgrade")
   );
 
+const endDeadline = Duration.subtract(endTimeout, Duration.seconds(5));
+
+const request = ({ argv, stdin }: Invocation) => {
+  const options = encoder.encode(JSON.stringify({ argv }));
+  const length = new Uint8Array(4);
+  new DataView(length.buffer).setUint32(0, options.length);
+
+  return stdin === undefined
+    ? Stream.make(length, options)
+    : Stream.make(length, options, encoder.encode(stdin));
+};
+
 export const connected = (runtime: Runtime) => ({
   exec: Effect.fn("Guest.connect")(function* (
     machine: Target,
@@ -262,14 +287,19 @@ export const connected = (runtime: Runtime) => ({
     const { execution, dispatch } = yield* handshake(
       runtime,
       machine,
-      command.argv
+      "end" in command ? ["--end"] : ["--run", `${markName}=${command.mark}`]
     );
 
-    if (command.beforeDispatch !== undefined) {
+    if ("end" in command) {
+      yield* dispatch(
+        Stream.make(
+          encoder.encode(`${command.end} ${Duration.toSeconds(endDeadline)}\n`)
+        )
+      );
+    } else {
       yield* command.beforeDispatch;
+      yield* dispatch(request(command));
     }
-
-    yield* dispatch(command.stdin);
 
     return execution;
   }),
@@ -278,7 +308,9 @@ export const connected = (runtime: Runtime) => ({
     accept: Effect.Effect<Socket.Socket, Internal>
   ) {
     const { execution, dispatch } = yield* handshake(runtime, machine, []);
-    const { pull, writer } = yield* acceptedPipe(accept);
+    const client = yield* Scope.fork(yield* Effect.scope);
+    const { pull, writer } = yield* Scope.provide(acceptedPipe(accept), client);
+    const exited = yield* Effect.forkScoped(execution.exitCode);
     const disconnected = yield* Deferred.make<undefined>();
 
     const input = Stream.fromPull(Effect.succeed(pull)).pipe(
@@ -287,11 +319,30 @@ export const connected = (runtime: Runtime) => ({
       Stream.ensuring(Deferred.succeed(disconnected, undefined))
     );
 
-    yield* dispatch("", input);
-    yield* Effect.raceAllFirst([
-      Deferred.await(disconnected),
-      execution.exitCode,
-      execution.output.pipe(boundedWrites, Stream.runForEach(writer.write)),
-    ]).pipe(Effect.ignore);
+    yield* Effect.acquireUseRelease(
+      dispatch(input),
+      () =>
+        Effect.raceAllFirst([
+          Deferred.await(disconnected),
+          Fiber.await(exited),
+          execution.output.pipe(boundedWrites, Stream.runForEach(writer.write)),
+        ]).pipe(Effect.ignore),
+      (_, exit) =>
+        Effect.gen(function* () {
+          yield* Scope.close(client, exit);
+          yield* Effect.forkScoped(Stream.runDrain(execution.output));
+
+          const status = yield* Fiber.join(exited).pipe(
+            Effect.timeout(endTimeout),
+            Effect.exit
+          );
+
+          if (Exit.isFailure(status) || status.value !== 0) {
+            yield* Effect.logWarning(
+              `Could not confirm session cleanup in ${machine.name}`
+            );
+          }
+        })
+    );
   }, Effect.scoped),
 });

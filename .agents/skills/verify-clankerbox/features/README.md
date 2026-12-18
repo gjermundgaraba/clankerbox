@@ -57,7 +57,7 @@ Use the commands above up to the point each check needs. For a fresh run, build
 | Restart mid-create | See the skill's Faults section | See its table. |
 | SSH config sync | `cb machines` | `$(cat "$RUN/home")/.ssh/clankerbox` has the one block `Host *.cbx`. |
 | Host key | `cb ssh-known-hosts "$id" app.example` | Prints `app.example <hostKey>`. |
-| Exec | `cb exec "$id" --user user --env TOKEN=t -- sh -c 'echo "$CLANKERBOX_USER $TOKEN"; exit 3'`, then `cb stop "$id"` and `cb exec "$id" --json -- true` | Prints `user t` and exits 3. On a stopped machine, `WrongState`. |
+| Exec | `printf 'a\0b' > "$RUN/input"`, then `cb exec "$id" --stdin --cwd /tmp --env TOKEN=t -- sh -c 'cat; echo "$TOKEN" >&2; exit 3' < "$RUN/input" > "$RUN/output"`. Repeat with `--json`. Then `cb stop "$id"` and `cb exec "$id" --json -- true`. | Exit 3, `cmp "$RUN/input" "$RUN/output"` succeeds and stderr prints `t`. JSON lines carry base64 stdout and stderr, then `Exited` with code 3. On a stopped machine, `WrongState`. |
 | Machine labels | `cb machines --label app=web`, then `--label app=api` | The first list includes the tagged machine. The second omits it. |
 
 The fake has no sshd. See `ssh.test.ts` for `ssh` and `ssh-proxy`.

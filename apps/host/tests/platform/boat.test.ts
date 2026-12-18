@@ -34,7 +34,6 @@ import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
 import { connected } from "../../src/connection.ts";
-import { runCommand } from "../../src/exec.ts";
 import { prepare, prepareBase, rotate, runSetup } from "../../src/guest.ts";
 import * as BoatApi from "../../src/platform/boat/api.ts";
 import {
@@ -48,6 +47,7 @@ import type { Interface, RuntimeError, Target } from "../../src/runtime.ts";
 import { fakeBoat, image } from "../fake-boat.ts";
 import type { FakeBoat, FakeBoatOptions } from "../fake-boat.ts";
 import { cutAndLeftRunning } from "../guest-processes.ts";
+import { probe } from "../guest-session.ts";
 import { finished, runner } from "../operations-kit.ts";
 import { runtimeContract } from "../runtime-contract.ts";
 import { initialSizes, grownSizes, largerSizes } from "../sizes.ts";
@@ -306,7 +306,7 @@ describe("the boat runtime over fake boat", () => {
 
           expect(after).not.toBe(before);
 
-          const ran = yield* runCommand(guest, {
+          const ran = yield* probe(guest, {
             machine,
             argv: [
               "/bin/sh",
@@ -316,8 +316,8 @@ describe("the boat runtime over fake boat", () => {
           });
 
           expect(ran).toMatchObject({
-            exitCode: 255,
-            output: "Host key verification failed.\n",
+            status: { _tag: "Exited", code: 255 },
+            stderr: "Host key verification failed.\n",
           });
           expect(yield* prepare(guest, machine)).toBe(after);
         })
@@ -338,14 +338,16 @@ describe("the boat runtime over fake boat", () => {
 
             throttled = true;
 
-            const ran = yield* runCommand(guest, {
+            const ran = yield* probe(guest, {
               machine,
               argv: ["/bin/sh", "-c", "echo started; exec sleep 60"],
               timeoutSeconds: 2,
             });
 
-            expect(ran).toMatchObject({ exitCode: 124, output: "started\n" });
-            expect(ran.mayStillRun).toBeUndefined();
+            expect(ran).toMatchObject({
+              status: { _tag: "TimedOut", confirmed: true },
+              stdout: "started\n",
+            });
           }),
         { throttled: () => throttled }
       );
@@ -388,12 +390,15 @@ describe("the boat runtime over fake boat", () => {
           expect(startsSince(boat, cold)).toBe(1);
           expect(hostKeyOf(boat, machine.handle)).not.toBe(key);
 
-          const ran = yield* runCommand(guest, {
+          const ran = yield* probe(guest, {
             machine,
             argv: ["/bin/sh", "-c", "echo cold"],
           });
 
-          expect(ran).toMatchObject({ exitCode: 0, output: "cold\n" });
+          expect(ran).toMatchObject({
+            status: { _tag: "Exited", code: 0 },
+            stdout: "cold\n",
+          });
         })
       ),
     30_000
@@ -548,14 +553,14 @@ describe("the boat runtime over fake boat", () => {
 
           const guest = yield* enrolled(runtime, source);
 
-          yield* runCommand(guest, {
+          yield* probe(guest, {
             machine: source,
             argv: ["/bin/sh", "-c", 'echo kept >"$CLANKERBOX_ROOT/marker"'],
           });
           yield* runtime.stop(source);
 
           const refused = yield* Effect.flip(
-            runCommand(guest, { machine: source, argv: ["true"] })
+            probe(guest, { machine: source, argv: ["true"] })
           );
 
           expect(refused).toMatchObject({
@@ -625,7 +630,7 @@ describe("the boat runtime over fake boat", () => {
           ).toStrictEqual(grownSizes);
 
           const inherited = yield* Effect.flip(
-            runCommand(connected(restarted), {
+            probe(connected(restarted), {
               machine: { ...machine, handle: copy.handle },
               argv: [
                 "/bin/sh",
@@ -1223,9 +1228,9 @@ describe("each boat goal from each state boat holds", () => {
           }).pipe(Effect.provide(TestClock.layer()));
 
           sandbox.hydratingFor = 2;
-          const ran = yield* runCommand(guest, { machine, argv: ["true"] });
+          const ran = yield* probe(guest, { machine, argv: ["true"] });
 
-          expect(ran.exitCode).toBe(0);
+          expect(ran.status).toStrictEqual({ _tag: "Exited", code: 0 });
           expect(sandbox.answeredHydrated).toBe(true);
         })
       ),

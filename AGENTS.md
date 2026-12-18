@@ -84,7 +84,11 @@ Go-aheads and limits people set for agents in this project, such as a release th
   `dev`, without environment secrets or snapshots: “no need to ask. run however
   many you want.” Delete each test VM and verify removal. This does not cover
   existing machines.
-- Gjermund Garaba, 18 December 2026, on checking the Boxd dev account and running up to six small disposable paid VMs for LOO-1191: “no need to ask, just run em”. Only if the account is already private and suitable. Use the existing dev key, change no account settings, leave existing machines untouched, and verify all test VMs are deleted. Stop before creating anything if the privacy checks fail.
+- Gjermund Garaba, 2026-12-18, on paid Boxd checks in the private dev
+  organization: “Yes, and dont ask for this again, you can use paid boxes
+  without asking going forward.” Use disposable test VMs. Check privacy before
+  creating any, change no account settings, leave existing machines untouched,
+  and delete each test VM and verify removal.
 
 ## Enforced rules
 
@@ -211,13 +215,11 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
 - **Leases are rows.** They are the `operations` table, taken in the write that
   begins the operation, and a lease that refuses leaves that write undone. They
   survive a restart, as the steps they guard do.
-- **A cut command is ended in its guest, the same on every runtime.** Each
-  guest command carries a fresh mark, `CLANKERBOX_EXEC`, and an exec whose scope
-  closes before its command exits runs `endScript` through the runtime's own
-  `exec` before the close goes on. A stop or remove step first ends its
-  machine's execs in flight. Smolvm's agent ends a cut command too; a Tart
-  guest and boat leave it running, measured on each,
-  and the fake runtime's `cut` models each.
+- **A cut command is ended in its guest.** A session can disappear with the
+  host, so the guest supervises ordinary commands. Setup and hooks belong to
+  the host, which can still ask the verified guest to end them over a separate
+  connection. Both use the same launcher and cleanup script. Close sessions
+  and wait for cleanup before leave hooks; warn if it cannot be confirmed.
 - **Setup scripts stay in memory, on both sides.** They may carry secrets,
   so never store or log them. A builder make that loses its setup before
   reaching its host must be undone, not sent without it.

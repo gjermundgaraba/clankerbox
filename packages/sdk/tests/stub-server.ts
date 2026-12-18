@@ -25,7 +25,6 @@ import {
   RuntimeName,
   version,
   versionHeader,
-  WrongState,
 } from "../src/index.ts";
 import type {
   SnapshotOperation,
@@ -37,8 +36,6 @@ import type {
   Client,
   CreateRequest,
   Answered,
-  Executed,
-  ExecRequest,
   Host,
   Machine,
   Phase,
@@ -68,9 +65,6 @@ export interface StubServerOptions {
   readonly answerAfter?: {
     readonly [N in Client.ServerAction]?: Duration.Duration;
   };
-  readonly exec?: (
-    request: ExecRequest
-  ) => Effect.Effect<Executed, Answered<"execMachine">>;
 }
 
 const stubRuntime = RuntimeName.make("stub");
@@ -171,7 +165,6 @@ export const stubServer = (options: StubServerOptions = {}) => {
   const machineScripts = new Map<string, readonly MachineStep[]>();
   const buildScripts = new Map<string, readonly BuildStep[]>();
   const creates: CreateRequest[] = [];
-  const execs: ExecRequest[] = [];
   const calls: string[] = [];
   const versions: Array<string | null> = [];
   const authorizations: Array<string | null> = [];
@@ -377,25 +370,6 @@ export const stubServer = (options: StubServerOptions = {}) => {
       );
     });
 
-  const recordExec = (request: ExecRequest) =>
-    Effect.gen(function* () {
-      execs.push(request);
-
-      const found = yield* findMade(request.id);
-
-      if (found.state !== "running") {
-        return yield* new WrongState({
-          message: `machine ${request.id} is ${found.state}, and a command runs only in a running machine: start it first`,
-          machine: request.id,
-          state: found.state,
-        });
-      }
-
-      return options.exec === undefined
-        ? { exitCode: 0, output: "", truncated: false }
-        : yield* options.exec(request);
-    });
-
   const recordBuild = ({
     requestId,
     name,
@@ -591,9 +565,6 @@ export const stubServer = (options: StubServerOptions = {}) => {
         "machine.delete",
         accepted("delete", requestId, deleted(id))
       ),
-    execMachine: (request) =>
-      recording("execMachine", "machine.exec", recordExec(request)),
-
     createSnapshot: (request) =>
       recording("createSnapshot", "snapshot.create", recordBuild(request)),
     listSnapshots: () =>
@@ -661,7 +632,6 @@ export const stubServer = (options: StubServerOptions = {}) => {
 
   return {
     creates,
-    execs,
     calls,
     versions,
     authorizations,

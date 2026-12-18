@@ -2,15 +2,15 @@ import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, layer } from "@effect/vitest";
-import { outputLimit, ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
-import type { Executed } from "@gjermundgaraba/clankerbox-sdk";
+import { ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
+import { elapsing } from "@gjermundgaraba/clankerbox-sdk/testing/clock";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   machine,
   snapshot,
 } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
-import { DateTime, Effect, Schema, Sink, Stdio, Stream } from "effect";
+import { DateTime, Deferred, Effect, Schema } from "effect";
 import { afterEach, expect } from "vite-plus/test";
 
 import {
@@ -40,47 +40,6 @@ const listedIds = (text: string) =>
   Effect.map(decodeJson(Listed, text), ({ machines }) =>
     machines.map(({ id }) => id)
   );
-
-const execOn = (
-  args: readonly string[],
-  answer: Effect.Effect<Executed> = Effect.succeed({
-    exitCode: 3,
-    output: "hi\n",
-    truncated: false,
-  }),
-  env: Record<string, string> = {},
-  stdin: readonly Uint8Array[] = [new TextEncoder().encode("the input")]
-) =>
-  Effect.gen(function* () {
-    const dir = yield* scratch;
-    const config = yield* writeConfig(dir);
-    const printed: string[] = [];
-
-    const stub = server({
-      machines: [machine("dev")],
-      exec: () => answer,
-    });
-
-    const stdio = Stdio.layerTest({
-      stdin: Stream.fromIterable(stdin),
-      stdout: () =>
-        Sink.forEachArray((chunks) =>
-          Effect.sync(() => {
-            printed.push(
-              ...chunks.map((chunk) => Buffer.from(chunk).toString())
-            );
-          })
-        ),
-    });
-
-    const run = yield* cli(["exec", "--config", config, ...args], {
-      server: stub,
-      stdio,
-      env,
-    });
-
-    return { ...run, printed: printed.join(""), execs: stub.execs, stub };
-  });
 
 describe("machines", () => {
   afterEach(async () => {
@@ -416,205 +375,56 @@ describe("machines", () => {
     );
 
     it.effect(
-      "exec sends the command, its user, env, timeout and, with --stdin, this stdin, prints its output and exits with its code",
+      "exec refuses a missing local variable without printing values",
       () =>
         Effect.gen(function* () {
-          const { code, printed, execs } = yield* execOn([
-            "--user",
-            "user",
-            "--env",
-            "TOKEN=t-1",
-            "--env",
-            "URL=https://a.example/?x=1",
-            "--stdin",
-            "--timeout",
-            "2m",
+          const result = yield* cli([
+            "exec",
             "dev",
+            "--env",
+            "TOKEN=secret",
+            "--env",
+            "MISSING",
             "--",
-            "/bin/sh",
-            "-c",
-            "cat",
+            "true",
           ]);
 
-          expect(code).toBe(3);
-          expect(printed).toBe("hi\n");
-          expect(execs).toStrictEqual([
+          expect(result.code).toBe(1);
+          expect(result.stderr).toContain("--env");
+          expect(result.stderr).not.toContain("secret");
+        })
+    );
+
+    it.effect(
+      "a timed exec exits even if its final JSON error cannot drain",
+      () =>
+        Effect.gen(function* () {
+          const blocked = yield* Deferred.make<undefined>();
+
+          const run = cli(
+            [
+              "exec",
+              "dev",
+              "--timeout",
+              "1s",
+              "--json",
+              "--env",
+              "MISSING",
+              "--",
+              "true",
+            ],
             {
-              id: "dev",
-              argv: ["/bin/sh", "-c", "cat"],
-              user: "user",
-              env: { TOKEN: "t-1", URL: "https://a.example/?x=1" },
-              stdin: "the input",
-              timeoutSeconds: 120,
-            },
-          ]);
-        })
-    );
-
-    it.effect(
-      "exec --json prints the exit code and output, and sends nothing unasked",
-      () =>
-        Effect.gen(function* () {
-          const { code, stdout, printed, execs } = yield* execOn([
-            "--json",
-            "dev",
-            "--",
-            "true",
-          ]);
-
-          expect(code).toBe(3);
-          expect(JSON.parse(stdout)).toStrictEqual({
-            exitCode: 3,
-            output: "hi\n",
-            truncated: false,
-          });
-          expect(printed).toBe("");
-          expect(execs).toStrictEqual([{ id: "dev", argv: ["true"] }]);
-        })
-    );
-
-    it.effect(
-      "exec --stdin sends text whole, also a character split across two reads",
-      () =>
-        Effect.gen(function* () {
-          const bytes = new TextEncoder().encode("å\n€");
-
-          const { execs } = yield* execOn(
-            ["--stdin", "dev", "--", "cat"],
-            undefined,
-            {},
-            [bytes.slice(0, 1), bytes.slice(1, 4), bytes.slice(4)]
+              write: () =>
+                Effect.andThen(
+                  Deferred.succeed(blocked, undefined),
+                  Effect.never
+                ),
+            }
           );
 
-          expect(execs).toStrictEqual([
-            { id: "dev", argv: ["cat"], stdin: "å\n€" },
-          ]);
-        })
-    );
-
-    it.effect("exec --stdin sends a leading byte-order mark as text", () =>
-      Effect.gen(function* () {
-        const { execs } = yield* execOn(
-          ["--stdin", "dev", "--", "cat"],
-          undefined,
-          {},
-          [Uint8Array.of(0xef, 0xbb, 0xbf, 0x78)]
-        );
-
-        expect(execs).toStrictEqual([
-          {
-            id: "dev",
-            argv: ["cat"],
-            stdin: `${String.fromCodePoint(0xfe_ff)}x`,
-          },
-        ]);
-      })
-    );
-
-    it.effect(
-      "exec --stdin refuses bytes that aren't UTF-8, and sends nothing",
-      () =>
-        Effect.gen(function* () {
-          const { code, stderr, execs } = yield* execOn(
-            ["--stdin", "dev", "--", "cat"],
-            undefined,
-            {},
-            [Uint8Array.of(0x68, 0x69, 0xff, 0xfe)]
-          );
-
-          expect(code).toBe(1);
-          expect(stderr).toContain("Invalid");
-          expect(stderr).toContain("stdin isn't UTF-8 text");
-          expect(execs).toStrictEqual([]);
-        })
-    );
-
-    it.effect("exec says on stderr when the host cut the output short", () =>
-      Effect.gen(function* () {
-        const { code, stderr, printed } = yield* execOn(
-          ["dev", "--", "true"],
-          Effect.succeed({ exitCode: 0, output: "tail", truncated: true })
-        );
-
-        expect(code).toBe(0);
-        expect(printed).toBe("tail");
-        expect(stderr).toContain(`last ${outputLimit} characters`);
-      })
-    );
-
-    it.effect(
-      "exec --env NAME sends NAME's value in this environment, so the value is in no argument",
-      () =>
-        Effect.gen(function* () {
-          const { code, execs } = yield* execOn(
-            ["--env", "TOKEN", "--env", "MODE=fast", "dev", "--", "true"],
-            undefined,
-            { TOKEN: "t=1 secret" }
-          );
-
-          expect(code).toBe(3);
-          expect(execs).toStrictEqual([
-            {
-              id: "dev",
-              argv: ["true"],
-              env: { TOKEN: "t=1 secret", MODE: "fast" },
-            },
-          ]);
-        })
-    );
-
-    it.effect(
-      "exec --env NAME sends a value this environment sets empty, as set",
-      () =>
-        Effect.gen(function* () {
-          const { code, execs } = yield* execOn(
-            ["--env", "EMPTY", "dev", "--", "true"],
-            undefined,
-            { EMPTY: "" }
-          );
-
-          expect(code).toBe(3);
-          expect(execs).toStrictEqual([
-            { id: "dev", argv: ["true"], env: { EMPTY: "" } },
-          ]);
-        })
-    );
-
-    it.effect(
-      "exec --env with a name that isn't a variable's name is refused, naming it, before any call",
-      () =>
-        Effect.gen(function* () {
-          const { code, stderr, execs } = yield* execOn([
-            "--env",
-            "1BAD=x",
-            "dev",
-            "--",
-            "true",
-          ]);
-
-          expect(code).toBe(1);
-          expect(stderr).toContain('"1BAD"');
-          expect(execs).toStrictEqual([]);
-        })
-    );
-
-    it.effect(
-      "exec --env NAME that this environment doesn't set is refused before any call",
-      () =>
-        Effect.gen(function* () {
-          const { code, stderr, execs } = yield* execOn([
-            "--env",
-            "TOKEN",
-            "dev",
-            "--",
-            "true",
-          ]);
-
-          expect(code).toBe(1);
-          expect(stderr).toContain(
-            "--env TOKEN takes TOKEN's value from this environment, which doesn't set it"
-          );
-          expect(execs).toStrictEqual([]);
+          expect(
+            (yield* elapsing("31 seconds", run, Deferred.await(blocked))).code
+          ).toBe(1);
         })
     );
 

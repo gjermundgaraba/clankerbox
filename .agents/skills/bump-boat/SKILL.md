@@ -78,20 +78,13 @@ Each line names where the code holds it and how to check it again.
   caller went away or its host-side timeout fired (measured on the
   operator's account on 2026-11-14, with no end sent). boat's API ends only a command it started detached
   (`DELETE /sandboxes/{id}/commands/{processId}`: SIGTERM to it and all it
-  started, SIGKILL after 5 s), which the adapter doesn't use: the host ends a
-  cut command itself, over a second exec, as on every runtime. The fake runs
-  the command in its guest, in a process group of its own that a cut leaves
-  running, as boat does, until the host's end, a stop, a delete or the fake's
-  end ends it, with what it left in the background; its stdio reaches the
-  local `ssh` over FIFOs a cut closes, so the command's next write dies of
-  SIGPIPE, as a writer did on boat. On boat the end's exec runs as root under
-  `sudo`, reads every process's environment in `/proc`, and ends the cut
-  command's `sudo`, shell, child and a child that ignores TERM, 6 s after a
-  10 s timeout, while a command another exec runs beside it runs on. (`ssh.ts`'s
-  `exec`; `exec.ts`'s `ended`; `fake-boat.ts`'s `fakeBoatSsh`,
-  `guest-groups.ts`, the contract's case that ends a command whose exec is
-  cut short, and the live suite's that ends one its exec's timeout cut, in
-  `tests/live/cut.ts`.)
+  started, SIGKILL after 5 s), which the adapter doesn't use. Keep the
+  fake's raw SSH cut distinct from guest supervision. On an upgrade, kill
+  the SSH client with an ordinary command running. Over a fresh connection
+  check that both the parent and a TERM-ignoring child in its own session
+  disappear and stop writing. A sibling command must survive. For host-owned
+  setup and hooks, verify the second SSH connection can still reach the
+  guest to end a cut script.
 - Machine types: `small` 2 vCPUs 4 GiB, `default` 4 and 8, `large` 8 and 16,
   `xlarge` 16 and 32, with the disk the guest's block device reads: 80 GiB
   on `small` and `default`, 149 GiB on `large`. `xlarge` is the docs' 251,

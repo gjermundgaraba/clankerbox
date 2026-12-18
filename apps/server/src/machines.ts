@@ -12,7 +12,6 @@ import {
   ScriptFailed,
   Unsizable,
   Capacity,
-  execWait,
   isResting,
   labelledWith,
   NotBuilt,
@@ -26,8 +25,6 @@ import type {
   Answered,
   CreateRequest,
   Declared,
-  Executed,
-  ExecRequest,
   ListFilter,
   Machine,
   MachineOperation,
@@ -37,6 +34,7 @@ import type {
   Sizes,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { hostSessionWait } from "@gjermundgaraba/clankerbox-sdk/session-http";
+import type { session } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import {
   Cause,
@@ -64,7 +62,6 @@ import { driver, hold, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
-import type { HostApi } from "./hosts.ts";
 import { answering, Hosts } from "./hosts.ts";
 import {
   desiredOf,
@@ -123,12 +120,9 @@ export interface Interface {
   readonly stop: Change<"stopMachine">;
   readonly resize: Change<"resizeMachine">;
   readonly delete: Change<"deleteMachine">;
-  readonly exec: (
-    request: ExecRequest
-  ) => Effect.Effect<Executed, Answered<"execMachine">>;
   readonly session: (
     id: string
-  ) => Effect.Effect<Socket.Socket, Answered<"execMachine">, Scope.Scope>;
+  ) => Effect.Effect<Socket.Socket, typeof session.error.Type, Scope.Scope>;
   readonly capacity: Effect.Effect<CapacityRead, Internal>;
 }
 
@@ -1015,63 +1009,36 @@ export const make = (
         );
     });
 
-    const stepless = (name: string) => {
-      const read = madeMachine(store, name);
+    const openSession = Effect.fn("Machines.session")(function* (id: string) {
+      const read = madeMachine(store, id);
 
-      return readUntil(
+      const found = yield* readUntil(
         store,
         "machine",
-        name,
+        id,
         read,
-        (found) => machineChart.activityOf(found.state) !== "follow"
+        ({ state }) => machineChart.activityOf(state) !== "follow"
       ).pipe(
         Effect.timeoutOrElse({
           duration: readTimeout,
           orElse: () => read,
         })
       );
-    };
 
-    type AttemptError = Effect.Error<
-      ReturnType<HostApi["execMachine" | "session"]>
-    >;
-
-    const onMachine = <A, R>(
-      id: string,
-      run: (
-        api: HostApi,
-        machine: MachineRef
-      ) => Effect.Effect<A, AttemptError, R>,
-      within: Duration.Duration
-    ) =>
-      Effect.gen(function* () {
-        const found = yield* stepless(id);
-        const ref = refOf(found);
-
-        return yield* hosts
-          .call(found.host, (api) => run(api, ref), within)
-          .pipe(
-            Effect.catchTags({
-              Unsent: ({ message }) => new Action.Unavailable({ message }),
-              Unanswered: ({ message }) => new Unconfirmed({ message }),
-              Incompatible: ({ message }) => new Unconfirmed({ message }),
-            })
-          );
-      });
-
-    const exec = ({ id, ...command }: ExecRequest) =>
-      onMachine(
-        id,
-        (api, machine) => api.execMachine({ machine, ...command }),
-        execWait(command.timeoutSeconds)
-      );
-
-    const session = (id: string) =>
-      onMachine(
-        id,
-        (api, machine) => api.session({ machine }),
-        hostSessionWait
-      );
+      return yield* hosts
+        .call(
+          found.host,
+          (api) => api.session({ machine: refOf(found) }),
+          hostSessionWait
+        )
+        .pipe(
+          Effect.catchTags({
+            Unsent: ({ message }) => new Action.Unavailable({ message }),
+            Unanswered: ({ message }) => new Unconfirmed({ message }),
+            Incompatible: ({ message }) => new Unconfirmed({ message }),
+          })
+        );
+    });
 
     const change = (
       command: "start" | "stop" | "resize" | "delete",
@@ -1178,8 +1145,7 @@ export const make = (
       resize: ({ id, requestId, ...sizes }) =>
         change("resize", { id, requestId }, { type: "resize", sizes }),
       delete: (input) => change("delete", input, { type: "delete" }),
-      exec: Effect.fn("Machines.exec")(exec),
-      session: Effect.fn("Machines.session")(session),
+      session: openSession,
       capacity: capacity(store, hosts).pipe(
         Effect.withSpan("Machines.capacity")
       ),
