@@ -149,6 +149,39 @@ layer(NodeServices.layer)((it) => {
     })
   );
 
+  it.effect(
+    "Boxd requires a stopped base ID and a private SSH relay even when it inherits the listener address",
+    () =>
+      Effect.gen(function* () {
+        const boxd = {
+          ...config,
+          bases: { ubuntu: "018f1aa6-9265-7a02-8da3-d09dd864fe07" },
+          runtime: {
+            boxd: {
+              apiKeyFile: "boxd-key",
+              organization: "org-example",
+              region: "fra",
+            },
+          },
+        };
+
+        const { file, loaded } = yield* load(boxd);
+        expect((yield* loaded).runtime).toMatchObject({
+          name: "boxd",
+          settings: { apiKeyFile: path.resolve(file, "../boxd-key") },
+        });
+
+        for (const changes of [
+          { bases: { ubuntu: "ubuntu" } },
+          { listen: { ...config.listen, address: "203.0.113.7" } },
+          { publish: { address: "2001:db8::1" } },
+        ]) {
+          const invalid = yield* load({ ...boxd, ...changes });
+          expect((yield* Effect.flip(invalid.loaded))._tag).toBe("Invalid");
+        }
+      })
+  );
+
   it.effect("a tart host config names its tart binary", () =>
     Effect.gen(function* () {
       const { file, loaded } = yield* load(mac);

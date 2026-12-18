@@ -245,7 +245,10 @@ export default config({
       },
     },
     {
-      excludeFiles: ["apps/host/src/platform/archives/store.ts"],
+      excludeFiles: [
+        "apps/host/src/platform/archives/store.ts",
+        "apps/host/src/platform/boxd/{api,claims,exec,wire,protocol}.ts",
+      ],
       files: ["apps/host/src/platform/*/*.ts"],
       rules: {
         "fence/allowed-imports": [
@@ -253,6 +256,30 @@ export default config({
           {
             allow: runtimeImports,
             because: adapterBecause,
+          },
+        ],
+      },
+    },
+    {
+      files: ["apps/host/src/platform/boxd/claims.ts"],
+      rules: {
+        "fence/allowed-imports": [
+          "error",
+          {
+            allow: [...runtimeImports, "^node:sqlite$"],
+            because: "the Boxd claim store alone owns the host's SQLite file",
+          },
+        ],
+      },
+    },
+    {
+      files: ["apps/host/src/platform/boxd/{api,exec,wire,protocol}.ts"],
+      rules: {
+        "fence/allowed-imports": [
+          "error",
+          {
+            allow: [...runtimeImports, "^@grpc/(grpc-js|proto-loader)$"],
+            because: "the Boxd adapter speaks the provider's gRPC protocol",
           },
         ],
       },

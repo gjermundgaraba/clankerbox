@@ -35,6 +35,8 @@
     "@aws-sdk/client-s3": "catalog:",
     "@effect/platform-node": "catalog:",
     "@gjermundgaraba/effect-actions": "catalog:",
+    "@grpc/grpc-js": "catalog:",
+    "@grpc/proto-loader": "catalog:",
     "effect": "catalog:"
   },
   "devDependencies": {

@@ -1,4 +1,4 @@
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
 
 import { ListenerFile, readListener } from "@clankerbox/serving";
 import type { Listener } from "@clankerbox/serving";
@@ -88,6 +88,46 @@ const isEveryAddress = (address: string): boolean =>
     ? address === "0.0.0.0"
     : isIP(address) === 6 && new URL(`http://[${address}]`).hostname === "[::]";
 
+const privateAddresses = new BlockList();
+
+privateAddresses.addSubnet("127.0.0.0", 8);
+
+privateAddresses.addSubnet("10.0.0.0", 8);
+
+privateAddresses.addSubnet("172.16.0.0", 12);
+
+privateAddresses.addSubnet("192.168.0.0", 16);
+
+privateAddresses.addSubnet("100.64.0.0", 10);
+
+privateAddresses.addAddress("::1", "ipv6");
+
+privateAddresses.addSubnet("fc00::", 7, "ipv6");
+
+const isUuid = Schema.is(Schema.String.check(Schema.isUUID()));
+
+const resolveFiles = (
+  settings: ChosenRuntime["settings"],
+  relative: (file: string) => string
+): ChosenRuntime["settings"] => {
+  if ("archives" in settings) {
+    return {
+      ...settings,
+      archives: {
+        ...settings.archives,
+        accessKeyIdFile: relative(settings.archives.accessKeyIdFile),
+        secretAccessKeyFile: relative(settings.archives.secretAccessKeyFile),
+      },
+    };
+  }
+
+  if ("organization" in settings) {
+    return { ...settings, apiKeyFile: relative(settings.apiKeyFile) };
+  }
+
+  return settings;
+};
+
 const resolveConfig = (
   decoded: HostConfigFile,
   directory: string,
@@ -98,7 +138,15 @@ const resolveConfig = (
     const relative = (given: string) => path.resolve(directory, given);
     const runtime = yield* chosenRuntime(decoded.runtime);
 
-    if (runtime.name !== "boat") {
+    if (runtime.name === "boxd") {
+      for (const [name, source] of Object.entries(decoded.bases)) {
+        if (!isUuid(source)) {
+          return yield* new Invalid({
+            message: `bases.${name}: use the UUID of a stopped Boxd base`,
+          });
+        }
+      }
+    } else if (runtime.name !== "boat") {
       for (const [name, image] of Object.entries(decoded.bases)) {
         if (!/^\S+@sha256:[a-f0-9]{64}$/u.test(image)) {
           return yield* new Invalid({
@@ -117,6 +165,18 @@ const resolveConfig = (
     if (published === undefined) {
       return yield* new Invalid({
         message: "a socket listener needs publish.address for guest SSH",
+      });
+    }
+
+    if (
+      runtime.name === "boxd" &&
+      !privateAddresses.check(
+        published,
+        isIP(published) === 6 ? "ipv6" : "ipv4"
+      )
+    ) {
+      return yield* new Invalid({
+        message: "use a private or loopback publish.address for Boxd guest SSH",
       });
     }
 
@@ -154,24 +214,10 @@ const resolveConfig = (
       ...rest,
       listen: yield* readListener(listen, relative),
       publishAddress: published,
-      runtime:
-        "archives" in runtime.settings
-          ? {
-              name: runtime.name,
-              settings: {
-                ...runtime.settings,
-                archives: {
-                  ...runtime.settings.archives,
-                  accessKeyIdFile: relative(
-                    runtime.settings.archives.accessKeyIdFile
-                  ),
-                  secretAccessKeyFile: relative(
-                    runtime.settings.archives.secretAccessKeyFile
-                  ),
-                },
-              },
-            }
-          : runtime,
+      runtime: {
+        name: runtime.name,
+        settings: resolveFiles(runtime.settings, relative),
+      },
       stateDir: relative(decoded.stateDir),
       bases: new Map(Object.entries(decoded.bases)),
       machinePorts,

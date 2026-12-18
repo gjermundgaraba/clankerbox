@@ -12,6 +12,8 @@ catalog:
   "@effect/tsgo": 0.74.4
   "@effect/vitest": 4.2.0
   "@gjermundgaraba/effect-actions": 0.40.0
+  "@grpc/grpc-js": 1.14.7
+  "@grpc/proto-loader": 0.8.1
   "@types/node": 26.6.11
   effect: 4.2.0
   typescript: 7.0.2
@@ -49,6 +51,8 @@ minimumReleaseAgeExclude:
   - tsrs
   - "@tsrs/*"
 permissions:
+  protobufjs:
+    build: false
   ultracite:
     skills: true
 skills:

@@ -3,7 +3,7 @@
 clankerbox gives people and coding agents persistent development machines. Build a named snapshot once and create as many independent machines from it as the hosts can run.
 
 - Lifecycle: create, start, stop, resize and delete. Stop and start keep the same machine and its disk, not its processes or memory.
-- A host runs one runtime: `smolvm` for Linux guests on Linux, `tart` for macOS guests on a Mac, or `boat` for Linux sandboxes in a [boat](https://boat.dev/) account.
+- A host runs one runtime: `smolvm` for Linux guests on Linux, `tart` for macOS guests on a Mac, [`boxd`](#boxd) for private Linux machines, or `boat` for Linux sandboxes in a [boat](https://boat.dev/) account.
 - Clients talk to one control plane, `clankerbox-server`. Ask for a snapshot by name and keep the machine ID it returns. You don't choose a host or track versions.
 - A [snapshot](#named-snapshots) starts from an operator base or another snapshot. A private builder runs any setup, then stops. Only a successful save changes what new machines get. Rebuilding or deleting a snapshot never changes existing machines or child snapshots.
 - Each machine exposes only SSH, reported as a `host:port` with the guest's host key. That key is Ed25519: each new machine replaces the image's host keys with one new Ed25519 key. A Linux guest serves only that key, and a macOS guest on Tart all three, since its sshd makes new RSA and ECDSA keys beside it at its first connection.
@@ -49,6 +49,7 @@ Each host needs its runtime, installed by the operator:
 | --- | --- | --- |
 | smolvm | Linux/amd64 with KVM | smolvm 1.37.7 or later, upstream, in a versioned prefix; runs as root |
 | tart | Apple Silicon, macOS 26 or later for the base's ASIF disk, checked on 27.2 | Tart 2.42.0 alone, the release a host was qualified on and starts under, as it reads Tart's own VM directories and processes: it refuses any other, a newer one until a clankerbox release qualifies it. Softnet 0.25.0 installed SUID root |
+| boxd | A host that can reach the Boxd gRPC service over TLS | [A dedicated organization, a member key and a private base](#boxd) |
 | boat | Any host that reaches `boat.dev` and its sandboxes' SSH | A boat account's API key, in a file only the host's user reads, and OpenSSH's `ssh` and `ssh-keygen` |
 
 smolvm:
@@ -123,8 +124,8 @@ A host process runs one runtime from one JSON config file:
 - `id` is short and lowercase. The control plane's config names the host by it.
 - `listen` sets [management access](#management-access). Machines publish SSH on `publish.address`, defaulting to the listener IP. For a socket or wildcard listener, set `publish.address` to an IP clients can reach, not `0.0.0.0` or `::`.
 - `stateDir`, relative to the config, holds the runtime's files. On smolvm it is at most 52 bytes and outside every home directory, such as `/srv/clankerbox/smolvm`.
-- `bases` maps names clients ask for to images, pinned by digest. Use the same digest on hosts offering the same base name. The reference images are smolvm's `ubuntu` above and Tart's `macos`, `ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9`, Cirrus's Xcode 27.2 on macOS 27, whose 140 GB ASIF disk takes a `diskGiB` of 130 or more: 130 GiB is the disk it already holds, which the host leaves as it is, as the 140 GB that GiB rounds up to falls below the bytes the ASIF disk holds, which Tart refuses as a shrink.
-- `runtime` names the host's one runtime, with its settings: `{ "smolvm": {prefix, archives?} }`, smolvm's install, `{ "tart": {binary, archives?} }`, the `tart` executable of a versioned install, or `{ "boat": {apiKeyFile, api?, environment?} }`, a boat account (see below).
+- `bases` maps names clients ask for to images. On smolvm and Tart, pin them by digest. Use the same digest on hosts offering the same base name. The reference images are smolvm's `ubuntu` above and Tart's `macos`, `ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9`, Cirrus's Xcode 27.2 on macOS 27, whose 140 GB ASIF disk takes a `diskGiB` of 130 or more: 130 GiB is the disk it already holds, which the host leaves as it is, as the 140 GB that GiB rounds up to falls below the bytes the ASIF disk holds, which Tart refuses as a shrink.
+- `runtime` names the host's one runtime, with its settings: `{ "smolvm": {prefix, archives?} }`, smolvm's install, `{ "tart": {binary, archives?} }`, the `tart` executable of a versioned install, [`boxd`](#boxd), or `{ "boat": {apiKeyFile, api?, environment?} }`, a boat account (see below).
 - A smolvm host admits machines up to its RAM budget: physical RAM less smolvm's own reserve for the host, 6% of it, but at least 8 GiB and at most a quarter. That is at most 94% of it, below `smolvm.slice`'s cap of 97% (see Install), which leaves room for each VM's own memory beside its guest's.
 - `machinePorts: {first, last}`, optional, is the range machines' SSH ports come from, 10000–19999 by default; `listen.port` lies outside it. A host refuses to start with machine ports in its box's ephemeral ports: on Linux the box's own `net.ipv4.ip_local_port_range`, read as the host starts, or the default 32768–60999 where it can't be read, and 49152–65535 on macOS. A Linux box set to hand out every port from 1024 up, as `1024 65535`, leaves machines only the privileged ports below 1024: narrow its range first, as with `sysctl -w net.ipv4.ip_local_port_range="32768 60999"`, and keep it across a boot with the line `net.ipv4.ip_local_port_range = 32768 60999` in a file under `/etc/sysctl.d/`. A smolvm machine's VM publishes its own port at each boot, so its host can't hold the port while the machine is stopped: a `start` whose port another program has taken since answers `Capacity`, naming the port, and records nothing on the VM: free the port and ask again. A program that takes it in the moment between the host's check and the boot fails the boot `Internal` with smolvm's own words instead.
 
@@ -147,6 +148,48 @@ clankerbox-host --config /etc/clankerbox/smolvm-1.json
 ```
 
 The host exits 130 on SIGINT or SIGTERM and 1 when it fails.
+
+### Boxd
+
+Use one host, one private organization, one member and one region. **Only this host may start or change the snapshot sources.** [A Boxd fork](https://docs.boxd.sh/guides/fork.md) copies running processes unless its source is stopped. The host checks before it forks, but Boxd cannot make the fork conditional on that check. Never start, edit or replace a base or published builder from the console or another writer. Keep standby, hibernation, expiry and automations off.
+
+Before creating the base:
+
+- Use a clean organization and member without ambient variables, credentials or integrations. [Isolation doesn't exclude injected environment variables](https://docs.boxd.sh/guides/env-secrets.md). Use a member key, not an organization key that shares machines. Keep the key file readable by the host user alone.
+- Require [proxy sign-in](https://docs.boxd.sh/guides/proxy-sign-in.md) by default in the organization. Disable provider SSH. Use isolated, private machines without exposed ports or peer networks.
+- Use a dedicated Debian or Ubuntu VM made from a [machine spec](https://docs.boxd.sh/guides/machine-specs.md).
+- Bind the host's SSH relay to loopback or an interface on a restricted private network. This applies to the listener's address too if you omit `publish.address`. Anyone using SSH remotely must already have private connectivity. Do not forward those ports publicly.
+
+Before handing the base to the host, set each proxy to **On**, not **Org default**. The default protects the base at first boot; explicit sign-in stays with its forks. Check [both idle timers](https://docs.boxd.sh/guides/suspend-resume.md): turning off standby alone can still leave hibernation enabled. For a base with only the default proxy:
+
+```sh
+boxd machine proxy set-auth --vm "$base" --auth on
+boxd machine config set "$base" auto-suspend.timeout 0
+boxd machine config set "$base" auto-hibernate.timeout 0
+boxd machine stop "$base"
+```
+
+Pin the stopped base by UUID in the host config. A UUID identifies the VM, not a revision of its disk. The host never deletes this base. The IDs below are examples.
+
+```json
+{
+  "bases": { "ubuntu": "018f1aa6-9265-7a02-8da3-d09dd864fe07" },
+  "publish": { "address": "100.64.0.10" },
+  "runtime": {
+    "boxd": {
+      "apiKeyFile": "boxd-key",
+      "organization": "org-example",
+      "region": "fra"
+    }
+  }
+}
+```
+
+Set `organization` to the key’s exact organization ID, not its display name. Use `fra` or `nyc`. The key path is relative to the config. Choose 1, 2, 4 or 8 CPUs with 4096 MiB per CPU and exactly 100 GiB of disk. A larger machine first boots at the source size, stops, grows and boots again. Services in the image may therefore start twice, once undersized. ClankerBox runs setup only at the requested size. The disk cannot grow.
+
+A published snapshot retains the stopped builder instead of taking a Boxd memory snapshot. It occupies a machine slot and incurs storage charges until the name is removed or replaced and its last dependent create finishes. New machines keep independent disks. The host that holds the source must be available to create another machine from it.
+
+Keep the host's state directory with this host, member, organization and region. Keep the member's full regional inventory under 64 MiB including both current and original machine specs. An oversized inventory blocks discovery and cleanup of late forks; the host logs failed inventory reads. Its ownership records distinguish working disks, retained sources and pending deletes. If a fork's reply is lost, the host looks for the original instance; it does not repeat the fork. A missing or ambiguous match isn't permission to adopt or delete a VM. Preserve the records and check the reported instance against the provider before resolving any leftovers.
 
 ### Share snapshots
 
@@ -311,7 +354,7 @@ Keep `/var/lib/clankerbox` for the host. Only a new disk gets a new identity and
 
 Before setup, clankerbox prepares the guest as root:
 
-- on smolvm and boat, it installs `openssh-server`, `sudo`, `perl` and `libnss-myhostname` with `apt-get`, creates `admin` where the image lacks it, and sets `PermitRootLogin no`. An image without `apt-get` is refused: build on a Debian or Ubuntu image;
+- on smolvm, Boxd and boat, it installs `openssh-server`, `sudo`, `perl` and `libnss-myhostname` with `apt-get`, creates `admin` where the image lacks it, and sets `PermitRootLogin no`. An image without `apt-get` is refused: build on a Debian or Ubuntu image;
 - on Tart, whose bases ship `admin`, it sets the clock and resolvers after verification on each boot (see Run a host);
 - it gives `admin` passwordless `sudo`, and installs each key of the server config's `authorizedKeys` that its `~/.ssh/authorized_keys` lacks, so the snapshot holds them.
 
@@ -380,7 +423,7 @@ Start the control plane again, and delete each leftover in the provider's consol
 | The control plane | Each host | its `listen.port` | steps and reads |
 | Clients that run `ssh` | Each host | its `machinePorts` | SSH straight to machines |
 
-Clients never need a host's API port. The control plane and each host refuse any request that carries an `Origin` header, as every request a browser sends does, `Invalid` naming it: a web page whose name was rebound to their address, in a browser on any machine that reaches them, could otherwise act on every machine. A proxy in front of either must not add `Origin`. The control plane logs one line when a host stops answering, and one when it answers again. On a smolvm or Tart host, guests can reach the box's public addresses: a host API listening on one is in reach of its own guests, which its token then keeps out, and anything else listening there has only its own guard. Keep the host's API on a private address where the control plane can reach it, and publish machines' SSH on the public one with `publish.address`. On macOS with the application firewall on, allow incoming connections for each new `node` binary, which allows them for every program that `node` runs.
+Clients never need a host's API port. The control plane and each host refuse any request that carries an `Origin` header, as every request a browser sends does, `Invalid` naming it: a web page whose name was rebound to their address, in a browser on any machine that reaches them, could otherwise act on every machine. A proxy in front of either must not add `Origin`. The control plane logs one line when a host stops answering, and one when it answers again. On a smolvm or Tart host, guests can reach the box's public addresses: a host API listening on one is in reach of its own guests, which its token then keeps out, and anything else listening there has only its own guard. Keep the host's API on a private address where the control plane can reach it, and for smolvm and Tart only, publish machines' SSH on the public one with `publish.address`. On macOS with the application firewall on, allow incoming connections for each new `node` binary, which allows them for every program that `node` runs.
 
 **Machine sessions.** Proxies on either hop must pass HTTP/1.1 `Upgrade: clankerbox-session` on `POST /session` and leave the connection open for bidirectional traffic. No extra port is needed. A session gives operator access, not read-only terminal access.
 

@@ -4,6 +4,7 @@ import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 
 import * as Boat from "../platform/boat/boat.ts";
+import * as Boxd from "../platform/boxd/boxd.ts";
 import * as Smolvm from "../platform/smolvm/smolvm.ts";
 import * as Tart from "../platform/tart/tart.ts";
 import type { CannotStart, Runtime } from "../runtime.ts";
@@ -20,6 +21,7 @@ type RuntimeLayer = Layer.Layer<
 
 export const runtimes = {
   boat: { settings: Boat.BoatSettings, layer: Boat.layer },
+  boxd: { settings: Boxd.BoxdSettings, layer: Boxd.layer },
   smolvm: { settings: Smolvm.SmolvmSettings, layer: Smolvm.layer },
   tart: { settings: Tart.TartSettings, layer: Tart.layer },
 };
