@@ -11,7 +11,7 @@ use std::pin::pin;
 use std::time::Duration;
 use tokio::{
     fs::File,
-    io::{AsyncWriteExt, Join, join},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, Join, join},
     process::ChildStdin,
     task::{JoinSet, spawn_blocking},
     time::{sleep, timeout},
@@ -26,12 +26,9 @@ pub const CHUNK: usize = 16 * 1024;
 const STREAMS: u32 = 16;
 const HEARTBEAT: Duration = Duration::from_secs(30);
 
-pub async fn refuse(
-    _: Request<RecvStream>,
-    mut reply: SendResponse<Bytes>,
-) -> Result<(), h2::Error> {
+pub fn refuse(mut reply: SendResponse<Bytes>, status: StatusCode) -> Result<(), h2::Error> {
     let mut response = Response::new(());
-    *response.status_mut() = StatusCode::NOT_FOUND;
+    *response.status_mut() = status;
     reply.send_response(response, true)?;
     Ok(())
 }
@@ -66,6 +63,23 @@ pub async fn feed(
             return Ok(());
         };
         chunk = next?;
+    }
+}
+
+pub async fn drain(
+    mut pipe: impl AsyncRead + Unpin,
+    output: &mut SendStream<Bytes>,
+) -> Result<(), h2::Error> {
+    let mut buffer = [0; CHUNK];
+    loop {
+        let n = tokio::select! {
+            reset = poll_fn(|cx| output.poll_reset(cx)) => return Err(reset?.into()),
+            n = pipe.read(&mut buffer) => n.map_err(|_| Reason::INTERNAL_ERROR)?,
+        };
+        if n == 0 {
+            return Ok(());
+        }
+        write(output, Bytes::copy_from_slice(&buffer[..n])).await?;
     }
 }
 
@@ -126,13 +140,14 @@ where
             Some(Err(error)) => break Err(error.into()),
             None => break Ok(()),
         };
-        let uri = request.uri();
         if operations.len() >= STREAMS as usize {
             reply.send_reset(Reason::REFUSED_STREAM);
-        } else if request.method() != Method::POST || uri.query().is_some() {
-            let _ = refuse(request, reply).await;
-        } else {
+        } else if request.method() == Method::CONNECT
+            || (request.method() == Method::POST && request.uri().query().is_none())
+        {
             operations.spawn(handle(request, reply));
+        } else {
+            let _ = refuse(reply, StatusCode::NOT_FOUND);
         }
     };
     drop(connection);

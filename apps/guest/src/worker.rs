@@ -1,17 +1,13 @@
-use crate::{CHUNK, Cleanup, accept, session, write};
+use crate::{Cleanup, accept, session};
 use bytes::Bytes;
-use h2::{Reason, RecvStream, SendStream, server::SendResponse};
+use h2::{RecvStream, SendStream, server::SendResponse};
 use http::{HeaderValue, Request};
 use std::{
     env,
-    future::poll_fn,
     io::{self, Read},
     process::{ExitCode, Stdio},
 };
-use tokio::{
-    io::AsyncReadExt,
-    process::{Child, ChildStdout, Command},
-};
+use tokio::process::{Child, Command};
 
 #[derive(PartialEq, Eq)]
 pub struct Failure(u8);
@@ -57,20 +53,6 @@ fn start(launcher: &str, terminal: bool) -> io::Result<Child> {
         .spawn()
 }
 
-async fn drain(mut pipe: ChildStdout, output: &mut SendStream<Bytes>) -> Result<(), h2::Error> {
-    let mut buffer = [0; CHUNK];
-    loop {
-        let n = tokio::select! {
-            reset = poll_fn(|cx| output.poll_reset(cx)) => return Err(reset?.into()),
-            n = pipe.read(&mut buffer) => n.map_err(|_| Reason::INTERNAL_ERROR)?,
-        };
-        if n == 0 {
-            return Ok(());
-        }
-        write(output, Bytes::copy_from_slice(&buffer[..n])).await?;
-    }
-}
-
 fn failed(mut output: SendStream<Bytes>, error: Failure) {
     let reason = match error {
         INVALID => "invalid",
@@ -105,7 +87,7 @@ pub async fn handle(
     let stdout = worker.stdout.take().unwrap();
     let result = tokio::select! {
         Err(error) = session::feed(request.into_body(), input, Bytes::new()) => Err(error),
-        result = drain(stdout, &mut output) => result,
+        result = session::drain(stdout, &mut output) => result,
     };
     if terminal && result.is_err() {
         let _ = worker.start_kill();

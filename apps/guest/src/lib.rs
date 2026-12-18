@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use h2::{RecvStream, server::SendResponse};
-use http::Request;
+use http::{Method, Request, StatusCode};
 use std::env;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -15,6 +15,7 @@ mod file;
 mod mux;
 mod session;
 mod supervisor;
+mod tcp;
 mod terminal;
 mod worker;
 pub use session::{CHUNK, Cleanup, accept, finish, refuse, write};
@@ -23,13 +24,17 @@ const MAX_IDENTITY: usize = 62;
 const BUILD: &str = env!("CLANKERBOX_VERSION");
 
 pub async fn handle(request: Request<RecvStream>, reply: SendResponse<Bytes>) -> Cleanup {
+    if request.method() == Method::CONNECT {
+        let _ = tcp::connect(request, reply).await;
+        return Cleanup::Confirmed;
+    }
     let launcher = match request.uri().path() {
         "/exec" => return exec::handle(request, reply).await,
         "/upload" => "--upload",
         "/download" => "--download",
         "/terminal" => "--terminal",
         _ => {
-            let _ = refuse(request, reply).await;
+            let _ = refuse(reply, StatusCode::NOT_FOUND);
             return Cleanup::Confirmed;
         }
     };

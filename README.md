@@ -352,6 +352,18 @@ clankerbox capacity
 - `ssh` pins the machine's host key and logs in as `admin`. `get` shows the login under `SSH` while the machine runs, and while its host can't be read (`STATE` `unknown`), if it was last read running and is asked to run still, as its VM may run then; a machine with no host key on record has none, and `ssh` answers `WrongState` saying so. The control plane can't tell whether a client reaches a host it can't, so it shows the login; where the runtime's endpoint is the host's relay, as on Tart and boat, a host that doesn't answer leaves that login dead too, as the relay runs in the host. So `ssh` and `ssh-proxy` give up on an endpoint that hasn't connected and sent its banner within 15 s of the dial, which follows a read of the machine, itself up to 10 s on a host that doesn't answer: `ssh` with ssh's own `Connection timed out during banner exchange`, naming the address, and `ssh-proxy`, and so an ssh through the SSH config clankerbox keeps, with `Unavailable`, naming the machine and the address. That config sets no `ConnectTimeout`, as one would end ssh while the proxy still reads the machine, naming none. Once the endpoint has sent its banner, both `ssh` and that config have ssh ask a quiet endpoint whether it is there every 30 s and end the session, saying `Timeout, server not responding`, after 4 asks go unanswered, so a relay that holds a dead host's connection open ends the session within two and a half minutes, and a network that drops for less than two minutes doesn't end one. `ssh` sets them ahead of your arguments, so a later `-o ServerAliveInterval` doesn't change them; in the config, a `ServerAliveInterval` or `ServerAliveCountMax` of your own for the machine comes first and wins.
 - Plain OpenSSH reaches machines as `<id>.cbx`, so `ssh "$id.cbx"`, scp, rsync and tools that run ssh work. On the default client config, commands keep `~/.ssh/clankerbox` with one `Host *.cbx` block, as `admin`, and end `~/.ssh/config` with `Match all` and `Include clankerbox`, so your own entries come first and win. `exec` suppresses SSH config warnings to keep the command’s stderr intact. Each connection runs `clankerbox ssh-proxy` and `clankerbox ssh-known-hosts` for the machine's current endpoint and host key, so nothing goes stale when a port changes, and the connection goes straight to the machine's host. Both run through your login shell, `$SHELL` as of the command that wrote the file (`/bin/sh` without one), so `clankerbox` must be on the `PATH` that shell sets up, even for an app started outside a terminal. `CLANKERBOX_SSH_CONFIG=false` removes both.
 
+### Reach a service on the machine
+
+If the app listens on the guest’s `127.0.0.1:8080`, run:
+
+```sh
+clankerbox forward "$id" 8080 --local 3000
+```
+
+Open `http://127.0.0.1:3000` on your computer. Omit `--local` to choose a free port automatically. The printed address (`host` and `port` with `--json`) means the local listener is ready. Each connection dials the guest separately. A refused connection doesn't stop the listener. Ctrl-C or loss of the machine session closes it and its connections.
+
+**Anyone who can reach that local port can use the service.** This can include other users on your computer and web pages. Forward only on a trusted device and keep the app's own access controls. The browser needs no fleet credentials. The forward carries TCP bytes unchanged, including HTTP headers and WebSocket upgrades.
+
 ### Shared terminals
 
 Use `terminal run` instead of `exec` when a program should keep running after you disconnect. It runs in a PTY, so stdout and stderr share one stream and the terminal can echo input. A relative `--cwd` starts from the account’s home directory. Keep the machine ID, account (root by default) and terminal ID. A terminal doesn't keep the machine awake or preserve a process across a reboot.
@@ -455,7 +467,7 @@ Clients never need a host's API port. The control plane and each host refuse any
 
 `@gjermundgaraba/clankerbox-sdk` holds the API's schemas, errors and the client. Use `{ url, token }` for HTTPS, where `token` is a `Redacted` client credential. The Node transport also accepts `{ socket }` with an absolute path. SDK 1.2.3 talks to a control plane of release 1.2.x, which refuses other releases. It runs in Node, through `./node`, not in a browser page: the browser blocks its calls to another origin, as the control plane serves no CORS, and the control plane refuses the rest, which carry `Origin`. The SDK takes Effect and `@effect/platform-node` `~4.2.0` and `@gjermundgaraba/effect-actions` `>=0.40.0 <0.41.0` as peer dependencies: upgrade them together.
 
-`NodeClient.session(connection, id)` opens a verified connection for one Effect scope. Share it across commands, file transfers and terminal viewers within that scope. A session does not keep a machine awake. Stopping, deleting or resizing a running machine cuts the connection. After a disconnect, open a fresh session explicitly: unfinished work may have run and is never replayed.
+`NodeClient.session(connection, id)` opens a verified connection for one Effect scope. Share it across commands, file transfers, forwarded connections and terminal viewers within that scope. A session does not keep a machine awake. Stopping, deleting or resizing a running machine cuts the connection. After a disconnect, open a fresh session explicitly: unfinished work may have run and is never replayed.
 
 ```ts
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -528,6 +540,22 @@ program.pipe(
 - `NodeClient.exec(session, options)` accepts an optional byte stream as `stdin`. It waits for each output callback to finish before consuming more. Keep the callbacks interruptible. `timeoutSeconds` includes output draining. The SDK allows another 30 s for cleanup and the reply, then interrupts the operation even if an output callback is stalled.
 - The result is `Exited` with `code`, `Signaled` with `signal`, `TimedOut` with `confirmed`, or `NotStarted` with `reason`. If you get `OperationInterrupted` instead, the outcome is unknown. Do not retry blindly.
 - `client.listMachines()` lists every machine and takes `{ labels }` to filter by labels.
+
+### Connect to a guest port
+
+`session.connect(8080)` opens one connection to the guest’s IPv4 loopback, not a listener. Give each connection its own Effect scope so you can cancel it without closing the session. If you're sharing an app with others, authenticate viewers yourself and relay only that service, never the machine session.
+
+For a small request where the service waits for EOF before replying:
+
+```ts
+const tcp = yield * session.connect(8080);
+yield * tcp.write(request);
+yield * tcp.end;
+yield * Stream.runForEach(tcp.output, consume);
+yield * tcp.result;
+```
+
+For full-duplex protocols, read and write concurrently so neither side stalls waiting for the other to read. `end` finishes sending. The end of `output` means the peer finished sending, not that the connection closed cleanly. Wait for `result` after both directions finish. Even a clean close doesn't confirm what the service did with your bytes.
 
 ### Attach a viewer
 

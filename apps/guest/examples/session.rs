@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use clankerbox_guest::{CHUNK, Cleanup, accept, finish, refuse, run, write};
 use h2::{Reason, RecvStream, server::SendResponse};
-use http::Request;
+use http::{Request, StatusCode};
 use std::{future::poll_fn, process::ExitCode};
 use tokio::sync::Notify;
 
@@ -47,7 +47,7 @@ async fn fixture(
             }
             (output, !fail)
         }
-        _ => return refuse(request, reply).await,
+        _ => return refuse(reply, StatusCode::NOT_FOUND),
     };
     finish(output, success)
 }

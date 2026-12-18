@@ -45,7 +45,7 @@ const connected = Effect.gen(function* () {
 
   const client = yield* session(NodeSocket.fromDuplex(Effect.succeed(wire)));
 
-  return { client, guest };
+  return { client, guest, peer };
 });
 
 it.effect(
@@ -96,6 +96,105 @@ it.effect(
         resetCode: constants.NGHTTP2_CANCEL,
       });
     })
+);
+
+it.effect("interrupting a pending TCP dial resets the stream", () =>
+  Effect.gen(function* () {
+    const { client, guest } = yield* connected;
+    const pending = yield* Deferred.make<undefined>();
+    const reset = yield* Deferred.make<number>();
+    guest.once("stream", (stream) => {
+      stream.once("aborted", () => {
+        Deferred.doneUnsafe(reset, Effect.succeed(stream.rstCode));
+      });
+      Deferred.doneUnsafe(pending, Effect.undefined);
+    });
+
+    const dial = yield* Effect.forkChild(client.connect(8080));
+    yield* Deferred.await(pending);
+    yield* Fiber.interrupt(dial);
+    expect(yield* Deferred.await(reset)).toBe(constants.NGHTTP2_CANCEL);
+  })
+);
+
+it.effect(
+  "a reset after the guest finishes sending is not a clean TCP close",
+  () =>
+    Effect.gen(function* () {
+      const { client, guest } = yield* connected;
+      guest.once("stream", (stream) => {
+        stream.once("data", () => {
+          stream.close(constants.NGHTTP2_CANCEL);
+        });
+        stream.end("reply");
+      });
+      const tcp = yield* client.connect(8080);
+      expect(
+        Buffer.concat(yield* Stream.runCollect(tcp.output)).toString()
+      ).toBe("reply");
+      yield* tcp.write(Buffer.from("more"));
+
+      expect(yield* Effect.flip(tcp.result)).toMatchObject({
+        _tag: "OperationInterrupted",
+        id: tcp.id,
+        outcome: "unknown",
+        resetCode: constants.NGHTTP2_CANCEL,
+      });
+    })
+);
+
+it.effect(
+  "a cut wire interrupts a pending dial and a connection awaiting the guest's FIN",
+  () =>
+    Effect.gen(function* () {
+      const { client, guest, peer } = yield* connected;
+      guest.once("stream", (stream) => {
+        stream.respond();
+        stream.resume();
+      });
+      const tcp = yield* client.connect(8080);
+      yield* tcp.end;
+      guest.once("stream", () => {
+        peer.end();
+      });
+      expect((yield* Effect.flip(client.connect(8080)))._tag).toBe(
+        "OperationInterrupted"
+      );
+      yield* client.closed;
+
+      expect(yield* Effect.flip(tcp.result)).toMatchObject({
+        _tag: "OperationInterrupted",
+        id: tcp.id,
+        outcome: "unknown",
+      });
+    })
+);
+
+it.effect("unread TCP output keeps a bulk slot after both peers send FIN", () =>
+  Effect.gen(function* () {
+    const { client, guest } = yield* connected;
+    guest.on("stream", (stream) => {
+      stream.resume();
+      stream.end("reply");
+    });
+
+    for (const port of [0, 1.5, 65_536]) {
+      expect((yield* Effect.flip(client.connect(port)))._tag).toBe(
+        "InvalidOperation"
+      );
+    }
+
+    const tcp = yield* client.connect(8080);
+    yield* tcp.end;
+    yield* Effect.replicateEffect(client.connect(8080), 14);
+
+    expect((yield* Effect.flip(client.open("echo")))._tag).toBe("SessionBusy");
+    expect(Buffer.concat(yield* Stream.runCollect(tcp.output)).toString()).toBe(
+      "reply"
+    );
+    yield* tcp.result;
+    yield* client.connect(8080);
+  })
 );
 
 it.effect(

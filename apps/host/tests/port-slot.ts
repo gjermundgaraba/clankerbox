@@ -83,6 +83,7 @@ const inSlot = (offset: number, size = 10): PortRange => ({
 export const suitePorts = {
   routes: inSlot(10),
   host: inSlot(20),
+  session: inSlot(30, 1),
   operations: inSlot(40),
   tart: inSlot(50),
   liveSmolvm: inSlot(230),

@@ -32,6 +32,7 @@ import { TestConsole } from "effect/testing";
 
 import { dispatch } from "../src/clankerbox.ts";
 import { ErrorDocument, LocalProcess } from "../src/command.ts";
+import { Forward } from "../src/forward.ts";
 import { Dial } from "../src/ssh.ts";
 
 export const serverUrl = "https://cbx.test";
@@ -151,6 +152,9 @@ export const cli = (
             Layer.fresh(TestConsole.layer),
             CliOutput.layer(CliOutput.defaultFormatter({ colors: false })),
             dial,
+            Layer.succeed(Forward, () =>
+              Effect.die("use the CLI process for forward")
+            ),
             options?.http ?? transport(network),
             ConfigProvider.layer(
               ConfigProvider.fromEnv({ env: { ...options?.env } })
