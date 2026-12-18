@@ -354,7 +354,7 @@ clankerbox capacity
 
 ### Shared terminals
 
-Use `terminal run` instead of `exec` when a program should keep running after you disconnect. It runs in a PTY, so stdout and stderr share one stream and the terminal can echo input. Keep the machine ID, account (root by default) and terminal ID. A terminal doesn't keep the machine awake or preserve a process across a reboot.
+Use `terminal run` instead of `exec` when a program should keep running after you disconnect. It runs in a PTY, so stdout and stderr share one stream and the terminal can echo input. A relative `--cwd` starts from the account’s home directory. Keep the machine ID, account (root by default) and terminal ID. A terminal doesn't keep the machine awake or preserve a process across a reboot.
 
 ```sh
 term=$(clankerbox terminal run "$id" --user admin -- sh -c 'read line; echo "got $line"; exit 17')

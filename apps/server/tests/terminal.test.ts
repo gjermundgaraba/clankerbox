@@ -113,6 +113,23 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { connect } = yield* shippedMachine;
         const link = yield* connect;
+        const plain = yield* link.open("terminal");
+
+        const launch = Buffer.from(
+          JSON.stringify({ method: "run", params: { argv: ["true"] } })
+        );
+
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(launch.length);
+        yield* plain.write(Buffer.concat([length, launch]));
+        yield* plain.end;
+        expect(yield* Effect.flip(Stream.runDrain(plain.output))).toMatchObject(
+          {
+            _tag: "OperationFailed",
+            detail: "invalid",
+          }
+        );
+
         const terminal = yield* runTerminal(link, { argv: ["cat"] });
         const other = yield* runTerminal(link, { argv: ["cat"] });
 
@@ -169,20 +186,29 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             const link = yield* connect;
 
             const ref = yield* runTerminal(link, {
+              cwd: ".",
               argv: [
                 "sh",
                 "-ec",
-                'read value; stty -echo; echo "saved-$value"; read key; printf "%s/%s/%s" "$$" "$value" "$key"; exit 17',
+                'read value; test . -ef "$HOME"; test "${XDG_STATE_HOME:-$HOME/.local/state}" = "$HOME/.local/state"; stty -echo; echo "saved-$value"; read key; printf "%s/%s/%s" "$$" "$value" "$key"; exit 17',
               ],
             });
 
             const watch = yield* viewer(link, ref, "watch");
             const writer = yield* viewer(link, ref, "interact");
-            const info = yield* inspectTerminal(link, ref);
+            const resized = { cols: 92, rows: 30 };
+            yield* writer.write(json(FrameType.Viewport, 1, resized));
+
+            const info = yield* eventually(
+              inspectTerminal(link, ref),
+              (screen) =>
+                screen.cols === resized.cols && screen.rows === resized.rows
+            );
+
             expect(info.pid).toBeDefined();
             expect(info.attachments).toMatchObject([
               { read_only: true },
-              { read_only: false, viewport },
+              { read_only: false, viewport: resized },
             ]);
             expect(info.attachments[0]?.viewport).toBeUndefined();
             yield* writer.write(input("typed-"));

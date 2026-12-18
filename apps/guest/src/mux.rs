@@ -1,4 +1,8 @@
-use crate::command;
+use crate::{
+    command,
+    worker::{Failure, INVALID, UNAVAILABLE, USER},
+};
+use serde_json::Value;
 use std::{
     env,
     fs::DirBuilder,
@@ -13,8 +17,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-
-const UNAVAILABLE: &str = "unavailable";
 
 fn prepare(dir: &Path, uid: libc::uid_t) -> io::Result<()> {
     match DirBuilder::new().mode(0o700).create(dir) {
@@ -49,17 +51,40 @@ fn detach(server: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
-pub fn connect(user: Option<String>) -> Result<UnixStream, &'static str> {
+fn program(params: &mut Value, home: &Path) -> Result<(), Failure> {
+    let mut run: proto::RunParams = serde_json::from_value(params.take()).map_err(|_| INVALID)?;
+    if !run.interactive {
+        return Err(INVALID);
+    }
+    if let Some(cwd) = &mut run.cwd {
+        *cwd = home
+            .join(&*cwd)
+            .into_os_string()
+            .into_string()
+            .map_err(|_| USER)?;
+    }
+    run.env
+        .get_or_insert_default()
+        .entry("XDG_STATE_HOME".into())
+        .or_default();
+    *params = serde_json::to_value(run).map_err(|_| INVALID)?;
+    Ok(())
+}
+
+pub fn connect(user: Option<String>, launch: Option<&mut Value>) -> Result<UnixStream, Failure> {
     let root = env::var_os("CLANKERBOX_ROOT").unwrap_or_default();
     let base = Path::new("/").join(root).join("var/lib/clankerbox");
     let mut server = Command::new(base.join("clankermux"));
     server
         .env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
-    let account = command::account(user, Some(&mut server)).ok_or("user")?;
+    let account = command::account(user, Some(&mut server)).ok_or(USER)?;
+    if let Some(params) = launch {
+        program(params, &account.home)?;
+    }
     let dir = base.join(format!("terminals-{}", account.uid));
     prepare(&dir, account.uid).map_err(|_| UNAVAILABLE)?;
-    account.enter().ok_or("user")?;
+    account.enter().ok_or(USER)?;
     let socket = dir.join("s");
     match UnixStream::connect(&socket) {
         Ok(stream) => return Ok(stream),

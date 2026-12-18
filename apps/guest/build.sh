@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-version=0.11.0
+version=$(<clankermux.version)
 release="https://github.com/gjermundgaraba/clankermux/releases/download/v$version"
 
 mkdir -p ../host/guests

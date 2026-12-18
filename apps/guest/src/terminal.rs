@@ -1,6 +1,6 @@
 use crate::{
     command, mux,
-    worker::{self, Failure, INVALID, UNAVAILABLE, UNKNOWN, USER, VERSION},
+    worker::{self, Failure, INVALID, UNAVAILABLE, UNKNOWN, VERSION},
 };
 use proto::{
     FrameType as Kind, Header, Hello, Limits, Open, Request, Welcome, decode_object, encode_frame,
@@ -60,23 +60,19 @@ pub fn start() -> Result<(), Failure> {
     let mut buffer = vec![0; Limits::default().control_body as usize];
     let mut options: Options =
         decode_object(worker::frame(&mut input, &mut buffer)?).map_err(|_| INVALID)?;
-    let user = match &mut options {
+    let (user, launch) = match &mut options {
         Options::Control {
             user,
             method,
             params,
-        } => {
-            match method.as_str() {
-                "run" if params["interactive"] == true => (),
-                "inspect" | "follow" | "send" | "stop" => (),
-                _ => return Err(INVALID),
-            }
-            user.take()
-        }
-        Options::Attach { user, .. } => user.take(),
+        } => match method.as_str() {
+            "run" => (user.take(), Some(params)),
+            "inspect" | "follow" | "send" | "stop" => (user.take(), None),
+            _ => return Err(INVALID),
+        },
+        Options::Attach { user, .. } => (user.take(), None),
     };
-    let socket =
-        mux::connect(user).map_err(|reason| if reason == "user" { USER } else { UNAVAILABLE })?;
+    let socket = mux::connect(user, launch)?;
     exchange(socket, input, options)
 }
 
@@ -106,7 +102,9 @@ async fn handshake(socket: &mut UnixStream, hello: Hello) -> Result<Welcome, Fai
         return Err(VERSION);
     }
     let welcome: Welcome = decode_object(&body).map_err(|_| VERSION)?;
-    if welcome.version != proto::VERSION || welcome.server.version != "0.11.0" {
+    if welcome.version != proto::VERSION
+        || welcome.server.version != include_str!("../clankermux.version").trim()
+    {
         return Err(VERSION);
     }
     Ok(welcome)

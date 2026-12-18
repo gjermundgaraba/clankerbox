@@ -9,6 +9,7 @@ use std::{
         fd::AsFd,
         unix::{ffi::OsStrExt, process::CommandExt},
     },
+    path::PathBuf,
     process::Command,
 };
 
@@ -85,6 +86,7 @@ impl Options {
 
 pub struct Account {
     pub uid: libc::uid_t,
+    pub home: PathBuf,
     group: libc::gid_t,
     name: CString,
 }
@@ -99,13 +101,11 @@ pub fn account(user: Option<String>, command: Option<&mut Command>) -> Option<Ac
         }
         .as_ref()?;
         let username = CStr::from_ptr(account.pw_name).to_owned();
+        let home = PathBuf::from(OsStr::from_bytes(CStr::from_ptr(account.pw_dir).to_bytes()));
         if let Some(command) = command {
             let login = OsStr::from_bytes(username.to_bytes());
             command
-                .env(
-                    "HOME",
-                    OsStr::from_bytes(CStr::from_ptr(account.pw_dir).to_bytes()),
-                )
+                .env("HOME", &home)
                 .env(
                     "SHELL",
                     OsStr::from_bytes(CStr::from_ptr(account.pw_shell).to_bytes()),
@@ -115,6 +115,7 @@ pub fn account(user: Option<String>, command: Option<&mut Command>) -> Option<Ac
         }
         (uid == 0 || uid == account.pw_uid).then_some(Account {
             uid: account.pw_uid,
+            home,
             group: account.pw_gid,
             name: username,
         })
