@@ -455,13 +455,13 @@ Clients need only the control plane. Both management APIs refuse requests with a
 
 ### Updating existing machines
 
-Upgrade only from a supported CBX1 guest release, starting at 0.48.0. Incompatible development builds shared version 0.47.0, so the host refuses to update them. It also refuses unknown protocols and newer guests. Don't downgrade.
+A host can update a supported CBX1 guest from 0.48.0 or later to a newer release. A matching version skips the update. Don't deploy development builds over existing disks: incompatible builds shared version 0.47.0 and can't be distinguished by the greeting. A newer host refuses to update those disks. It also refuses unknown protocols and newer guests. Don't downgrade.
 
 1. Keep the control plane's database and key together and preserve each host's `stateDir`. Check that guest disks have room for the replacement programs alongside the originals. A full disk can block even a session to free space.
 2. Deploy matching versions of the control plane, hosts and clients together. Let the old host finish shutting down before starting its replacement. A deployment disconnects sessions, so finish ordinary commands first. You don't need to stop the VMs.
-3. Check that `clankerbox hosts` shows the new version. On a running machine, reconnect with a new session. For a live terminal, use `clankerbox terminal inspect` with the same machine ID, terminal ID and account. Leave stopped machines stopped until you need them.
+3. Check that `clankerbox hosts` shows the new version. On a running machine, reconnect with a new session. For a live terminal, use `clankerbox terminal inspect` with the same machine ID, terminal ID and account. Leave stopped machines stopped until you need them. Older saved `WrongState` messages can say processes are gone. Check after starting: the runtime may have preserved them.
 
-Deployment doesn't scan the fleet. At the next start the host updates the guest before startup hooks. On a running machine it updates the guest before admitting a new session, without running hooks. The update keeps the disk, identity and keys and never reruns setup. Stop and delete hooks, including a stop for resize, can run on a verified older guest without an update.
+The updater doesn't scan the fleet or start stopped machines. At the next start the host updates the guest before startup hooks. On a running machine it updates the guest before admitting a new session, without running hooks. The update keeps the disk, identity and keys and never reruns setup. Stop and delete hooks, including a stop for resize, can run on a verified older guest without an update.
 
 Replacing the Clankermux executable leaves a running supervisor alone, even with no viewers. Only its next launch uses the replacement. The guest requires a Clankermux 0.11.0 supervisor. Matching protocol v2 alone isn't enough.
 
@@ -583,6 +583,8 @@ Relay only `viewer.frames` and `viewer.write(frame)`, one binary [Clankermux v2 
 ## Build and release
 
 Run `vp install` to install the workspace dependencies. Install `rustup` before building the host or running the app tests: both build the guest, using the toolchain in `rust-toolchain.toml`. Run `vp run guest` to build just the guest binaries. The first build uses `curl` to fetch the pinned Clankermux releases and verifies their SHA-256 digests. The host bundles them so guests need no download; the Linux terminal binary requires glibc. Packaging all three requires an Apple Silicon Mac. The guest takes its version from the host package at compile time.
+
+Before tagging a release that updates [existing machines](#updating-existing-machines), test it against the oldest supported guest on Linux and macOS. Start a terminal on that release, deploy the candidate and verify the same shell answers fresh input through the renderer. Check the old guest can still run leave hooks. Before changing Clankermux, test both mixed guest and supervisor versions. Before dropping a guest release, document which intermediate host can update it.
 
 A pushed tag publishes. Bump the version of every published package, commit, tag `v<version>`, and push the tag. `.github/workflows/npm.yml` checks that the tag names that version, then publishes each package whose version npm doesn't have yet, through npm trusted publishing. A new package's first version is published by hand with `vp pm publish`, then trusted with `npm trust github <package> --repo <repo> --file npm.yml --allow-publish`, which confirms at a terminal and signs in through the browser.
 

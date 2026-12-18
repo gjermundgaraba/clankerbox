@@ -15,7 +15,6 @@ import {
   Exit,
   Fiber,
   FileSystem,
-  Order,
   Path,
   Pull,
   Scope,
@@ -27,7 +26,7 @@ import type { Socket } from "effect/socket";
 import { markName } from "./exec.ts";
 import type { Launcher } from "./exec.ts";
 import { inspect, install, launch, programs } from "./installation.ts";
-import { inTime, timeoutFail } from "./runtime.ts";
+import { atLeast, inTime, timeoutFail } from "./runtime.ts";
 import type { Execution, Interface as Runtime, Target } from "./runtime.ts";
 
 const encoder = new TextEncoder();
@@ -39,20 +38,12 @@ const notReady = () => new GuestUnavailable({ reason: "not-ready" });
 const incompatible = () => new GuestUnavailable({ reason: "version" });
 
 const release = /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/u;
-const compare = Order.Array(Order.BigInt);
 
-const supportsMaintenance = (build: string) => {
-  if (!release.test(build) || !release.test(version)) {
-    return false;
-  }
-
-  const parts = build.split(".").map(BigInt);
-
-  return (
-    compare(parts, [0n, 48n, 0n]) >= 0 &&
-    compare(parts, version.split(".").map(BigInt)) < 0
-  );
-};
+const supportsMaintenance = (build: string) =>
+  release.test(build) &&
+  release.test(version) &&
+  atLeast("0.48.0")(build) &&
+  !atLeast(version)(build);
 
 const challenge = () =>
   Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(16)));
@@ -126,74 +117,75 @@ const verify = Effect.fnUntraced(function* (
   return build;
 });
 
-const handshake = Effect.fnUntraced(
-  function* (runtime: Runtime, machine: Target, argv: readonly string[]) {
-    const nonce = challenge();
+const handshake = Effect.fnUntraced(function* (
+  runtime: Runtime,
+  machine: Target,
+  argv: readonly string[]
+) {
+  const nonce = challenge();
 
-    const accepted = yield* Deferred.make<Stream.Stream<Uint8Array>>();
+  const accepted = yield* Deferred.make<Stream.Stream<Uint8Array>>();
 
-    const task = yield* runtime
-      .exec(machine, {
-        argv: ["/bin/sh", "-c", launch, "guest", ...argv],
-        input: Stream.concat(
-          Stream.make(encoder.encode(`${nonce}\n`)),
-          Stream.unwrap(Deferred.await(accepted))
-        ),
-      })
-      .pipe(Effect.mapError(unavailable));
+  const task = yield* runtime
+    .exec(machine, {
+      argv: ["/bin/sh", "-c", launch, "guest", ...argv],
+      input: Stream.concat(
+        Stream.make(encoder.encode(`${nonce}\n`)),
+        Stream.unwrap(Deferred.await(accepted))
+      ),
+    })
+    .pipe(Effect.mapError(unavailable));
 
-    const pull = yield* Stream.toPull(task.output);
-    const hello = new Uint8Array(512);
-    let length = 0;
+  const pull = yield* Stream.toPull(task.output);
+  const hello = new Uint8Array(512);
+  let length = 0;
 
-    let build: string;
+  let build: string;
 
-    while (true) {
-      const parts = yield* pull.pipe(
-        Pull.catchDone(() => Effect.fail(unavailable())),
-        Effect.mapError(unavailable)
-      );
+  while (true) {
+    const parts = yield* pull.pipe(
+      Pull.catchDone(() => Effect.fail(unavailable())),
+      Effect.mapError(unavailable)
+    );
 
-      for (const part of parts) {
-        if (length + part.length > hello.length) {
-          return yield* notReady();
-        }
-
-        hello.set(part, length);
-        length += part.length;
+    for (const part of parts) {
+      if (length + part.length > hello.length) {
+        return yield* notReady();
       }
 
-      const end = hello.indexOf(10);
-
-      if (end !== -1) {
-        if (end !== length - 1) {
-          return yield* notReady();
-        }
-
-        build = yield* verify(
-          machine,
-          nonce,
-          String.fromCodePoint(...hello.subarray(0, end))
-        );
-        break;
-      }
+      hello.set(part, length);
+      length += part.length;
     }
 
-    return {
-      build,
-      execution: {
-        output: Stream.fromPull(Effect.succeed(pull)),
-        exitCode: task.exitCode,
-      },
-      dispatch: (input: Stream.Stream<Uint8Array>) =>
-        Deferred.succeed(
-          accepted,
-          Stream.concat(Stream.make(encoder.encode("+")), input)
-        ),
-    };
-  },
-  timeoutFail("30 seconds", notReady)
-);
+    const end = hello.indexOf(10);
+
+    if (end !== -1) {
+      if (end !== length - 1) {
+        return yield* notReady();
+      }
+
+      build = yield* verify(
+        machine,
+        nonce,
+        String.fromCodePoint(...hello.subarray(0, end))
+      );
+      break;
+    }
+  }
+
+  return {
+    build,
+    execution: {
+      output: Stream.fromPull(Effect.succeed(pull)),
+      exitCode: task.exitCode,
+    },
+    dispatch: (input: Stream.Stream<Uint8Array>) =>
+      Deferred.succeed(
+        accepted,
+        Stream.concat(Stream.make(encoder.encode("+")), input)
+      ),
+  };
+});
 
 const acceptedPipe = (accept: Effect.Effect<Socket.Socket, Internal>) =>
   Effect.flatMap(accept, attach).pipe(
@@ -310,8 +302,7 @@ export const connected = Effect.fnUntraced(function* (runtime: Runtime) {
     },
     Effect.mapError((error) =>
       error._tag === "GuestUnavailable" ? error : unavailable()
-    ),
-    timeoutFail("60 seconds", notReady)
+    )
   );
 
   const open = Effect.fnUntraced(
@@ -341,7 +332,8 @@ export const connected = Effect.fnUntraced(function* (runtime: Runtime) {
   );
 
   return {
-    provision: (machine: Target) => provision(machine),
+    provision: (machine: Target) =>
+      provision(machine).pipe(timeoutFail("60 seconds", notReady)),
     exec: Effect.fn("Guest.connect")(function* (
       machine: Target,
       command: Launcher
