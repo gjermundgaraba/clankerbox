@@ -1,6 +1,5 @@
 import { once } from "node:events";
-import { connect, createServer as createTcpServer } from "node:net";
-import type { Server } from "node:net";
+import { createServer as createTcpServer } from "node:net";
 import path from "node:path";
 import { connect as connectTls } from "node:tls";
 
@@ -39,36 +38,25 @@ import type {
   Interface as RuntimeInterface,
   Target,
 } from "../src/runtime.ts";
-import type { PortRange, HostSettings } from "../src/settings.ts";
+import type { HostSettings } from "../src/settings.ts";
 import { fakeRuntime } from "./fake-runtime.ts";
 import type {
   FakeOptions,
   FakeRuntime,
   FakeRuntimeName,
 } from "./fake-runtime.ts";
-import { suitePorts } from "./port-slot.ts";
 
-export { suitePorts } from "./port-slot.ts";
-
-export { hostKeySetup, presets } from "./fake-runtime.ts";
+export { presets } from "./fake-runtime.ts";
 
 export type { FakeRuntimeName } from "./fake-runtime.ts";
 
 export const image = "registry.example/ubuntu@sha256:00";
 
-export const quiet = Duration.hours(1);
-
 export const hostConfig = (
   stateDir: string,
-  machinePorts: PortRange = suitePorts.shared,
-  id = "smolvm"
-): HostSettings => ({
-  id,
-  publishAddress: "127.0.0.1",
-  bases: new Map([["ubuntu", image]]),
-  stateDir,
-  machinePorts,
-});
+  id = "smolvm",
+  bases: ReadonlyMap<string, string> = new Map([["ubuntu", image]])
+): HostSettings => ({ id, stateDir, bases });
 
 export const loopbackServer = (
   port = 0,
@@ -82,10 +70,8 @@ export interface HostOptions {
   readonly port?: number;
   readonly bases?: ReadonlyMap<string, string>;
   readonly logger?: Logger.Logger<unknown, unknown>;
-  readonly ports?: PortRange;
   readonly http?: Layer.Layer<HttpClient.HttpClient>;
   readonly callers?: readonly Caller[];
-  readonly address?: string;
   readonly listen?: Listener;
 }
 
@@ -111,9 +97,7 @@ export const noHttp = Layer.succeed(
 
 export const startHostOver = <E>(
   dir: string,
-  runtime: (
-    settings: HostSettings
-  ) => Layer.Layer<
+  runtime: Layer.Layer<
     Runtime,
     E,
     NodeServices.NodeServices | HttpClient.HttpClient
@@ -127,20 +111,12 @@ export const startHostOver = <E>(
 
     yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
 
-    const address = options?.address ?? "127.0.0.1";
-
-    const settings: HostSettings = {
-      ...hostConfig(stateDir, options?.ports, id),
-      publishAddress: address,
-      ...(options?.bases === undefined ? {} : { bases: options.bases }),
-    };
+    const settings = hostConfig(stateDir, id, options?.bases);
 
     const context = yield* Layer.buildWithScope(
       hostLayer(
-        {
-          ...settings,
-        },
-        runtime(settings),
+        settings,
+        runtime,
         options?.listen ?? loopbackServer(options?.port, options?.callers)
       ).pipe(
         Layer.provide(options?.http ?? noHttp),
@@ -186,7 +162,7 @@ export const startHost = (
     });
 
   return Effect.map(
-    startHostOver(dir, () => fake.layer, {
+    startHostOver(dir, fake.layer, {
       ...options,
       id: options?.id ?? options?.as ?? "smolvm",
     }),
@@ -194,30 +170,14 @@ export const startHost = (
   );
 };
 
-export const hostOn =
-  (ports: PortRange) =>
-  (options?: Parameters<typeof startHost>[1] & { readonly dir?: string }) =>
-    Effect.gen(function* () {
-      return yield* startHost(options?.dir ?? (yield* scratch), {
-        ports,
-        ...options,
-      });
-    });
+export const testHost = Effect.fnUntraced(function* (
+  options?: Parameters<typeof startHost>[1] & { readonly dir?: string }
+) {
+  return yield* startHost(options?.dir ?? (yield* scratch), options);
+});
 
 export const admitOn = (runtime: RuntimeInterface): Admission["admit"] =>
   runtime.admission?.admit ?? (() => Effect.die("the runtime admits"));
-
-export const accepts = (port: number) =>
-  Effect.callback<boolean>((resume) => {
-    const socket = connect({ host: "127.0.0.1", port }, () => {
-      socket.destroy();
-      resume(Effect.succeed(true));
-    });
-
-    socket.once("error", () => {
-      resume(Effect.succeed(false));
-    });
-  });
 
 export const freePort = Effect.callback<number>((resume) => {
   const server = createTcpServer();
@@ -234,56 +194,6 @@ export const freePort = Effect.callback<number>((resume) => {
     });
   });
 });
-
-export const strangerBinds = (port: number) =>
-  Effect.callback<boolean>((resume) => {
-    const server = createTcpServer();
-
-    server.once("error", () => {
-      resume(Effect.succeed(false));
-    });
-    server.listen({ host: "127.0.0.1", port, exclusive: true }, () => {
-      server.close(() => {
-        resume(Effect.succeed(true));
-      });
-    });
-  });
-
-export const roundTrip = (port: number, payload: string) =>
-  Effect.promise(async () => {
-    const socket = connect({ host: "127.0.0.1", port });
-    const chunks: Buffer[] = [];
-
-    await once(socket, "connect");
-    socket.on("data", (chunk: Buffer) => {
-      chunks.push(chunk);
-    });
-
-    const ended = once(socket, "end");
-
-    socket.end(payload);
-    await ended;
-    socket.destroy();
-
-    return Buffer.concat(chunks).toString();
-  });
-
-export const holding = (port: number) =>
-  Effect.acquireRelease(
-    Effect.callback<Server>((resume) => {
-      const server = createTcpServer();
-
-      server.listen({ host: "127.0.0.1", port }, () => {
-        resume(Effect.succeed(server));
-      });
-    }),
-    (server) =>
-      Effect.callback<undefined>((resume) => {
-        server.close(() => {
-          resume(Effect.undefined);
-        });
-      })
-  );
 
 export const pause = Effect.sleep(Duration.millis(50));
 
@@ -387,7 +297,7 @@ export const freshOn = (as: FakeRuntimeName) =>
     const fake = fakeRuntime({ dir, as });
     const runtime = Context.get(yield* Layer.build(fake.layer), Runtime);
 
-    const { handle } = yield* runtime.make(dev, { _tag: "image", image }, 2222);
+    const { handle } = yield* runtime.make(dev, { _tag: "image", image });
 
     return {
       runtime,

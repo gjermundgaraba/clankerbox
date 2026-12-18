@@ -85,14 +85,6 @@ const cutAt = <A, E>(stalled: Stalled, effect: Effect.Effect<A, E>) =>
     return cut;
   });
 
-let nextPort = 23_000;
-
-const nextFree = () => {
-  nextPort += 1;
-
-  return nextPort;
-};
-
 const first = "0123456789abcdef".repeat(2);
 
 const second = "76543210".repeat(4);
@@ -159,7 +151,7 @@ export const runtimeContract = (subject: Subject): void => {
 
   const made = (runtime: Runtime, name: string, instance = first) =>
     Effect.map(
-      runtime.make(sized(name, instance), fromImage, nextFree()),
+      runtime.make(sized(name, instance), fromImage),
       ({ handle }): Sized => ({ ...sized(name, instance), handle })
     );
 
@@ -171,7 +163,7 @@ export const runtimeContract = (subject: Subject): void => {
           Effect.gen(function* () {
             const machine = sized("dev");
 
-            const answer = yield* runtime.make(machine, fromImage, nextFree());
+            const answer = yield* runtime.make(machine, fromImage);
 
             const target = { ...machine, handle: answer.handle };
 
@@ -244,14 +236,10 @@ export const runtimeContract = (subject: Subject): void => {
 
             const copy = sized("copy", third);
 
-            const created = yield* runtime.make(
-              copy,
-              {
-                _tag: "copy",
-                copy: { ...build, ...subject.sizes, handle },
-              },
-              nextFree()
-            );
+            const created = yield* runtime.make(copy, {
+              _tag: "copy",
+              copy: { ...build, ...subject.sizes, handle },
+            });
 
             expect(yield* runtime.find(copy)).toBe(created.handle);
 
@@ -298,11 +286,10 @@ export const runtimeContract = (subject: Subject): void => {
             ) {
               const machine = { ...sized(name, instance), ...larger };
 
-              const answer = yield* runtime.make(
-                machine,
-                { _tag: "copy", copy: { ...build, ...subject.sizes, handle } },
-                nextFree()
-              );
+              const answer = yield* runtime.make(machine, {
+                _tag: "copy",
+                copy: { ...build, ...subject.sizes, handle },
+              });
 
               expect(answer.sizes).toStrictEqual(larger);
 
@@ -376,14 +363,10 @@ export const runtimeContract = (subject: Subject): void => {
             const copy = sized("copy", third);
 
             const refused = yield* Effect.flip(
-              runtime.make(
-                copy,
-                {
-                  _tag: "copy",
-                  copy: { ...build, ...subject.sizes, handle },
-                },
-                nextFree()
-              )
+              runtime.make(copy, {
+                _tag: "copy",
+                copy: { ...build, ...subject.sizes, handle },
+              })
             );
 
             expect(refused).toBeInstanceOf(Missing);
@@ -669,7 +652,7 @@ export const runtimeContract = (subject: Subject): void => {
 
                 const cut = yield* cutAt(
                   reached,
-                  runtime.make(machine, fromImage, nextFree())
+                  runtime.make(machine, fromImage)
                 );
 
                 if (!cut) {
@@ -682,7 +665,7 @@ export const runtimeContract = (subject: Subject): void => {
                 let handle = yield* runtime.find(machine);
 
                 if (handle === undefined) {
-                  const retry = runtime.make(machine, fromImage, nextFree());
+                  const retry = runtime.make(machine, fromImage);
 
                   if (
                     inventory !== undefined &&

@@ -4,9 +4,7 @@ import { version, versionHeader } from "@gjermundgaraba/clankerbox-sdk";
 import { Cause, Effect, Logger, References } from "effect";
 import { expect } from "vite-plus/test";
 
-import { hostOn, suitePorts } from "../support.ts";
-
-const serve = hostOn(suitePorts.journal);
+import { testHost as serve } from "../support.ts";
 
 interface Line {
   readonly level: string;

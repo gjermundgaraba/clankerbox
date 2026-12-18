@@ -51,8 +51,7 @@ as it is.
 - Every smolvm call, and so every VM, runs with one environment
   (`environment` in `smolvm.ts`): a fixed `PATH` (`searchPath`), `HOME` and
   `SMOLVM_DATA_DIR` at `<stateDir>/smolvm` (one inventory per host),
-  `SMOLVM_AGENT_ROOTFS` in the prefix, `SMOLVM_PUBLISH_ADDR` at the host's
-  `listen.address`, `SMOLVM_EGRESS_FLOOR=strict`,
+  `SMOLVM_AGENT_ROOTFS` in the prefix, `SMOLVM_EGRESS_FLOOR=strict`,
   `SMOLVM_VM_USE_SCOPE=1`, `SMOLVM_OOM_VICTIM_ORDER=0`, `SMOLVM_USAGE=0` and
   `NO_COLOR=1`; never `SMOLVM_BOOT_BINARY` or `SMOLVM_MACHINE_NAME` (the
   default of every `--name`, `ENV_SMOLVM_MACHINE_NAME`, src/data/consts.rs).
@@ -328,13 +327,7 @@ as it is.
   `last_exit` is written only where smolvm is the VMM's parent and reaps it,
   `serve` or an embedder, never after a CLI start (src/vm_exit.rs;
   `register_vm_child`, src/process.rs).
-  For a machine whose state resolves `running` and that
-  publishes a port, it also runs `cat /proc/net/tcp /proc/net/tcp6` in the VM
-  for `published_ports` (`status_vm_json`, src/cli/vm_common.rs;
-  `probe_guest_listeners`, src/cli/port_listen.rs): a second agent connection
-  and an exec of up to about 8 s, whose failure only leaves the field out, so
-  a slow agent can push a status past `machineReadWait`, and every status of a
-  running machine adds a line to its `agent-console.log`. `machine ls` probes
+  `machine ls` probes
   every running VM, up to about 3 s each (`list_vms`, src/cli/vm_common.rs),
   so it is never used to read one machine.
 - `machine update --name X` with `--cpus`,
@@ -511,22 +504,7 @@ as it is.
   `--block-private` (`prepend_deny_cidrs`, `apply_block_private`,
   src/cli/vm_common.rs), never for `-p`; a `-p`-only machine is denied all
   egress.
-  Ours: every create passes `--net --net-backend virtio-net -p <port>:22`.
-- `-p` binds loopback, or `SMOLVM_PUBLISH_ADDR`, which the VMM reads, and
-  `[::1]` beside an address other than `0.0.0.0`; only a loopback bind refused
-  for its port falls back to the wildcard, filtered by peer (`publish_addr`,
-  `bind_with`, crates/smolvm-network/src/publish_bind.rs). The VMM binds
-  them at every boot. The IPv4 one
-  must bind, and a port another program holds there fails the boot "cannot
-  publish host TCP …: Address already in use" with the guest's console
-  (measured on 1.34.1 for a start), while the IPv6 one is skipped when it can't
-  (`bind_v6`). `machine update` moves a stopped machine's forwards (`-p`,
-  `--remove-port`) but refuses a paused one (`InvalidState`, `UpdateCmd`'s
-  `run`, src/cli/machine.rs). Ours: `SMOLVM_PUBLISH_ADDR` is the host's
-  `listen.address`; a make's claim probes the IPv4 address before the port
-  is given, and the host's published reach probes a machine's port before
-  every boot of it but a running resize's (`checkPort`, `reach.ts`),
-  answering `Capacity` with no smolvm call where another program holds it.
+  Ours: every create passes `--net --net-backend virtio-net` without a port mapping.
 - Setting `SMOLVM_PUBLISH_ADDR` makes the egress floor strict by default; the
   available modes are `strict`, `metadata` and `off` (`floor_mode`,
   crates/smolvm-network/src/egress.rs), and no per-machine flag weakens strict
@@ -556,12 +534,8 @@ as it is.
 - `--auto-ports`, off unless given, publishes each guest port it sees,
   1024 or above, on the same host
   port (src/network/auto_ports.rs), and only the embedded library asks the
-  OS for one (`publish_atomic`). Ours: no `--auto-ports`, so smolvm picks no
-  port of its own; in `machinePorts` (10000–19999 by default),
-  only its box's ephemeral ports are refused (`ephemeralPorts`, which
-  `platform/ephemeral-ports.ts` reads and `composition/config.ts` checks;
-  `config.test.ts`). A bump
-  that has smolvm pick a port another way brings the refusal back.
+  OS for one (`publish_atomic`). Verify that without `--auto-ports` or `-p`
+  no guest listener becomes accessible on the host, including after restart.
 
 **Publishing a stopped builder**
 
@@ -574,8 +548,8 @@ as it is.
   `security.capability` (guest `tar` without `--xattrs`,
   crates/smolvm-agent/src/main.rs).
 - `machine create --from` takes the requested sizes, network and ports over
-  the pack's defaults (src/machine_spec.rs). A clone must boot with its
-  own SSH port and leave the pack usable for the next clone.
+  the pack's defaults (src/machine_spec.rs). Check that a clone boots without
+  publishing ports and leaves the pack usable for the next clone.
 
 **Why things are avoided** (re-check whether the reason still holds)
 

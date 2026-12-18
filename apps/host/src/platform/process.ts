@@ -1,10 +1,10 @@
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
-import { Duration, Effect, Fiber, Stream } from "effect";
+import { Duration, Effect, Stream } from "effect";
 import type { PlatformError, Scope } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { lastLines } from "../runtime.ts";
-import type { Command, Dial, Execution } from "../runtime.ts";
+import type { Command, Execution } from "../runtime.ts";
 
 export const searchPath =
   "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -106,39 +106,5 @@ export const cliIn = (
       );
     };
 
-    const dial =
-      (file: string, args: readonly string[]): Dial =>
-      (input) =>
-        Stream.unwrap(
-          Effect.gen(function* () {
-            const handle = yield* spawner.spawn(command(file, args, input));
-
-            const errors = yield* Effect.forkScoped(
-              Stream.mkString(Stream.decodeText(handle.stderr))
-            );
-
-            return Stream.concat(
-              handle.stdout,
-              Stream.fromEffectDrain(
-                Effect.gen(function* () {
-                  const exitCode = yield* handle.exitCode;
-
-                  if (exitCode !== 0) {
-                    return yield* new Internal({
-                      message: `its connection's command exited ${exitCode}: ${lastLines(yield* Fiber.join(errors))}`,
-                    });
-                  }
-                })
-              )
-            );
-          })
-        ).pipe(
-          Stream.mapError((error) =>
-            error._tag === "Internal"
-              ? error
-              : new Internal({ message: error.message })
-          )
-        );
-
-    return { run, exec, dial };
+    return { run, exec };
   });

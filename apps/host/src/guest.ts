@@ -1,5 +1,4 @@
 import { defaultSetupTimeoutSeconds } from "@clankerbox/host-contract";
-import { loginUser } from "@gjermundgaraba/clankerbox-sdk";
 import type { Setup, ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
 import { Duration, Effect } from "effect";
 import { Hex } from "effect/encoding";
@@ -15,23 +14,10 @@ const guestPath =
 
 const stateDir = "$root/var/lib/clankerbox";
 
-const addingMissingKeys = [
-  `if [ "$#" -gt 0 ]; then`,
-  "  (",
-  `    ${guestPath}`,
-  `    sudo -n -u "$login" -H sh -c 'umask 077 && mkdir -p "$HOME/.ssh" && for key do grep -qxF -e "$key" "$HOME/.ssh/authorized_keys" 2>/dev/null || printf "\\n%s\\n" "$key" >>"$HOME/.ssh/authorized_keys" || exit 1; done' clankerbox-keys "$@"`,
-  "  ) || {",
-  `    echo "couldn't install the authorized keys for $login: the machine's image, from its setup or its snapshot, must have that user, and sudo"`,
-  "    exit 1",
-  "  }",
-  "fi",
-];
-
-const sshdDropIn = "$root/etc/ssh/sshd_config.d/10-clankerbox.conf";
+const setupUser = "admin";
 
 const baseScript = [
   "set -eu",
-  "login=$1",
   "root=${CLANKERBOX_ROOT-}",
   guestPath,
   `[ "$(uname -s)" = Linux ] || exit 0`,
@@ -42,15 +28,18 @@ const baseScript = [
   "export DEBIAN_FRONTEND=noninteractive",
   `rm -rf "$root/var/lib/apt/lists/"*`,
   "apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update",
-  "apt-get -o Acquire::Retries=5 install -y --no-install-recommends openssh-server sudo perl libnss-myhostname",
-  `if ! grep -q "^$login:" "$root/etc/passwd"; then`,
-  `  useradd -m -s /bin/bash -U "$login"`,
+  "apt-get -o Acquire::Retries=5 install -y --no-install-recommends sudo perl libnss-myhostname",
+  `if ! grep -q "^${setupUser}:" "$root/etc/passwd"; then`,
+  `  useradd -m -s /bin/bash -U "${setupUser}"`,
   "fi",
-  `mkdir -p "$root/etc/sudoers.d" "$root/etc/ssh/sshd_config.d"`,
-  `printf '%s ALL=(ALL) NOPASSWD: ALL\\n' "$login" >"$root/etc/sudoers.d/clankerbox.new"`,
+  `mkdir -p "$root/etc/sudoers.d"`,
+  `printf '%s ALL=(ALL) NOPASSWD: ALL\\n' "${setupUser}" >"$root/etc/sudoers.d/clankerbox.new"`,
   `chmod 440 "$root/etc/sudoers.d/clankerbox.new"`,
   `mv -f "$root/etc/sudoers.d/clankerbox.new" "$root/etc/sudoers.d/clankerbox"`,
-  `echo 'PermitRootLogin no' >"${sshdDropIn}"`,
+  "if command -v sshd >/dev/null 2>&1; then",
+  `  mkdir -p "$root/etc/ssh/sshd_config.d"`,
+  `  echo 'PermitRootLogin no' >"$root/etc/ssh/sshd_config.d/10-clankerbox.conf"`,
+  "fi",
   "",
 ].join("\n");
 
@@ -66,7 +55,7 @@ export const prepareBase = (
       "preparation",
       machine,
       {
-        argv: ["/bin/sh", "-c", baseScript, "clankerbox-base", loginUser],
+        argv: ["/bin/sh", "-c", baseScript, "clankerbox-base"],
       },
       baseTimeout
     )
@@ -116,13 +105,9 @@ const heldDir = [
 
 const setupRunner = [
   "set -eu",
-  "login=$1",
-  "shift",
   "root=${CLANKERBOX_ROOT-}",
-  ...addingMissingKeys,
   ...heldDir,
-  `sudo -n -u "$login" -H env "${markName}=$${markName}" /bin/sh -c '${setupHeld}' clankerbox-setup "$held" "$kernel"`,
-  ...addingMissingKeys,
+  `sudo -n -u "${setupUser}" -H env "${markName}=$${markName}" /bin/sh -c '${setupHeld}' clankerbox-setup "$held" "$kernel"`,
 ].join("\n");
 
 const unholdScript = [
@@ -150,22 +135,10 @@ const unhold = (runtime: GuestRuntime, machine: Target) =>
     )
   );
 
-const keysRunner = [
-  "set -eu",
-  "login=$1",
-  "shift",
-  "root=${CLANKERBOX_ROOT-}",
-  ...addingMissingKeys,
-].join("\n");
-
-const keyLines = (keys: string | undefined) =>
-  keys?.split("\n").filter((line) => line.trim() !== "") ?? [];
-
 export const runSetup = (
   runtime: GuestRuntime,
   machine: Target,
-  setup: Setup,
-  authorizedKeys: string | undefined
+  setup: Setup
 ): Effect.Effect<void, GuestError | ScriptFailed> => {
   const timeout = Duration.seconds(
     setup.timeoutSeconds ?? defaultSetupTimeoutSeconds
@@ -176,46 +149,13 @@ export const runSetup = (
     "setup",
     machine,
     {
-      argv: [
-        "/bin/sh",
-        "-c",
-        setupRunner,
-        "clankerbox-setup",
-        loginUser,
-        ...keyLines(authorizedKeys),
-      ],
+      argv: ["/bin/sh", "-c", setupRunner, "clankerbox-setup"],
       stdin: setup.script,
     },
     timeout,
     unhold(runtime, machine)
   ).pipe(Effect.asVoid);
 };
-
-export const addMissingKeys = (
-  runtime: GuestRuntime,
-  machine: Target,
-  authorizedKeys: string
-): Effect.Effect<void, GuestError | ScriptFailed> =>
-  Effect.asVoid(
-    runInGuest(
-      runtime,
-      "preparation",
-      machine,
-      {
-        argv: [
-          "/bin/sh",
-          "-c",
-          keysRunner,
-          "clankerbox-keys",
-          loginUser,
-          ...keyLines(authorizedKeys),
-        ],
-      },
-      preparationTimeout
-    )
-  );
-
-const hostKeyMarker = "clankerbox-host-key: ";
 
 export const identityScript = [
   "set -eu",
@@ -267,38 +207,12 @@ export const startScript = [
   "set -eu",
   "root=${CLANKERBOX_ROOT-}",
   guestPath,
-  `if [ -e "${sshdDropIn}" ] && [ -x "$root/usr/sbin/sshd" ]; then`,
-  `  mkdir -p "$root/run/sshd"`,
-  `  pid=$(cat "$root/run/sshd.pid" 2>/dev/null || true)`,
-  `  if [ -z "$pid" ] || [ "$(cat "$root/proc/$pid/comm" 2>/dev/null || true)" != sshd ]; then`,
-  `    "$root/usr/sbin/sshd"`,
-  "  fi",
-  "fi",
-  `if [ "\${1-machine}" = machine ] && [ -e "$root/etc/clankerbox/start" ]; then`,
+  `if [ -e "$root/etc/clankerbox/start" ]; then`,
   `  "$root/etc/clankerbox/start" </dev/null`,
   "fi",
-  "for type in ed25519 ecdsa rsa; do",
-  '  key="$root/etc/ssh/ssh_host_${type}_key.pub"',
-  `  if [ -r "$key" ]; then`,
-  `    printf '${hostKeyMarker}%s\\n' "$(cut -d ' ' -f 1,2 "$key")"`,
-  "    break",
-  "  fi",
-  "done",
-  "",
 ].join("\n");
 
 const seedBytes = 64;
-
-const hostKeyPattern = /^[a-z0-9@.-]+ [A-Za-z0-9+/]+={0,3}$/u;
-
-export const hostKeyIn = (output: string): string | undefined => {
-  const line = output
-    .split("\n")
-    .findLast((candidate) => candidate.startsWith(hostKeyMarker))
-    ?.slice(hostKeyMarker.length);
-
-  return line !== undefined && hostKeyPattern.test(line) ? line : undefined;
-};
 
 export const rotate = (
   runtime: GuestRuntime,
@@ -343,16 +257,15 @@ export const newIdentity = (
 
 export const prepare = (
   runtime: GuestRuntime,
-  machine: Target,
-  role: "machine" | "builder" = "machine"
-): Effect.Effect<string | undefined, GuestError | ScriptFailed> =>
+  machine: Target
+): Effect.Effect<void, GuestError | ScriptFailed> =>
   runInGuest(
     runtime,
     "preparation",
     machine,
-    { argv: ["/bin/sh", "-c", startScript, "clankerbox-start", role] },
+    { argv: ["/bin/sh", "-c", startScript, "clankerbox-start"] },
     preparationTimeout
-  ).pipe(Effect.map(hostKeyIn));
+  ).pipe(Effect.asVoid);
 
 const leaveScript = [
   "root=${CLANKERBOX_ROOT-}",

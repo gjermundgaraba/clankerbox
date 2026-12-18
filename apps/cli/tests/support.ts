@@ -1,7 +1,6 @@
 import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import { write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   stubServer,
@@ -15,68 +14,21 @@ import type {
 import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   ConfigProvider,
-  Duration,
   Effect,
   Layer,
   Runtime,
   Redacted,
   Schema,
-  Sink,
-  Stream,
 } from "effect";
-import type { Stdio } from "effect";
 import { CliOutput } from "effect/cli";
 import type { HttpClient } from "effect/http";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { TestConsole } from "effect/testing";
 
 import { dispatch } from "../src/clankerbox.ts";
 import { ErrorDocument, LocalProcess } from "../src/command.ts";
 import { Forward } from "../src/forward.ts";
-import { Dial } from "../src/ssh.ts";
 
 export const serverUrl = "https://cbx.test";
-
-export const fakeSpawner = <A, E>(
-  code: number,
-  record: (command: ChildProcess.StandardCommand) => Effect.Effect<A, E>,
-  output = ""
-) => {
-  const spawned: A[] = [];
-
-  const layer = Layer.succeed(
-    ChildProcessSpawner.ChildProcessSpawner,
-    ChildProcessSpawner.make((command) =>
-      Effect.gen(function* () {
-        if (!ChildProcess.isStandardCommand(command)) {
-          return yield* Effect.die("the fake spawns single commands");
-        }
-
-        spawned.push(yield* record(command));
-
-        return ChildProcessSpawner.makeHandle({
-          pid: ChildProcessSpawner.ProcessId(1),
-          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(code)),
-          exitStatus: Effect.succeed({
-            _tag: "Exited",
-            code: ChildProcessSpawner.ExitCode(code),
-          }),
-          isRunning: Effect.succeed(false),
-          kill: () => Effect.void,
-          stdin: Sink.drain,
-          stdout: Stream.empty,
-          stderr: Stream.empty,
-          all: Stream.make(new TextEncoder().encode(output)),
-          getInputFd: () => Sink.drain,
-          getOutputFd: () => Stream.empty,
-          unref: Effect.succeed(Effect.void),
-        });
-      }).pipe(Effect.orDie)
-    )
-  );
-
-  return { spawned, layer };
-};
 
 export const cleanup = async (stubs: StubServer[]) => {
   await Promise.all(
@@ -105,18 +57,9 @@ export interface CliRun {
 export interface CliOptions {
   readonly write?: LocalProcess["Service"]["write"];
   readonly server?: Endpoint;
-  readonly spawner?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
   readonly env?: Readonly<Record<string, string>>;
   readonly http?: Layer.Layer<HttpClient.HttpClient>;
-  readonly stdio?: Layer.Layer<Stdio.Stdio>;
 }
-
-export const testFirstBytesWithin = Duration.seconds(1);
-
-const dial = Layer.succeed(Dial, {
-  open: (host, port) => NodeSocket.makeNet({ host, port }),
-  firstBytesWithin: testFirstBytesWithin,
-});
 
 export const cli = (
   args: readonly string[],
@@ -143,30 +86,22 @@ export const cli = (
   return program.pipe(
     Effect.provide(
       Layer.mergeAll(
-        options?.spawner ?? Layer.empty,
-        options?.stdio ?? Layer.empty
-      ).pipe(
-        Layer.provideMerge(
-          Layer.mergeAll(
-            NodeServices.layer,
-            Layer.fresh(TestConsole.layer),
-            CliOutput.layer(CliOutput.defaultFormatter({ colors: false })),
-            dial,
-            Layer.succeed(Forward, () =>
-              Effect.die("use the CLI process for forward")
-            ),
-            options?.http ?? transport(network),
-            ConfigProvider.layer(
-              ConfigProvider.fromEnv({ env: { ...options?.env } })
-            ),
-            Layer.succeed(LocalProcess, {
-              env: options?.env ?? {},
-              write:
-                options?.write ??
-                (() => Effect.die("use the CLI process for exec")),
-            })
-          )
-        )
+        NodeServices.layer,
+        Layer.fresh(TestConsole.layer),
+        CliOutput.layer(CliOutput.defaultFormatter({ colors: false })),
+        options?.http ?? transport(network),
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({ env: { ...options?.env } })
+        ),
+        Layer.succeed(Forward, () =>
+          Effect.die("use the CLI process for forward")
+        ),
+        Layer.succeed(LocalProcess, {
+          env: options?.env ?? {},
+          write:
+            options?.write ??
+            (() => Effect.die("use the CLI process for exec")),
+        })
       )
     )
   );

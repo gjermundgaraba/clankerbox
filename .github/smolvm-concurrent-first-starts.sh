@@ -16,7 +16,7 @@ smolvm() {
   sudo env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     HOME="$data" SMOLVM_DATA_DIR="$data" SMOLVM_AGENT_ROOTFS="$prefix/.local/share/smolvm/agent-rootfs" \
     SMOLVM_RESTORE_TMPFS=0 SMOLVM_VM_USE_SCOPE=1 SMOLVM_OOM_VICTIM_ORDER=0 SMOLVM_USAGE=0 \
-    SMOLVM_PUBLISH_ADDR=127.0.0.1 SMOLVM_EGRESS_FLOOR=strict NO_COLOR=1 "$prefix/smolvm" "$@"
+    SMOLVM_EGRESS_FLOOR=strict NO_COLOR=1 "$prefix/smolvm" "$@"
 }
 
 for round in 1 2 3; do
@@ -25,8 +25,7 @@ for round in 1 2 3; do
 
   for t in "${templates[@]}"; do sudo rm -f "$prefix/$t"; done
   for i in "${!names[@]}"; do
-    smolvm machine create --name "${names[$i]}" --image "$image" --cpus 1 --mem 1024 --storage 10 \
-      -p "$((21090 + i)):22" >/dev/null
+    smolvm machine create --name "${names[$i]}" --image "$image" --cpus 1 --mem 1024 --storage 10 --net --net-backend virtio-net >/dev/null
   done
   for t in "${templates[@]}"; do
     if sudo test -e "$prefix/$t"; then

@@ -39,7 +39,6 @@ export const refOf = (row: Peer): MachineRef => ({
   cpu: row.cpu,
   memoryMiB: row.memoryMiB,
   diskGiB: row.diskGiB,
-  ...(row.endpoint === undefined ? {} : { port: row.endpoint.port }),
 });
 
 export const copyRefOf = (record: CopyRow): CopyRef => ({
@@ -61,14 +60,9 @@ export const others = (
   store: Store,
   found: Pick<MachineRow, "name" | "host">
 ) =>
-  Effect.map(store.peers(found.host, found.name), (rows) => {
-    const machines = rows.filter(mayHoldVm).map(charged);
-
-    return {
-      machines,
-      taken: machines.flatMap(({ port }) => (port === undefined ? [] : [port])),
-    };
-  });
+  Effect.map(store.peers(found.host, found.name), (rows) =>
+    rows.filter(mayHoldVm).map(charged)
+  );
 
 export interface Build {
   readonly setup?: Setup;
@@ -77,17 +71,11 @@ export interface Build {
 const fromSource = (
   store: Store,
   found: MachineRow,
-  build: Build | undefined,
-  authorizedKeys: string
+  build: Build | undefined
 ) =>
   Effect.gen(function* () {
     if (found.owner !== undefined && build === undefined) {
-      const empty = effectiveBuild(
-        found,
-        undefined,
-        authorizedKeys,
-        store.fingerprint
-      );
+      const empty = effectiveBuild(found, undefined, store.fingerprint);
 
       if (!(yield* store.matchesBuild(found.owner, empty))) {
         return yield* new Unsendable({
@@ -98,15 +86,11 @@ const fromSource = (
 
     const { source } = found;
 
-    const access = {
-      authorizedKeys,
-      ...(found.owner === undefined ? {} : { builder: build ?? {} }),
-    };
-
     if (source.type === "base") {
       return {
-        ...access,
-        source: { _tag: "base", base: source.name, binding: source.binding },
+        _tag: "base",
+        base: source.name,
+        binding: source.binding,
       } as const;
     }
 
@@ -118,10 +102,7 @@ const fromSource = (
       });
     }
 
-    return {
-      ...access,
-      source: { _tag: "copy", copy: copyRefOf(from.value) },
-    } as const;
+    return { _tag: "copy", copy: copyRefOf(from.value) } as const;
   });
 
 export const machineStep = (
@@ -129,7 +110,6 @@ export const machineStep = (
   found: MachineRow,
   op: OperationOn<"machine">,
   build: Build | undefined,
-  authorizedKeys: string,
   hookTimeoutSeconds: number
 ): Effect.Effect<Step, Internal | Unsendable> =>
   Effect.gen(function* () {
@@ -154,8 +134,9 @@ export const machineStep = (
         return {
           _tag: "make",
           machine: ref,
-          ...(yield* fromSource(store, found, build, authorizedKeys)),
-          ...(yield* others(store, found)),
+          source: yield* fromSource(store, found, build),
+          ...(building ? { builder: build ?? {} } : {}),
+          machines: yield* others(store, found),
         };
       }
 
@@ -163,7 +144,7 @@ export const machineStep = (
         return {
           _tag: "start",
           machine: ref,
-          machines: (yield* others(store, found)).machines,
+          machines: yield* others(store, found),
         };
       }
 

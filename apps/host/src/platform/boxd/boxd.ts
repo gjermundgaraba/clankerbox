@@ -6,7 +6,6 @@ import {
   RuntimeName,
   Unsizable,
   WrongState,
-  sshAnswersWithin,
 } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Context,
@@ -16,7 +15,6 @@ import {
   RcMap,
   Schedule,
   Semaphore,
-  Stream,
 } from "effect";
 
 import { Handle, Runtime, missingCopy, timeoutFail } from "../../runtime.ts";
@@ -435,19 +433,6 @@ export const make = Effect.fnUntraced(function* (api: Api.Api, host: Host) {
         running(machine),
         Exec.exec(api.open, machine.handle, command)
       ),
-    reach: {
-      _tag: "relayed",
-      dial: (machine) => (input) =>
-        Stream.unwrap(
-          running(machine).pipe(
-            timeoutFail(
-              sshAnswersWithin,
-              () => new Internal({ message: "Boxd SSH preflight timed out" })
-            ),
-            Effect.map(() => Exec.dial(api.open, machine)(input))
-          )
-        ),
-    },
   };
 
   return runtime;

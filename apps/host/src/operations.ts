@@ -52,14 +52,11 @@ import type { Leaving } from "./exec.ts";
 import {
   rotate,
   newIdentity,
-  addMissingKeys,
   leave,
   prepareBase,
   prepare,
   runSetup,
 } from "./guest.ts";
-import { Reaches } from "./reach.ts";
-import * as Recheck from "./recheck.ts";
 import {
   lastLines,
   inTime,
@@ -102,7 +99,6 @@ export interface Interface {
   readonly capacity: (
     machines: readonly MachineRef[]
   ) => ReturnType<Runtime["Service"]["capacity"]>;
-  readonly adopt: Recheck.Interface["adopt"];
   readonly session: (
     machine: MachineRef,
     accept: Effect.Effect<Socket.Socket, Internal>
@@ -152,7 +148,6 @@ const incompatible = () =>
   });
 
 interface Entry {
-  readonly scope: Resource;
   readonly fiber: Fiber.Fiber<void, HostError>;
   readonly progress: Progress;
 }
@@ -259,25 +254,7 @@ type Resize = Extract<Step, { readonly _tag: "resize" }>;
 interface Accepted {
   readonly sequence: number;
   readonly id: string;
-  readonly leavesInstance: string | undefined;
 }
-
-const instanceLeftBy = (step: Step): string | undefined => {
-  switch (step._tag) {
-    case "make":
-    case "start":
-    case "stop":
-    case "resize": {
-      return step.machine.instance;
-    }
-
-    case "remove":
-    case "publish":
-    case "deleteCopy": {
-      return undefined;
-    }
-  }
-};
 
 interface ActiveSession {
   readonly close: Deferred.Deferred<never, WrongState>;
@@ -291,7 +268,7 @@ export const make = (
 ): Effect.Effect<
   Interface,
   never,
-  Runtime | Reaches | FileSystem.FileSystem | Path.Path | Scope.Scope
+  Runtime | FileSystem.FileSystem | Path.Path | Scope.Scope
 > =>
   Effect.gen(function* () {
     const runtime = yield* Runtime;
@@ -331,7 +308,6 @@ export const make = (
       )
     );
 
-    const reaches = yield* Reaches;
     const hostScope = yield* Effect.scope;
     const admitting = yield* Semaphore.make(1);
     const accepting = yield* Semaphore.make(1);
@@ -476,22 +452,10 @@ export const make = (
       return runtime.checkSize(machine);
     };
 
-    const unavailablePorts = (taken: readonly number[]) =>
-      new Set([
-        ...taken,
-        ...[...entries.values()].flatMap(({ progress: { status, outcome } }) =>
-          (status === "running" || status === "done") &&
-          outcome.endpoint !== undefined
-            ? [outcome.endpoint.port]
-            : []
-        ),
-      ]);
-
     const checkClone = Effect.fn("Operations.checkClone")(function* ({
       machine,
       copy,
       machines,
-      taken,
     }: Clone) {
       const refusal = sizeFor(machine, copy);
 
@@ -511,7 +475,6 @@ export const make = (
       }
 
       yield* room("checkClone", machine, machines);
-      yield* reaches.available(unavailablePorts(taken));
 
       return null;
     });
@@ -523,8 +486,6 @@ export const make = (
     ) =>
       admitting.withPermits(1)(
         Effect.gen(function* () {
-          yield* reaches.checkPort(action, machine);
-
           yield* room(action, machine, machines);
           yield* Effect.acquireRelease(
             Effect.sync(() => booting.set(machine.name, machine)),
@@ -593,24 +554,6 @@ export const make = (
         }
 
         return machine;
-      });
-
-    const withRoom = (
-      action: Booting,
-      machine: MachineRef,
-      machines: readonly MachineRef[],
-      act: Effect.Effect<void, HostError>
-    ) =>
-      Effect.scoped(Effect.andThen(admitted(action, machine, machines), act));
-
-    const readied = (progress: Progress, machine: Target) =>
-      Effect.gen(function* () {
-        const hostKey = yield* prepare(guest, machine);
-
-        progress.outcome = {
-          ...progress.outcome,
-          ...(hostKey === undefined ? {} : { hostKey }),
-        };
       });
 
     const endSessions = Effect.fnUntraced(function* (
@@ -700,23 +643,6 @@ export const make = (
             )
           );
 
-    const relayed = (
-      progress: Progress,
-      machine: Target,
-      port: number,
-      taken: ReadonlySet<number>
-    ) =>
-      Effect.flatMap(reaches.open(machine, port, taken), (at) =>
-        Effect.sync(() => {
-          if (Option.isSome(at) && at.value !== port) {
-            progress.outcome = {
-              ...progress.outcome,
-              endpoint: reaches.endpoint(at.value),
-            };
-          }
-        })
-      );
-
     const allocation = (machine: Sized, known: Sizes = machine) =>
       runtime.sizes(machine).pipe(
         inTime(
@@ -791,11 +717,10 @@ export const make = (
 
     const made = (
       progress: Progress,
-      step: Make,
-      port: number
+      step: Make
     ): Effect.Effect<void, HostError> =>
       Effect.gen(function* () {
-        const { machine, source, machines, authorizedKeys, taken } = step;
+        const { machine, source, machines } = step;
 
         const refusal = sizeFor(
           machine,
@@ -820,26 +745,19 @@ export const make = (
               const copies = yield* shared(source.copy);
               yield* admit;
 
-              return yield* copies.make(
-                machine,
-                storage,
-                port,
-                tracking(progress)
-              );
+              return yield* copies.make(machine, storage, tracking(progress));
             }
 
             const origin = yield* originOf(source);
             yield* admit;
 
-            return yield* runtime.make(machine, origin, port);
+            return yield* runtime.make(machine, origin);
           })
         );
 
         const ref = targetOf(machine, handle);
 
         progress.outcome = { ...progress.outcome, handle, sizes };
-
-        yield* relayed(progress, ref, port, new Set(taken));
 
         if (step.builder !== undefined) {
           progress.outcome = { ...progress.outcome, buildStep: "preparation" };
@@ -854,20 +772,14 @@ export const make = (
 
         yield* rotate(guest, ref);
 
-        if (step.builder !== undefined) {
-          yield* prepare(guest, ref, "builder");
-        }
-
         if (step.builder?.setup !== undefined) {
           progress.outcome = { ...progress.outcome, buildStep: "setup" };
-          yield* runSetup(guest, ref, step.builder.setup, authorizedKeys);
-        } else if (authorizedKeys !== undefined) {
-          yield* addMissingKeys(guest, ref, authorizedKeys);
+          yield* runSetup(guest, ref, step.builder.setup);
         }
 
         if (step.builder === undefined) {
           yield* newIdentity(guest, ref);
-          yield* readied(progress, ref);
+          yield* prepare(guest, ref);
         } else if (runtime.sealBuilder !== undefined) {
           progress.outcome = { ...progress.outcome, buildStep: "preparation" };
           yield* runInGuest(
@@ -884,16 +796,14 @@ export const make = (
 
     const perform = (
       progress: Progress,
-      step: Exclude<Step, Make>
+      step: Step
     ): Effect.Effect<void, HostError> => {
-      const cleared = Effect.sync(() => {
-        progress.outcome = { ...progress.outcome, cleared: true };
-      });
-
       switch (step._tag) {
-        case "start": {
-          const { machines } = step;
+        case "make": {
+          return made(progress, step);
+        }
 
+        case "start": {
           return Effect.gen(function* () {
             const machine = yield* machineTarget(step.machine);
             const seen = yield* stateNow(machine, "started");
@@ -905,32 +815,18 @@ export const make = (
             const sizes = yield* allocation(machine);
             progress.outcome = { ...progress.outcome, sizes };
 
-            const { port } = step.machine;
-
-            const taken = new Set(
-              machines.flatMap((other) =>
-                other.port === undefined ? [] : [other.port]
-              )
-            );
-
-            const started = Effect.andThen(
-              port === undefined
+            const admit =
+              seen === "running"
                 ? Effect.void
-                : relayed(progress, machine, port, taken),
-              runtime.start(machine)
-            );
+                : admitted(
+                    "startMachine",
+                    { ...machine, ...sizes },
+                    step.machines
+                  );
 
-            yield* seen === "running"
-              ? started
-              : withRoom(
-                  "startMachine",
-                  { ...step.machine, handle: machine.handle, ...sizes },
-                  machines,
-                  started
-                );
-
+            yield* Effect.scoped(Effect.andThen(admit, runtime.start(machine)));
             yield* settle(machine);
-            yield* readied(progress, machine);
+            yield* prepare(guest, machine);
           });
         }
 
@@ -972,7 +868,6 @@ export const make = (
             }
 
             yield* runtime.delete({ name, instance, handle });
-            yield* reaches.close(step.machine);
           });
         }
 
@@ -982,6 +877,10 @@ export const make = (
 
         case "publish": {
           const { copy } = step;
+
+          const cleared = Effect.sync(() => {
+            progress.outcome = { ...progress.outcome, cleared: true };
+          });
 
           const discarded = Effect.andThen(copyDeleted(copy), cleared).pipe(
             Effect.ignore
@@ -1043,19 +942,6 @@ export const make = (
             ...(progress.error === undefined ? {} : { error: progress.error }),
           };
 
-    const claimed = (progress: Progress, step: Make) =>
-      Effect.match(reaches.claim(step.machine, unavailablePorts(step.taken)), {
-        onFailure: (error) => ({
-          work: Effect.fail<HostError>(error),
-          release: Effect.void,
-        }),
-        onSuccess: ({ port, release }) => {
-          progress.outcome = { endpoint: reaches.endpoint(port) };
-
-          return { work: made(progress, step, port), release };
-        },
-      });
-
     const forgetting = (id: string) =>
       Effect.suspend(() => {
         const before = entries.get(id);
@@ -1113,64 +999,42 @@ export const make = (
       }
     });
 
-    const accept = (operation: Operation, before: string | undefined) =>
-      Effect.gen(function* () {
-        const { id, step, scope, sequence } = operation;
-        const name = `${step._tag} ${keyOf(scope)}`;
+    const accept = Effect.fnUntraced(function* (
+      operation: Operation,
+      before: string | undefined
+    ) {
+      const { id, step, scope, sequence } = operation;
+      const name = `${step._tag} ${keyOf(scope)}`;
 
-        const progress: Progress = {
-          status: "running",
-          outcome: {},
-          transfer: undefined,
-          error: undefined,
-        };
+      const progress: Progress = {
+        status: "running",
+        outcome: {},
+        transfer: undefined,
+        error: undefined,
+      };
 
-        return yield* Effect.uninterruptible(
-          Effect.gen(function* () {
-            const { work, release } =
-              step._tag === "make"
-                ? yield* claimed(progress, step)
-                : { work: perform(progress, step), release: Effect.void };
+      const work = perform(progress, step);
 
-            const fiber = yield* Effect.forkIn(
-              apartFromItsRequest(
-                operation,
-                Effect.onExit(
-                  privateStep(
-                    step,
-                    progress,
-                    before === undefined
-                      ? work
-                      : Effect.andThen(
-                          Effect.uninterruptible(forgetting(before)),
-                          work
-                        )
-                  ),
-                  (exit) =>
-                    Effect.andThen(
-                      Exit.isSuccess(exit) ? Effect.void : release,
-                      ended(progress, id, name, exit)
-                    )
-                )
-              ),
-              hostScope
-            );
+      const attempt =
+        before === undefined
+          ? work
+          : Effect.andThen(Effect.uninterruptible(forgetting(before)), work);
 
-            entries.set(id, {
-              scope,
-              fiber,
-              progress,
-            });
-            scopes.set(keyOf(scope), {
-              sequence,
-              id,
-              leavesInstance: instanceLeftBy(step),
-            });
+      const fiber = yield* Effect.forkIn(
+        apartFromItsRequest(
+          operation,
+          Effect.onExit(privateStep(step, progress, attempt), (exit) =>
+            ended(progress, id, name, exit)
+          )
+        ),
+        hostScope
+      );
 
-            return reported(id, progress);
-          })
-        );
-      });
+      entries.set(id, { fiber, progress });
+      scopes.set(keyOf(scope), { sequence, id });
+
+      return reported(id, progress);
+    }, Effect.uninterruptible);
 
     const run: Interface["run"] = (operation) =>
       accepting.withPermits(1)(
@@ -1326,18 +1190,6 @@ export const make = (
         })
       );
 
-    const reachable = ({ name, instance }: MachineRef) => {
-      const last = scopes.get(keyOf({ resource: "machine", name }));
-
-      return last === undefined || last.leavesInstance === instance;
-    };
-
-    const recheck = yield* Recheck.make({
-      found,
-      accepting,
-      reachable,
-    });
-
     return {
       boot,
       baseSources,
@@ -1353,7 +1205,6 @@ export const make = (
         Effect.flatMap(heldBy(machines), runtime.capacity).pipe(
           inTime(`the ${traits.runtime} runtime`)
         ),
-      adopt: recheck.adopt,
       session,
     } satisfies Interface;
   });
@@ -1363,5 +1214,5 @@ export const layer = (
 ): Layer.Layer<
   Operations,
   never,
-  Runtime | Reaches | FileSystem.FileSystem | Path.Path
+  Runtime | FileSystem.FileSystem | Path.Path
 > => Layer.effect(Operations, make(config));

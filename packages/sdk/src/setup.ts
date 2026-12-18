@@ -1,17 +1,10 @@
-import {
-  Effect,
-  FileSystem,
-  Option,
-  Predicate,
-  Redacted,
-  Schema,
-} from "effect";
+import { Effect, FileSystem, Option, Predicate, Redacted } from "effect";
 import type { PlatformError } from "effect";
 import { Base64 } from "effect/encoding";
 
-import { describeFileError, describeIssues } from "./describe.ts";
+import { describeFileError } from "./describe.ts";
 import { Invalid } from "./errors.ts";
-import { PublicKeys, secretKind, tokenPrefix } from "./resources.ts";
+import { secretKind, tokenPrefix } from "./resources.ts";
 import type { TokenKind } from "./resources.ts";
 
 const lineLength = 76;
@@ -157,35 +150,6 @@ export const readSetup = (
       )
     )
   );
-
-const decodePublicKeys = Schema.decodeUnknownEffect(PublicKeys);
-
-export const readAuthorizedKeys = (
-  path: string
-): Effect.Effect<string, Invalid, FileSystem.FileSystem> =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-
-    const text = yield* fs.readFileString(path).pipe(
-      Effect.mapError(
-        (error) =>
-          new Invalid({
-            message: `couldn't read authorized keys ${path}: ${describeFileError(error)}`,
-            file: path,
-          })
-      )
-    );
-
-    return yield* decodePublicKeys(text.replaceAll("\r\n", "\n")).pipe(
-      Effect.mapError(
-        (error) =>
-          new Invalid({
-            message: `authorized keys ${path}: ${describeIssues(error)}`,
-            file: path,
-          })
-      )
-    );
-  });
 
 const heldAs = {
   hash: "a SHA-256, which a callers file keeps, not the token",

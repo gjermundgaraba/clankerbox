@@ -7,7 +7,6 @@ export interface ServerSettings {
   readonly hosts: readonly Member[];
   readonly recheck: Duration.Duration;
   readonly failedRowsLast: Duration.Duration;
-  readonly authorizedKeys: string;
   readonly hookTimeoutSeconds: number;
 }
 

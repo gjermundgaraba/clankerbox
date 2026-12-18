@@ -16,7 +16,7 @@ import * as Smolvm from "../../src/platform/smolvm/smolvm.ts";
 import { Runtime, stateIn } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
 import { initialSizes, grownSizes } from "../sizes.ts";
-import { hostConfig, loopbackServer, suitePorts } from "../support.ts";
+import { hostConfig, loopbackServer } from "../support.ts";
 
 const prefix = process.env["SMOLVM_PREFIX"] ?? "";
 
@@ -51,7 +51,7 @@ const onHost = Effect.gen(function* () {
   );
 
   const config = {
-    ...hostConfig(state, suitePorts.liveSmolvm, hostId),
+    ...hostConfig(state, hostId),
     bases: new Map([["ubuntu", image]]),
   };
 
@@ -183,7 +183,6 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
               machine: refOf(name, undefined, sizes),
               source,
               ...(source._tag === "base" ? { builder: {} } : {}),
-              taken: [],
               machines: others(),
             });
 

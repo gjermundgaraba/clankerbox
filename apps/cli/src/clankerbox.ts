@@ -24,7 +24,6 @@ import {
   listSnapshots,
   snapshot,
 } from "./snapshots.ts";
-import { ssh, sshKnownHosts, sshProxy } from "./ssh.ts";
 
 export const actionCommands = {
   listMachines: machines,
@@ -62,9 +61,6 @@ export const clankerbox = Command.make("clankerbox").pipe(
     terminal,
     file,
     forward,
-    ssh,
-    sshProxy,
-    sshKnownHosts,
   ])
 );
 

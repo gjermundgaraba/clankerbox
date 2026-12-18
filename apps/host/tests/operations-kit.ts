@@ -16,41 +16,18 @@ import { sessionClient } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import { exists, scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { session } from "@gjermundgaraba/clankerbox-sdk/testing/session";
 import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
-import {
-  Cause,
-  Context,
-  Deferred,
-  Effect,
-  Fiber,
-  Layer,
-  Logger,
-  Option,
-} from "effect";
+import { Cause, Context, Deferred, Effect, Fiber, Layer, Logger } from "effect";
 
 import * as Operations from "../src/operations.ts";
-import * as Relay from "../src/platform/relay.ts";
-import * as Reach from "../src/reach.ts";
 import { Handle, Runtime } from "../src/runtime.ts";
 import { fakeRuntime } from "./fake-runtime.ts";
 import type { FakeRuntime, FakeRuntimeName } from "./fake-runtime.ts";
-import { image, pause, suitePorts } from "./support.ts";
-
-export const firstPort = suitePorts.published.first;
-
-export const relayPorts = suitePorts.operations.first;
-
-export const freePorts: ReadonlyMap<FakeRuntimeName, string> = new Map([
-  ["smolvm", "ubuntu"],
-  ["tart", "macos"],
-]);
+import { image, pause } from "./support.ts";
 
 export interface RunnerOptions {
   readonly fake?: FakeRuntime;
   readonly as?: FakeRuntimeName;
   readonly ramBudgetMib?: number;
-  readonly ports?: number;
-  readonly binds?: (port: number) => Effect.Effect<boolean, Internal>;
-  readonly relayed?: boolean;
   readonly runtime?: (fake: Runtime["Service"]) => Runtime["Service"];
 }
 
@@ -65,39 +42,19 @@ export const runner = (options?: RunnerOptions) =>
         dir,
         as: faked,
         ramBudgetMib: options?.ramBudgetMib,
-        relayed: options?.relayed,
       });
-
-    const first = options?.relayed === true ? relayPorts : firstPort;
-    const binds = options?.binds;
 
     const operations = yield* Layer.build(
       Operations.layer({
         id: faked,
-        bases: new Map([[freePorts.get(faked) ?? "ubuntu", image]]),
+        bases: new Map([["ubuntu", image]]),
       }).pipe(
         Layer.provide(
-          Reach.layer("127.0.0.1", {
-            first,
-            last: first + (options?.ports ?? 10) - 1,
-          })
-        ),
-        Layer.provideMerge(
           options?.runtime === undefined
             ? fake.layer
             : Layer.effect(Runtime, Effect.map(Runtime, options.runtime)).pipe(
                 Layer.provide(fake.layer)
               )
-        ),
-        Layer.provide(
-          binds === undefined
-            ? Relay.layer
-            : Layer.succeed(Reach.Relays, {
-                bind: (_, port) =>
-                  Effect.map(binds(port), (bound) =>
-                    bound ? Option.some(() => Effect.void) : Option.none()
-                  ),
-              })
         )
       )
     ).pipe(Effect.map(Context.get(Operations.Operations)));
@@ -157,10 +114,6 @@ export const runningCommand = Effect.fnUntraced(function* (
   return command;
 });
 
-export const reached = (port: number) => ({ port });
-
-export const portIn = ({ port }: MachineRef) => port ?? 0;
-
 export const keptByRuntime = (host: Runner, name: string) => {
   host.fake.hold({
     state: "running",
@@ -192,8 +145,6 @@ export const makes = (
     readonly machine?: Partial<MachineRef>;
     readonly source?: Source;
     readonly setup?: Setup;
-    readonly authorizedKeys?: string;
-    readonly taken?: readonly number[];
     readonly machines?: readonly MachineRef[];
   }
 ): Step => ({
@@ -207,10 +158,6 @@ export const makes = (
   ...(fields?.source === undefined || fields.setup !== undefined
     ? { builder: fields?.setup === undefined ? {} : { setup: fields.setup } }
     : {}),
-  ...(fields?.authorizedKeys === undefined
-    ? {}
-    : { authorizedKeys: fields.authorizedKeys }),
-  taken: fields?.taken ?? [],
   machines: fields?.machines ?? [],
 });
 
@@ -287,8 +234,6 @@ export const capturing = (lines: string[]) =>
   });
 
 export const errorOf = (report: Report) => [report.status, report.error?._tag];
-
-export const portOf = (report: Report) => report.outcome.endpoint?.port;
 
 export const locked = new Internal({
   message: "smolvm machine status broken failed: database is locked",

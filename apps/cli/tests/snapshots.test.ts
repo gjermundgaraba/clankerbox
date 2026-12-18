@@ -5,10 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { SnapshotOperation } from "@gjermundgaraba/clankerbox-sdk";
 import { mkdir, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import {
-  hostKeySetup,
-  running,
-} from "@gjermundgaraba/clankerbox-server/testing";
+import { running } from "@gjermundgaraba/clankerbox-server/testing";
 import { Effect, Schema } from "effect";
 import { expect, vi } from "vite-plus/test";
 
@@ -39,10 +36,7 @@ const writeSnapshot = (dir: string, contents: string) =>
 
     yield* mkdir(recipe);
     yield* mkdir(path.dirname(file));
-    yield* write(
-      path.join(recipe, "setup.sh"),
-      `#!/bin/sh\nset -eu\n${hostKeySetup}`
-    );
+    yield* write(path.join(recipe, "setup.sh"), "#!/bin/sh\nexit 0\n");
     yield* write(file, contents);
 
     return file;

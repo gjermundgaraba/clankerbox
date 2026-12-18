@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { suitePorts } from "@gjermundgaraba/clankerbox-host/testing";
 import {
   download,
   exec,
@@ -17,7 +16,15 @@ import {
   writeFile,
 } from "@gjermundgaraba/clankerbox-sdk/node";
 import type { Operation, Session } from "@gjermundgaraba/clankerbox-sdk/node";
-import { Deferred, Effect, Fiber, FileSystem, Queue, Stream } from "effect";
+import {
+  Deferred,
+  Effect,
+  Fiber,
+  FileSystem,
+  Predicate,
+  Queue,
+  Stream,
+} from "effect";
 import { expect } from "vite-plus/test";
 
 import { sessionMachine, shippedMachine } from "./support.ts";
@@ -262,13 +269,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { connect } = yield* sessionMachine;
         const link = yield* connect;
-        const port = suitePorts.session.first;
-
-        expect(yield* Effect.flip(link.connect(port))).toMatchObject({
-          _tag: "OperationRefused",
-          status: 502,
-        });
-
         const peers: Socket[] = [];
         const accepted = yield* Queue.unbounded<Socket>();
 
@@ -286,9 +286,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             }
           })
         );
-        yield* Effect.promise(async () => {
-          server.listen(port, "127.0.0.1");
+
+        const port = yield* Effect.promise(async () => {
+          server.listen(0, "127.0.0.1");
           await once(server, "listening");
+          const address = server.address();
+
+          if (address === null || Predicate.isString(address)) {
+            throw new Error("expected a TCP listener");
+          }
+
+          return address.port;
         });
 
         const dial = Effect.gen(function* () {
@@ -344,6 +352,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect((yield* bytes(clientFirst.tcp)).equals(reply)).toBe(true);
         yield* guestFirst.tcp.result;
         yield* clientFirst.tcp.result;
+
+        server.close();
+        expect(yield* Effect.flip(link.connect(port))).toMatchObject({
+          _tag: "OperationRefused",
+          status: 502,
+        });
       })
   );
 

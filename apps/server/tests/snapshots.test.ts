@@ -12,7 +12,6 @@ import {
   readDirectory,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
 import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   Duration,
@@ -564,7 +563,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "failed setup and save keep the old snapshot and keep scripts, output, keys and raw provider errors out of logs, replies and storage",
+    "failed setup and save keep the old snapshot and keep scripts, output and raw provider errors out of logs, replies and storage",
     () =>
       Effect.gen(function* () {
         const logged: string[] = [];
@@ -643,12 +642,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* client.listSnapshots(),
         ]);
 
-        for (const value of [
-          secret,
-          output,
-          provider,
-          operatorKey.split(" ")[1]!,
-        ]) {
+        for (const value of [secret, output, provider]) {
           expect(visible).not.toContain(value);
         }
       })

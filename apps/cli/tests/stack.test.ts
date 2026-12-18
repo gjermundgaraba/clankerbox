@@ -12,7 +12,6 @@ import {
 import { stubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import { testTls } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
-  hostKeySetup,
   withClient,
   seed,
   web,
@@ -21,7 +20,6 @@ import { Effect, FileSystem, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect, vi } from "vite-plus/test";
 
-import { renderSshConfig } from "../src/ssh-config.ts";
 import { cli, writeConfig, decodeJsonError } from "./support.ts";
 import type { CliRun } from "./support.ts";
 
@@ -84,8 +82,6 @@ const machineCli = Effect.gen(function* () {
           env: {
             HOME: dir,
             XDG_CONFIG_HOME: dir,
-            SHELL: "fish",
-            CLANKERBOX_SSH_CONFIG: "true",
             NODE_EXTRA_CA_CERTS: ca,
             TOKEN: "t=1",
             EMPTY: "",
@@ -114,7 +110,7 @@ const twoHosts = { hosts: [{ id: "alpha" }, { id: "beta" }] };
 
 const setupScript = `#!/bin/sh
 set -eu
-${hostKeySetup}echo set-up >"$CLANKERBOX_ROOT/setup-ran"
+echo set-up >"$CLANKERBOX_ROOT/setup-ran"
 `;
 
 const setupRuns = (dir: string) =>
@@ -131,7 +127,7 @@ const countedSnapshot = (dir: string) =>
       path.join(dir, "web-setup.sh"),
       `#!/bin/sh
 set -eu
-${hostKeySetup}echo ran >>"${path.join(dir, "setup-runs")}"
+echo ran >>"${path.join(dir, "setup-runs")}"
 `
     );
     yield* write(file, `${base}setup: web-setup.sh\n`);
@@ -151,7 +147,6 @@ const MachineJson = Schema.Struct({
   cpu: Schema.Int,
   memoryMiB: Schema.Int,
   diskGiB: Schema.Int,
-  hostKey: Schema.optionalKey(Schema.String),
   error: Schema.optionalKey(Schema.Struct({ _tag: Schema.String })),
 });
 
@@ -471,7 +466,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a clone of a build whose setup succeeded holds what the setup did, records the host key, and ssh-known-hosts prints it for a .cbx name",
+    "a clone of a build whose setup succeeded holds what the setup did",
     () =>
       Effect.gen(function* () {
         const { dir, hosts, run } = yield* setUp();
@@ -485,47 +480,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const { stdout: id } = yield* run(create);
 
-        const machine = yield* decodeJson(
-          MachineJson,
-          (yield* run(["get", id, "--json"])).stdout
-        );
-
-        const known = yield* run(["ssh-known-hosts", `${id}.cbx`, `${id}.cbx`]);
-
         const ran = yield* read(
           path.join(hosts[0]?.fake.root(id) ?? "", "setup-ran")
         );
 
-        expect(machine.hostKey).toMatch(/^ssh-ed25519 /u);
-        expect(known).toMatchObject({
-          code: 0,
-          stdout: `${id}.cbx ${machine.hostKey}`,
-        });
         expect(ran).toBe("set-up\n");
-      })
-  );
-
-  it.effect(
-    "a command on the default config keeps the one SSH block for every machine",
-    () =>
-      Effect.gen(function* () {
-        const { dir, url } = yield* setUp();
-
-        yield* mkdir(path.join(dir, ".config", "clankerbox"));
-        yield* writeConfig(path.join(dir, ".config", "clankerbox"), url);
-
-        const listed = yield* cli(["machines"], {
-          http,
-          env: { HOME: dir },
-        });
-
-        expect(listed.code).toBe(0);
-        expect(yield* read(path.join(dir, ".ssh", "clankerbox"))).toBe(
-          renderSshConfig("/bin/sh")
-        );
-        expect(yield* read(path.join(dir, ".ssh", "config"))).toContain(
-          "Include clankerbox"
-        );
       })
   );
 

@@ -11,7 +11,7 @@ fi
 
 out=$(mktemp)
 err=$(mktemp)
-HOME=$(cat "$run/home") CLANKERBOX_SSH_CONFIG=true env -u XDG_CONFIG_HOME \
+HOME=$(cat "$run/home") env -u XDG_CONFIG_HOME \
   "$node" "$cli" "$@" >"$out" 2>"$err"
 code=$?
 {

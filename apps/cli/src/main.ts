@@ -5,9 +5,8 @@ import type { Socket } from "node:net";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSink from "@effect/platform-node/NodeSink";
-import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import * as NodeStream from "@effect/platform-node/NodeStream";
-import { Invalid, sshAnswersWithin } from "@gjermundgaraba/clankerbox-sdk";
+import { Invalid } from "@gjermundgaraba/clankerbox-sdk";
 import { http } from "@gjermundgaraba/clankerbox-sdk/node";
 import type { Session } from "@gjermundgaraba/clankerbox-sdk/node";
 import {
@@ -26,7 +25,6 @@ import {
 import { main } from "./clankerbox.ts";
 import { LocalProcess } from "./command.ts";
 import { Forward } from "./forward.ts";
-import { Dial } from "./ssh.ts";
 
 // Why: NodeRuntime can exit nonzero before writes below Stdio's high water mark flush.
 const write: LocalProcess["Service"]["write"] = (method, chunk) =>
@@ -137,12 +135,7 @@ NodeRuntime.runMain(
         NodeServices.layer,
         http,
         Layer.succeed(Forward, listen),
-        Layer.succeed(LocalProcess, { env: process.env, write }),
-        Layer.succeed(Dial, {
-          open: (host, port) =>
-            NodeSocket.makeNet({ host, port, openTimeout: sshAnswersWithin }),
-          firstBytesWithin: sshAnswersWithin,
-        })
+        Layer.succeed(LocalProcess, { env: process.env, write })
       )
     )
   )

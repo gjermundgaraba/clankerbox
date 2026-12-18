@@ -63,7 +63,7 @@ export const getMachine = Command.make(
     })
 ).pipe(
   Command.withDescription(
-    `${actionsByName.getMachine.description} Prints its state, what it was asked to be and what the host is doing about it, the error its last step failed with, its SSH login and its host key.`
+    `${actionsByName.getMachine.description} Prints its current and desired state, what the host is doing and any error from its last step.`
   )
 );
 

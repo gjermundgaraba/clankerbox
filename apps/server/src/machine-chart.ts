@@ -26,27 +26,15 @@ type Sizes = Pick<Facts, "cpu" | "memoryMiB" | "diskGiB">;
 
 type Handle = NonNullable<Facts["handle"]>;
 
-type Endpoint = NonNullable<Facts["endpoint"]>;
-
 type Unasked = NonNullable<Facts["unasked"]>;
 
 export interface Outcome {
   readonly handle?: Handle;
-  readonly endpoint?: Endpoint;
-  readonly hostKey?: string;
   readonly sizes?: Pick<Facts, "cpu" | "memoryMiB" | "diskGiB">;
   readonly prepared?: true;
   readonly stoppedForResize?: true;
   readonly reservedMiB?: number;
 }
-
-export type Reach = Pick<Outcome, "handle" | "endpoint">;
-
-export const toldNewReach = (row: Facts, told: Reach): boolean =>
-  (told.handle !== undefined && told.handle !== row.handle) ||
-  (told.endpoint !== undefined &&
-    (told.endpoint.host !== row.endpoint?.host ||
-      told.endpoint.port !== row.endpoint?.port));
 
 export type Fallback =
   | Pick<Facts, "host" | "instance" | "runtime">
@@ -76,8 +64,7 @@ const events = {
   resize: types<{ readonly sizes: Sizes }>(),
   delete: types<object>(),
   read: types<Read>(),
-  ran: types<Reach>(),
-  adopted: types<Reach & { readonly instance: string }>(),
+  ran: types<{ readonly handle: Handle }>(),
   reported: types<Done | NotDone>(),
   lost: types<{ readonly error: HostError }>(),
 };
@@ -132,10 +119,7 @@ const changes = {
     }) as const,
 };
 
-const reached = (context: Facts, outcome: Reach) => ({
-  handle: outcome.handle ?? context.handle,
-  endpoint: outcome.endpoint ?? context.endpoint,
-});
+const ran = ({ event }: On<"ran">) => ({ context: { handle: event.handle } });
 
 const reservation = (context: Facts, outcome: Outcome) => {
   if (outcome.reservedMiB !== undefined) {
@@ -149,8 +133,7 @@ const reservation = (context: Facts, outcome: Outcome) => {
 };
 
 const told = (context: Facts, { outcome }: On<"reported">["event"]) => ({
-  ...reached(context, outcome),
-  hostKey: outcome.hostKey ?? context.hostKey,
+  handle: outcome.handle ?? context.handle,
   ...outcome.sizes,
   reservedMiB: reservation(context, outcome),
 });
@@ -279,12 +262,6 @@ export const machine = setup({
   id: "machine",
   context: ({ input }) => input,
   initial: "making",
-  on: {
-    adopted: ({ context, event }) =>
-      event.instance === context.instance
-        ? { context: reached(context, event) }
-        : undefined,
-  },
   states: {
     making: {
       initial: "due",
@@ -299,7 +276,7 @@ export const machine = setup({
         sent: {
           meta: { phase: "creating", step: "make", activity: "follow" },
           on: {
-            ran: ({ context, event }) => ({ context: reached(context, event) }),
+            ran,
             reported: ({ context, event }) =>
               event.status === "done"
                 ? {
@@ -426,7 +403,6 @@ export const machine = setup({
             ...fallback,
             error: undefined,
             handle: undefined,
-            endpoint: undefined,
           },
         } as const;
       }
@@ -440,9 +416,7 @@ export const machine = setup({
       "remove",
       { due: "observing", held: "failed" },
       {
-        ran: ({ context, event }: On<"ran">) => ({
-          context: reached(context, event),
-        }),
+        ran,
         reported: ({ context, event }: On<"reported">) =>
           ({ target: "due", context: told(context, event) }) as const,
       }

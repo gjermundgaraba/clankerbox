@@ -1,5 +1,4 @@
 import type { MachineState } from "@clankerbox/host-contract";
-import { loginUser } from "@gjermundgaraba/clankerbox-sdk";
 import type { Machine } from "@gjermundgaraba/clankerbox-sdk";
 import { Array as Arr, Effect, Result } from "effect";
 
@@ -62,41 +61,20 @@ export const phaseShown = (
   return seen === "unknown" && phase !== "failed" ? "waiting" : phase;
 };
 
-const loginOf = (found: MachineRow, state: MachineState): Machine["ssh"] => {
-  const { endpoint, hostKey } = found;
-
-  const runs =
-    state === "running" ||
-    (state === "unknown" &&
-      desiredOf(found) === "running" &&
-      machineChart.phaseOf(found.state) === "settled");
-
-  return runs && hostKey !== undefined && endpoint !== undefined
-    ? { user: loginUser, host: endpoint.host, port: endpoint.port }
-    : undefined;
-};
-
-export const machineOf = (found: MachineRow, seen?: MachineState): Machine => {
-  const state = seen ?? "unknown";
-  const ssh = loginOf(found, state);
-
-  return {
-    id: found.name,
-    runtime: found.runtime,
-    createdAt: found.createdAt,
-    platform: found.platform,
-    origin: originOf(found.source),
-    cpu: found.cpu,
-    memoryMiB: found.memoryMiB,
-    diskGiB: found.diskGiB,
-    state,
-    desired: desiredOf(found),
-    phase: phaseShown(found, seen),
-    ...(found.labels === undefined ? {} : { labels: found.labels }),
-    ...(found.error === undefined ? {} : { error: found.error }),
-    boots: found.boots,
-    ...(found.unasked === undefined ? {} : { unasked: found.unasked }),
-    ...(ssh === undefined ? {} : { ssh }),
-    ...(found.hostKey === undefined ? {} : { hostKey: found.hostKey }),
-  };
-};
+export const machineOf = (found: MachineRow, seen?: MachineState): Machine => ({
+  id: found.name,
+  runtime: found.runtime,
+  createdAt: found.createdAt,
+  platform: found.platform,
+  origin: originOf(found.source),
+  cpu: found.cpu,
+  memoryMiB: found.memoryMiB,
+  diskGiB: found.diskGiB,
+  state: seen ?? "unknown",
+  desired: desiredOf(found),
+  phase: phaseShown(found, seen),
+  ...(found.labels === undefined ? {} : { labels: found.labels }),
+  ...(found.error === undefined ? {} : { error: found.error }),
+  boots: found.boots,
+  ...(found.unasked === undefined ? {} : { unasked: found.unasked }),
+});

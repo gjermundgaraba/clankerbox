@@ -5,12 +5,6 @@ import { HostId, Name, RequestId, RuntimeName } from "./ids.ts";
 import { isBareIPAddress } from "./reach.ts";
 import { Size, Sizes } from "./sizes.ts";
 
-/**
- * The user a machine with an SSH login is logged in as: the user a host's preparation creates, or a
- * base ships, for whom the host installs the operator's keys; never root.
- */
-export const loginUser = "admin";
-
 export const maxLabels = 16;
 
 const maxLabelLength = 63;
@@ -97,20 +91,6 @@ export const IpAddress = Schema.String.check(
   )
 );
 
-export const SshEndpoint = Schema.Struct({
-  host: IpAddress,
-  port: Port,
-});
-
-export type SshEndpoint = typeof SshEndpoint.Type;
-
-export const SshLogin = Schema.Struct({
-  user: Schema.String,
-  ...SshEndpoint.fields,
-});
-
-export type SshLogin = typeof SshLogin.Type;
-
 export const Platform = Schema.Literals(["linux", "macos"]);
 
 export type Platform = typeof Platform.Type;
@@ -146,10 +126,7 @@ export type Unasked = typeof Unasked.Type;
  * `state` is what the runtime reports: `missing` when it doesn't have the machine, and `unknown` when it couldn't be read. `desired` is
  * what the last request asked for, `phase` what the control plane is doing about it, and `error`
  * why the last step failed, until the next request. A request takes the row out of rest in the
- * write that records it, so a resting `phase` read after a request has seen it. `runtime` names the runtime it was made on. `hostKey`,
- * `<type> <base64>`, is on a machine once preparation has read one from its sshd. `ssh` is the login sshd answers: it is only
- * on a machine with a `hostKey` and an endpoint, while it runs, or while its host can't be read
- * (`state` `unknown`) and it was last read running and is asked to run still.
+ * write that records it, so a resting `phase` read after a request has seen it. `runtime` names the runtime it was made on.
  * `boots` counts the cold boots the machine ran in that the
  * control plane knows of: its first, each start that booted it from stopped, and each read that
  * found it running while asked to stay stopped. No runtime reports a reboot in place, or a stop and
@@ -171,8 +148,6 @@ export const Machine = Schema.Struct({
   error: Schema.optionalKey(HostError),
   boots: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   unasked: Schema.optionalKey(Unasked),
-  ssh: Schema.optionalKey(SshLogin),
-  hostKey: Schema.optionalKey(Schema.String),
 }).annotate({ identifier: "Machine" });
 
 export type Machine = typeof Machine.Type;
@@ -374,27 +349,6 @@ export const Reading = Schema.Union([
 ]);
 
 export type Reading = typeof Reading.Type;
-
-const publicKeyLine =
-  /^(?:ssh|ecdsa|sk)-[a-z0-9@.-]+ [A-Za-z0-9+/]+={0,3}(?: .*)?$/u;
-
-const blankLine = /^\s*$/u;
-
-/**
- * Public keys, as `.pub` files hold them: each line that isn't blank is `<type> <base64>
- * [comment]`, the type an OpenSSH key's, its certificate's or a hardware key's, and at least one
- * line is. Anything else, a private key included, is refused.
- */
-export const PublicKeys = Schema.String.check(
-  Schema.makeFilter((text: string) => {
-    const lines = text.split("\n").filter((line) => !blankLine.test(line));
-
-    return (
-      (lines.length > 0 && lines.every((line) => publicKeyLine.test(line))) ||
-      "each line that isn't blank is a public key, <type> <base64> [comment], as a .pub file holds it"
-    );
-  })
-);
 
 /** Nothing logs the script: it can carry secrets. */
 export const Setup = Schema.Struct({

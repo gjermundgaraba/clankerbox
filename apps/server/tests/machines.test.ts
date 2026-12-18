@@ -1,22 +1,14 @@
 import { createServer as createHttpServer } from "node:https";
-import { createServer } from "node:net";
-import type { Server } from "node:net";
 import path from "node:path";
 
 import type { MachineState } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { suitePorts } from "@gjermundgaraba/clankerbox-host/testing";
 import { Capacity, Internal, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
 import type { Machine, Setup } from "@gjermundgaraba/clankerbox-sdk";
-import {
-  read,
-  scratch,
-  stat,
-} from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
+import { read, scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { testTls } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
-import { Duration, Effect, Exit, Fiber, Option, Result, Scope } from "effect";
+import { Duration, Effect, Fiber, Option, Result } from "effect";
 import { expect } from "vite-plus/test";
 
 import { standard, doubled } from "./resources.ts";
@@ -24,7 +16,6 @@ import {
   at,
   clientOf,
   eventually,
-  hostKeySetup,
   pause,
   request,
   seed,
@@ -34,17 +25,12 @@ import {
   web,
 } from "./support.ts";
 
-const theirs =
-  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITheirKeyForTests clankerbox-theirs";
-
 const installsStart = {
   script: [
     "#!/bin/sh",
-    'mkdir -p "$CLANKERBOX_ROOT/etc/clankerbox" "$CLANKERBOX_ROOT/etc/ssh"',
+    'mkdir -p "$CLANKERBOX_ROOT/etc/clankerbox"',
     'printf "#!/bin/sh\\necho start >>\\"\\$CLANKERBOX_ROOT/starts\\"\\n" >"$CLANKERBOX_ROOT/etc/clankerbox/start"',
     'chmod 755 "$CLANKERBOX_ROOT/etc/clankerbox/start"',
-    ': >"$CLANKERBOX_ROOT/etc/ssh/ssh_host_ed25519_key"',
-    'echo "ssh-ed25519 AAAAimage root@image" >"$CLANKERBOX_ROOT/etc/ssh/ssh_host_ed25519_key.pub"',
     'echo setup >>"$CLANKERBOX_ROOT/setups"',
   ].join("\n"),
   timeoutSeconds: 30,
@@ -68,25 +54,6 @@ const hooksRun = (dir: string) =>
   Effect.map(
     Effect.orElseSucceed(read(leftIn(dir)), () => ""),
     (text) => text.split("\n").filter((line) => line !== "")
-  );
-
-const portsOfHere = suitePorts.serverMachines;
-
-const heldElsewhere = (port: number) =>
-  Effect.acquireRelease(
-    Effect.callback<Server>((resume) => {
-      const server = createServer();
-
-      server.listen({ host: "127.0.0.1", port, exclusive: true }, () => {
-        resume(Effect.succeed(server));
-      });
-    }),
-    (server) =>
-      Effect.callback<undefined>((resume) => {
-        server.close(() => {
-          resume(Effect.undefined);
-        });
-      })
   );
 
 const sizesOf = (machine: {
@@ -213,10 +180,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           state: "running",
           desired: "running",
           phase: "settled",
-          ssh: { host: "127.0.0.1" },
         });
         expect(made.error).toBeUndefined();
-        expect(made.hostKey).toMatch(/^ssh-ed25519 AAAA[0-9a-f]+$/u);
         expect(
           yield* read(path.join(root, "var/lib/clankerbox/machine-id"))
         ).toBe(`${made.id}\n`);
@@ -566,15 +531,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           recheck: Duration.millis(200),
         });
 
-        const keys = fake.holdNext("exec");
+        const preparing = fake.holdNext("exec");
 
         const {
           machine: { id: dev },
         } = yield* asking.createMachine(request);
 
-        yield* keys.entered;
+        yield* preparing.entered;
         unready(fake, dev);
-        yield* keys.release;
+        yield* preparing.release;
 
         yield* eventually(
           machine(dev),
@@ -664,48 +629,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a machine shows an SSH login, as the runtime's user at its row's endpoint, only while it has a host key on record and runs",
+    "a failed observation shows waiting for lost, running and stopped machines",
     () =>
       Effect.gen(function* () {
-        const { client, fake, machine, row } = yield* served({
-          setup: installsStart,
-        });
-
-        yield* seed(client, { ...web, name: "plain" });
-
-        const { machine: plain } = yield* client.createMachine({
-          ...request,
-          snapshot: "plain",
-        });
-
-        const { machine: made } = yield* client.createMachine(request);
-        const { machine: stopped } = yield* client.stopMachine({ id: made.id });
-
-        fake.machines.clear();
-
-        const missing = yield* machine(made.id);
-        const { endpoint } = yield* row(made.id);
-
-        expect(endpoint?.host).toBe("127.0.0.1");
-        expect(made.ssh).toStrictEqual({ user: "admin", ...endpoint });
-        expect(made.hostKey).toBeDefined();
-        expect(
-          [plain, stopped, missing].map(({ state, ssh }) => [state, ssh])
-        ).toStrictEqual([
-          ["running", undefined],
-          ["stopped", undefined],
-          ["missing", undefined],
-        ]);
-        expect(plain.hostKey).toBeUndefined();
-        expect((yield* row(plain.id)).endpoint?.host).toBe("127.0.0.1");
-      })
-  );
-
-  it.effect(
-    "a machine whose host can't be read shows its SSH login while it rests asked to run, and none once asked to stop or lost",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake } = yield* served({ setup: installsStart });
+        const { client, fake } = yield* served();
 
         const {
           machine: { id: gone },
@@ -727,11 +654,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const listed = yield* client.listMachines();
 
         expect(
-          listed.map(({ id, state, phase, ssh }) => [id, state, phase, ssh])
+          listed.map(({ id, state, phase }) => [id, state, phase])
         ).toStrictEqual([
-          [gone, "unknown", "waiting", undefined],
-          [made.id, "unknown", "waiting", made.ssh],
-          [idle, "unknown", "waiting", undefined],
+          [gone, "unknown", "waiting"],
+          [made.id, "unknown", "waiting"],
+          [idle, "unknown", "waiting"],
         ]);
       })
   );
@@ -1322,50 +1249,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "the server's authorized keys go to a clone's login user, beside the keys its build left there",
-    () =>
-      Effect.gen(function* () {
-        const keys = path.join("home", "admin", ".ssh", "authorized_keys");
-
-        const { client, fake } = yield* served({
-          setup: {
-            script: [
-              installsStart.script,
-              hostKeySetup,
-              'mkdir -p "$CLANKERBOX_ROOT/home/admin/.ssh"',
-              `printf "${theirs}" >"$CLANKERBOX_ROOT/${keys}"`,
-            ].join("\n"),
-          },
-        });
-
-        yield* seed(client, {
-          ...web,
-          name: "fresh",
-          setup: { script: `#!/bin/sh\n${hostKeySetup}` },
-        });
-
-        const {
-          machine: { id: dev },
-        } = yield* client.createMachine(request);
-
-        const {
-          machine: { id: freshId },
-        } = yield* client.createMachine({
-          ...request,
-          snapshot: "fresh",
-        });
-
-        const fresh = path.join(fake.root(freshId) ?? "", keys);
-
-        expect(yield* read(path.join(fake.root(dev) ?? "", keys))).toBe(
-          `${theirs}\n${operatorKey}\n`
-        );
-        expect(yield* read(fresh)).toBe(`\n${operatorKey}\n`);
-        expect((yield* stat(fresh)).mode & 0o777).toBe(0o600);
-      })
-  );
-
-  it.effect(
     "a machine its runtime stopped unasked rests failed saying so, is never started again by a recheck, and boots once a request starts it",
     () =>
       Effect.gen(function* () {
@@ -1559,7 +1442,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           machine: { id: b },
         } = yield* client.createMachine(request);
 
-        const full = yield* Effect.flip(client.createMachine(request));
+        const requestId = "no-ram";
+
+        const full = yield* Effect.flip(
+          client.createMachine({ ...request, requestId })
+        );
+
+        expect(
+          yield* Effect.flip(client.lookupRequest({ requestId }))
+        ).toMatchObject({ _tag: "NotFound" });
+        expect(yield* client.listMachines()).toHaveLength(2);
         const before = [...fake.machines.keys()];
 
         yield* client.stopMachine({ id: a });
@@ -2020,118 +1912,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "ports skip one that something else listens on, and concurrent creates get distinct ones",
-    () =>
-      Effect.gen(function* () {
-        yield* Scope.provide(
-          heldElsewhere(portsOfHere.first),
-          yield* Effect.scope
-        );
-
-        const { client, row } = yield* served({
-          runtime: { ports: portsOfHere },
-        });
-
-        const machines = yield* Effect.forEach(
-          [1, 2, 3],
-          () => Effect.map(client.createMachine(request), (op) => op.machine),
-          { concurrency: "unbounded" }
-        );
-
-        const rows = yield* Effect.forEach(idsOf(machines), row);
-
-        const taken = rows
-          .map(({ endpoint }) => endpoint?.port ?? 0)
-          .toSorted((a, b) => a - b);
-
-        expect(taken).toStrictEqual([
-          portsOfHere.first + 1,
-          portsOfHere.first + 2,
-          portsOfHere.first + 3,
-        ]);
-      })
-  );
-
-  it.effect(
-    "a start of a stopped smolvm machine whose port another program holds fails Capacity, naming the port and the cure, with nothing sent to boot it, and starts once the port is free",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake, machine, row } = yield* served({
-          runtime: { ports: portsOfHere },
-        });
-
-        const {
-          machine: { id: dev },
-        } = yield* client.createMachine(request);
-
-        yield* client.stopMachine({ id: dev });
-
-        const port = (yield* row(dev)).endpoint?.port;
-
-        if (port === undefined) {
-          return yield* Effect.die("a made smolvm machine with no port");
-        }
-
-        const holding = yield* Scope.make();
-
-        yield* Scope.provide(heldElsewhere(port), holding);
-        fake.calls.length = 0;
-
-        const refused = yield* Effect.flip(client.startMachine({ id: dev }));
-        const failed = yield* machine(dev);
-
-        yield* Scope.close(holding, Exit.void);
-
-        const { machine: started } = yield* client.startMachine({ id: dev });
-
-        expect([refused._tag, refused.message]).toStrictEqual([
-          "Capacity",
-          `startMachine ${dev} needs port ${port} on 127.0.0.1, which another program on this host holds: free it, then ask again`,
-        ]);
-        expect([failed.state, failed.phase]).toStrictEqual([
-          "stopped",
-          "failed",
-        ]);
-        expect(
-          fake.calls.filter((call) => call.startsWith("start"))
-        ).toStrictEqual([`start ${dev}`]);
-        expect([started.state, (yield* row(dev)).endpoint?.port]).toStrictEqual(
-          ["running", port]
-        );
-      })
-  );
-
-  it.effect(
-    "a host whose ports are all taken refuses before creating a machine or a receipt",
-    () =>
-      Effect.gen(function* () {
-        const { client } = yield* served({
-          runtime: {
-            ports: { first: portsOfHere.first, last: portsOfHere.first + 1 },
-          },
-        });
-
-        yield* client.createMachine(request);
-        yield* client.createMachine(request);
-
-        const requestId = "no-port";
-
-        const full = yield* Effect.flip(
-          client.createMachine({ ...request, requestId })
-        );
-
-        expect(full._tag).toBe("Capacity");
-        expect(full.message).toBe(
-          `no free port in ${portsOfHere.first}-${portsOfHere.first + 1} on 127.0.0.1`
-        );
-        expect(yield* client.listMachines()).toHaveLength(2);
-        expect(
-          yield* Effect.flip(client.lookupRequest({ requestId }))
-        ).toMatchObject({ _tag: "NotFound" });
-      })
-  );
-
-  it.effect(
     "a resize grows a stopped machine, admitting nothing, and records its sizes",
     () =>
       Effect.gen(function* () {
@@ -2461,67 +2241,26 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect(
-    "a copy whose guest cannot be reached is undone and releases its port",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake, row } = yield* served({
-          runtime: {
-            ports: { first: portsOfHere.first, last: portsOfHere.first },
-          },
-        });
+  it.effect("a copy whose guest cannot be reached is undone", () =>
+    Effect.gen(function* () {
+      const { client, fake, row } = yield* served();
 
-        fake.failNext("exec", new Internal({ message: "sshd didn't start" }));
+      fake.failNext("exec", new Internal({ message: "guest unavailable" }));
 
-        const error = yield* Effect.flip(client.createMachine(request));
-        const box = failedId(error);
+      const error = yield* Effect.flip(client.createMachine(request));
+      const box = failedId(error);
 
-        const undone = yield* row(box);
+      const undone = yield* row(box);
 
-        expect(error).toMatchObject({
-          _tag: "GuestUnavailable",
-          reason: "transport",
-        });
-        expect(undone).toMatchObject({
-          state: "undone",
-          error: { _tag: "GuestUnavailable", reason: "transport" },
-        });
-        expect(fake.machines.has(box)).toBe(false);
-
-        const {
-          machine: { id },
-        } = yield* client.createMachine(request);
-
-        expect((yield* row(id)).endpoint?.port).toBe(portsOfHere.first);
-      })
-  );
-
-  it.effect(
-    "a build holds the server's keys, and a create cloned from it holds each once",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake, host, store } = yield* served();
-        const [copy] = yield* store.copies;
-
-        const {
-          machine: { id: box },
-        } = yield* client.createMachine(request);
-
-        expect(
-          yield* read(
-            path.join(
-              host.dir,
-              "copies",
-              copy?.instance ?? "",
-              "home/admin/.ssh/authorized_keys"
-            )
-          )
-        ).toBe(`\n${operatorKey}\n`);
-        expect(
-          yield* read(
-            path.join(fake.root(box) ?? "", "home/admin/.ssh/authorized_keys")
-          )
-        ).toBe(`\n${operatorKey}\n`);
-      })
+      expect(error).toMatchObject({
+        _tag: "GuestUnavailable",
+        reason: "transport",
+      });
+      expect(undone).toMatchObject({
+        state: "undone",
+        error: { _tag: "GuestUnavailable", reason: "transport" },
+      });
+      expect(fake.machines.has(box)).toBe(false);
+    })
   );
 });

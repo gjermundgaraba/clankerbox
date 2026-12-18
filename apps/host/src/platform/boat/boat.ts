@@ -1,11 +1,9 @@
 import { formatSizes } from "@clankerbox/host-contract/traits";
-import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import {
   Capacity,
   GuestUnavailable,
   Internal,
   Missing,
-  sshAnswersWithin,
   Unsizable,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -19,21 +17,13 @@ import {
   Result,
   Schedule,
   Schema,
-  Stream,
 } from "effect";
 import type { FileSystem, Scope } from "effect";
 import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 
-import {
-  CannotStart,
-  Handle,
-  missing,
-  Runtime,
-  timeoutFail,
-} from "../../runtime.ts";
+import { CannotStart, Handle, missing, Runtime } from "../../runtime.ts";
 import type {
-  Dial,
   Identity,
   Interface,
   MachineState,
@@ -250,28 +240,6 @@ export const endpointOf = (
     ? { host, port }
     : undefined;
 };
-
-const tcp =
-  (pin: Pin): Dial =>
-  (input) =>
-    Stream.pipeThroughChannelOrFail(
-      input,
-      NodeSocket.makeNetChannel({ host: pin.host, port: pin.port })
-    ).pipe(
-      Stream.filter((chunk) => chunk instanceof Uint8Array),
-      Stream.catchIf(
-        (error) =>
-          error.reason._tag === "SocketCloseError" &&
-          error.reason.code === 1000,
-        () => Stream.empty
-      ),
-      Stream.mapError(
-        (error) =>
-          new Internal({
-            message: `relay to ${pin.host}:${pin.port}: ${error.message}`,
-          })
-      )
-    );
 
 export const make = (
   settings: BoatSettings,
@@ -665,22 +633,6 @@ export const make = (
             })
           : undefined,
       admission: undefined,
-      reach: {
-        _tag: "relayed",
-        dial: (machine) => (input) =>
-          Stream.unwrap(
-            lastPin(machine).pipe(
-              timeoutFail(
-                sshAnswersWithin,
-                () =>
-                  new Internal({
-                    message: `boat didn't provide ${machine.name}'s SSH endpoint within ${Duration.format(sshAnswersWithin)}`,
-                  })
-              ),
-              Effect.map((pin) => tcp(pin)(input))
-            )
-          ),
-      },
       find: (machine) =>
         searched(machine).pipe(
           Effect.map((sandbox) =>

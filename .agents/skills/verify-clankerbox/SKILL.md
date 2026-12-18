@@ -11,12 +11,11 @@ fake runtime the host's tests use, and `apps/server/tests/serve.ts` a real
 control plane (store, loops, routes, HTTP) over those hosts, with real HTTP
 between them. The CLI is the built `apps/cli/dist/clankerbox.mjs`, run with
 `HOME` set to a scratch directory the server made. It reads its default config
-path there and keeps its SSH config there, as a user's does, and never touches
-yours.
+path there, never yours.
 
 `apps/cli/tests/stack.test.ts` already runs most flows this way in CI, from
 source and with `--config`. This skill adds the built CLI, the default config
-path with its SSH config sync, killed processes, and a place to drive the exact
+path, killed processes, and a place to drive the exact
 change you made. [`features/README.md`](features/README.md) maps each feature to
 its CI test and to the commands that drive it here.
 
@@ -41,11 +40,7 @@ serve. It prints the control plane's socket path on stderr and the run directory
 stdout. A build that fails prints its log and the evidence directory, and a
 host or control plane that exits before it serves prints its log.
 Each launch is a new run: runs never share a directory, a host's or the
-control plane's socket, machines' SSH ports, or evidence: each host takes its
-machines' ports from a slot of test ports its process claims. A smolvm
-machine's port is free while it is stopped, so a program outside the run can
-still take it, and the start then answers `Capacity` naming the port, as it
-should.
+control plane's socket or evidence.
 
 The fleet is a runtime, `smolvm` by default, with `hosts` of it, 1 by default:
 `launch.sh smolvm 8192 2`. Or it is `runtime:count` entries, comma-separated,
@@ -54,8 +49,7 @@ fleet's order and are named `<runtime>-<n>`, numbered per runtime: `fixed-1`,
 `smolvm-1`. Each fakes its runtime with that runtime's traits:
 
 - `CLANKERBOX_FAKE_SHARED=1` on `launch.sh` and `fault.sh start-host` shares `runtimes/archives` among fake smolvm and Tart hosts. It models placement and pins, not the real transport or cache.
-- `smolvm` and `tart`; a start of a smolvm machine whose port another
-  program on this machine listens on fails `Capacity`, as a smolvm host's does;
+- `smolvm` and `tart` model local disks;
 - `fixed`, which stands for no provider: machines that stop unasked and carry the host's
   mark, so that at each recheck the host deletes what it marked whose instance
   the control plane retired and no step it holds names. Its base is `ubuntu`;
@@ -63,8 +57,7 @@ fleet's order and are named `<runtime>-<n>`, numbered per runtime: `fixed-1`,
   `fake-boat.ts`, that runs as its own process so it outlives a host
   `fault.sh` kills, shared by every host of that runtime in the run. Its base
   is `ubuntu`, and it takes no budget. Each
-  sandbox's SSH is a relay the fake opens, and the host's `ssh` runs the command
-  on this machine once the fake admits its key, host key alias and `--`. The
+  host command runs locally once the fake admits the SSH key and host key alias. The
   fake offers boat's `small`, `default` and `large` machine types;
   `CLANKERBOX_FAKE_BOAT_WARM_SECONDS` sets how long a stopped sandbox stays warm,
   so a start within it spends no start, which the fake keeps for minutes
@@ -96,16 +89,11 @@ outlives its host as a real runtime's does) and `evidence/`.
 | `build.log`         | the build's output                                                    |
 | `server.log`        | the control plane's log, warnings included                            |
 | `host-<id>.log`     | that host's log                                                       |
-| `runtime-calls.txt` | one line per runtime call as it happens, such as `stop <id>`; `find <name>` each time the host searches its runtime for a machine whose handle it wasn't given; and on `tart`, whose fake is relayed as Tart is, `relay <name>` each time a relay opens |
+| `runtime-calls.txt` | one line per runtime call as it happens, such as `stop <id>`; `find <name>` each time the host searches its runtime for a machine whose handle it wasn't given |
 | `transcript.txt`    | each `cb.sh` command as a JSON argv, its output and `[exit N]`, and each fault |
 | `boat-calls.txt` | on `boat`, one line per call the fake API answers, `METHOD /path STATUS` with no body, and `dropped` where `drop-answer` lost the answer |
 | `boat-requests.jsonl` | on `boat`, the same calls, each with its JSON body, so a proof can show what reached the provider and what didn't |
 | `boat-api.log` | the fake API's own log                                         |
-
-The control plane's authorized keys are `server-keys.pub`, read at each start.
-It holds the test operator key and is kept across restarts: append a key, then
-`fault.sh <run> kill-server` and `start-server`, to rotate them. The HOME's
-config names no keys.
 
 Use the ID printed by `create`. The base is `macos` on tart and `ubuntu` on
 every other runtime. The recheck runs every 2 seconds. The optional budget is
@@ -127,8 +115,7 @@ anything looks off. It's healthy with exit 0 and each host `up`, with
 
 ## Drive
 
-`cb.sh <run> <clankerbox args...>` runs the built CLI as the run's user, with
-`CLANKERBOX_SSH_CONFIG=true`. It passes on the CLI's stdout and stderr and its
+`cb.sh <run> <clankerbox args...>` runs the built CLI as the run's user. It passes on stdout, stderr and the
 exit code, and appends both streams to `evidence/transcript.txt`.
 
 It refuses, with exit 3, when the sources' tree differs from the one the run
@@ -257,7 +244,7 @@ The fake stands in for the VM, so this proves none of:
   `apps/host/tests/live/` shows, on the operator's account;
 - what a real host copies from a stopped builder;
 - setup and preparation in a real guest;
-- `ssh` and `ssh-proxy` (see the index);
+- guest loopback isolation: fake guests share the host's network;
 - what a restarted host keeps of its VMs: on `smolvm`, `tart` and `fixed`,
   `start-host` starts a new fake with no machines, so each of its machines reads
   `missing`, where a real runtime keeps its VMs. Snapshots survive in

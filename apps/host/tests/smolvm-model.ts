@@ -15,7 +15,6 @@ import type { Call, Reply } from "./scripted.ts";
 
 export interface Vm {
   state: string;
-  forwards: readonly string[];
   sizes?: Readonly<Record<SizeFlag, number | undefined>> | undefined;
   readonly unpacked?: string | undefined;
 }
@@ -49,13 +48,6 @@ export const dataDir = ({ env }: Call): Reply => ({
   stdout: `${environment(env).SMOLVM_DATA_DIR}\n`,
 });
 
-const hostPort = (forward: string) => Number(forward.split(":")[0]);
-
-const inUse = (forward: string): Reply => ({
-  exitCode: 1,
-  stderr: `Error: port ${hostPort(forward)} is already in use\n`,
-});
-
 export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
   const vms = new Map<string, Vm>();
   const packs: string[] = [];
@@ -67,16 +59,7 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     cpus: vm.sizes?.["--cpus"] ?? 2,
     memory_mib: vm.sizes?.["--mem"] ?? 2048,
     storage_gb: vm.sizes?.["--storage"] ?? null,
-    ports: vm.forwards.length,
   });
-
-  const taken = (name: string, forwards: readonly string[]) =>
-    forwards.find((forward) =>
-      [...vms].some(
-        ([other, vm]) =>
-          other !== name && live.has(vm.state) && vm.forwards.includes(forward)
-      )
-    );
 
   const systemctl = ({ args }: Call): Reply => {
     if (args[1] === "--property=MemoryCurrent") {
@@ -116,7 +99,6 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
 
   const create = (name: string, args: readonly string[]): Reply => {
     const [from] = valuesOf(args, "--from");
-    const given = valuesOf(args, "-p");
 
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/machine_spec.rs#L1111-L1239
     if (from?.endsWith(".smolmachine") === true) {
@@ -124,7 +106,6 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
 
       vms.set(name, {
         state: "created",
-        forwards: given,
         sizes: sized(undefined, args),
         unpacked: vm,
       });
@@ -134,35 +115,9 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
 
     vms.set(name, {
       state: "created",
-      forwards: given,
     });
 
     return {};
-  };
-
-  const update = (vm: Vm, args: readonly string[]): Reply => {
-    const removed = new Set(valuesOf(args, "--remove-port"));
-
-    vm.sizes = sized(vm, args);
-
-    vm.forwards = [
-      ...vm.forwards.filter((forward) => !removed.has(forward)),
-      ...valuesOf(args, "-p"),
-    ];
-
-    return {};
-  };
-
-  const booted = (vm: Vm): Reply => {
-    vm.state = "running";
-
-    return {};
-  };
-
-  const start = (name: string, vm: Vm): Reply => {
-    const held = taken(name, vm.forwards);
-
-    return held === undefined ? booted(vm) : inUse(held);
   };
 
   const remove = (name: string): Reply => {
@@ -252,10 +207,7 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
         return { stdout: JSON.stringify(record(name, vm)) };
       }
 
-      case "update": {
-        return update(vm, args);
-      }
-
+      case "update":
       case "resize": {
         vm.sizes = sized(vm, args);
 
@@ -263,7 +215,9 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
       }
 
       case "start": {
-        return start(name, vm);
+        vm.state = "running";
+
+        return {};
       }
 
       case "stop": {
@@ -305,7 +259,7 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
   });
 
   const orphanVmm = (name: string) => {
-    vms.set(name, { state: "created", forwards: [] });
+    vms.set(name, { state: "created" });
     unrecorded.add(name);
   };
 
@@ -357,7 +311,6 @@ export const prepared = (
 
     const settings: Settings = {
       prefix,
-      publishAddress: "100.64.0.10",
       ramBudgetMib: 4096,
       stateDir,
     };

@@ -28,7 +28,7 @@ cb exec "$id" -- sh -c 'cat "$CLANKERBOX_ROOT/marker"'
 ```
 
 The recipe prints `web-recipe` through the first `cat`. The machine has a
-`hostKey` and snapshot origin. The other machine sees no marker. The operation
+snapshot origin. The other machine sees no marker. The operation
 reports publication under the same name. The first machine still prints
 `private` after the rebuild, deletion and restart.
 
@@ -55,11 +55,23 @@ Use the commands above up to the point each check needs. For a fresh run, build
 | Unasked stop | `fault.sh "$RUN" drift fixed-1 "$id"` on a running machine on fixed | After a recheck, `failed` with `unasked` stopped. No restart until asked. |
 | Late make | `fault.sh "$RUN" land-late fixed-1` just before `create --json` | The failed create's machine reads `missing`. Look for `landed`, then deletion of the same instance in `runtime-calls.txt`. |
 | Restart mid-create | See the skill's Faults section | See its table. |
-| SSH config sync | `cb machines` | `$(cat "$RUN/home")/.ssh/clankerbox` has the one block `Host *.cbx`. |
-| Host key | `cb ssh-known-hosts "$id" app.example` | Prints `app.example <hostKey>`. |
 | Exec | `printf 'a\0b' > "$RUN/input"`, then `cb exec "$id" --stdin --cwd /tmp --env TOKEN=t -- sh -c 'cat; echo "$TOKEN" >&2; exit 3' < "$RUN/input" > "$RUN/output"`. Repeat with `--json`. Then `cb stop "$id"` and `cb exec "$id" --json -- true`. | Exit 3, `cmp "$RUN/input" "$RUN/output"` succeeds and stderr prints `t`. JSON lines carry base64 stdout and stderr, then `Exited` with code 3. On a stopped machine, `WrongState`. |
 | Shared terminals | `term=$(cb terminal run "$id" -- sh -c 'read line; echo "$line"; exit 17')`, `cb terminal inspect "$id" "$term"`, `cb terminal send "$id" "$term" "$(printf 'done\r')"`, then `cb terminal follow "$id" "$term" --timeout-ms 5000`. | Follow exits 0. Its JSON has `exit.code` 17 and a base64 PTY tail. Repeat with `--max-bytes 1`: the gap counts skipped bytes. |
 | Files | `remote=$(cb exec "$id" -- sh -ec 'echo "$CLANKERBOX_ROOT/report"')`, `printf 'a\0b' > "$RUN/input"`, `cb file upload "$id" "$RUN/input" "$remote"`, then `cb file download "$id" "$remote" "$RUN/output"`. Try `cb file download "$id" "$remote.missing" "$RUN/output"` too. | The missing source fails. `cmp "$RUN/input" "$RUN/output"` still succeeds. |
 | Machine labels | `cb machines --label app=web`, then `--label app=api` | The first list includes the tagged machine. The second omits it. |
 
-The fake has no sshd. See `ssh.test.ts` for `ssh` and `ssh-proxy`.
+## Forward a guest port
+
+`cb.sh` buffers output until the command exits. In another shell, use the
+run's HOME and the built CLI directly so you can see which port it chose.
+
+```sh
+cli() { HOME=$(cat "$RUN/home") env -u XDG_CONFIG_HOME node apps/cli/dist/clankerbox.mjs "$@"; }
+cli exec "$id" -- "$(command -v node)" -e 'const server = require("node:http").createServer((_, res) => res.end("ok")); server.listen(0, "127.0.0.1", () => console.log(server.address().port))' &
+```
+
+Pass the printed guest port to `cli forward "$id" PORT` in the foreground.
+Run `curl http://ADDRESS/` against the address it prints and expect `ok`.
+Ctrl-C ends the forward, not the service. Stop the machine to end the exec.
+For WebSocket checks, use a browser with a fresh profile and no fleet credentials.
+The fake shares the host’s network; only a real VM proves isolation.

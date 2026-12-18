@@ -3,7 +3,6 @@ import { Deferred, Effect, Layer } from "effect";
 import { HttpClient } from "effect/http";
 
 import { fakeBoat, image } from "./fake-boat.ts";
-import { suitePorts } from "./port-slot.ts";
 import { startHostOver } from "./support.ts";
 
 export const startBoatHost = (dir: string) =>
@@ -28,9 +27,8 @@ export const startBoatHost = (dir: string) =>
       )
     ).pipe(Layer.provide(NodeHttpClient.layerNodeHttp));
 
-    const host = yield* startHostOver(dir, () => fake.layer, {
+    const host = yield* startHostOver(dir, fake.layer, {
       id: "boat",
-      ports: suitePorts.rented,
       bases: new Map([["ubuntu", image]]),
       http,
     });

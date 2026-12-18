@@ -41,21 +41,17 @@ const tartAdapter = Effect.gen(function* () {
 
 const facetsOf = (runtime: Interface) => ({
   traits: runtime.traits,
-
-  reach: runtime.reach._tag,
   admits: runtime.admission !== undefined,
 });
 
 const presetFacets = (preset: Preset) => ({
   traits: preset.traits,
-
-  reach: preset.relayed ? "relayed" : "published",
   admits: preset.admit !== undefined,
 });
 
 describe("the fake runtime's presets", () => {
   it.effect(
-    "are shaped as the smolvm and Tart adapters are, traits, reach and facets",
+    "match the traits and admission of the smolvm and Tart adapters",
     () =>
       Effect.gen(function* () {
         const adapters = {

@@ -18,8 +18,7 @@
   "type": "module",
   "exports": {
     "./testing": "./tests/support.ts",
-    "./testing/boat": "./tests/fake-boat.ts",
-    "./testing/port-slot": "./tests/port-slot.ts"
+    "./testing/boat": "./tests/fake-boat.ts"
   },
   "publishConfig": {
     "exports": {

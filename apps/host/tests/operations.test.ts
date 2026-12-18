@@ -3,7 +3,7 @@ import { Duplex } from "node:stream";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
-import type { Report, Step } from "@clankerbox/host-contract";
+import type { Step } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import { layer } from "@effect/vitest";
@@ -25,7 +25,6 @@ import {
   stat,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
 import {
   Deferred,
   Duration,
@@ -35,7 +34,6 @@ import {
   FileSystem,
   Function,
   Logger,
-  Ref,
   Scope,
   Stream,
 } from "effect";
@@ -45,13 +43,9 @@ import { expect } from "vite-plus/test";
 import { Handle } from "../src/runtime.ts";
 import { fakeRuntime } from "./fake-runtime.ts";
 import {
-  firstPort,
-  relayPorts,
   runner,
   ref,
   copyRef,
-  reached,
-  portIn,
   keptByRuntime,
   publishing,
   stored,
@@ -65,19 +59,11 @@ import {
   counted,
   capturing,
   errorOf,
-  portOf,
   locked,
 } from "./operations-kit.ts";
 import type { Runner } from "./operations-kit.ts";
 import { initialSizes, grownSizes } from "./sizes.ts";
-import {
-  accepts,
-  holding,
-  hostKeySetup,
-  pause,
-  roundTrip,
-  strangerBinds,
-} from "./support.ts";
+import { pause } from "./support.ts";
 
 const refusedUpgrade = new Internal({ message: "client declined upgrade" });
 
@@ -468,10 +454,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a report never collected is forgotten once a later step on its machine is accepted, and frees its port",
+    "a report never collected is forgotten once a later step on its machine is accepted",
     () =>
       Effect.gen(function* () {
-        const host = yield* runner({ ports: 1 });
+        const host = yield* runner();
         const make = delivery(makes("one"));
 
         yield* deliver(host, make);
@@ -485,10 +471,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           2
         );
 
-        const next = yield* finished(host, makes("two"));
-
         expect((yield* host.operations.wait(make.id)).status).toBe("absent");
-        expect([next.status, portOf(next)]).toStrictEqual(["done", firstPort]);
       })
   );
 
@@ -499,7 +482,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const host = yield* runner();
 
       const { id, setup } = yield* Effect.suspend(() => {
-        const held: Setup = { script: hostKeySetup };
+        const held: Setup = { script: "true\n" };
         const operation = delivery(makes("dev", { setup: held }));
 
         return Effect.as(deliver(host, operation), {
@@ -530,51 +513,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         outcome: {},
       });
       expect(other.operations.boot).not.toBe(host.operations.boot);
-    })
-  );
-
-  it.effect("a port is picked at accept, and is in the first report", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
-      const { entered, release } = host.fake.holdNext("create");
-      const operation = delivery(makes("dev"));
-      const report = yield* deliver(host, operation);
-
-      yield* entered;
-      yield* release;
-
-      const done = yield* ended(host, operation.id);
-
-      const endpoint = { host: "127.0.0.1", port: firstPort };
-
-      expect(report.outcome).toStrictEqual({ endpoint });
-      expect(done.outcome).toMatchObject({ endpoint });
-    })
-  );
-
-  it.effect("a port skips those given, and those of makes in flight", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
-
-      host.fake.holdNext("create");
-
-      const first = yield* deliver(host, delivery(makes("one")));
-
-      const second = yield* deliver(
-        host,
-        delivery(makes("two", { taken: [firstPort + 1, firstPort + 3] }))
-      );
-
-      const third = yield* deliver(
-        host,
-        delivery(makes("three", { taken: [firstPort + 1, firstPort + 3] }))
-      );
-
-      expect([first, second, third].map(portOf)).toStrictEqual([
-        firstPort,
-        firstPort + 2,
-        firstPort + 4,
-      ]);
     })
   );
 
@@ -616,148 +554,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a make gives the runtime the port it reports, from a base or a build copy",
-    () =>
-      Effect.gen(function* () {
-        const given: Array<readonly [string, string, number]> = [];
-
-        const host = yield* runner({
-          runtime: (fake) => ({
-            ...fake,
-            make: (machine, origin, port) =>
-              Effect.andThen(
-                Effect.sync(() =>
-                  given.push([machine.name, origin._tag, port])
-                ),
-                fake.make(machine, origin, port)
-              ),
-          }),
-        });
-
-        const dev = yield* finished(host, makes("dev"));
-        yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
-
-        yield* finished(host, publishing);
-
-        const created = yield* finished(
-          host,
-          makes("web", {
-            taken: [firstPort],
-            source: {
-              _tag: "copy",
-              copy: copyRef("build"),
-            },
-          })
-        );
-
-        expect([dev, created].map(portOf)).toStrictEqual([
-          firstPort,
-          firstPort + 1,
-        ]);
-        expect(given).toStrictEqual([
-          ["dev", "image", firstPort],
-          ["web", "copy", firstPort + 1],
-        ]);
-      })
-  );
-
-  it.effect("a make that failed frees its port", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
-
-      host.fake.failNext("create", new Internal({ message: "no disk" }));
-
-      const failed = yield* finished(host, makes("one"));
-      const next = yield* deliver(host, delivery(makes("two")));
-
-      expect(errorOf(failed)).toStrictEqual(["failed", "Internal"]);
-      expect(portOf(failed)).toBe(firstPort);
-      expect(portOf(next)).toBe(firstPort);
-    })
-  );
-
-  it.effect("a make cut short frees its port", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
-      const { entered } = host.fake.holdNext("create");
-      const operation = delivery(makes("one"));
-
-      yield* deliver(host, operation);
-      yield* entered;
-      yield* host.operations.cancel(operation.id);
-
-      const cancelled = yield* ended(host, operation.id);
-      const next = yield* deliver(host, delivery(makes("two")));
-
-      expect(cancelled.status).toBe("cancelled");
-      expect(portOf(next)).toBe(firstPort);
-    })
-  );
-
-  it.effect(
-    "a make keeps its port until it is collected, as its row may not have it yet",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner();
-        const operation = delivery(makes("one"));
-
-        yield* deliver(host, operation);
-        yield* ended(host, operation.id);
-
-        const second = yield* deliver(host, delivery(makes("two")));
-
-        yield* host.operations.collect(operation.id);
-
-        const third = yield* deliver(host, delivery(makes("three")));
-
-        expect(portOf(second)).toBe(firstPort + 1);
-        expect(portOf(third)).toBe(firstPort);
-      })
-  );
-
-  it.effect(
-    "collecting a failed make leaves its old port to the make that took it since",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner();
-
-        host.fake.failNext("create", new Internal({ message: "no disk" }));
-
-        const failed = delivery(makes("one"));
-
-        yield* deliver(host, failed);
-        yield* ended(host, failed.id);
-
-        host.fake.holdNext("create");
-
-        const taken = yield* deliver(host, delivery(makes("two")));
-
-        yield* host.operations.collect(failed.id);
-
-        const next = yield* deliver(host, delivery(makes("three")));
-
-        expect(portOf(taken)).toBe(firstPort);
-        expect(portOf(next)).toBe(firstPort + 1);
-      })
-  );
-
-  it.effect(
-    "a host with no free port reports Capacity, so the control plane moves the create on",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ ports: 1 });
-        const operation = delivery(makes("dev", { taken: [firstPort] }));
-
-        const report = yield* deliver(host, operation);
-        const again = yield* host.operations.wait(operation.id);
-
-        expect(errorOf(again)).toStrictEqual(["failed", "Capacity"]);
-        expect(report.outcome).toStrictEqual({});
-        expect(host.fake.calls).toStrictEqual([]);
-      })
-  );
-
-  it.effect(
     "a stale operator base binding refuses a make before admission",
     () =>
       Effect.gen(function* () {
@@ -772,96 +568,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(refused.error?._tag).toBe("NotOffered");
         expect(host.fake.calls).toStrictEqual([]);
-      })
-  );
-  it.effect("a bind that fails reports the failure, and makes nothing", () =>
-    Effect.gen(function* () {
-      const host = yield* runner({
-        binds: () => Effect.fail(new Internal({ message: "bind refused" })),
-      });
-
-      const operation = delivery(makes("dev"));
-
-      yield* deliver(host, operation);
-
-      const report = yield* ended(host, operation.id);
-
-      expect(errorOf(report)).toStrictEqual(["failed", "Internal"]);
-      expect(report.error?.message).not.toContain("bind refused");
-      expect(host.fake.calls).toStrictEqual([]);
-    })
-  );
-
-  it.effect(
-    "a make that can't pick a port still cuts short the step it follows",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ ports: 1 });
-
-        yield* finished(host, makes("dev"));
-
-        const { entered, release } = host.fake.holdNext("stop", {
-          runsOn: true,
-        });
-
-        const stopping = delivery({ _tag: "stop", machine: ref("dev") }, 2);
-
-        const making = delivery(makes("dev", { taken: [firstPort] }), 3);
-
-        yield* deliver(host, stopping);
-        yield* entered;
-        yield* deliver(host, making);
-        yield* pause;
-
-        expect(host.fake.calls).toContain("stop dev");
-        expect(yield* stillRunning(host, making.id)).toBe(true);
-
-        yield* release;
-
-        expect(errorOf(yield* ended(host, making.id))).toStrictEqual([
-          "failed",
-          "Capacity",
-        ]);
-      })
-  );
-
-  it.effect(
-    "a delivery whose caller leaves during the pick still runs once, and sending it again answers that operation",
-    () =>
-      Effect.gen(function* () {
-        const binding = yield* Deferred.make<undefined>();
-        const go = yield* Deferred.make<undefined>();
-        const held = yield* Ref.make(true);
-
-        const host = yield* runner({
-          binds: () =>
-            Effect.flatMap(Ref.getAndSet(held, false), (hold) =>
-              hold
-                ? Effect.andThen(
-                    Deferred.succeed(binding, undefined),
-                    Effect.as(Deferred.await(go), true)
-                  )
-                : Effect.succeed(true)
-            ),
-        });
-
-        const operation = delivery(makes("dev"));
-        const leaving = yield* Effect.forkChild(deliver(host, operation));
-
-        yield* Deferred.await(binding);
-
-        const left = yield* Effect.forkChild(Fiber.interrupt(leaving));
-
-        yield* Deferred.succeed(go, undefined);
-        yield* Fiber.join(left);
-
-        const sent = yield* deliver(host, operation);
-
-        expect([
-          (yield* ended(host, operation.id)).status,
-          sent.outcome.endpoint?.port,
-          counted(host.fake.calls, "create dev"),
-        ]).toStrictEqual(["done", firstPort, 1]);
       })
   );
 
@@ -940,54 +646,42 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a start admits a VM the runtime holds stopped beside the machines that run, and not one it holds running, whose VM holds its port",
+    "a start reserves RAM for stopped machines but not those already running",
     () =>
       Effect.gen(function* () {
         const host = yield* runner({ ramBudgetMib: 1024 });
 
-        const dev = ref("dev", reached(firstPort));
-        const other = ref("other", reached(firstPort + 1));
+        const dev = ref("dev");
+        const other = ref("other");
 
-        yield* finished(
-          host,
-          makes("dev", { setup: { script: hostKeySetup } })
-        );
+        yield* finished(host, makes("dev"));
         yield* finished(host, { _tag: "stop", machine: dev }, 2);
-        yield* finished(
-          host,
-          makes("other", { setup: { script: hostKeySetup } })
-        );
+        yield* finished(host, makes("other"));
 
-        const [refused, started] = yield* Effect.scoped(
-          Effect.andThen(
-            holding(portIn(other)),
-            Effect.all([
-              finished(
-                host,
-                {
-                  _tag: "start",
-                  machine: dev,
-                  machines: [other],
-                },
-                3
-              ),
-              finished(
-                host,
-                {
-                  _tag: "start",
-                  machine: other,
-                  machines: [dev],
-                },
-                2
-              ),
-            ])
-          )
-        );
+        const [refused, started] = yield* Effect.all([
+          finished(
+            host,
+            {
+              _tag: "start",
+              machine: dev,
+              machines: [other],
+            },
+            3
+          ),
+          finished(
+            host,
+            {
+              _tag: "start",
+              machine: other,
+              machines: [dev],
+            },
+            2
+          ),
+        ]);
 
         expect(errorOf(refused)).toStrictEqual(["failed", "Capacity"]);
         expect(host.fake.machines.get("dev")?.state).toBe("stopped");
         expect(started.status).toBe("done");
-        expect(started.outcome.hostKey).toContain("ssh-ed25519");
         expect(host.fake.activations.map(({ action }) => action)).toStrictEqual(
           ["createMachine", "createMachine", "startMachine"]
         );
@@ -1027,56 +721,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
         expect(host.fake.calls).not.toContain("exec dev");
         expect(host.fake.calls).not.toContain("exec other");
-      })
-  );
-
-  it.effect(
-    "a machine from a snapshot installs the step's keys without changing the builder",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner();
-
-        const secondKey =
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISecondKey second";
-
-        const keysOf = (name: string) =>
-          path.join(
-            host.fake.root(name) ?? "",
-            "home",
-            "admin",
-            ".ssh",
-            "authorized_keys"
-          );
-
-        yield* finished(
-          host,
-          makes("builder", { setup: { script: hostKeySetup } })
-        );
-        yield* finished(host, { _tag: "stop", machine: ref("builder") }, 2);
-        yield* finished(host, {
-          _tag: "publish",
-          machine: ref("builder"),
-          copy: copyRef("built"),
-        });
-
-        const authorizedKeys = `${operatorKey}\n\n${secondKey}\n`;
-
-        const created = yield* finished(
-          host,
-          makes("dev", {
-            source: {
-              _tag: "copy",
-              copy: copyRef("built"),
-            },
-            authorizedKeys,
-          })
-        );
-
-        const installed = `\n${operatorKey}\n\n${secondKey}\n`;
-
-        expect(created.status).toBe("done");
-        expect(yield* exists(keysOf("builder"))).toBe(false);
-        expect(yield* read(keysOf("dev"))).toBe(installed);
       })
   );
 
@@ -1386,20 +1030,25 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     })
   );
 
-  it.effect("a step whose setup fails leaves the VM for its undo", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
+  it.effect(
+    "a failed setup leaves the VM and reports its handle for undo",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* runner();
 
-      const report = yield* finished(
-        host,
-        makes("dev", { setup: { script: "exit 3" } })
-      );
+        const report = yield* finished(
+          host,
+          makes("dev", { setup: { script: "exit 3" } })
+        );
 
-      expect(report.status).toBe("failed");
-      expect(report.error?._tag).toBe("ScriptFailed");
-      expect(host.fake.machines.has("dev")).toBe(true);
-      expect(host.fake.calls).not.toContain("delete dev");
-    })
+        expect(report.status).toBe("failed");
+        expect(report.error?._tag).toBe("ScriptFailed");
+        expect(host.fake.machines.has("dev")).toBe(true);
+        expect(report.outcome.handle).toBe(
+          host.fake.machines.get("dev")?.handle
+        );
+        expect(host.fake.calls).not.toContain("delete dev");
+      })
   );
 
   it.effect(
@@ -1560,10 +1209,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const state = (file: string) =>
           rootOf(host, `var/lib/clankerbox/${file}`);
 
-        yield* finished(
-          host,
-          makes("dev", { setup: { script: hostKeySetup } })
-        );
+        yield* finished(host, makes("dev"));
         const events = rootOf(host, "events");
         const refuse = rootOf(host, "refuse");
 
@@ -1665,26 +1311,34 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("a start runs its hook with the original identity", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
+  it.effect(
+    "a start verifies identity even without a hook, and runs a hook as the original instance",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* runner();
 
-      yield* finished(host, makes("dev", { setup: { script: hostKeySetup } }));
-      yield* guestHook(
-        host,
-        "start",
-        [
-          'test "$(cat "$CLANKERBOX_ROOT/var/lib/clankerbox/instance")" = dev-instance',
-          'echo started >"$CLANKERBOX_ROOT/started"',
-        ].join("\n")
-      );
+        yield* finished(host, makes("dev"));
+        yield* identified(host, "sibling-instance");
+        expect((yield* finished(host, starting, 2)).error).toMatchObject({
+          _tag: "GuestUnavailable",
+          reason: "identity",
+        });
 
-      const report = yield* finished(host, starting, 2);
+        yield* identified(host);
+        yield* guestHook(
+          host,
+          "start",
+          [
+            'test "$(cat "$CLANKERBOX_ROOT/var/lib/clankerbox/instance")" = dev-instance',
+            'echo started >"$CLANKERBOX_ROOT/started"',
+          ].join("\n")
+        );
 
-      expect(report.status).toBe("done");
-      expect(report.outcome.hostKey).toContain("ssh-ed25519");
-      expect(yield* read(rootOf(host, "started"))).toBe("started\n");
-    })
+        const report = yield* finished(host, starting, 3);
+
+        expect(report.status).toBe("done");
+        expect(yield* read(rootOf(host, "started"))).toBe("started\n");
+      })
   );
 
   for (const step of [
@@ -2053,7 +1707,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a make from a build identifies, installs keys and prepares, and reports the host key",
+    "a working machine gets a fresh identity and starts, but a derived builder skips the hook",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
@@ -2061,10 +1715,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const guest = (file: string) =>
           path.join(host.fake.root("dev") ?? "", file);
 
-        yield* finished(
-          host,
-          makes("builder", { setup: { script: hostKeySetup } })
-        );
+        yield* finished(host, makes("builder"));
 
         const root = host.fake.root("builder") ?? "";
         const hook = path.join(root, "etc/clankerbox/start");
@@ -2092,10 +1743,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         expect(builder.status).toBe("done");
+        expect(builder.outcome.prepared).toBe(true);
         expect(
           yield* exists(path.join(host.fake.root("derived") ?? "", "started"))
         ).toBe(false);
-        host.fake.calls.length = 0;
 
         const report = yield* finished(
           host,
@@ -2104,17 +1755,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               _tag: "copy",
               copy: copyRef("built"),
             },
-            authorizedKeys: `${operatorKey}\n`,
           })
         );
 
-        const shown = yield* read(guest("etc/ssh/ssh_host_ed25519_key.pub"));
-
         expect(report.status).toBe("done");
         expect(report.outcome.prepared).toBe(true);
-        expect(report.outcome.hostKey).toBe(
-          shown.trim().split(" ").slice(0, 2).join(" ")
-        );
         expect(yield* read(guest("var/lib/clankerbox/machine-id"))).toBe(
           "dev\n"
         );
@@ -2125,9 +1770,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(
           (yield* stat(guest("var/lib/clankerbox/clankermux"))).mode & 0o777
         ).toBe(0o755);
-        expect(yield* read(guest("home/admin/.ssh/authorized_keys"))).toContain(
-          operatorKey
-        );
         expect(yield* read(guest("var/lib/clankerbox/instance"))).toBe(
           "dev-instance\n"
         );
@@ -2135,7 +1777,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a make with a setup prepares the base first, then runs the setup as the login user with the step's keys",
+    "a builder prepares a base without SSH and runs setup as admin in its home",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
@@ -2144,42 +1786,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host,
           makes("dev", {
             setup: {
-              script:
-                '#!/bin/sh\necho "setup in $HOME with $(cat "$HOME/.ssh/authorized_keys" | grep -c ssh-)" >>"$CLANKERBOX_ROOT/calls"\n',
+              script: 'pwd >"$CLANKERBOX_ROOT/setup-cwd"\n',
             },
-            authorizedKeys: `${operatorKey}\n`,
           })
         );
 
-        const calls = yield* read(
-          path.join(host.fake.root("dev") ?? "", "calls")
+        const root = host.fake.root("dev") ?? "";
+        expect(yield* read(path.join(root, "setup-cwd"))).toBe(
+          `${path.join(root, "home/admin")}\n`
         );
-
-        expect(report.status).toBe("done");
-        expect(calls.split("\n").filter((line) => line !== "")).toStrictEqual([
-          "apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update",
-          "apt-get -o Acquire::Retries=5 install -y --no-install-recommends openssh-server sudo perl libnss-myhostname",
-          "useradd -m -s /bin/bash -U admin",
-          expect.stringMatching(/^perl /u),
-          `setup in ${path.join(host.fake.root("dev") ?? "", "home/admin")} with 1`,
-        ]);
-      })
-  );
-
-  it.effect(
-    "a builder reports preparation complete without a working machine start",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner();
-
-        const report = yield* finished(
-          host,
-          makes("dev", { setup: { script: hostKeySetup } })
+        expect(yield* exists(path.join(root, "etc/ssh"))).toBe(false);
+        expect(yield* exists(path.join(root, "home/admin/.ssh"))).toBe(false);
+        expect(yield* read(path.join(root, "calls"))).not.toContain(
+          "openssh-server"
         );
-
         expect(report.status).toBe("done");
-        expect(report.outcome.prepared).toBe(true);
-        expect(report.outcome.hostKey).toBeUndefined();
       })
   );
 });
@@ -2345,182 +1966,21 @@ layer(NodeServices.layer)((it) => {
   );
 });
 
-const restarted = (name: string, made: Report, port: number) =>
-  ref(name, {
-    ...reached(port),
-    ...(made.outcome.handle === undefined
-      ? {}
-      : { handle: made.outcome.handle }),
-  });
-
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-  it.effect(
-    "a make on a relayed runtime holds its port from the pick, so a program that binds it during the boot is refused and the machine ends reachable there, and a port another program holds is skipped",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ relayed: true });
+  it.effect("a start of a machine the runtime no longer has is refused", () =>
+    Effect.gen(function* () {
+      const host = yield* runner();
+      const ghost = ref("ghost");
 
-        const skipped = yield* Effect.scoped(
-          Effect.andThen(holding(relayPorts), finished(host, makes("dev")))
-        );
+      const refused = yield* finished(host, {
+        _tag: "start",
+        machine: ghost,
+        machines: [],
+      });
 
-        const { release, entered } = host.fake.holdNext("create");
-        const making = delivery(makes("app"));
-        const accepted = yield* deliver(host, making);
-
-        yield* entered;
-
-        const duringBoot = yield* strangerBinds(portOf(accepted) ?? 0);
-
-        yield* release;
-
-        const made = yield* ended(host, making.id);
-
-        expect([duringBoot, made.status]).toStrictEqual([false, "done"]);
-        expect([skipped.status, portOf(skipped), portOf(made)]).toStrictEqual([
-          "done",
-          relayPorts + 1,
-          relayPorts,
-        ]);
-        expect(yield* roundTrip(relayPorts, "to the guest")).toBe(
-          "to the guest"
-        );
-        expect(
-          host.fake.calls.filter((call) => call.startsWith("relay"))
-        ).toStrictEqual(["relay dev", "relay app"]);
-      })
+      expect(errorOf(refused)).toStrictEqual(["failed", "Missing"]);
+    })
   );
-
-  it.effect(
-    "a make that fails natively opens no relay, and a made machine's relay stays through a stop and a failed delete, and ends once the delete is done",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ relayed: true });
-
-        host.fake.failNext("create", new Internal({ message: "no disk" }));
-
-        const failed = yield* finished(host, makes("dev"));
-
-        const made = yield* finished(
-          host,
-          makes("app", { taken: [relayPorts] })
-        );
-
-        const app = ref("app", reached(portOf(made) ?? 0));
-
-        yield* finished(host, { _tag: "stop", machine: app }, 2);
-
-        const stopped = yield* accepts(portIn(app));
-
-        host.fake.failNext("delete", new Internal({ message: "EBUSY" }));
-
-        const kept = yield* finished(host, { _tag: "remove", machine: app }, 3);
-
-        const keptListening = yield* accepts(portIn(app));
-
-        const removed = yield* finished(
-          host,
-          { _tag: "remove", machine: app },
-          4
-        );
-
-        expect([
-          failed.status,
-          yield* accepts(portOf(failed) ?? 0),
-          stopped,
-          kept.status,
-          keptListening,
-          removed.status,
-          yield* accepts(portIn(app)),
-        ]).toStrictEqual([
-          "failed",
-          false,
-          true,
-          "failed",
-          true,
-          "done",
-          false,
-        ]);
-      })
-  );
-
-  it.effect(
-    "a start on a host restarted since the make listens on its row's port before the runtime starts it, and moves a machine whose port another program holds to a free one no other machine of the host holds, answering that endpoint",
-    () =>
-      Effect.gen(function* () {
-        const before = yield* runner({ relayed: true });
-        const dev = yield* finished(before, makes("dev"));
-
-        const app = yield* finished(
-          before,
-          makes("app", { taken: [relayPorts] })
-        );
-
-        const host = yield* runner({ relayed: true, fake: before.fake });
-
-        const opening = delivery({
-          _tag: "start",
-          machine: restarted("dev", dev, relayPorts + 5),
-          machines: [],
-        });
-
-        const { release, entered } = host.fake.holdNext("start");
-
-        yield* deliver(host, opening);
-        yield* entered;
-
-        const listening = yield* accepts(relayPorts + 5);
-
-        yield* release;
-
-        const other = ref("other", reached(relayPorts + 2));
-        const blocked = restarted("app", app, relayPorts + 6);
-
-        const moved = yield* Effect.scoped(
-          Effect.andThen(
-            holding(portIn(blocked)),
-            finished(host, {
-              _tag: "start",
-              machine: blocked,
-              machines: [other],
-            })
-          )
-        );
-
-        expect([
-          listening,
-          (yield* ended(host, opening.id)).status,
-        ]).toStrictEqual([true, "done"]);
-        expect([moved.status, moved.outcome.endpoint]).toStrictEqual([
-          "done",
-          { host: "127.0.0.1", port: relayPorts + 3 },
-        ]);
-        expect(yield* roundTrip(relayPorts + 3, "moved")).toBe("moved");
-        expect(yield* accepts(portIn(other))).toBe(false);
-        expect(host.fake.calls).toContain("start app");
-      })
-  );
-
-  it.effect(
-    "a start of a machine the runtime no longer has is refused before its relay listens",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ relayed: true });
-        const ghost = ref("ghost", reached(relayPorts + 6));
-
-        const refused = yield* finished(host, {
-          _tag: "start",
-          machine: ghost,
-          machines: [],
-        });
-
-        expect(errorOf(refused)).toStrictEqual(["failed", "Missing"]);
-        expect(yield* accepts(portIn(ghost))).toBe(false);
-      })
-  );
-});
-
-layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
     "a machine whose search fails reads unknown, and every other machine on its host reads as it is",
     () =>

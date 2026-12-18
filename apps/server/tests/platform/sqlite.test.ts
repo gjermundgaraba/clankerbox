@@ -65,7 +65,6 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   diskGiB: 10,
   host: "linux",
   handle: undefined,
-  endpoint: undefined,
   desired: "running",
   state: "making.due",
   prepared: false,
@@ -74,7 +73,6 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   reservedMiB: undefined,
   source: { type: "base", name: "ubuntu", binding: "digest" },
   owner: undefined,
-  hostKey: undefined,
   undoneAt: undefined,
   labels: undefined,
   boots: 0,
@@ -373,12 +371,10 @@ layer(NodeServices.layer)((it) => {
           row("dev", {
             runtime: presets.tart.traits.runtime,
             handle: Handle.make("dev-handle"),
-            endpoint: { host: "127.0.0.1", port: 10_000 },
-            hostKey: "ssh-ed25519 AAAA",
             state: "made.failed",
             prepared: true,
             desired: "stopped",
-            error: new Internal({ message: "sshd didn't start" }),
+            error: new Internal({ message: "guest failed to start" }),
             resize: { cpu: 2, memoryMiB: 1024, diskGiB: 20 },
             platform: "macos",
           }),
@@ -405,7 +401,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "what a restart needs survives a reopen: leases, sequence numbers, a host's boot, copies",
+    "what a restart needs survives a reopen: leases, sequence numbers, operation boots, copies",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
@@ -415,14 +411,14 @@ layer(NodeServices.layer)((it) => {
           Effect.gen(function* () {
             yield* store.insertMachine(row("dev"));
             yield* insertCopy(store, snap);
-            yield* store.recordBoot("linux", "boot-1");
 
             return yield* begun(store, operation("dev"));
           })
         );
 
-        const [operations, conflict, later, boot, copies, machine] =
-          yield* withStore(stateDir, (store) =>
+        const [operations, conflict, later, copies, machine] = yield* withStore(
+          stateDir,
+          (store) =>
             Effect.gen(function* () {
               yield* store.insertMachine(row("other"));
 
@@ -430,17 +426,15 @@ layer(NodeServices.layer)((it) => {
                 yield* store.operationOn("machine", "dev"),
                 yield* beginning(store, operation("dev")),
                 yield* begun(store, operation("other")),
-                yield* store.hostBoot("linux"),
                 yield* store.copies,
                 yield* found(store, "dev"),
               ] as const;
             })
-          );
+        );
 
         expect(operations).toStrictEqual(Option.some(held));
         expect(conflict).toStrictEqual({ at: "busy", by: held });
         expect(later.sequence).toBeGreaterThan(held.sequence);
-        expect(boot).toStrictEqual(Option.some("boot-1"));
         expect(copies).toStrictEqual([snap]);
         expect(machine).toStrictEqual(row("dev"));
       })
@@ -539,7 +533,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  for (const id of [0, 0x63_62_78_7a]) {
+  for (const id of [0, 0x63_62_78_7b]) {
     it.effect(
       `a database with application ID ${id} is refused without erasing it`,
       () =>
@@ -613,34 +607,25 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect(
-    "machines on one host may hold any endpoint, which their host gives them, and a removed row frees its name",
-    () =>
-      Effect.gen(function* () {
-        const stateDir = yield* stateIn;
-        const endpoint = { host: "127.0.0.1", port: 10_000 };
+  it.effect("a removed row frees its name", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* stateIn;
 
-        const rows = yield* withStore(stateDir, (store) =>
-          Effect.gen(function* () {
-            yield* store.insertMachine(row("one", { endpoint }));
-            yield* store.insertMachine(row("two", { endpoint }));
-            yield* store.insertMachine(row("dev", { endpoint }));
-            yield* removing(store, "dev");
-            yield* store.insertMachine(row("dev", { endpoint }));
-            yield* store.insertMachine(row("gone"));
-            yield* removing(store, "gone");
-            yield* removing(store, "gone");
+      const rows = yield* withStore(stateDir, (store) =>
+        Effect.gen(function* () {
+          yield* store.insertMachine(row("dev"));
+          yield* removing(store, "dev");
+          yield* store.insertMachine(row("dev"));
+          yield* store.insertMachine(row("gone"));
+          yield* removing(store, "gone");
+          yield* removing(store, "gone");
 
-            return yield* store.machines;
-          })
-        );
+          return yield* store.machines;
+        })
+      );
 
-        expect(rows.map(({ name }) => name).toSorted()).toStrictEqual([
-          "dev",
-          "one",
-          "two",
-        ]);
-      })
+      expect(rows.map(({ name }) => name)).toStrictEqual(["dev"]);
+    })
   );
 
   it.effect(
@@ -650,7 +635,6 @@ layer(NodeServices.layer)((it) => {
         const stateDir = yield* stateIn;
 
         const before = row("dev", {
-          hostKey: "key",
           error: new Internal({ message: "earlier" }),
         });
 
@@ -670,7 +654,6 @@ layer(NodeServices.layer)((it) => {
                   next: {
                     ...given,
                     state: "made.settled",
-                    endpoint: { host: "127.0.0.1", port: 10_000 },
                     prepared: true,
                     error: undefined,
                   },
@@ -689,7 +672,6 @@ layer(NodeServices.layer)((it) => {
         const after = {
           ...before,
           state: "made.settled",
-          endpoint: { host: "127.0.0.1", port: 10_000 },
           prepared: true,
           error: undefined,
         } as const;
@@ -726,14 +708,12 @@ layer(NodeServices.layer)((it) => {
         diskGiB: 40,
         host: "mac",
         handle: Handle.make("abcd-handle"),
-        endpoint: { host: "127.0.0.1", port: 10_001 },
         desired: "stopped",
         state: "undoing.held",
         prepared: true,
         error: new NotFound({ message: "no copy snap", id: "snap" }),
         resize: expanded,
         source: { type: "snapshot", name: "web", copy: "snap" },
-        hostKey: "key",
         undoneAt: DateTime.makeUnsafe("2026-10-04T12:02:00Z"),
       } as const;
 
@@ -978,11 +958,10 @@ layer(NodeServices.layer)((it) => {
   it.effect("a finish frees the leases and writes the row, in one write", () =>
     Effect.gen(function* () {
       const stateDir = yield* stateIn;
-      const endpoint = { host: "127.0.0.1", port: 10_000 };
 
       const [operations, after, again] = yield* withStore(stateDir, (store) =>
         Effect.gen(function* () {
-          yield* store.insertMachine(row("dev", { endpoint }));
+          yield* store.insertMachine(row("dev"));
           yield* beginning(store, operation("dev"));
           yield* store.advance("machine", "dev", (given) => ({
             next: { ...given, state: "made.observing", prepared: true },
@@ -999,7 +978,7 @@ layer(NodeServices.layer)((it) => {
 
       expect(operations).toStrictEqual(Option.none());
       expect(after).toStrictEqual(
-        row("dev", { endpoint, state: "made.observing", prepared: true })
+        row("dev", { state: "made.observing", prepared: true })
       );
       expect(again.at).toBe("written");
     })
@@ -1304,40 +1283,6 @@ layer(NodeServices.layer)((it) => {
         );
         expect(other).toStrictEqual(Option.some(copy("other")));
         expect(none).toStrictEqual({ at: "absent" });
-      })
-  );
-
-  it.effect(
-    "a host's boot reads none until recorded, and the last one recorded after",
-    () =>
-      Effect.gen(function* () {
-        const stateDir = yield* stateIn;
-
-        const [before, first, second, other] = yield* withStore(
-          stateDir,
-          (store) =>
-            Effect.gen(function* () {
-              const unknown = yield* store.hostBoot("linux");
-
-              yield* store.recordBoot("linux", "boot-1");
-
-              const one = yield* store.hostBoot("linux");
-
-              yield* store.recordBoot("linux", "boot-2");
-
-              return [
-                unknown,
-                one,
-                yield* store.hostBoot("linux"),
-                yield* store.hostBoot("mac"),
-              ] as const;
-            })
-        );
-
-        expect(before).toStrictEqual(Option.none());
-        expect(first).toStrictEqual(Option.some("boot-1"));
-        expect(second).toStrictEqual(Option.some("boot-2"));
-        expect(other).toStrictEqual(Option.none());
       })
   );
 });

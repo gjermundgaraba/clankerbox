@@ -542,11 +542,29 @@ describe.runIf(live)("boat, against the real account", () => {
 
         expect(runtime.checkSize(initialSizes)).toBeUndefined();
 
-        const providerKey = (machine: Target) =>
-          Effect.map(
-            boat.sshKey(machine.handle, identity.publicKey),
-            ({ hostKey }) => hostKey.split(" ").slice(0, 2).join(" ")
+        const verifiedKey = Effect.fnUntraced(function* (machine: Target) {
+          const { status, stdout } = yield* probe(guest, {
+            machine,
+            argv: [
+              "cut",
+              "-d",
+              " ",
+              "-f1,2",
+              "/etc/ssh/ssh_host_ed25519_key.pub",
+            ],
+          });
+
+          expect(status).toStrictEqual({ _tag: "Exited", code: 0 });
+
+          const { hostKey } = yield* boat.sshKey(
+            machine.handle,
+            identity.publicKey
           );
+
+          expect(stdout.trim()).toBe(hostKey.split(" ").slice(0, 2).join(" "));
+
+          return stdout.trim();
+        });
 
         const source = {
           name: "ci",
@@ -554,11 +572,10 @@ describe.runIf(live)("boat, against the real account", () => {
           ...initialSizes,
         };
 
-        const made = yield* runtime.make(
-          source,
-          { _tag: "image", image: process.env["BOAT_BASE"] ?? "" },
-          10_022
-        );
+        const made = yield* runtime.make(source, {
+          _tag: "image",
+          image: process.env["BOAT_BASE"] ?? "",
+        });
 
         const ci: Target = { ...source, handle: made.handle };
 
@@ -568,8 +585,7 @@ describe.runIf(live)("boat, against the real account", () => {
         yield* prepareBase(guest, ci);
         yield* rotate(guest, ci);
 
-        const started = yield* prepare(guest, ci, "builder");
-        expect(started).toBe(yield* providerKey(ci));
+        const started = yield* verifiedKey(ci);
 
         const platform = yield* probe(guest, {
           machine: ci,
@@ -581,7 +597,7 @@ describe.runIf(live)("boat, against the real account", () => {
           /^Linux [^ ]+ (?:x86_64|aarch64)$/u
         );
         yield* finding(
-          `Boat ${runtime.version}, ${platform.stdout.trim()}: verified guest ${version} on ${ci.name} (${ci.instance}); the start script's host key matches /sshkey`
+          `Boat ${runtime.version}, ${platform.stdout.trim()}: verified guest ${version} on ${ci.name} (${ci.instance}); the guest's host key matches /sshkey`
         );
 
         const reconnected = yield* Effect.scoped(
@@ -605,7 +621,7 @@ describe.runIf(live)("boat, against the real account", () => {
         yield* runtime.stop(ci);
         yield* runtime.start(ci);
 
-        const warm = yield* prepare(guest, ci, "builder");
+        const warm = yield* verifiedKey(ci);
 
         yield* finding(
           `the guest verified after stop and start; kept the host key: ${warm === started}`
@@ -619,12 +635,11 @@ describe.runIf(live)("boat, against the real account", () => {
 
         yield* runtime.start(ci);
 
-        const cold = yield* prepare(guest, ci, "builder");
+        const cold = yield* verifiedKey(ci);
 
         yield* finding(
-          `a stopped resize to default reads ${resized.cpu} vCPUs and ${resized.memoryMiB} MiB; the start after it gave ${cold === started ? "the same" : "a new"} host key, which ${cold === (yield* providerKey(ci)) ? "equals" : "differs from"} /sshkey's`
+          `a stopped resize to default reads ${resized.cpu} vCPUs and ${resized.memoryMiB} MiB; the start after it gave ${cold === started ? "the same" : "a new"} host key matching /sshkey`
         );
-        expect(cold).toBe(yield* providerKey(ci));
 
         yield* runtime.stop(ci);
 
@@ -645,14 +660,10 @@ describe.runIf(live)("boat, against the real account", () => {
           ...grownSizes,
         };
 
-        const created = yield* runtime.make(
-          twin,
-          {
-            _tag: "copy",
-            copy: { ...build, handle: snapshot, ...grownSizes },
-          },
-          10_022
-        );
+        const created = yield* runtime.make(twin, {
+          _tag: "copy",
+          copy: { ...build, handle: snapshot, ...grownSizes },
+        });
 
         const copy: Target = { ...twin, handle: created.handle };
 
@@ -673,7 +684,8 @@ describe.runIf(live)("boat, against the real account", () => {
         yield* rotate(guest, copy);
         yield* newIdentity(guest, copy);
 
-        const copyKey = yield* prepare(guest, copy);
+        yield* prepare(guest, copy);
+        const copyKey = yield* verifiedKey(copy);
 
         const absent = yield* probe(guest, {
           machine: copy,
@@ -686,9 +698,9 @@ describe.runIf(live)("boat, against the real account", () => {
         );
 
         yield* finding(
-          `the new machine's start script key ${copyKey === (yield* providerKey(copy)) ? "equals" : "differs from"} /sshkey's, ${copyKey === started ? "the same as" : "unlike"} its source's`
+          `the new machine's key matches /sshkey and is ${copyKey === cold ? "the same as" : "unlike"} its source's`
         );
-        expect(copyKey).toBe(yield* providerKey(copy));
+        expect(copyKey).not.toBe(cold);
         yield* runtime.delete(copy);
 
         const gone = yield* runtime.find(ci);
@@ -739,11 +751,10 @@ describe.runIf(live)("boat, against the real account", () => {
           ...initialSizes,
         };
 
-        const made = yield* runtime.make(
-          source,
-          { _tag: "image", image: process.env["BOAT_BASE"] ?? "" },
-          10_022
-        );
+        const made = yield* runtime.make(source, {
+          _tag: "image",
+          image: process.env["BOAT_BASE"] ?? "",
+        });
 
         note("sandbox", made.handle);
 
