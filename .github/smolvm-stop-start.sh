@@ -37,8 +37,12 @@ finish() {
   echo "--- server log"; tail -30 "$dir/server.log"
 }
 
-sudo "$node" apps/host/dist/clankerbox-host.mjs --config "$dir/host.json" > "$dir/host.log" 2>&1 &
-host=$!
+start_host() {
+  sudo "$node" apps/host/dist/clankerbox-host.mjs --config "$dir/host.json" >> "$dir/host.log" 2>&1 &
+  host=$!
+}
+
+start_host
 start_server
 trap finish EXIT
 
@@ -108,6 +112,25 @@ wait_until_host_listed_up
 
 cb start "$first"
 test "$(cb exec "$first" -- cat /root/marker /workspace/marker)" = "$(printf 'root-marker\nworkspace-marker')"
+stop "$host"
+start_host
+wait_until_host_listed_up
+cb exec "$first" -- uname -smr
+cb exec "$first" -- cat /etc/os-release
+test "$(cb exec "$first" -- cat /var/lib/clankerbox/machine-id)" = "$first"
+test "$(cb exec "$first" -- sha256sum /var/lib/clankerbox/guest | cut -d ' ' -f 1)" = "$(cat apps/host/guests/linux-x64.sha256)"
+echo "Verified guest $(jq -r .version apps/host/package.json) after host reconnect"
+cb exec "$first" -- sh -c 'echo different > /var/lib/clankerbox/instance'
+if cb exec "$first" --json -- touch /root/unverified > "$dir/refusal.json"; then exit 1; fi
+jq -e '.error.tag == "GuestUnavailable" and .error.reason == "identity" and .error.retryable == false' "$dir/refusal.json"
+cb stop "$first"
+if cb start "$first" --json > "$dir/refusal.json"; then exit 1; fi
+jq -e '.error.tag == "GuestUnavailable" and .error.reason == "identity"' "$dir/refusal.json"
+sm() {
+  sudo env HOME="$state/smolvm" SMOLVM_DATA_DIR="$state/smolvm" SMOLVM_USAGE=0 "$prefix/smolvm" machine "$@"
+}
+native=$(sm ls --json | jq -er --arg id "$first" '.[] | .name | select(startswith("cbx-" + $id + "-"))')
+sm exec --name "$native" --user root -- sh -c 'test ! -e /root/unverified && test "$(cat /var/lib/clankerbox/instance)" = different'
 cb delete "$first"
 
 cb start "$second"
@@ -115,9 +138,6 @@ test "$(cb exec "$second" -- cat /root/marker)" = private
 echo "Two machines kept independent edits across snapshot replacement, deletion and restart"
 
 cb stop "$second"
-sm() {
-  sudo env HOME="$state/smolvm" SMOLVM_DATA_DIR="$state/smolvm" SMOLVM_USAGE=0 "$prefix/smolvm" machine "$@"
-}
 native=$(sm ls --json | jq -er --arg id "$second" '.[] | .name | select(startswith("cbx-" + $id + "-"))')
 vm=$(sm data-dir --name "$native")
 [[ "$vm" == "$state/"* ]]

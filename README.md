@@ -17,6 +17,7 @@ clankerbox gives people and coding agents persistent development machines. Build
 | The control plane comes back | It checks outstanding work by ID. If the builder still needed a setup script that was lost in the restart, the build fails rather than guessing or running setup twice. |
 | A host is unreachable | Its machines read `unknown`, phase `waiting`. A request on one stays saved, and its wait reads on as through an outage of the control plane, ending `Unavailable` once the host has been unreachable for two minutes; it acts when the host is back. |
 | A host restarts | Its VMs stay up. A step it held ends, and the control plane decides afresh from the VM's state. An `exec` through it fails `Unavailable` once the host's stop has ended its command in the guest, as a cut exec's is ended, and a request that reaches the host while it stops fails `Unavailable` at once, with nothing sent to its runtime; no connection holds the stop, one whose request never finishes arriving included. A create it held is undone. A smolvm host that starts, or whose create's boot is cut short or fails, removes the VM smolvm runs to seed an image for a machine's first boot when the smolvm call that ran it has ended. |
+| A guest cannot be verified | `GuestUnavailable` does not mean the disk is missing. Check the VM assignment (`identity`), guest and host versions (`version`), runtime access (`transport`) or guest startup (`not-ready`). A failed start leaves the disk in place. Stop and delete still work without the guest, skipping any hook they cannot verify. |
 | A snapshot build fails | The last successful snapshot stays available. Follow the build by operation ID to distinguish its result from the current name. |
 | A create fails | The control plane removes the VM, retrying on each recheck. A failed machine record remains for a day after removal unless you delete it sooner. |
 | A host has no room | The control plane looks for a host with access to the source and room for the requested size. It never queues a create. Only a definite capacity refusal before work begins permits another placement. After a terminal capacity failure, free resources and use a fresh request ID. |
@@ -25,11 +26,13 @@ Machines stay on the host that made them. [Shared snapshots](#share-snapshots) l
 
 The control plane is one instance over one SQLite file. Back up its state directory: it is the only record of what exists.
 
-**Fresh installations only.** The server refuses an incompatible database without migrating or erasing it. Before replacing an installation, save your work and remove its resources with the old installation. A new state directory does not import or clean up old resources. Anything left at a provider can still cost money.
+**Fresh installations only.** Do not upgrade hosts over existing machines. A disk made without the matching guest program cannot start or run commands through this host. The server refuses an incompatible database without migrating or erasing it. Before replacing an installation, save your work and remove its resources with the old installation. A new state directory does not import or clean up old resources. Anything left at a provider can still cost money.
 
 The npm packages are `@gjermundgaraba/clankerbox` (the CLI), `@gjermundgaraba/clankerbox-server`, `@gjermundgaraba/clankerbox-host`, and the TypeScript SDK `@gjermundgaraba/clankerbox-sdk`. All four share a version, and a control plane refuses a client or host of another `major.minor`, so install matching versions. `clankerbox hosts` shows such a host `incompatible`, with why under `PROBLEM`, as it does one that answers in another contract, and the control plane uses it for nothing: a create passes it over, saying why.
 
 ## Install
+
+The host package includes the guest program for Linux x86-64 and arm64 and macOS arm64. Neither the operator nor the guest needs Rust.
 
 Each package needs the Node release in `.node-version` or later. The CLI bundles everything it runs. The control plane and the host bundle the SDK, the host contract and the serving package, and install `effect`, `@effect/platform-node` and `@gjermundgaraba/effect-actions` from npm, plus `xstate` on the control plane and `@aws-sdk/client-s3` on the host. The SDK takes `effect`, `@effect/platform-node` and `@gjermundgaraba/effect-actions` as peers, from the program that uses it.
 
@@ -304,10 +307,12 @@ clankerbox capacity
 
 Setup runs once as `admin` in its home on a private builder. Linux holds the script in memory in `/dev/shm`. On macOS the interpreter reads a pipe at `/dev/fd/3`, so it must accept a non-seekable script. Neither platform saves the script in the snapshot. Anything the script writes to disk can reach every clone.
 
+Keep `/var/lib/clankerbox` for the host. Only a new disk gets a new identity and the matching guest executable. Each connection uses the runtime’s private VM agent or Boat’s pinned SSH session. The host checks the disk’s machine ID, instance and guest version on that connection before sending work. This catches misdirected commands, not a malicious guest administrator. The guest program opens no port.
+
 Before setup, clankerbox prepares the guest as root:
 
 - on smolvm and boat, it installs `openssh-server`, `sudo`, `perl` and `libnss-myhostname` with `apt-get`, creates `admin` where the image lacks it, and sets `PermitRootLogin no`. An image without `apt-get` is refused: build on a Debian or Ubuntu image;
-- on Tart, whose bases ship `admin`, it adds nothing of its own: each boot sets the clock and the resolvers (see Run a host);
+- on Tart, whose bases ship `admin`, it sets the clock and resolvers after verification on each boot (see Run a host);
 - it gives `admin` passwordless `sudo`, and installs each key of the server config's `authorizedKeys` that its `~/.ssh/authorized_keys` lacks, so the snapshot holds them.
 
 A setup that needs root uses `sudo`. It may:
@@ -432,7 +437,9 @@ program.pipe(
 - Track a machine change or build with `client.getOperation({ id })`. Inspect the current name with `client.getSnapshot({ id: "web" })`. The operation tells you whether your build published, even if a different build has since replaced it.
 - `client.execMachine({ id, argv, user, env, stdin, timeoutSeconds })` runs a command and answers `{ exitCode, output, truncated }`, with `mayStillRun` when a timeout's end couldn't be confirmed; `stdin` is a string. The client waits as long as the command runs, or `timeoutSeconds`, the host's 15 s for the end, the 10 s the control plane waits for a step under way on the machine, and the reply timeout. `client.listMachines()` lists every machine and takes `{ labels }` to filter by labels.
 
-## Release
+## Build and release
+
+Run `vp install` to install the workspace dependencies. Install `rustup` before building the host or running the app tests: both build the guest, using the toolchain in `rust-toolchain.toml`. Run `vp run guest` to build just the guest binaries. Packaging all three requires an Apple Silicon Mac. The guest takes its version from the host package at compile time.
 
 A pushed tag publishes. Bump the version of every published package, commit, tag `v<version>`, and push the tag. `.github/workflows/npm.yml` checks that the tag names that version, then publishes each package whose version npm doesn't have yet, through npm trusted publishing. A new package's first version is published by hand with `vp pm publish`, then trusted with `npm trust github <package> --repo <repo> --file npm.yml --allow-publish`, which confirms at a terminal and signs in through the browser.
 

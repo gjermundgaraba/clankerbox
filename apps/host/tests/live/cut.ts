@@ -3,7 +3,8 @@ import { Clock, Duration, Effect, Fiber, Logger, Schedule } from "effect";
 import { Hex } from "effect/encoding";
 
 import { markName, runCommand } from "../../src/exec.ts";
-import type { Interface as Runtime, Target } from "../../src/runtime.ts";
+import type { GuestRuntime } from "../../src/exec.ts";
+import type { Target } from "../../src/runtime.ts";
 
 const cutAfter = Duration.seconds(10);
 
@@ -58,7 +59,7 @@ export const ended = {
 };
 
 export const endsACutCommand = (
-  runtime: Runtime,
+  runtime: GuestRuntime,
   machine: Target,
   note: (line: string) => Effect.Effect<void>
 ) =>

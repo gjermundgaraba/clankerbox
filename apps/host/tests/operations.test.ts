@@ -9,6 +9,7 @@ import {
   Internal,
   Missing,
   readTimeout,
+  version,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Setup, Sizes } from "@gjermundgaraba/clankerbox-sdk";
@@ -21,7 +22,16 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
-import { Deferred, Effect, Exit, Fiber, Logger, Ref, Scope } from "effect";
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Logger,
+  Ref,
+  Scope,
+  Stream,
+} from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
@@ -990,7 +1000,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           argv: [
             "/bin/sh",
             "-c",
-            'printf "%s %s %s" "$CLANKERBOX_USER" "$TOKEN" "$(cat)"',
+            'printf "%s %s %s" "$CLANKERBOX_USER" "$TOKEN" "$(cat)"; printf " stderr" >&2; exit 23',
           ],
           user: "user",
           env: { TOKEN: "t-1" },
@@ -998,8 +1008,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         expect(executed).toStrictEqual({
-          exitCode: 0,
-          output: "user t-1 secret",
+          exitCode: 23,
+          output: "user t-1 secret stderr",
           truncated: false,
         });
       })
@@ -1631,6 +1641,10 @@ const identified = (host: Runner, instance = "dev-instance") =>
 
     yield* mkdir(path.dirname(file));
     yield* write(file, `${instance}\n`);
+    yield* write(
+      rootOf(host, "var/lib/clankerbox/initialized"),
+      `${instance}\n`
+    );
   });
 
 const hooksRun = (host: Runner) =>
@@ -1667,7 +1681,143 @@ const hooked = (step: LeavingStep, timeoutSeconds = 30): Step => ({
 });
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-  it.effect("a start sets the identity before running its hook", () =>
+  it.effect(
+    "only a matching disk gets the clock, start hook and subsequent commands, even on a running VM",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* runner({
+          runtime: (runtime) => ({
+            ...runtime,
+            settle: Effect.succeed({
+              argv: [
+                "/bin/sh",
+                "-c",
+                'echo clock >>"$CLANKERBOX_ROOT/events"; test ! -e "$CLANKERBOX_ROOT/refuse"',
+              ] as const,
+            }),
+          }),
+        });
+
+        const state = (file: string) =>
+          rootOf(host, `var/lib/clankerbox/${file}`);
+
+        yield* finished(
+          host,
+          makes("dev", { setup: { script: hostKeySetup } })
+        );
+        const events = rootOf(host, "events");
+        const refuse = rootOf(host, "refuse");
+
+        yield* guestHook(
+          host,
+          "start",
+          'echo start >>"$CLANKERBOX_ROOT/events"'
+        );
+        yield* guestHook(
+          host,
+          "new-identity",
+          'echo reset >>"$CLANKERBOX_ROOT/events"'
+        );
+
+        yield* finished(host, stopping, 2);
+        yield* identified(host, "sibling-instance");
+
+        const start = yield* finished(host, starting, 3);
+
+        expect(start.error).toMatchObject({
+          _tag: "GuestUnavailable",
+          reason: "identity",
+        });
+        expect(yield* read(state("instance"))).toBe("sibling-instance\n");
+        expect(yield* read(events)).toBe("clock\n");
+
+        yield* identified(host);
+        yield* write(refuse, "no");
+        expect((yield* finished(host, starting, 4)).status).toBe("failed");
+
+        yield* remove(refuse);
+        expect((yield* finished(host, starting, 5)).status).toBe("done");
+
+        yield* write(state("machine-id"), "sibling\n");
+
+        const exec = host.operations.exec({
+          machine: ref("dev"),
+          argv: ["/bin/sh", "-c", 'echo command >>"$CLANKERBOX_ROOT/events"'],
+        });
+
+        expect(yield* Effect.flip(exec)).toMatchObject({
+          _tag: "GuestUnavailable",
+          reason: "identity",
+        });
+        expect(yield* read(events)).toBe("clock\nclock\nclock\nstart\n");
+
+        yield* remove(state("guest"));
+        expect((yield* finished(host, starting, 6)).error).toMatchObject({
+          _tag: "GuestUnavailable",
+          reason: "transport",
+        });
+        expect(yield* exists(state("guest"))).toBe(false);
+        expect((yield* finished(host, hooked(removing), 7)).status).toBe(
+          "done"
+        );
+      })
+  );
+
+  it.effect(
+    "no command or cleanup crosses a stale, incompatible, cut or malformed handshake",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* runner();
+
+        yield* finished(host, makes("dev"));
+
+        const guest = rootOf(host, "var/lib/clankerbox/guest");
+        const opened = rootOf(host, "opened");
+
+        const cases = [
+          [`echo "CBX1 stale ${version} dev dev-instance"`, "not-ready"],
+          ['echo "CBX1 $nonce old dev dev-instance"', "version"],
+          [`echo "CBX0 $nonce ${version} dev dev-instance"`, "version"],
+          [`echo "CBX1 $nonce ${version} dev dev-instance extra"`, "not-ready"],
+          ['printf "%0600d\\n" 0', "not-ready"],
+          ['printf "CBX1 %s" "$nonce"; exit 0', "transport"],
+        ] as const;
+
+        let attempts = 0;
+
+        for (const [answer, reason] of cases) {
+          yield* write(
+            guest,
+            [
+              "#!/bin/sh",
+              'echo opened >>"$CLANKERBOX_ROOT/opened"',
+              "read -r nonce",
+              answer,
+              'cat >"$CLANKERBOX_ROOT/leak"',
+            ].join("\n")
+          );
+
+          yield* chmod(guest, 0o700);
+
+          const refused = yield* Effect.flip(
+            host.operations.exec({
+              machine: ref("dev"),
+              argv: ["true"],
+              stdin: "must not arrive",
+            })
+          );
+
+          expect(refused).toMatchObject({ _tag: "GuestUnavailable", reason });
+          attempts += 1;
+          expect(yield* read(opened)).toBe("opened\n".repeat(attempts));
+          expect(
+            yield* Effect.orElseSucceed(read(rootOf(host, "leak")), () => "")
+          ).toBe("");
+        }
+      })
+  );
+
+  it.effect("a start runs its hook with the original identity", () =>
     Effect.gen(function* () {
       const host = yield* runner();
 
@@ -1901,7 +2051,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(report.status).toBe("done");
         expect(stateOf(host)).toBe("missing");
         expect(logged.join("\n")).toContain(
-          "delete dev goes on: its delete hook exited 124, past its 1s limit or by a timeout of its own, and may still run in the guest: the guest went away"
+          "delete dev goes on: its delete hook exited 124, past its 1s limit or by a timeout of its own, and may still run in the guest: cannot reach the guest"
         );
       }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
     }
@@ -1921,7 +2071,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     },
   ] as const) {
     it.effect(
-      `a running VM whose guest ${guest} runs no hook, logs no failure, and its stop goes on`,
+      `a running VM whose guest ${guest} runs no hook and its stop goes on`,
       () => {
         const logged: string[] = [];
 
@@ -1943,7 +2093,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           expect(report.status).toBe("done");
           expect(yield* hooksRun(host)).toStrictEqual([]);
           expect(stateOf(host)).toBe("stopped");
-          expect(logged.join("\n")).not.toContain("goes on");
+          expect(logged.join("\n").includes("guest identity mismatch")).toBe(
+            hooks
+          );
         }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
       }
     );
@@ -1967,7 +2119,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(report.status).toBe("done");
         expect(yield* hooksRun(host)).toStrictEqual([]);
         expect(stateOf(host)).toBe("stopped");
-        expect(logged.join("\n")).toContain("agent gone");
+        expect(logged.join("\n")).toContain("cannot reach the guest");
+        expect(logged.join("\n")).not.toContain("agent gone");
       }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
     }
   );
@@ -2043,13 +2196,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* read(guest("home/admin/.ssh/authorized_keys"))).toContain(
           operatorKey
         );
-        expect(host.fake.calls).toStrictEqual([
-          "admit dev",
-          "create dev",
-          "exec dev",
-          "exec dev",
-          "exec dev",
-        ]);
+        expect(yield* read(guest("var/lib/clankerbox/instance"))).toBe(
+          "dev-instance\n"
+        );
       })
   );
 
@@ -2104,6 +2253,47 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 });
 
 layer(NodeServices.layer)((it) => {
+  it.effect("a partial greeting cannot hold a command open forever", () =>
+    Effect.gen(function* () {
+      const reading = yield* Deferred.make<undefined>();
+
+      const host = yield* runner({
+        runtime: (runtime) => ({
+          ...runtime,
+          exec: () =>
+            Effect.succeed({
+              output: Stream.concat(
+                Stream.make(new TextEncoder().encode("CBX1 ")),
+                Stream.fromEffect(
+                  Effect.andThen(
+                    Deferred.succeed(reading, undefined),
+                    Effect.never
+                  )
+                )
+              ),
+              exitCode: Effect.never,
+            }),
+        }),
+      });
+
+      keptByRuntime(host, "dev");
+
+      const refused = yield* Effect.forkChild(
+        Effect.flip(
+          host.operations.exec({ machine: ref("dev"), argv: ["true"] })
+        )
+      );
+
+      yield* Deferred.await(reading);
+      yield* TestClock.adjust("30 seconds");
+
+      expect(yield* Fiber.join(refused)).toMatchObject({
+        _tag: "GuestUnavailable",
+        reason: "not-ready",
+      });
+    })
+  );
+
   it.effect("wait answers a step still running after five seconds", () =>
     Effect.gen(function* () {
       const host = yield* runner();

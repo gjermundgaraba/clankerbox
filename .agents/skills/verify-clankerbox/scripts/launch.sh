@@ -42,7 +42,8 @@ fail() {
 
 sources >"$evidence/sources"
 cd "$repo"
-vp run @gjermundgaraba/clankerbox#build >"$evidence/build.log" 2>&1 || fail "the build failed" "$evidence/build.log"
+vp run guest >"$evidence/build.log" 2>&1 || fail "the guest build failed" "$evidence/build.log"
+vp run @gjermundgaraba/clankerbox#build >>"$evidence/build.log" 2>&1 || fail "the build failed" "$evidence/build.log"
 
 IFS=,
 for entry in $fleet; do

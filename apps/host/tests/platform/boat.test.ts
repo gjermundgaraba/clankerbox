@@ -12,7 +12,7 @@ import path from "node:path";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
-import { WrongState } from "@gjermundgaraba/clankerbox-sdk";
+import { sshAnswersWithin, WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import type { Scope } from "effect";
 import {
@@ -33,8 +33,9 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
+import { connected } from "../../src/connection.ts";
 import { runCommand } from "../../src/exec.ts";
-import { identify, prepare, prepareBase, runSetup } from "../../src/guest.ts";
+import { prepare, prepareBase, rotate, runSetup } from "../../src/guest.ts";
 import * as BoatApi from "../../src/platform/boat/api.ts";
 import {
   BoatSettings,
@@ -51,6 +52,7 @@ import { finished, runner } from "../operations-kit.ts";
 import { runtimeContract } from "../runtime-contract.ts";
 import { initialSizes, grownSizes, largerSizes } from "../sizes.ts";
 import { stallingHttp } from "../stalling-http.ts";
+import { enrolled } from "../support.ts";
 
 const services = Layer.mergeAll(
   NodeServices.layer,
@@ -154,8 +156,10 @@ describe("the boat runtime over fake boat", () => {
           const token = "cbx-setup-5b1d07e3";
           const script = `#!/bin/sh\necho ${token} >"$HOME/setup-ran"\n`;
 
-          yield* prepareBase(runtime, machine);
-          yield* runSetup(runtime, machine, { script }, undefined);
+          const guest = yield* enrolled(runtime, machine);
+          yield* prepareBase(guest, machine);
+          yield* rotate(guest, machine);
+          yield* runSetup(guest, machine, { script }, undefined);
 
           expect(
             readFileSync(
@@ -295,17 +299,57 @@ describe("the boat runtime over fake boat", () => {
           const machine = yield* made(runtime, "dev");
           const before = hostKeyOf(boat, machine.handle);
 
-          yield* identify(runtime, machine);
+          const guest = yield* enrolled(runtime, machine);
+          yield* rotate(guest, machine);
 
           const after = hostKeyOf(boat, machine.handle);
 
           expect(after).not.toBe(before);
-          expect(yield* prepare(runtime, machine)).toBe(after);
-          expect(
-            boat.calls.filter((line) => line.includes("/sshkey 200"))
-          ).toHaveLength(2);
+
+          const ran = yield* runCommand(guest, {
+            machine,
+            argv: [
+              "/bin/sh",
+              "-c",
+              "echo 'Host key verification failed.' >&2; exit 255",
+            ],
+          });
+
+          expect(ran).toMatchObject({
+            exitCode: 255,
+            output: "Host key verification failed.\n",
+          });
+          expect(yield* prepare(guest, machine)).toBe(after);
         })
       ),
+    30_000
+  );
+
+  it.live(
+    "a command starts and is ended at its limit even while boat throttles every API call",
+    () => {
+      let throttled = false;
+
+      return onBoat(
+        ({ runtime }) =>
+          Effect.gen(function* () {
+            const machine = yield* made(runtime, "dev");
+            const guest = yield* enrolled(runtime, machine);
+
+            throttled = true;
+
+            const ran = yield* runCommand(guest, {
+              machine,
+              argv: ["/bin/sh", "-c", "echo started; exec sleep 60"],
+              timeoutSeconds: 2,
+            });
+
+            expect(ran).toMatchObject({ exitCode: 124, output: "started\n" });
+            expect(ran.mayStillRun).toBeUndefined();
+          }),
+        { throttled: () => throttled }
+      );
+    },
     30_000
   );
 
@@ -315,6 +359,7 @@ describe("the boat runtime over fake boat", () => {
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
           const machine = yield* made(runtime, "dev");
+          const guest = yield* enrolled(runtime, machine);
           const key = hostKeyOf(boat, machine.handle);
           const warm = boat.calls.length;
 
@@ -343,7 +388,7 @@ describe("the boat runtime over fake boat", () => {
           expect(startsSince(boat, cold)).toBe(1);
           expect(hostKeyOf(boat, machine.handle)).not.toBe(key);
 
-          const ran = yield* runCommand(runtime, {
+          const ran = yield* runCommand(guest, {
             machine,
             argv: ["/bin/sh", "-c", "echo cold"],
           });
@@ -501,17 +546,22 @@ describe("the boat runtime over fake boat", () => {
         Effect.gen(function* () {
           const source = yield* made(runtime, "dev");
 
-          yield* runCommand(runtime, {
+          const guest = yield* enrolled(runtime, source);
+
+          yield* runCommand(guest, {
             machine: source,
             argv: ["/bin/sh", "-c", 'echo kept >"$CLANKERBOX_ROOT/marker"'],
           });
           yield* runtime.stop(source);
 
           const refused = yield* Effect.flip(
-            runCommand(runtime, { machine: source, argv: ["true"] })
+            runCommand(guest, { machine: source, argv: ["true"] })
           );
 
-          expect(refused.message).toContain("Connection refused");
+          expect(refused).toMatchObject({
+            _tag: "GuestUnavailable",
+            reason: "transport",
+          });
 
           const build = { name: "build", instance: instanceOf("build") };
           const handle = yield* runtime.publish(source, build);
@@ -559,12 +609,11 @@ describe("the boat runtime over fake boat", () => {
             copy: { ...build, ...initialSizes, handle },
           } as const;
 
-          const name = "working";
           const from = boat.calls.length;
 
           const machine = {
-            name,
-            instance: instanceOf(name),
+            name: source.name,
+            instance: instanceOf("working"),
             ...grownSizes,
           };
 
@@ -574,6 +623,22 @@ describe("the boat runtime over fake boat", () => {
           expect(
             yield* restarted.sizes({ ...machine, handle: copy.handle })
           ).toStrictEqual(grownSizes);
+
+          const inherited = yield* Effect.flip(
+            runCommand(connected(restarted), {
+              machine: { ...machine, handle: copy.handle },
+              argv: [
+                "/bin/sh",
+                "-c",
+                'echo overwritten >"$CLANKERBOX_ROOT/marker"',
+              ],
+            })
+          );
+
+          expect(inherited).toMatchObject({
+            _tag: "GuestUnavailable",
+            reason: "identity",
+          });
           expect(
             readFileSync(path.join(rootOf(boat, copy.handle), "marker"), "utf8")
           ).toBe("kept\n");
@@ -929,6 +994,23 @@ const everyHeld: readonly Held[] = [
   "gone",
 ];
 
+const endedWithin = <A, E>(
+  effect: Effect.Effect<A, E>,
+  within: Duration.Input
+) =>
+  Effect.gen(function* () {
+    const running = yield* Effect.forkChild(effect);
+
+    yield* TestClock.adjust(within);
+
+    return running.pollUnsafe();
+  });
+
+const failureOf = <A, E>(ended: Exit.Exit<A, E> | undefined) =>
+  ended !== undefined && Exit.isFailure(ended)
+    ? Cause.squash(ended.cause)
+    : undefined;
+
 describe("each boat goal from each state boat holds", () => {
   it.live(
     "ends where the state allows, reading the sandbox as its refusals do",
@@ -1089,6 +1171,62 @@ describe("each boat goal from each state boat holds", () => {
           yield* runtime.start(machine);
 
           expect(answered(machine.handle)).toBe(true);
+        })
+      ),
+    30_000
+  );
+
+  it.live(
+    "after a timed-out start the relay gives up at the SSH deadline and exec waits for every file",
+    () =>
+      onBoat(({ boat, runtime }) =>
+        Effect.gen(function* () {
+          const machine = yield* made(runtime, "dev");
+          const guest = yield* enrolled(runtime, machine);
+
+          const sandbox = yield* Effect.orDie(
+            Effect.fromNullishOr(boat.sandboxes.get(machine.handle))
+          );
+
+          yield* runtime.stop(machine);
+          yield* boat.keepStoppedFor(0);
+          yield* boat.hydrateNext(Infinity);
+
+          yield* Effect.gen(function* () {
+            const starting = yield* Effect.forkChild(runtime.start(machine));
+
+            yield* TestClock.withLive(
+              Effect.repeat(
+                Effect.sync(() => sandbox.answeredHydrated),
+                {
+                  until: (done) => done === false,
+                  schedule: Schedule.spaced("20 millis"),
+                }
+              )
+            );
+            yield* TestClock.adjust("10 minutes");
+
+            expect(yield* Effect.flip(Fiber.join(starting))).toMatchObject({
+              _tag: "Internal",
+            });
+
+            if (runtime.reach._tag !== "relayed") {
+              return yield* Effect.die("boat's reach is relayed");
+            }
+
+            const dial = yield* endedWithin(
+              Stream.runDrain(runtime.reach.dial(machine)(Stream.empty)),
+              sshAnswersWithin
+            );
+
+            expect(failureOf(dial)).toMatchObject({ _tag: "Internal" });
+          }).pipe(Effect.provide(TestClock.layer()));
+
+          sandbox.hydratingFor = 2;
+          const ran = yield* runCommand(guest, { machine, argv: ["true"] });
+
+          expect(ran.exitCode).toBe(0);
+          expect(sandbox.answeredHydrated).toBe(true);
         })
       ),
     30_000
@@ -1318,23 +1456,6 @@ const bx1 = {
   handle: Handle.make("bx1"),
 };
 
-const endedWithin = <A, E>(
-  effect: Effect.Effect<A, E>,
-  within: Duration.Input
-) =>
-  Effect.gen(function* () {
-    const running = yield* Effect.forkChild(effect);
-
-    yield* TestClock.adjust(within);
-
-    return running.pollUnsafe();
-  });
-
-const failureOf = <A, E>(ended: Exit.Exit<A, E> | undefined) =>
-  ended !== undefined && Exit.isFailure(ended)
-    ? Cause.squash(ended.cause)
-    : undefined;
-
 describe("a boat make of sizes no type gives", () => {
   it.effect("is Unsizable, naming the types and the sizes asked", () =>
     Effect.scoped(
@@ -1430,6 +1551,37 @@ describe("a boat step's bound", () => {
 
           expect(ended, "ended within 10 minutes").toBeDefined();
           expect(failureOf(ended)).toMatchObject({ _tag: "Internal" });
+        })
+      )
+  );
+});
+
+describe("boat SSH authorization", () => {
+  it.effect(
+    "a refusal after make or an unusable address after start means guest transport is unavailable",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let madeOnce = false;
+
+          const { runtime } = yield* scriptedBoat((route) => {
+            if (route === "POST /sandboxes/bx1/sshkey") {
+              return madeOnce
+                ? Response.json({ hostKey: "ssh-ed25519 AAAA" })
+                : new Response(null, { status: 403 });
+            }
+
+            return route.includes("/sandboxes")
+              ? sandboxIn("ready")
+              : undefined;
+          });
+
+          const failure = { _tag: "GuestUnavailable", reason: "transport" };
+          expect(yield* Effect.flip(made(runtime, "dev"))).toMatchObject(
+            failure
+          );
+          madeOnce = true;
+          expect(yield* Effect.flip(runtime.start(bx1))).toMatchObject(failure);
         })
       )
   );

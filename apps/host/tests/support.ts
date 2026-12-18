@@ -30,12 +30,14 @@ import { HttpClient, HttpServer } from "effect/http";
 import { expect } from "vite-plus/test";
 
 import { hostLayer } from "../src/composition/host.ts";
+import { connected, provisioner } from "../src/connection.ts";
 import { Operations } from "../src/operations.ts";
 import type { Interface as OperationsInterface } from "../src/operations.ts";
 import { Runtime } from "../src/runtime.ts";
 import type {
   Admission,
   Interface as RuntimeInterface,
+  Target,
 } from "../src/runtime.ts";
 import type { PortRange, HostSettings } from "../src/settings.ts";
 import { fakeRuntime } from "./fake-runtime.ts";
@@ -366,7 +368,20 @@ const dev = {
   diskGiB: 10,
 };
 
-export const madeOn = (as: FakeRuntimeName) =>
+export const enrolled = Effect.fnUntraced(function* (
+  runtime: RuntimeInterface,
+  machine: Target
+) {
+  const provision = yield* provisioner(runtime).pipe(
+    Effect.provide(NodeServices.layer)
+  );
+
+  yield* provision(machine);
+
+  return connected(runtime);
+});
+
+export const freshOn = (as: FakeRuntimeName) =>
   Effect.gen(function* () {
     const dir = yield* scratch;
     const fake = fakeRuntime({ dir, as });
@@ -379,6 +394,16 @@ export const madeOn = (as: FakeRuntimeName) =>
       fake,
       bin: path.join(dir, "bin"),
       machine: { ...dev, handle },
+    };
+  });
+
+export const madeOn = (as: FakeRuntimeName) =>
+  Effect.gen(function* () {
+    const fresh = yield* freshOn(as);
+
+    return {
+      ...fresh,
+      guest: yield* enrolled(fresh.runtime, fresh.machine),
     };
   });
 

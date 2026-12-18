@@ -4,7 +4,7 @@ import type { PlatformError, Scope } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { lastLines } from "../runtime.ts";
-import type { Dial, Execution } from "../runtime.ts";
+import type { Command, Dial, Execution } from "../runtime.ts";
 
 export const searchPath =
   "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -43,11 +43,17 @@ export const files = <A>(
 
 const commandIn =
   (env: Readonly<Record<string, string | undefined>>, detached: boolean) =>
-  (file: string, args: readonly string[], stdin: ChildProcess.CommandInput) =>
+  (
+    file: string,
+    args: readonly string[],
+    stdin: ChildProcess.CommandInput,
+    stderr: ChildProcess.CommandOutput = "pipe"
+  ) =>
     ChildProcess.make(file, args, {
       env,
       extendEnv: false,
       stdin,
+      stderr,
       detached,
       forceKillAfter: Duration.seconds(5),
     });
@@ -82,7 +88,7 @@ export const cliIn = (
     const exec = (
       file: string,
       args: readonly string[],
-      stdin: string | undefined,
+      { input }: Command,
       what: string
     ): Effect.Effect<Execution, Internal, Scope.Scope> => {
       const failed = (error: PlatformError.PlatformError) =>
@@ -90,19 +96,11 @@ export const cliIn = (
 
       return Effect.map(
         Effect.mapError(
-          spawner.spawn(
-            command(
-              file,
-              args,
-              stdin === undefined
-                ? "ignore"
-                : Stream.make(new TextEncoder().encode(stdin))
-            )
-          ),
+          spawner.spawn(command(file, args, input, "ignore")),
           failed
         ),
         (handle) => ({
-          output: Stream.mapError(handle.all, failed),
+          output: Stream.mapError(handle.stdout, failed),
           exitCode: Effect.mapError(handle.exitCode, failed),
         })
       );

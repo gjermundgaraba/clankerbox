@@ -6,7 +6,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { Name } from "@gjermundgaraba/clankerbox-sdk";
 import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
-import { readDirectory } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import {
+  readDirectory,
+  scratch,
+} from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   Context,
   Duration,
@@ -22,7 +25,6 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
-import { runCommand } from "../../../src/exec.ts";
 import * as Operations from "../../../src/operations.ts";
 import {
   controlSocket,
@@ -48,6 +50,7 @@ import type {
   Sized,
   Sizes,
 } from "../../../src/runtime.ts";
+import { fakeRuntime, furnish, writeStubs } from "../../fake-runtime.ts";
 import { scripted as scriptedSpawner } from "../../scripted.ts";
 import type { Call, Reply } from "../../scripted.ts";
 import { dataDir, prepared, smolvmModel } from "../../smolvm-model.ts";
@@ -1239,7 +1242,7 @@ layer(NodeServices.layer)((it) => {
           Effect.flatMap(
             runtime.exec(machine, {
               argv: ["/bin/sh", "-c", "cat >/dev/null"],
-              stdin: "the input",
+              input: Stream.make(new TextEncoder().encode("the input")),
             }),
             (execution) =>
               Effect.all([
@@ -1249,7 +1252,7 @@ layer(NodeServices.layer)((it) => {
           )
         );
 
-        expect([output, exitCode]).toStrictEqual(["out\nerr\n", 3]);
+        expect([output, exitCode]).toStrictEqual(["out\n", 3]);
         expect(spawner.calls.at(-1)).toMatchObject({
           args: [
             "machine",
@@ -1266,37 +1269,6 @@ layer(NodeServices.layer)((it) => {
           ],
           stdin: "the input",
         });
-      })
-  );
-
-  it.effect(
-    "a command's arguments and env reach no argument of a smolvm process, as root or as a user",
-    () =>
-      Effect.gen(function* () {
-        const spawner = scripted(() => undefined);
-        const runtime = yield* runtimeOf(yield* prepared(), spawner);
-
-        for (const user of [{}, { user: "user" }]) {
-          yield* runCommand(runtime, {
-            machine,
-            argv: ["/bin/echo", "argv-word-91c3"],
-            env: { TOKEN: "env-value-5be1" },
-            ...user,
-          });
-        }
-
-        const shown = spawner.calls.filter((call) =>
-          call.args.some(
-            (argument) =>
-              argument.includes("argv-word-91c3") ||
-              argument.includes("env-value-5be1")
-          )
-        );
-
-        const execs = spawner.calls.filter((call) => call.args[1] === "exec");
-
-        expect(shown).toStrictEqual([]);
-        expect(execs.at(-1)?.stdin).toContain("env-value-5be1");
       })
   );
 
@@ -1332,6 +1304,7 @@ layer(NodeServices.layer)((it) => {
           Effect.scoped(
             runtime.exec(machine, {
               argv: ["/bin/sh", "-c", "the secret script"],
+              input: Stream.empty,
             })
           )
         );
@@ -1671,7 +1644,23 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             ? locked
             : undefined;
 
-        const operations = yield* operationsOver(runtime);
+        const dir = yield* scratch;
+        const guest = fakeRuntime({ dir });
+
+        const { exec } = Context.get(yield* Layer.build(guest.layer), Runtime);
+        const root = path.join(dir, "web");
+
+        furnish(root, writeStubs(dir));
+
+        const operations = yield* operationsOver({
+          ...runtime,
+          exec: (target, command) => {
+            guest.hold({ ...target, root, state: "running" });
+
+            return exec(target, command);
+          },
+        });
+
         const read = yield* operations.read([dev, two]);
         const capacity = yield* operations.capacity([dev, two]);
         const adopted = yield* operations.adopt([dev, two]);

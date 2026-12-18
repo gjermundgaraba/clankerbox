@@ -1,4 +1,4 @@
-import { Match, Predicate, Record, Schema } from "effect";
+import { Effect, Match, Predicate, Record, Schema } from "effect";
 
 const where = {
   requestId: Schema.optionalKey(Schema.String),
@@ -157,6 +157,31 @@ export class ScriptFailed extends Schema.TaggedError<
   { httpApiStatus: 422 }
 ) {}
 
+const guestGuidance = {
+  identity: "guest identity mismatch; check the VM assigned to this machine",
+  version: "incompatible guest version; align the guest build with the host",
+  transport: "cannot reach the guest; restore runtime access",
+  "not-ready": "guest is not ready; inspect guest startup",
+};
+
+/** The host could not verify the guest. This does not mean the disk is missing. */
+export class GuestUnavailable extends Schema.TaggedError<
+  GuestUnavailable,
+  { readonly brand: unique symbol }
+>()(
+  "GuestUnavailable",
+  {
+    reason: Schema.Literals(["identity", "version", "transport", "not-ready"]),
+    message: Schema.String.pipe(
+      Schema.withConstructorDefault(Effect.succeed(""))
+    ),
+    ...where,
+  },
+  { httpApiStatus: 412 }
+) {
+  override readonly message = guestGuidance[this.reason];
+}
+
 export class TransferFailed extends Schema.TaggedError<
   TransferFailed,
   { readonly brand: unique symbol }
@@ -238,6 +263,7 @@ export const hostErrors = [
   WrongState,
   Unsizable,
   ScriptFailed,
+  GuestUnavailable,
   Capacity,
   TransferFailed,
   Unavailable,
@@ -290,6 +316,7 @@ export const retryable = (error: ClankerboxError): boolean =>
       WrongState: () => false,
       Unsizable: () => false,
       ScriptFailed: () => false,
+      GuestUnavailable: () => false,
       TransferFailed: () => false,
       Capacity: ({ terminal }) => terminal !== true,
       Unavailable: ({ readOnly }) => readOnly,

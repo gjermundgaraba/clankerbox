@@ -2,8 +2,10 @@ import { formatSizes } from "@clankerbox/host-contract/traits";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import {
   Capacity,
+  GuestUnavailable,
   Internal,
   Missing,
+  sshAnswersWithin,
   Unsizable,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -23,7 +25,13 @@ import type { FileSystem, Scope } from "effect";
 import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 
-import { CannotStart, Handle, missing, Runtime } from "../../runtime.ts";
+import {
+  CannotStart,
+  Handle,
+  missing,
+  Runtime,
+  timeoutFail,
+} from "../../runtime.ts";
 import type {
   Dial,
   Identity,
@@ -135,9 +143,6 @@ const readAs: Readonly<Record<Held, MachineState>> = {
   gone: "missing",
 };
 
-const seenAs = (sandbox: Sandbox | undefined): MachineState =>
-  readAs[heldOf(sandbox)];
-
 type Goal = "running" | "stopped" | "gone";
 
 const ends = {
@@ -163,11 +168,16 @@ const restoringOf = (sandbox: Sandbox | undefined): Restoring => ({
   hydrated: sandbox?.hydrated !== false,
 });
 
+const hydrating = (found: Restoring) =>
+  found.held === "running" && !found.hydrated;
+
 // https://github.com/gjermundgaraba/clankerbox/commit/76595efc5f688dac1970a2549c8fbe5a99e6d5fe
 const restored = (
   found: Restoring
 ): found is Restoring & { readonly held: End<"running"> } =>
-  endsAt("running")(found.held) && (found.held !== "running" || found.hydrated);
+  endsAt("running")(found.held) && !hydrating(found);
+
+const unavailable = () => new GuestUnavailable({ reason: "transport" });
 
 const dropped = (machine: Pick<Target, "name">) =>
   new Missing({
@@ -314,28 +324,32 @@ export const make = (
     const rested = (machine: Target) =>
       untilRest(Effect.map(read(machine), heldOf), rests, pollEvery);
 
-    const pinned = (machine: Target) =>
-      api.sshKey(machine.handle, channel.publicKey).pipe(
-        Effect.mapError(internal(`couldn't read ${machine.name}'s ssh key`)),
-        Effect.flatMap((answer) => {
-          const endpoint = endpointOf(answer);
+    const seenAs = (machine: Target, sandbox: Sandbox | undefined) => {
+      const state = readAs[heldOf(sandbox)];
 
-          return endpoint === undefined
-            ? Effect.fail(
-                new Internal({
-                  message: `boat answered ${machine.name}'s ssh endpoint as ${answer.sshEndpoint ?? "none"} and its address as ${answer.machineIp ?? "none"}, which name no host and port`,
-                })
-              )
-            : Effect.succeed({ ...endpoint, hostKey: answer.hostKey });
-        }),
-        Effect.tap((pin) => Effect.sync(() => pins.set(machine.handle, pin)))
-      );
+      if (state !== "running" || sandbox?.hydrated === false) {
+        pins.delete(machine.handle);
+      }
 
-    const lastPin = (machine: Target) =>
-      Effect.suspend(() => {
-        const pin = pins.get(machine.handle);
+      return state;
+    };
 
-        return pin === undefined ? pinned(machine) : Effect.succeed(pin);
+    const authorize = (machine: Target) =>
+      Effect.gen(function* () {
+        const answer = yield* api
+          .sshKey(machine.handle, channel.publicKey)
+          .pipe(Effect.mapError(unavailable));
+
+        const endpoint = endpointOf(answer);
+
+        if (endpoint === undefined) {
+          return yield* unavailable();
+        }
+
+        const pin = { ...endpoint, hostKey: answer.hostKey };
+        pins.set(machine.handle, pin);
+
+        return pin;
       });
 
     const ready = (machine: Target, what: "make" | "start") =>
@@ -348,7 +362,7 @@ export const make = (
 
         switch (held) {
           case "running": {
-            yield* pinned(machine);
+            yield* authorize(machine);
 
             return;
           }
@@ -375,6 +389,34 @@ export const make = (
             return yield* missing(traits.runtime, machine);
           }
         }
+      });
+
+    const freshPin = (machine: Target) =>
+      Effect.gen(function* () {
+        pins.delete(machine.handle);
+
+        const { held } = yield* untilRest(
+          Effect.map(read(machine), restoringOf),
+          (found) => !hydrating(found),
+          pollEvery
+        );
+
+        if (held !== "running") {
+          return yield* unavailable();
+        }
+
+        return yield* authorize(machine);
+      }).pipe(
+        Effect.mapError(
+          () => new Internal({ message: "Boat's SSH connection failed" })
+        )
+      );
+
+    const lastPin = (machine: Target) =>
+      Effect.suspend(() => {
+        const pin = pins.get(machine.handle);
+
+        return pin === undefined ? freshPin(machine) : Effect.succeed(pin);
       });
 
     const stopped = (machine: Target) =>
@@ -626,7 +668,18 @@ export const make = (
       reach: {
         _tag: "relayed",
         dial: (machine) => (input) =>
-          Stream.unwrap(Effect.map(lastPin(machine), (pin) => tcp(pin)(input))),
+          Stream.unwrap(
+            lastPin(machine).pipe(
+              timeoutFail(
+                sshAnswersWithin,
+                () =>
+                  new Internal({
+                    message: `boat didn't provide ${machine.name}'s SSH endpoint within ${Duration.format(sshAnswersWithin)}`,
+                  })
+              ),
+              Effect.map((pin) => tcp(pin)(input))
+            )
+          ),
       },
       find: (machine) =>
         searched(machine).pipe(
@@ -652,7 +705,8 @@ export const make = (
         if (machines.length === 1 && only !== undefined) {
           return api.sandbox(only.handle).pipe(
             Effect.map(
-              (sandbox): Observed => new Map([[only.name, seenAs(sandbox)]])
+              (sandbox): Observed =>
+                new Map([[only.name, seenAs(only, sandbox)]])
             ),
             Effect.mapError(internal(`couldn't read ${only.name}`))
           );
@@ -668,7 +722,7 @@ export const make = (
             return new Map(
               machines.map((machine) => [
                 machine.name,
-                seenAs(byId.get(machine.handle)),
+                seenAs(machine, byId.get(machine.handle)),
               ])
             );
           })
@@ -697,12 +751,15 @@ export const make = (
 
           const handle = Handle.make(sandbox.id);
 
+          pins.delete(handle);
           yield* ready({ ...machine, handle }, "make");
 
           return { handle, sizes: sizesOf(type) };
         }).pipe(bounded(`make ${machine.name}`)),
       start: (machine) =>
         Effect.gen(function* () {
+          pins.delete(machine.handle);
+
           for (let attempt = 1; ; attempt += 1) {
             const answer = yield* Effect.result(api.resume(machine.handle));
 
@@ -772,7 +829,7 @@ export const make = (
       exec: (machine, command) =>
         channel.exec(
           machine.handle,
-          { last: lastPin(machine), fresh: pinned(machine) },
+          { last: lastPin(machine), fresh: freshPin(machine) },
           command
         ),
     };

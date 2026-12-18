@@ -7,6 +7,7 @@ import { newId } from "@clankerbox/host-contract/traits";
 import {
   Internal,
   Conflict,
+  GuestUnavailable,
   TransferFailed,
   ScriptFailed,
   Unsizable,
@@ -215,6 +216,10 @@ const failure = (
 
   if (found.owner === undefined || error?._tag === "TransferFailed") {
     return error ?? cutShort(op);
+  }
+
+  if (error?._tag === "GuestUnavailable") {
+    return new GuestUnavailable({ reason: error.reason });
   }
 
   if (error?._tag === "Capacity") {

@@ -1045,11 +1045,7 @@ export const fakeRuntime = (options: FakeOptions) => {
 
               if (found?.state !== "running" && found?.state !== "unknown") {
                 return {
-                  output: Stream.make(
-                    new TextEncoder().encode(
-                      `exec: ${machine.name} isn't running\n`
-                    )
-                  ),
+                  output: Stream.empty,
                   exitCode: Effect.succeed(1),
                 };
               }
@@ -1066,10 +1062,8 @@ export const fakeRuntime = (options: FakeOptions) => {
                   },
                   extendEnv: true,
                   killSignal: "SIGKILL",
-                  stdin:
-                    command.stdin === undefined
-                      ? "ignore"
-                      : Stream.make(new TextEncoder().encode(command.stdin)),
+                  stderr: "ignore",
+                  stdin: "pipe",
                 })
               );
 
@@ -1083,6 +1077,8 @@ export const fakeRuntime = (options: FakeOptions) => {
                 )
               );
 
+              yield* Effect.forkScoped(Stream.run(command.input, handle.stdin));
+
               const running = commands.get(machine.name) ?? new Set();
 
               commands.set(machine.name, running.add(handle));
@@ -1092,7 +1088,7 @@ export const fakeRuntime = (options: FakeOptions) => {
 
               return {
                 output: Stream.mapError(
-                  handle.all,
+                  handle.stdout,
                   (error) => new Internal({ message: error.message })
                 ),
                 exitCode: Effect.orElseSucceed(handle.exitCode, () => 137),

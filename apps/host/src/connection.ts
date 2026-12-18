@@ -1,0 +1,264 @@
+import { GuestUnavailable, version } from "@gjermundgaraba/clankerbox-sdk";
+import { Deferred, Effect, FileSystem, Path, Pull, Stream } from "effect";
+import { Hex } from "effect/encoding";
+
+import type { Launcher } from "./exec.ts";
+import { identityScript } from "./guest.ts";
+import { timeoutFail } from "./runtime.ts";
+import type { Command, Interface as Runtime, Target } from "./runtime.ts";
+
+const encoder = new TextEncoder();
+
+const unavailable = () => new GuestUnavailable({ reason: "transport" });
+
+const notReady = () => new GuestUnavailable({ reason: "not-ready" });
+
+const executable = `\${CLANKERBOX_ROOT-}/var/lib/clankerbox/guest`;
+
+const launch = `exec "${executable}" "$@"`;
+
+const digest = [
+  "hash() {",
+  '  if command -v sha256sum >/dev/null; then sha256sum <"$1"; else shasum -a 256 <"$1"; fi',
+  "}",
+].join("\n");
+
+const inspect = [
+  "set -eu",
+  digest,
+  "(",
+  identityScript,
+  ")",
+  "/usr/bin/uname -sm",
+  `if [ -x "${executable}" ] && [ -f "${executable}" ] && [ ! -L "${executable}" ]; then hash "${executable}"; fi`,
+].join("\n");
+
+const install = [
+  "set -eu",
+  "umask 077",
+  digest,
+  `dst="${executable}"`,
+  'tmp=$(mktemp "$dst.XXXXXX")',
+  `trap 'rm -f "$tmp"' EXIT`,
+  'cat >"$tmp"',
+  'set -- "$1" $(hash "$tmp")',
+  '[ "$1" = "$2" ]',
+  'chmod 700 "$tmp"',
+  'mv -f "$tmp" "$dst"',
+].join("\n");
+
+const artifact = (system: string) => {
+  switch (system) {
+    case "Linux x86_64": {
+      return "linux-x64";
+    }
+
+    case "Linux aarch64": {
+      return "linux-arm64";
+    }
+
+    case "Darwin arm64": {
+      return "darwin-arm64";
+    }
+
+    default: {
+      return undefined;
+    }
+  }
+};
+
+const bootstrap = Effect.fnUntraced(function* (
+  runtime: Runtime,
+  machine: Target,
+  command: Command
+) {
+  const process = yield* runtime.exec(machine, command);
+
+  const [answer, status] = yield* Effect.all(
+    [
+      Stream.runFoldEffect(
+        process.output,
+        () => "",
+        (text, part) =>
+          text.length + part.length > 512
+            ? Effect.fail(notReady())
+            : Effect.succeed(text + new TextDecoder().decode(part))
+      ),
+      process.exitCode,
+    ],
+    { concurrency: "unbounded" }
+  );
+
+  if (status !== 0) {
+    return yield* notReady();
+  }
+
+  return answer;
+}, Effect.scoped);
+
+export const provisioner = Effect.fnUntraced(function* (runtime: Runtime) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  return Effect.fn("Guest.provision")(
+    function* (machine: Target) {
+      const text = yield* bootstrap(runtime, machine, {
+        argv: [
+          "/bin/sh",
+          "-c",
+          inspect,
+          "enroll",
+          machine.instance,
+          machine.name,
+        ],
+        input: Stream.empty,
+      });
+
+      const [system = "", existing] = text.split("\n");
+      const target = artifact(system);
+
+      if (target === undefined) {
+        return yield* new GuestUnavailable({ reason: "version" });
+      }
+
+      const file = yield* path.fromFileUrl(
+        new URL(`../guests/${target}`, import.meta.url)
+      );
+
+      const hash = (yield* fs.readFileString(`${file}.sha256`)).trim();
+
+      if (!/^[a-f0-9]{64}$/u.test(hash)) {
+        return yield* notReady();
+      }
+
+      if (existing?.split(" ")[0] !== hash) {
+        const bytes = yield* fs.readFile(file);
+
+        yield* bootstrap(runtime, machine, {
+          argv: ["/bin/sh", "-c", install, "install", hash],
+          input: Stream.make(bytes),
+        });
+      }
+    },
+    Effect.mapError((error) =>
+      error._tag === "GuestUnavailable" ? error : unavailable()
+    ),
+    timeoutFail("60 seconds", notReady)
+  );
+});
+
+const verify = Effect.fnUntraced(function* (
+  machine: Target,
+  nonce: string,
+  line: string
+) {
+  const [protocol, received, build, name, instance, extra] = line.split(" ");
+
+  if (received !== nonce || extra !== undefined || instance === undefined) {
+    return yield* notReady();
+  }
+
+  if (protocol !== "CBX1" || build !== version) {
+    return yield* new GuestUnavailable({ reason: "version" });
+  }
+
+  if (name !== machine.name || instance !== machine.instance) {
+    return yield* new GuestUnavailable({ reason: "identity" });
+  }
+});
+
+const handshake = Effect.fnUntraced(
+  function* (
+    runtime: Runtime,
+    machine: Target,
+    argv: readonly string[],
+    nonce: string,
+    input: Stream.Stream<Uint8Array>
+  ) {
+    const task = yield* runtime
+      .exec(machine, {
+        argv: ["/bin/sh", "-c", launch, "guest", ...argv],
+        input,
+      })
+      .pipe(Effect.mapError(unavailable));
+
+    const pull = yield* Stream.toPull(task.output);
+    const hello = new Uint8Array(512);
+    let length = 0;
+
+    while (true) {
+      const parts = yield* pull.pipe(
+        Pull.catchDone(() => Effect.fail(unavailable())),
+        Effect.mapError(unavailable)
+      );
+
+      for (const part of parts) {
+        if (length + part.length > hello.length) {
+          return yield* notReady();
+        }
+
+        hello.set(part, length);
+        length += part.length;
+      }
+
+      const end = hello.indexOf(10);
+
+      if (end !== -1) {
+        if (end !== length - 1) {
+          return yield* notReady();
+        }
+
+        yield* verify(
+          machine,
+          nonce,
+          String.fromCodePoint(...hello.subarray(0, end))
+        );
+        break;
+      }
+    }
+
+    return {
+      output: Stream.fromPull(Effect.succeed(pull)),
+      exitCode: task.exitCode,
+    };
+  },
+  timeoutFail("30 seconds", notReady)
+);
+
+export const connected = (runtime: Runtime) => ({
+  exec: Effect.fn("Guest.connect")(function* (
+    machine: Target,
+    command: Launcher
+  ) {
+    const nonce = Hex.encode(
+      globalThis.crypto.getRandomValues(new Uint8Array(16))
+    );
+
+    const accepted = yield* Deferred.make<undefined>();
+
+    const input = Stream.concat(
+      Stream.make(encoder.encode(`${nonce}\n`)),
+      Stream.fromEffect(
+        Effect.map(Deferred.await(accepted), () =>
+          encoder.encode(`+${command.stdin ?? ""}`)
+        )
+      )
+    );
+
+    const execution = yield* handshake(
+      runtime,
+      machine,
+      command.argv,
+      nonce,
+      input
+    );
+
+    if (command.beforeDispatch !== undefined) {
+      yield* command.beforeDispatch;
+    }
+
+    yield* Deferred.succeed(accepted, undefined);
+
+    return execution;
+  }),
+});

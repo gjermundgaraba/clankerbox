@@ -800,7 +800,7 @@ export const make = (
     });
 
     const execIn = Effect.fn("Smolvm.exec")(
-      (machine: Target, { argv, stdin }: Command) =>
+      (machine: Target, command: Command) =>
         exec(
           binary,
           [
@@ -812,9 +812,9 @@ export const make = (
             "root",
             "-i",
             "--",
-            ...argv,
+            ...command.argv,
           ],
-          stdin,
+          command,
           `smolvm machine exec ${machine.handle}`
         )
     );

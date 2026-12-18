@@ -9,8 +9,8 @@ import { Duration, Effect } from "effect";
 import { Hex } from "effect/encoding";
 
 import { executed, limited, markName, ran, runInGuest } from "./exec.ts";
-import type { Leaving } from "./exec.ts";
-import type { Interface as Runtime, Target, RuntimeError } from "./runtime.ts";
+import type { GuestError, GuestRuntime, Leaving } from "./exec.ts";
+import type { Target } from "./runtime.ts";
 
 const preparationTimeout = Duration.seconds(60);
 
@@ -61,9 +61,9 @@ const baseScript = [
 const baseTimeout = Duration.minutes(10);
 
 export const prepareBase = (
-  runtime: Runtime,
+  runtime: GuestRuntime,
   machine: Target
-): Effect.Effect<void, RuntimeError | ScriptFailed> =>
+): Effect.Effect<void, GuestError | ScriptFailed> =>
   Effect.asVoid(
     runInGuest(
       runtime,
@@ -139,7 +139,7 @@ const unholdScript = [
 
 const unholdTimeout = Duration.seconds(10);
 
-const unhold = (runtime: Runtime, machine: Target) =>
+const unhold = (runtime: GuestRuntime, machine: Target) =>
   runInGuest(
     runtime,
     "setup",
@@ -166,11 +166,11 @@ const keyLines = (keys: string | undefined) =>
   keys?.split("\n").filter((line) => line.trim() !== "") ?? [];
 
 export const runSetup = (
-  runtime: Runtime,
+  runtime: GuestRuntime,
   machine: Target,
   setup: Setup,
   authorizedKeys: string | undefined
-): Effect.Effect<void, RuntimeError | ScriptFailed> => {
+): Effect.Effect<void, GuestError | ScriptFailed> => {
   const timeout = Duration.seconds(
     setup.timeoutSeconds ?? defaultSetupTimeoutSeconds
   );
@@ -190,18 +190,16 @@ export const runSetup = (
       ],
       stdin: setup.script,
     },
-    timeout
-  ).pipe(
-    Effect.onError(() => unhold(runtime, machine)),
-    Effect.asVoid
-  );
+    timeout,
+    unhold(runtime, machine)
+  ).pipe(Effect.asVoid);
 };
 
 export const addMissingKeys = (
-  runtime: Runtime,
+  runtime: GuestRuntime,
   machine: Target,
   authorizedKeys: string
-): Effect.Effect<void, RuntimeError | ScriptFailed> =>
+): Effect.Effect<void, GuestError | ScriptFailed> =>
   Effect.asVoid(
     runInGuest(
       runtime,
@@ -230,33 +228,43 @@ export const identityScript = [
   "root=${CLANKERBOX_ROOT-}",
   guestPath,
   `state=${stateDir}`,
-  `if [ "$(cat "$state/instance" 2>/dev/null || true)" != "$instance" ]; then`,
-  `  cat >"$root/dev/random"`,
-  `  if [ "$(uname -s)" = Linux ]; then`,
-  "    if ! command -v perl >/dev/null 2>&1; then",
-  `      echo "preparation needs perl, for RNDRESEEDCRNG" >&2`,
-  "      exit 1",
-  "    fi",
-  `    perl -e 'open(my $f, "<", $ARGV[0]) or die "$ARGV[0]: $!\\n"; ioctl($f, 0x5207, 0) or die "RNDRESEEDCRNG: $!\\n"' "$root/dev/urandom"`,
+  `mkdir -p -m 755 "$state"`,
+  `printf '%s\\n' "$id" >"$state/machine-id.new"`,
+  `mv "$state/machine-id.new" "$state/machine-id"`,
+  `printf '%s\\n' "$instance" >"$state/instance.new"`,
+  `mv "$state/instance.new" "$state/instance"`,
+].join("\n");
+
+export const rotateScript = [
+  "set -eu",
+  "root=${CLANKERBOX_ROOT-}",
+  guestPath,
+  `cat >"$root/dev/random"`,
+  `if [ "$(uname -s)" = Linux ]; then`,
+  "  if ! command -v perl >/dev/null 2>&1; then",
+  `    echo "preparation needs perl, for RNDRESEEDCRNG" >&2`,
+  "    exit 1",
   "  fi",
-  `  if ls "$root"/etc/ssh/ssh_host_*_key >/dev/null 2>&1; then`,
-  `    rm -f "$root"/etc/ssh/ssh_host_*`,
-  `    ssh-keygen -q -t ed25519 -N '' -f "$root/etc/ssh/ssh_host_ed25519_key"`,
-  "  fi",
-  `  pid=$(cat "$root/run/sshd.pid" 2>/dev/null || true)`,
-  `  if [ -n "$pid" ] && [ "$(cat "$root/proc/$pid/comm" 2>/dev/null || true)" = sshd ]; then`,
-  `    kill -HUP "$pid" || true`,
-  "  fi",
-  `  mkdir -p "$state"`,
-  `  printf '%s\\n' "$id" >"$state/machine-id.new"`,
-  `  mv "$state/machine-id.new" "$state/machine-id"`,
-  `  if [ "\${3-machine}" = machine ] && [ -e "$root/etc/clankerbox/new-identity" ]; then`,
-  `    "$root/etc/clankerbox/new-identity" </dev/null`,
-  "  fi",
-  `  printf '%s\\n' "$instance" >"$state/instance.new"`,
-  `  mv "$state/instance.new" "$state/instance"`,
+  `  perl -e 'open(my $f, "<", $ARGV[0]) or die "$ARGV[0]: $!\\n"; ioctl($f, 0x5207, 0) or die "RNDRESEEDCRNG: $!\\n"' "$root/dev/urandom"`,
   "fi",
-  "",
+  `if ls "$root"/etc/ssh/ssh_host_*_key >/dev/null 2>&1; then`,
+  `  rm -f "$root"/etc/ssh/ssh_host_*`,
+  `  ssh-keygen -q -t ed25519 -N '' -f "$root/etc/ssh/ssh_host_ed25519_key"`,
+  "fi",
+  `pid=$(cat "$root/run/sshd.pid" 2>/dev/null || true)`,
+  `if [ -n "$pid" ] && [ "$(cat "$root/proc/$pid/comm" 2>/dev/null || true)" = sshd ]; then`,
+  `  kill -HUP "$pid" || true`,
+  "fi",
+].join("\n");
+
+const newIdentityScript = [
+  "set -eu",
+  "root=${CLANKERBOX_ROOT-}",
+  guestPath,
+  `if [ -e "$root/etc/clankerbox/new-identity" ]; then`,
+  `  "$root/etc/clankerbox/new-identity" </dev/null`,
+  "fi",
+  `printf '%s\\n' "$1" >"${stateDir}/initialized"`,
 ].join("\n");
 
 export const startScript = [
@@ -296,11 +304,29 @@ export const hostKeyIn = (output: string): string | undefined => {
   return line !== undefined && hostKeyPattern.test(line) ? line : undefined;
 };
 
-export const identify = (
-  runtime: Runtime,
-  machine: Target,
-  role: "machine" | "builder" = "machine"
-): Effect.Effect<void, RuntimeError | ScriptFailed> =>
+export const rotate = (
+  runtime: GuestRuntime,
+  machine: Target
+): Effect.Effect<void, GuestError | ScriptFailed> =>
+  Effect.asVoid(
+    runInGuest(
+      runtime,
+      "preparation",
+      machine,
+      {
+        argv: ["/bin/sh", "-c", rotateScript, "clankerbox-rotate"],
+        stdin: Hex.encode(
+          globalThis.crypto.getRandomValues(new Uint8Array(seedBytes))
+        ),
+      },
+      preparationTimeout
+    )
+  );
+
+export const newIdentity = (
+  runtime: GuestRuntime,
+  machine: Target
+): Effect.Effect<void, GuestError | ScriptFailed> =>
   Effect.asVoid(
     runInGuest(
       runtime,
@@ -310,25 +336,20 @@ export const identify = (
         argv: [
           "/bin/sh",
           "-c",
-          identityScript,
-          "clankerbox-identity",
+          newIdentityScript,
+          "clankerbox-new-identity",
           machine.instance,
-          machine.name,
-          role,
         ],
-        stdin: Hex.encode(
-          globalThis.crypto.getRandomValues(new Uint8Array(seedBytes))
-        ),
       },
       preparationTimeout
     )
   );
 
 export const prepare = (
-  runtime: Runtime,
+  runtime: GuestRuntime,
   machine: Target,
   role: "machine" | "builder" = "machine"
-): Effect.Effect<string | undefined, RuntimeError | ScriptFailed> =>
+): Effect.Effect<string | undefined, GuestError | ScriptFailed> =>
   runInGuest(
     runtime,
     "preparation",
@@ -341,16 +362,16 @@ const leaveScript = [
   "root=${CLANKERBOX_ROOT-}",
   guestPath,
   "hook=$root/etc/clankerbox/$1",
-  `if [ -e "$hook" ] && [ "$(cat "${stateDir}/instance" 2>/dev/null || true)" = "$2" ]; then exec "$hook" </dev/null; fi`,
+  `if [ -e "$hook" ] && [ "$(cat "${stateDir}/initialized" 2>/dev/null || true)" = "$2" ]; then exec "$hook" </dev/null; fi`,
   "",
 ].join("\n");
 
 export const leave = (
-  runtime: Runtime,
+  runtime: GuestRuntime,
   machine: Target,
   leaving: Leaving,
   timeoutSeconds: number
-): Effect.Effect<Executed, RuntimeError> =>
+): Effect.Effect<Executed, GuestError> =>
   Effect.map(
     ran(
       runtime,

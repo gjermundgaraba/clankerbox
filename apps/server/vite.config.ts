@@ -8,6 +8,7 @@ export default defineConfig({
     dts: false,
   },
   test: {
+    globalSetup: "../../tools/test-guest.ts",
     setupFiles: ["@gjermundgaraba/clankerbox-sdk/testing/equality"],
     include: ["tests/**/*.test.ts"],
     testTimeout: 30_000,

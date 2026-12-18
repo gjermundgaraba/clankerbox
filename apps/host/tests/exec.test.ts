@@ -14,6 +14,7 @@ import {
   readDirectory,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
+  Deferred,
   Duration,
   Effect,
   Fiber,
@@ -30,7 +31,7 @@ import {
   membersProgram,
   runCommand,
 } from "../src/exec.ts";
-import { Runtime } from "../src/runtime.ts";
+import type { GuestRuntime } from "../src/exec.ts";
 import type { Execution } from "../src/runtime.ts";
 import type { Marked } from "./exec-cases.ts";
 import {
@@ -46,16 +47,23 @@ import {
 } from "./exec-cases.ts";
 import { based, madeOn } from "./support.ts";
 
+const unanswered = (guest: GuestRuntime): GuestRuntime => ({
+  exec: (target, command) =>
+    (command.stdin ?? "").includes("clankerbox-end")
+      ? guest.exec(target, command)
+      : Effect.andThen(guest.exec(target, command), Effect.never),
+});
+
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   for (const as of ["tart", "smolvm"] as const) {
     it.effect(
       `a timed command on a fake ${as} answers 124 only once its cut has ended it in the guest, TERM first`,
       () =>
         Effect.gen(function* () {
-          const { runtime, fake, machine } = yield* madeOn(as);
+          const { guest, fake, machine } = yield* madeOn(as);
           const root = fake.root(machine.name) ?? "";
 
-          const ran = yield* runCommand(runtime, {
+          const ran = yield* runCommand(guest, {
             machine,
             argv: [
               "sh",
@@ -75,18 +83,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a timed command whose runtime never answers with its execution answers 124 at its limit, ending what the guest may have begun",
     () =>
       Effect.gen(function* () {
-        const { runtime, machine } = yield* madeOn("tart");
-
-        const attaching = Runtime.of({
-          ...runtime,
-          exec: (target, command) =>
-            (command.stdin ?? "").includes("clankerbox-end")
-              ? runtime.exec(target, command)
-              : Effect.never,
-        });
+        const { guest, machine } = yield* madeOn("tart");
 
         const answer = yield* Effect.timed(
-          runCommand(attaching, { machine, argv: ["true"], timeoutSeconds: 1 })
+          runCommand(unanswered(guest), {
+            machine,
+            argv: ["true"],
+            timeoutSeconds: 1,
+          })
         ).pipe(Effect.timeoutOption(Duration.seconds(10)));
 
         const [took, ran] = Option.getOrThrow(answer);
@@ -109,7 +113,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         "an exec its caller cuts short on a runtime that leaves its command ends in the guest the command and what it started, and not another exec's command",
         () =>
           Effect.gen(function* () {
-            const { runtime, fake, machine } = yield* madeOn("tart");
+            const { guest, fake, machine } = yield* madeOn("tart");
             const root = fake.root(machine.name) ?? "";
 
             const started = (name: string, script: string, count: number) =>
@@ -117,7 +121,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
                 const file = path.join(root, name);
 
                 const fiber = yield* Effect.forkChild(
-                  runCommand(runtime, { machine, argv: ["sh", "-c", script] })
+                  runCommand(guest, { machine, argv: ["sh", "-c", script] })
                 );
 
                 const pids = yield* Effect.orElseSucceed(
@@ -169,20 +173,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         "an exec cut before its runtime has answered with its execution ends the command its guest began, with what it started",
         () =>
           Effect.gen(function* () {
-            const { runtime, fake, machine } = yield* madeOn("tart");
+            const { guest, fake, machine } = yield* madeOn("tart");
             const root = fake.root(machine.name) ?? "";
             const file = path.join(root, "pids");
 
-            const answeringLate = Runtime.of({
-              ...runtime,
-              exec: (target, command) =>
-                (command.stdin ?? "").includes("clankerbox-end")
-                  ? runtime.exec(target, command)
-                  : Effect.andThen(runtime.exec(target, command), Effect.never),
-            });
-
             const fiber = yield* Effect.forkChild(
-              runCommand(answeringLate, {
+              runCommand(unanswered(guest), {
                 machine,
                 argv: [
                   "sh",
@@ -223,7 +219,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         "an exec whose runtime fails before the command's exit code ends the command its guest began, with what it started, and fails with the runtime's error",
         () =>
           Effect.gen(function* () {
-            const { runtime, fake, machine } = yield* madeOn("tart");
+            const { guest, fake, machine } = yield* madeOn("tart");
             const root = fake.root(machine.name) ?? "";
             const file = path.join(root, "pids");
             let tree: readonly Marked[] = [];
@@ -243,12 +239,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               })
             );
 
-            const dropping = Runtime.of({
-              ...runtime,
+            const dropping: GuestRuntime = {
               exec: (target, command) =>
                 (command.stdin ?? "").includes("clankerbox-end")
-                  ? runtime.exec(target, command)
-                  : Effect.map(runtime.exec(target, command), (execution) => ({
+                  ? guest.exec(target, command)
+                  : Effect.map(guest.exec(target, command), (execution) => ({
                       ...execution,
                       exitCode: Effect.flatMap(begun, (pids) => {
                         tree = pids.map((pid) => ({
@@ -263,7 +258,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
                         );
                       }),
                     })),
-            });
+            };
 
             const failed = yield* Effect.flip(
               runCommand(dropping, {
@@ -289,11 +284,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         "a timed command that ignores TERM is KILLed 5 s after it, and its 124 answers within the end's bound",
         () =>
           Effect.gen(function* () {
-            const { runtime, fake, machine } = yield* madeOn("tart");
+            const { guest, fake, machine } = yield* madeOn("tart");
             const root = fake.root(machine.name) ?? "";
 
             const [took, ran] = yield* Effect.timed(
-              runCommand(runtime, {
+              runCommand(guest, {
                 machine,
                 argv: [
                   "sh",
@@ -323,10 +318,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         "a command that exits leaves running what it started with its output closed, and ends nothing",
         () =>
           Effect.gen(function* () {
-            const { runtime, fake, machine } = yield* madeOn("tart");
+            const { guest, fake, machine } = yield* madeOn("tart");
             const root = fake.root(machine.name) ?? "";
 
-            const ran = yield* runCommand(runtime, {
+            const ran = yield* runCommand(guest, {
               machine,
               argv: [
                 "sh",
@@ -366,18 +361,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const logged: unknown[] = [];
 
       return Effect.gen(function* () {
-        const { runtime, machine } = yield* madeOn("tart");
+        const { guest, machine } = yield* madeOn("tart");
 
-        const ending = (end: Effect.Effect<Execution>): Runtime["Service"] =>
-          Runtime.of({
-            ...runtime,
-            exec: (target, command) =>
-              (command.stdin ?? "").includes("clankerbox-end")
-                ? end
-                : runtime.exec(target, command),
-          });
+        const ending = (end: Effect.Effect<Execution>): GuestRuntime => ({
+          exec: (target, command) =>
+            (command.stdin ?? "").includes("clankerbox-end")
+              ? end
+              : guest.exec(target, command),
+        });
 
-        const timed = (on: Runtime["Service"]) =>
+        const timed = (on: GuestRuntime) =>
           Effect.timed(
             runCommand(on, {
               machine,
@@ -461,24 +454,26 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const logged: unknown[] = [];
 
       return Effect.gen(function* () {
-        const { runtime, machine } = yield* madeOn("tart");
+        const { guest, machine } = yield* madeOn("tart");
+        const started = yield* Deferred.make<"stop">();
 
-        const unconfirmed = Runtime.of({
-          ...runtime,
+        const unconfirmed: GuestRuntime = {
           exec: (target, command) =>
             (command.stdin ?? "").includes("clankerbox-end")
               ? Effect.succeed({
                   output: Stream.empty,
                   exitCode: Effect.succeed(125),
                 })
-              : runtime.exec(target, command),
-        });
+              : Effect.tap(guest.exec(target, command), () =>
+                  Deferred.succeed(started, "stop")
+                ),
+        };
 
         const error = yield* Effect.flip(
           runCommand(
             unconfirmed,
-            { machine, argv: ["sh", "-c", "sleep 30"] },
-            Effect.succeed("stop")
+            { machine, argv: ["sh", "-c", "sleep 2"] },
+            Deferred.await(started)
           )
         );
 
@@ -507,20 +502,19 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const logged: unknown[] = [];
 
       return Effect.gen(function* () {
-        const { runtime, machine } = yield* madeOn("tart");
+        const { guest, machine } = yield* madeOn("tart");
 
-        const failing = Runtime.of({
-          ...runtime,
-          exec: (_target, command) =>
-            Effect.succeed({
-              output: Stream.empty,
+        const failing: GuestRuntime = {
+          exec: (target, command) =>
+            Effect.map(guest.exec(target, command), (execution) => ({
+              ...execution,
               exitCode: Effect.fail(
                 (command.stdin ?? "").includes("clankerbox-end")
                   ? new Internal({ message: "the agent is gone" })
                   : new Internal({ message: "the connection dropped" })
               ),
-            }),
-        });
+            })),
+        };
 
         const error = yield* Effect.flip(
           runCommand(failing, { machine, argv: ["true"] })
@@ -545,10 +539,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a command whose environment sets the exec's mark is refused as Invalid and runs nothing",
     () =>
       Effect.gen(function* () {
-        const { runtime, machine } = yield* based;
+        const { guest, machine } = yield* based;
 
         const refused = yield* Effect.flip(
-          runCommand(runtime, {
+          runCommand(guest, {
             machine,
             argv: ["true"],
             env: { CLANKERBOX_EXEC: "x" },
@@ -566,7 +560,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a command runs as the user named, root by default, with its env and stdin, and answers its exit code and output",
     () =>
       Effect.gen(function* () {
-        const { runtime, machine } = yield* based;
+        const { guest, machine } = yield* based;
 
         const argv = [
           "/bin/sh",
@@ -574,9 +568,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           'echo "$CLANKERBOX_USER $TOKEN"; cat; exit 3',
         ] as const;
 
-        yield* runCommand(runtime, { machine, argv: ["useradd", "user"] });
+        yield* runCommand(guest, { machine, argv: ["useradd", "user"] });
 
-        const asUser = yield* runCommand(runtime, {
+        const asUser = yield* runCommand(guest, {
           machine,
           argv: [...argv],
           user: "user",
@@ -584,7 +578,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           stdin: "hello\n",
         });
 
-        const asRoot = yield* runCommand(runtime, { machine, argv: [...argv] });
+        const asRoot = yield* runCommand(guest, { machine, argv: [...argv] });
 
         expect(asUser).toStrictEqual({
           exitCode: 3,
@@ -603,9 +597,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a command's output keeps its last outputLimit characters, and says when it was cut",
     () =>
       Effect.gen(function* () {
-        const { runtime, machine } = yield* based;
+        const { guest, machine } = yield* based;
 
-        const executed = yield* runCommand(runtime, {
+        const executed = yield* runCommand(guest, {
           machine,
           argv: [
             "/bin/sh",

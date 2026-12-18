@@ -4,7 +4,11 @@ import path from "node:path";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { Capacity, Internal } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  Capacity,
+  GuestUnavailable,
+  Internal,
+} from "@gjermundgaraba/clankerbox-sdk";
 import {
   mkdir,
   read,
@@ -731,12 +735,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             return { ...(yield* Fiber.join(ran)), printed: printed.join("") };
           });
 
+        const why = new GuestUnavailable({ reason: "transport" }).message;
         const plain = yield* unended([]);
         const json = yield* unended(["--json"]);
 
         expect([plain.code, plain.printed]).toStrictEqual([124, "owed\n"]);
         expect(plain.stderr).toBe(
-          `clankerbox: the command ran past its timeout and may still run in ${id}: the guest went away`
+          `clankerbox: the command ran past its timeout and may still run in ${id}: ${why}`
         );
         expect([json.code, JSON.parse(json.stdout)]).toStrictEqual([
           124,
@@ -744,7 +749,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             exitCode: 124,
             output: "owed\n",
             truncated: false,
-            mayStillRun: "the guest went away",
+            mayStillRun: why,
           },
         ]);
       })

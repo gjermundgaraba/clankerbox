@@ -26,6 +26,7 @@ import {
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
+import { provisioner } from "../src/connection.ts";
 import { Runtime } from "../src/runtime.ts";
 import { image, fakeBoat } from "./fake-boat.ts";
 import { initialSizes } from "./sizes.ts";
@@ -88,15 +89,30 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ...initialSizes,
         };
 
-        const { handle } = yield* Effect.flatMap(Runtime, (runtime) =>
-          runtime.make(machine, { _tag: "image", image }, 10_022)
-        ).pipe(
+        const { handle } = yield* Effect.gen(function* () {
+          const runtime = yield* Runtime;
+
+          const made = yield* runtime.make(
+            machine,
+            { _tag: "image", image },
+            10_022
+          );
+
+          const provision = yield* provisioner(runtime);
+          yield* provision({ ...machine, handle: made.handle });
+
+          return made;
+        }).pipe(
           Effect.provide(
             fake.layer.pipe(Layer.provide(NodeHttpClient.layerNodeHttp))
           )
         );
 
-        const ssh = path.join(dir, "ssh");
+        const root = yield* Effect.orDie(
+          Effect.fromNullishOr(fake.sandboxes.get(handle)?.root)
+        );
+
+        const ssh = path.join(root, "ssh");
         yield* write(
           ssh,
           [
@@ -150,7 +166,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const host = yield* spawner.spawn(
           ChildProcess.make(command, [...args, "--config", config], {
-            env: { PATH: `${dir}:${process.env["PATH"]}` },
+            env: {
+              PATH: `${root}:${process.env["PATH"]}`,
+            },
             extendEnv: true,
             forceKillAfter: stopBound,
           })

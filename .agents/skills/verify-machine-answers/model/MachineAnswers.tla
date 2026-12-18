@@ -276,13 +276,16 @@ HostStep ==
             /\ \E p \in BOOLEAN :
                  hostOperation' = [hostOperation EXCEPT !.status = "done", !.prepared = p]
             /\ UNCHANGED <<vm, vmChangesPerOp>>
-       [] k = "start" ->
+       [] k = "start" /\ hostOperation.pc = "begin" ->
             IF vm = "missing"
             THEN /\ hostOperation' = [hostOperation EXCEPT !.status = "failed"]
                  /\ UNCHANGED <<vm, vmChangesPerOp>>
             ELSE /\ vm' = "running"
-                 /\ hostOperation' = [hostOperation EXCEPT !.status = "done"]
+                 /\ hostOperation' = [hostOperation EXCEPT !.pc = "verify"]
                  /\ Ran(hostOperation.id)
+       [] k = "start" ->
+            /\ hostOperation' = [hostOperation EXCEPT !.status = "done"]
+            /\ UNCHANGED <<vm, vmChangesPerOp>>
        [] k = "stop" ->
             /\ vm' = IF vm = "missing" THEN vm ELSE "stopped"
             /\ hostOperation' = [hostOperation EXCEPT !.status = "done"]

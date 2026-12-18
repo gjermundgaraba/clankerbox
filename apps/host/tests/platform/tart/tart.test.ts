@@ -20,7 +20,6 @@ import {
   Deferred,
   Duration,
   Effect,
-  DateTime,
   Exit,
   Fiber,
   Layer,
@@ -30,19 +29,16 @@ import {
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
-import { runCommand } from "../../../src/exec.ts";
 import * as Operations from "../../../src/operations.ts";
 import * as Relay from "../../../src/platform/relay.ts";
 import {
   copyName,
-  macosDateArgument,
   diskGb,
   environment,
   jobsDir,
   machineName,
   make,
   plist,
-  settleScript,
   supported,
 } from "../../../src/platform/tart/tart.ts";
 import type { Settings } from "../../../src/platform/tart/tart.ts";
@@ -126,12 +122,7 @@ const calls = (mac: ScriptedMac) =>
       [
         call.file === mac.settings.binary ? "tart" : path.basename(call.file),
         ...call.args,
-      ]
-        .join(" ")
-        .replace(
-          / \/bin\/sh -c [\s\S]* clankerbox-settle \d{12}\.\d{2}$/u,
-          " settle <now>"
-        )
+      ].join(" ")
     )
     .filter(
       (line) =>
@@ -149,7 +140,7 @@ const launchctlPrint = (name: string) =>
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "the boot's settle script sets the host's clock, and public resolvers on each network service that names none, and leaves those a service names",
+    "Tart's settle command uses the current UTC clock and sets public resolvers only on network services that name none",
     () =>
       Effect.gen(function* () {
         const root = yield* scratch;
@@ -179,15 +170,26 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* chmod(path.join(root, "bin", "date"), 0o755);
         yield* chmod(path.join(root, "usr", "sbin", "networksetup"), 0o755);
 
-        const ran = yield* outputOf(
-          "/bin/sh",
-          ["-c", settleScript, "clankerbox-settle", "111409302026.05"],
-          { env: { CLANKERBOX_ROOT: root }, extendEnv: true }
-        );
+        const { runtime } = yield* runtimeOn();
+
+        if (runtime.settle === undefined) {
+          return yield* Effect.die("Tart has no settle command");
+        }
+
+        yield* TestClock.setTime(Date.UTC(2026, 0, 2, 3, 4, 5));
+        expect((yield* runtime.settle).argv.at(-1)).toBe("010203042026.05");
+
+        yield* TestClock.setTime(Date.UTC(2026, 11, 31, 23, 59, 59));
+        const [file, ...args] = (yield* runtime.settle).argv;
+
+        const ran = yield* outputOf(file, args, {
+          env: { CLANKERBOX_ROOT: root },
+          extendEnv: true,
+        });
 
         expect(ran.code, ran.stderr).toBe(0);
         expect((yield* read(called)).trim().split("\n")).toStrictEqual([
-          "date -u 111409302026.05",
+          "date -u 123123592026.59",
           "networksetup -listallnetworkservices",
           "networksetup -getdnsservers Ethernet",
           "networksetup -setdnsservers Ethernet 1.1.1.1 9.9.9.9",
@@ -197,7 +199,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "networksetup -getdnsservers USB 10/100/1000 LAN",
           "networksetup -setdnsservers USB 10/100/1000 LAN 1.1.1.1 9.9.9.9",
         ]);
-      })
+      }).pipe(Effect.provide(TestClock.layer()))
   );
 
   it("native names carry the host ID, the kind and the instance, and disk sizes round up to GB", () => {
@@ -352,7 +354,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           `launchctl bootstrap gui/501 ${path.join(jobsDir(mac.settings.stateDir), `${vm}.plist`)}`,
           `launchctl kickstart gui/501/${vm}`,
           `tart exec ${vm} true`,
-          `tart exec ${vm} sudo -n settle <now>`,
         ]);
 
         const log = path.join(jobsDir(mac.settings.stateDir), `${vm}.log`);
@@ -463,18 +464,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           `launchctl kickstart gui/501/${vm}`,
           `tart exec ${vm} true`,
           `tart exec ${vm} true`,
-          `tart exec ${vm} sudo -n settle <now>`,
         ]);
       })
   );
 
   it.effect(
-    "start of a running VM boots nothing and sets its guest's clock",
+    "starting a running VM neither boots it nor runs a guest command",
     () =>
       Effect.gen(function* () {
         const { mac, runtime } = yield* runtimeOn();
         const machine = machineOn("dev");
-        const vm = vmOf(machine);
 
         yield* runtime.make(machine, fromImage("base"), sshPort);
 
@@ -482,9 +481,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* runtime.start(machine);
 
-        expect(calls(mac).slice(before)).toStrictEqual([
-          `tart exec ${vm} sudo -n settle <now>`,
-        ]);
+        expect(calls(mac).slice(before)).toStrictEqual([]);
       })
   );
 
@@ -531,7 +528,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           `launchctl bootstrap gui/501 ${path.join(jobsDir(mac.settings.stateDir), `${vm}.plist`)}`,
           `launchctl kickstart gui/501/${vm}`,
           `tart exec ${vm} true`,
-          `tart exec ${vm} sudo -n settle <now>`,
         ]);
       })
   );
@@ -668,9 +664,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const error = yield* creating.pipe(Effect.provide(TestClock.layer()));
 
-        expect(error.message).toBe(
-          "dev's guest agent didn't answer tart exec within 3m of its start"
-        );
+        expect(error).toMatchObject({
+          _tag: "GuestUnavailable",
+          reason: "not-ready",
+        });
         expect(
           calls(mac).filter((line) => line.includes("stop"))
         ).toStrictEqual([]);
@@ -782,14 +779,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           [
             `launchctl kickstart gui/501/${vmOf(current)}`,
             `tart exec ${vmOf(current)} true`,
-            `tart exec ${vmOf(current)} sudo -n settle <now>`,
           ],
           [
             `launchctl bootout gui/501/${vmOf(older)}`,
             `launchctl bootstrap gui/501 ${plistOf(vmOf(older))}`,
             `launchctl kickstart gui/501/${vmOf(older)}`,
             `tart exec ${vmOf(older)} true`,
-            `tart exec ${vmOf(older)} sudo -n settle <now>`,
           ],
         ]);
         expect(mac.programs.get(vmOf(older))).toStrictEqual([
@@ -1048,7 +1043,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           `tart clone ${snap} ${vmOf(created)}`,
           `tart set ${vmOf(created)} --random-serial`,
           `tart exec ${vmOf(created)} true`,
-          `tart exec ${vmOf(created)} sudo -n settle <now>`,
           `tart delete ${snap}`,
           `tart delete ${snap}`,
         ]);
@@ -1292,35 +1286,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a command's arguments and env reach no argument of a tart process, as root or as a user",
-    () =>
-      Effect.gen(function* () {
-        const { mac, runtime } = yield* runtimeOn();
-        const machine = machineOn("dev");
-
-        for (const user of [{}, { user: "admin" }]) {
-          yield* runCommand(runtime, {
-            machine,
-            argv: ["/bin/echo", "argv-word-91c3"],
-            env: { TOKEN: "env-value-5be1" },
-            ...user,
-          });
-        }
-
-        const shown = mac.spawner.calls.filter((call) =>
-          call.args.some(
-            (argument) =>
-              argument.includes("argv-word-91c3") ||
-              argument.includes("env-value-5be1")
-          )
-        );
-
-        expect(shown).toStrictEqual([]);
-        expect(mac.spawner.calls.at(-1)?.stdin).toContain("env-value-5be1");
-      })
-  );
-
-  it.effect(
     "each tart exec a Tart host runs stays in the host's process group, which launchd ends with the host, and every other command in a group of its own",
     () =>
       Effect.gen(function* () {
@@ -1329,7 +1294,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { reach } = runtime;
 
         yield* runtime.make(machine, fromImage("base"), sshPort);
-        yield* runCommand(runtime, { machine, argv: ["/bin/true"] });
+        yield* Effect.scoped(
+          runtime.exec(machine, { argv: ["/bin/true"], input: Stream.empty })
+        );
 
         if (reach._tag === "relayed") {
           yield* Stream.runDrain(reach.dial(machine)(Stream.empty));
@@ -1351,7 +1318,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           hosts: run(false),
         }).toStrictEqual({
           own: ["--version", "clone", "get", "launchctl", "perl", "set"],
-          hosts: ["exec", "exec", "exec", "exec", "exec"],
+          hosts: ["exec", "exec", "exec", "exec"],
         });
       })
   );
@@ -1367,7 +1334,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           Effect.flatMap(
             runtime.exec(machine, {
               argv: ["/bin/sh", "-c", "cat >/dev/null"],
-              stdin: "the input",
+              input: Stream.make(new TextEncoder().encode("the input")),
             }),
             (execution) =>
               Effect.all([
@@ -1424,81 +1391,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(
           mac.spawner.calls.slice(before).filter(({ file }) => file === binary)
         ).toStrictEqual([]);
-      })
-  );
-
-  it("a guest's clock is set in the form macOS's date -u takes, mmddHHMMyyyy.SS, in UTC", () => {
-    expect(
-      [Date.UTC(2026, 0, 2, 3, 4, 5), Date.UTC(2026, 11, 31, 23, 59, 59)].map(
-        (at) => macosDateArgument(DateTime.makeUnsafe(at))
-      )
-    ).toStrictEqual(["010203042026.05", "123123592026.59"]);
-  });
-
-  it.effect(
-    "each boot of a Tart machine, its make, a start and a start after a pause, ends with its guest's clock set to the host's",
-    () =>
-      Effect.gen(function* () {
-        const { mac, runtime } = yield* runtimeOn();
-        const machine = machineOn("dev");
-        const vm = vmOf(machine);
-        const set = () => mac.clockSets.map((each) => each.vm);
-
-        yield* runtime.make(machine, fromImage("base"), sshPort);
-        const made = set();
-        yield* runtime.stop(machine);
-        yield* runtime.start(machine);
-        const started = set();
-        yield* runtime.stop(machine);
-        yield* runtime.start(machine);
-        const resumed = set();
-
-        const now = DateTime.toEpochMillis(yield* DateTime.now);
-
-        const lately = [0, 1, 2, 3, 4].map((ago) =>
-          macosDateArgument(DateTime.makeUnsafe(now - ago * 1000))
-        );
-
-        expect({ made, started, resumed }).toStrictEqual({
-          made: [vm],
-          started: [vm, vm],
-          resumed: [vm, vm, vm],
-        });
-        expect(lately).toContain(mac.clockSets.at(-1)?.stamp);
-      })
-  );
-
-  it.effect(
-    "a start of a running Tart machine sets its guest's clock again, so a start retried after a refused clock sets it",
-    () =>
-      Effect.gen(function* () {
-        const { mac, runtime } = yield* runtimeOn();
-        const machine = machineOn("dev");
-        const vm = vmOf(machine);
-
-        yield* runtime.make(machine, fromImage("base"), sshPort);
-        yield* runtime.stop(machine);
-        mac.hooks.clock = () => ({
-          exitCode: 1,
-          stderr: "sudo: a password is required\n",
-        });
-
-        const refused = yield* Effect.flip(runtime.start(machine));
-
-        mac.hooks.clock = () => undefined;
-        const before = mac.clockSets.length;
-
-        yield* runtime.start(machine);
-
-        expect({
-          refused: refused._tag,
-          state: yield* runtime.observe([machine]),
-          setAgain: mac.clockSets.slice(before).map((each) => each.vm),
-        }).toStrictEqual({
-          refused: "Internal",
-          state: new Map([[machine.name, "running"]]),
-          setAgain: [vm],
-        });
       })
   );
 
@@ -1718,7 +1610,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a VM a tart run outside its job runs reads running, however that run's executable is named: a start boots nothing but sets its clock, capacity counts it, and a stop shuts it down and waits for that run to end",
+    "a VM a tart run outside its job runs reads running, however that run's executable is named: a start boots nothing, capacity counts it, and a stop shuts it down and waits for that run to end",
     () =>
       Effect.gen(function* () {
         for (const executable of [
@@ -1753,7 +1645,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             used: 1,
           });
           expect(calls(mac).slice(before)).toStrictEqual([
-            `tart exec ${vm} sudo -n settle <now>`,
             `tart exec ${vm} sudo -n /sbin/shutdown -h now`,
           ]);
           expect(yield* runtime.observe([machine])).toStrictEqual(

@@ -18,6 +18,7 @@ export default defineConfig({
     outputOptions: { codeSplitting: false },
   },
   test: {
+    globalSetup: "../../tools/test-guest.ts",
     setupFiles: ["@gjermundgaraba/clankerbox-sdk/testing/equality"],
     include: ["tests/**/*.test.ts"],
   },

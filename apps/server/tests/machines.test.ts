@@ -13,7 +13,6 @@ import {
   read,
   scratch,
   stat,
-  write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
 import { testTls } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
@@ -45,7 +44,7 @@ const installsStart = {
     'chmod 755 "$CLANKERBOX_ROOT/etc/clankerbox/start"',
     ': >"$CLANKERBOX_ROOT/etc/ssh/ssh_host_ed25519_key"',
     'echo "ssh-ed25519 AAAAimage root@image" >"$CLANKERBOX_ROOT/etc/ssh/ssh_host_ed25519_key.pub"',
-    "echo set up",
+    'echo setup >>"$CLANKERBOX_ROOT/setups"',
   ].join("\n"),
   timeoutSeconds: 30,
 };
@@ -221,13 +220,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* read(path.join(root, "var/lib/clankerbox/machine-id"))
         ).toBe(`${made.id}\n`);
         expect(yield* read(path.join(root, "starts"))).toBe("start\n");
-        expect(fake.calls).toStrictEqual([
-          `admit ${made.id}`,
-          `create ${made.id}`,
-          `exec ${made.id}`,
-          `exec ${made.id}`,
-          `exec ${made.id}`,
-        ]);
+        expect(yield* read(path.join(root, "setups"))).toBe("setup\n");
       })
   );
 
@@ -282,58 +275,37 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect(
-    "the undo of a copy whose make fails before it takes its identity runs no hook, as its guest is still its source",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
+  for (const [hook, expected] of [
+    ["new-identity", []],
+    ["start", ["delete"]],
+  ] as const) {
+    it.effect(
+      `undo after a failed ${hook} hook ${expected.length === 0 ? "skips" : "runs"} the delete hook`,
+      () =>
+        Effect.gen(function* () {
+          const dir = yield* scratch;
+          const file = `$CLANKERBOX_ROOT/etc/clankerbox/${hook}`;
 
-        const { client, fake, row } = yield* served({
-          setup: installsLeaveHooks(dir),
-        });
+          const { client, row } = yield* served({
+            setup: {
+              script: [
+                installsLeaveHooks(dir).script,
+                `printf '#!/bin/sh\\nexit 1\\n' >"${file}"`,
+                `chmod 755 "${file}"`,
+              ].join("\n"),
+            },
+          });
 
-        fake.failNext("exec", new Internal({ message: "agent gone" }));
-        const dev = failedId(yield* Effect.flip(client.createMachine(request)));
-        yield* eventually(row(dev), ({ state }) => state === "undone");
+          const dev = failedId(
+            yield* Effect.flip(client.createMachine(request))
+          );
 
-        expect(fake.calls.slice(-2)).toStrictEqual([
-          `exec ${dev}`,
-          `delete ${dev}`,
-        ]);
-        expect(yield* hooksRun(dir)).toStrictEqual([]);
-      })
-  );
+          yield* eventually(row(dev), ({ state }) => state === "undone");
 
-  it.effect(
-    "the undo of a copy whose start hook fails after it takes its identity runs the guest's delete hook",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const startFails = path.join(dir, "start-fails");
-        const hooks = installsLeaveHooks(dir);
-
-        const { client, fake, row } = yield* served({
-          setup: {
-            ...hooks,
-            script: [
-              hooks.script,
-              `printf '#!/bin/sh\\ntest ! -e "%s"\\n' "${startFails}" >"$CLANKERBOX_ROOT/etc/clankerbox/start"`,
-              'chmod 755 "$CLANKERBOX_ROOT/etc/clankerbox/start"',
-            ].join("\n"),
-          },
-        });
-
-        yield* write(startFails, "");
-        const dev = failedId(yield* Effect.flip(client.createMachine(request)));
-        yield* eventually(row(dev), ({ state }) => state === "undone");
-
-        expect(fake.calls.slice(-2)).toStrictEqual([
-          `exec ${dev}`,
-          `delete ${dev}`,
-        ]);
-        expect(yield* hooksRun(dir)).toStrictEqual(["delete"]);
-      })
-  );
+          expect(yield* hooksRun(dir)).toStrictEqual(expected);
+        })
+    );
+  }
 
   it.effect(
     "a start of a machine that already runs prepares it again, admitting nothing",
@@ -350,51 +322,34 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { machine: started } = yield* client.startMachine({ id: dev });
 
         expect(at(started)).toStrictEqual(["running", "running", "settled"]);
-        expect(fake.calls).toStrictEqual([
-          `sizes ${dev}`,
-          `start ${dev}`,
-          `exec ${dev}`,
-          `exec ${dev}`,
-        ]);
+        expect(fake.calls).not.toContain(`admit ${dev}`);
         expect(yield* read(path.join(fake.root(dev) ?? "", "starts"))).toBe(
           "start\nstart\n"
         );
       })
   );
 
-  it.effect(
-    "stop, start and delete run the runtime's calls in turn, start preparing again",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake, rows } = yield* served();
+  it.effect("a stopped machine runs its start hook again before deletion", () =>
+    Effect.gen(function* () {
+      const { client, fake, rows } = yield* served({ setup: installsStart });
 
-        const {
-          machine: { id: dev },
-        } = yield* client.createMachine(request);
+      const {
+        machine: { id: dev },
+      } = yield* client.createMachine(request);
 
-        fake.calls.length = 0;
+      const { machine: stopped } = yield* client.stopMachine({ id: dev });
+      const { machine: started } = yield* client.startMachine({ id: dev });
 
-        const { machine: stopped } = yield* client.stopMachine({ id: dev });
-        const { machine: started } = yield* client.startMachine({ id: dev });
+      expect(yield* read(path.join(fake.root(dev) ?? "", "starts"))).toBe(
+        "start\nstart\n"
+      );
+      yield* client.deleteMachine({ id: dev });
 
-        yield* client.deleteMachine({ id: dev });
-
-        expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
-        expect(at(started)).toStrictEqual(["running", "running", "settled"]);
-        expect(fake.calls).toStrictEqual([
-          `exec ${dev}`,
-          `stop ${dev}`,
-          `sizes ${dev}`,
-          `admit ${dev}`,
-          `start ${dev}`,
-          `exec ${dev}`,
-          `exec ${dev}`,
-          `exec ${dev}`,
-          `delete ${dev}`,
-        ]);
-        expect(yield* rows).toStrictEqual([]);
-        expect(fake.machines.size).toBe(0);
-      })
+      expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
+      expect(at(started)).toStrictEqual(["running", "running", "settled"]);
+      expect(yield* rows).toStrictEqual([]);
+      expect(fake.machines.size).toBe(0);
+    })
   );
 
   it.effect("a stop of a machine that is already stopped calls nothing", () =>
@@ -1446,9 +1401,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* read(path.join(fake.root(dev) ?? "", keys))).toBe(
           `${theirs}\n${operatorKey}\n`
         );
-        expect(
-          fake.calls.filter((call) => call === `exec ${dev}`)
-        ).toHaveLength(3);
         expect(yield* read(fresh)).toBe(`\n${operatorKey}\n`);
         expect((yield* stat(fresh)).mode & 0o777).toBe(0o600);
       })
@@ -2551,7 +2503,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a copy whose preparation fails is undone and releases its port",
+    "a copy whose guest cannot be reached is undone and releases its port",
     () =>
       Effect.gen(function* () {
         const { client, fake, row } = yield* served({
@@ -2567,24 +2519,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const undone = yield* row(box);
 
-        expect([error._tag, error.message]).toStrictEqual([
-          "Internal",
-          "sshd didn't start",
-        ]);
-        expect([undone.state, undone.error?.message]).toStrictEqual([
-          "undone",
-          "sshd didn't start",
-        ]);
-        expect(
-          fake.calls.filter((call) => call.endsWith(` ${box}`))
-        ).toStrictEqual([
-          `admit ${box}`,
-          `create ${box}`,
-          `exec ${box}`,
-          `exec ${box}`,
-          `exec ${box}`,
-          `delete ${box}`,
-        ]);
+        expect(error).toMatchObject({
+          _tag: "GuestUnavailable",
+          reason: "transport",
+        });
+        expect(undone).toMatchObject({
+          state: "undone",
+          error: { _tag: "GuestUnavailable", reason: "transport" },
+        });
         expect(fake.machines.has(box)).toBe(false);
 
         const {

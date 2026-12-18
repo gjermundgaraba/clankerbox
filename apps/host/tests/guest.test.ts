@@ -17,29 +17,31 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
-import { Effect, Exit, Fiber, Logger } from "effect";
+import { Deferred, Effect, Exit, Fiber, Logger, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
+import { connected } from "../src/connection.ts";
 import { runCommand } from "../src/exec.ts";
 import {
   addMissingKeys,
   hostKeyIn,
-  identify,
   identityScript,
   leave,
+  newIdentity,
   prepare as prepareGuest,
   prepareBase,
+  rotate,
+  rotateScript,
   startScript,
   runSetup,
 } from "../src/guest.ts";
-import { Runtime } from "../src/runtime.ts";
 import { furnish, writeStubs } from "./fake-runtime.ts";
-import { based, waitFor } from "./support.ts";
+import { based, enrolled, freshOn, waitFor } from "./support.ts";
 
 const seedOf = () => globalThis.crypto.getRandomValues(new Uint8Array(64));
 
-const guest = (uname = "Linux") =>
+const guestFiles = (uname = "Linux") =>
   Effect.gen(function* () {
     const dir = yield* scratch;
     const root = path.join(dir, "root");
@@ -62,7 +64,7 @@ const prepare = (
       "/bin/sh",
       [
         "-c",
-        `${identityScript}\nset -- machine\n${startScript}`,
+        `${identityScript}\n${rotateScript}\nset -- machine\n${startScript}`,
         "prepare",
         instance,
         "dev",
@@ -153,8 +155,8 @@ const listener = (root: string, comm: string) =>
     };
   });
 
-const preparedForSetup = Effect.tap(based, ({ runtime, machine }) =>
-  prepareBase(runtime, machine)
+const preparedForSetup = Effect.tap(based, ({ guest, machine }) =>
+  prepareBase(guest, machine)
 );
 
 const numbered = (count: number) =>
@@ -165,7 +167,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a setup that exits non-zero reports just its exit code, and leaves no copy of it",
     () =>
       Effect.gen(function* () {
-        const { runtime, machine, fake } = yield* preparedForSetup;
+        const { guest, machine, fake } = yield* preparedForSetup;
         const secret = "token-4f1e9a";
 
         const script = [
@@ -179,7 +181,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ].join("\n");
 
         const error = yield* Effect.flip(
-          runSetup(runtime, machine, { script, timeoutSeconds: 30 }, undefined)
+          runSetup(guest, machine, { script, timeoutSeconds: 30 }, undefined)
         );
 
         const copy = (yield* readFile(
@@ -196,7 +198,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* isMissing(copy)).toBe(true);
 
         const ok = yield* Effect.exit(
-          runSetup(runtime, machine, { script: "#!/bin/sh\ntrue\n" }, undefined)
+          runSetup(guest, machine, { script: "#!/bin/sh\ntrue\n" }, undefined)
         );
 
         expect(Exit.isSuccess(ok)).toBe(true);
@@ -207,12 +209,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "on linux a setup script is held only under /dev/shm while it runs, and nowhere once it ends",
     () =>
       Effect.gen(function* () {
-        const { runtime, fake, machine } = yield* preparedForSetup;
+        const { guest, fake, machine } = yield* preparedForSetup;
         const root = fake.root(machine.name) ?? "";
         const secret = "token-7c2d5b";
 
         yield* runSetup(
-          runtime,
+          guest,
           machine,
           {
             script: [
@@ -240,7 +242,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a setup needs no exec bit: its #! interpreter runs it with the rest of that line as one argument, and sh runs one without",
     () =>
       Effect.gen(function* () {
-        const { runtime, fake, machine } = yield* preparedForSetup;
+        const { guest, fake, machine } = yield* preparedForSetup;
         const root = fake.root(machine.name) ?? "";
         const interpreter = path.join(root, "interpret");
 
@@ -250,7 +252,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
         yield* chmod(interpreter, 0o755);
         yield* runSetup(
-          runtime,
+          guest,
           machine,
           {
             script: `#!${interpreter}  -e  two words \nif [ -x "$0" ]; then echo executable; else echo plain; fi >"$CLANKERBOX_ROOT/mode"\n`,
@@ -268,7 +270,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* readFile(path.join(root, "mode"))).toBe("plain\n");
 
         yield* runSetup(
-          runtime,
+          guest,
           machine,
           { script: 'echo "$0" >"$CLANKERBOX_ROOT/unshebanged"\n' },
           undefined
@@ -280,12 +282,72 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
+  for (const dispatched of [false, true]) {
+    it.effect(
+      dispatched
+        ? "cancelling a setup as its payload leaves ends the command and removes its script"
+        : "a setup deadline during verification leaves the guest untouched and reports it not ready",
+      () =>
+        Effect.gen(function* () {
+          const { runtime, fake, machine } = yield* based;
+          const root = fake.root(machine.name) ?? "";
+          const held = path.join(root, "dev/shm/clankerbox-setup.test");
+          const blocked = yield* Deferred.make<undefined>();
+          const script = "echo setup-payload";
+
+          const stalled = connected({
+            ...runtime,
+            exec: (target, command) =>
+              runtime.exec(target, {
+                ...command,
+                input: Stream.tap(command.input, (bytes) =>
+                  new TextDecoder().decode(bytes).includes(script) ===
+                  dispatched
+                    ? Effect.flatMap(
+                        Deferred.succeed(blocked, undefined),
+                        (first) => (first ? Effect.never : Effect.void)
+                      )
+                    : Effect.void
+                ),
+              }),
+          });
+
+          yield* write(held, "held");
+
+          const setup = yield* Effect.forkChild(
+            runSetup(
+              stalled,
+              machine,
+              { script, timeoutSeconds: 1 },
+              undefined
+            ).pipe(Effect.flip)
+          );
+
+          yield* Deferred.await(blocked);
+
+          if (dispatched) {
+            yield* Fiber.interrupt(setup);
+          } else {
+            expect(yield* Fiber.join(setup)).toMatchObject({
+              _tag: "GuestUnavailable",
+              reason: "not-ready",
+            });
+          }
+
+          expect(yield* isMissing(held)).toBe(dispatched);
+          expect(
+            yield* isMissing(path.join(root, "var/run/clankerbox-ended"))
+          ).toBe(!dispatched);
+        })
+    );
+  }
+
   for (const kernel of ["Linux", "Darwin"]) {
     it.effect(
       `on a ${kernel} guest a setup cut short, or past its timeout, leaves no copy of its script`,
       () =>
         Effect.gen(function* () {
-          const { runtime, fake, machine, bin } = yield* preparedForSetup;
+          const { guest, fake, machine, bin } = yield* preparedForSetup;
           const root = fake.root(machine.name) ?? "";
           const heldAt = path.join(root, "held-at");
 
@@ -298,12 +360,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           const script = `${shebang}\necho "$0" >"$CLANKERBOX_ROOT/held-at"\nsleep 30\n`;
 
           const cut = yield* Effect.forkChild(
-            runSetup(
-              runtime,
-              machine,
-              { script, timeoutSeconds: 60 },
-              undefined
-            )
+            runSetup(guest, machine, { script, timeoutSeconds: 60 }, undefined)
           );
 
           const cutAt = (yield* waitFor(heldAt, "\n")).trim();
@@ -320,7 +377,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* remove(heldAt).pipe(Effect.ignore);
 
           const late = yield* Effect.flip(
-            runSetup(runtime, machine, { script, timeoutSeconds: 1 }, undefined)
+            runSetup(guest, machine, { script, timeoutSeconds: 1 }, undefined)
           );
 
           const lateAt = (yield* readFile(heldAt)).trim();
@@ -342,14 +399,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const logged: unknown[] = [];
 
       return Effect.gen(function* () {
-        const { runtime, fake, machine } = yield* preparedForSetup;
+        const { guest, fake, machine } = yield* preparedForSetup;
         const root = fake.root(machine.name) ?? "";
         const heldAt = path.join(root, "held-at");
 
         const late = yield* Effect.forkChild(
           Effect.flip(
             runSetup(
-              runtime,
+              guest,
               machine,
               {
                 script: `#!/bin/sh\necho "$0" >"$CLANKERBOX_ROOT/held-at"\nsleep 30\n`,
@@ -386,7 +443,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "on a macOS guest a setup's #! line gives its interpreter each word after it, as that kernel does",
     () =>
       Effect.gen(function* () {
-        const { runtime, fake, machine, bin } = yield* preparedForSetup;
+        const { guest, fake, machine, bin } = yield* preparedForSetup;
         const root = fake.root(machine.name) ?? "";
         const interpreter = path.join(root, "interpret");
 
@@ -398,7 +455,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
         yield* chmod(interpreter, 0o755);
         yield* runSetup(
-          runtime,
+          guest,
           machine,
           { script: `#!${interpreter}  -e  -u * \ntrue\n` },
           undefined
@@ -409,7 +466,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         )).split("|");
 
         yield* runSetup(
-          runtime,
+          guest,
           machine,
           { script: '#!/bin/sh -e -u\necho "$0" >"$CLANKERBOX_ROOT/ran"\n' },
           undefined
@@ -429,10 +486,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { runtime, machine } = yield* based;
         const argvs: Array<readonly string[]> = [];
-        const given = ["env-value-5be1", "argv-word-91c3"];
+        const given = ["admin", "env-value-5be1", "argv-word-91c3"];
         const keyBody = operatorKey.split(" ")[1] ?? operatorKey;
 
-        const recording = Runtime.of({
+        const recording = connected({
           ...runtime,
           exec: (target, command) => {
             argvs.push(command.argv);
@@ -455,11 +512,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           undefined
         );
         yield* addMissingKeys(recording, machine, `${operatorKey}\n\n`);
-        yield* identify(recording, machine);
+        yield* rotate(recording, machine);
+        yield* newIdentity(recording, machine);
         yield* prepareGuest(recording, machine);
         yield* leave(recording, machine, "stop", 10);
         yield* runCommand(recording, {
           machine,
+          user: "admin",
           argv: ["/bin/echo", "argv-word-91c3", ""],
           env: { TOKEN: "env-value-5be1" },
         });
@@ -470,7 +529,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           )
         );
 
-        expect(argvs).toHaveLength(8);
+        expect(argvs).toHaveLength(9);
         expect(shown).toStrictEqual([]);
         expect(
           new Set(argvs.map((argv) => argv.slice(0, -1).join("\0"))).size
@@ -490,10 +549,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a prepared base has the login user with passwordless sudo and sshd refusing root, however often it is prepared",
     () =>
       Effect.gen(function* () {
-        const { runtime, fake, machine } = yield* based;
+        const { guest, fake, machine } = yield* based;
         const root = fake.root(machine.name) ?? "";
 
-        yield* prepareBase(runtime, machine);
+        yield* prepareBase(guest, machine);
 
         const once = yield* Effect.all([
           readFile(path.join(root, "etc/passwd")),
@@ -501,7 +560,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           readFile(path.join(root, "etc/ssh/sshd_config.d/10-clankerbox.conf")),
         ]);
 
-        yield* prepareBase(runtime, machine);
+        yield* prepareBase(guest, machine);
 
         expect(
           yield* Effect.all([
@@ -524,11 +583,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a linux base without apt-get is refused, naming what clankerbox prepares",
     () =>
       Effect.gen(function* () {
-        const { runtime, bin, machine } = yield* based;
+        const { guest, bin, machine } = yield* based;
 
         yield* remove(path.join(bin, "apt-get"));
 
-        const error = yield* Effect.flip(prepareBase(runtime, machine));
+        const error = yield* Effect.flip(prepareBase(guest, machine));
 
         expect(error).toMatchObject({
           _tag: "ScriptFailed",
@@ -542,12 +601,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a setup runs as the login user, in its home, with the step's keys already installed",
     () =>
       Effect.gen(function* () {
-        const { runtime, fake, machine } = yield* based;
+        const { guest, fake, machine } = yield* based;
         const root = fake.root(machine.name) ?? "";
 
-        yield* prepareBase(runtime, machine);
+        yield* prepareBase(guest, machine);
         yield* runSetup(
-          runtime,
+          guest,
           machine,
           {
             script: [
@@ -572,11 +631,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a setup that runs past its timeout is cut off, without returning any output",
     () =>
       Effect.gen(function* () {
-        const { runtime, machine } = yield* preparedForSetup;
+        const { guest, machine } = yield* preparedForSetup;
 
         const error = yield* Effect.flip(
           runSetup(
-            runtime,
+            guest,
             machine,
             {
               script: "#!/bin/sh\necho started\nsleep 30\n",
@@ -595,7 +654,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a new instance reseeds, writes the machine ID and the instance, and runs start",
     () =>
       Effect.gen(function* () {
-        const where = yield* guest();
+        const where = yield* guestFiles();
         const seed = seedOf();
 
         yield* hook(
@@ -626,26 +685,31 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
   it.effect("on Linux without perl, preparation says it needs perl", () =>
     Effect.gen(function* () {
-      const where = yield* guest();
+      const where = yield* guestFiles();
 
       yield* remove(path.join(where.bin, "perl"));
       yield* remove(path.join(where.root, "usr", "bin"));
       yield* remove(path.join(where.root, "bin"));
       yield* symlink("/bin/cat", path.join(where.bin, "cat"));
 
-      const { code, output } = yield* prepare(where, "aaaa1111");
+      const { code, stderr } = yield* outputOf(
+        "/bin/sh",
+        ["-c", rotateScript],
+        {
+          env: { CLANKERBOX_ROOT: where.root, PATH: "/nowhere" },
+          extendEnv: true,
+          input: seedOf(),
+        }
+      );
 
       expect(code).toBe(1);
-      expect(output).toContain("preparation needs perl");
-      expect(
-        yield* isMissing(path.join(where.root, "var/lib/clankerbox/instance"))
-      ).toBe(true);
+      expect(stderr).toContain("preparation needs perl");
     })
   );
 
   it.effect("on macOS the seed write is the whole reseed", () =>
     Effect.gen(function* () {
-      const where = yield* guest("Darwin");
+      const where = yield* guestFiles("Darwin");
       const { code, output } = yield* prepare(where, "aaaa1111");
 
       expect(code, output).toBe(0);
@@ -660,7 +724,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "host keys are re-minted after the reseed, and the new public key is printed last",
     () =>
       Effect.gen(function* () {
-        const where = yield* guest();
+        const where = yield* guestFiles();
 
         yield* withHostKeys(where.root);
 
@@ -681,7 +745,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
   it.effect("a new identity leaves one new Ed25519 host key and no other", () =>
     Effect.gen(function* () {
-      const where = yield* guest();
+      const where = yield* guestFiles();
       const ssh = path.join(where.root, "etc", "ssh");
 
       yield* remove(path.join(where.bin, "ssh-keygen"));
@@ -724,39 +788,29 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "the same instance skips identity, but start runs and the key is printed again",
+    "rotation changes the seed and keys, and subsequent starts reuse them",
     () =>
       Effect.gen(function* () {
-        const where = yield* guest();
+        const { guest, fake, machine } = yield* based;
+        const root = fake.root(machine.name) ?? "";
 
-        yield* withHostKeys(where.root);
-        yield* hook(
-          where.root,
-          "new-identity",
-          `echo hook >>"$CLANKERBOX_ROOT/hooks"`
-        );
-        yield* hook(
-          where.root,
-          "start",
-          `echo start >>"$CLANKERBOX_ROOT/starts"`
-        );
+        yield* withHostKeys(root);
+        yield* hook(root, "start", `echo start >>"$CLANKERBOX_ROOT/starts"`);
+        yield* rotate(guest, machine);
 
-        const first = yield* prepare(where, "aaaa1111");
-        const callsAfterFirst = yield* calls(where.root);
-        const second = yield* prepare(where, "aaaa1111");
+        const first = yield* prepareGuest(guest, machine);
+        const second = yield* prepareGuest(guest, machine);
 
-        expect(first.code).toBe(0);
-        expect(second.code, second.output).toBe(0);
-        expect(yield* calls(where.root)).toStrictEqual(callsAfterFirst);
-        expect(yield* read(where.root, "hooks")).toBe("hook\n");
-        expect(yield* read(where.root, "starts")).toBe("start\nstart\n");
-        expect(hostKeyIn(second.output)).toBe(hostKeyIn(first.output));
+        expect(yield* read(root, "dev/random")).toMatch(/^[0-9a-f]{128}$/u);
+        expect(yield* read(root, "starts")).toBe("start\nstart\n");
+        expect(first).toMatch(/^ssh-ed25519 AAAA[0-9a-f]+$/u);
+        expect(second).toBe(first);
       })
   );
 
   it.effect("another instance under a reused name re-mints again", () =>
     Effect.gen(function* () {
-      const where = yield* guest();
+      const where = yield* guestFiles();
 
       yield* withHostKeys(where.root);
 
@@ -772,31 +826,39 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "new-identity sees the new machine ID; when it fails, the instance stays old so it runs again",
+    "new-identity sees both enrolled IDs and fails preparation on error",
     () =>
       Effect.gen(function* () {
-        const where = yield* guest();
+        const { runtime, machine, fake } = yield* freshOn("smolvm");
+        const root = fake.root(machine.name) ?? "";
 
+        yield* withHostKeys(root);
         yield* hook(
-          where.root,
+          root,
           "new-identity",
-          `cat "$CLANKERBOX_ROOT/var/lib/clankerbox/machine-id"; echo "hook broke" >&2; exit 4`
+          `cd "$CLANKERBOX_ROOT/var/lib/clankerbox" && cat machine-id instance; exit 4`
         );
 
-        const { code, output } = yield* prepare(where, "aaaa1111");
+        const guest = yield* enrolled(runtime, machine);
 
-        expect(code).toBe(4);
-        expect(output).toContain("dev");
-        expect(output).toContain("hook broke");
-        expect(
-          yield* isMissing(path.join(where.root, "var/lib/clankerbox/instance"))
-        ).toBe(true);
+        expect(yield* isMissing(path.join(root, "dev/random"))).toBe(true);
+        expect(yield* read(root, "etc/ssh/ssh_host_ed25519_key")).toBe(
+          "old private\n"
+        );
+
+        const error = yield* Effect.flip(newIdentity(guest, machine));
+
+        expect(error).toMatchObject({
+          _tag: "ScriptFailed",
+          script: "preparation",
+        });
+        expect(error.message).toContain(`${machine.name}\n${machine.instance}`);
       })
   );
 
   it.effect("a failing start fails preparation with its output", () =>
     Effect.gen(function* () {
-      const where = yield* guest();
+      const where = yield* guestFiles();
 
       yield* hook(where.root, "start", `echo "sshd wouldn't start"; exit 2`);
 
@@ -811,7 +873,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a running sshd gets SIGHUP after the re-mint, so it serves the new key",
     () =>
       Effect.gen(function* () {
-        const where = yield* guest();
+        const where = yield* guestFiles();
 
         yield* withHostKeys(where.root);
 
@@ -825,7 +887,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
   it.effect("a stale sshd.pid naming another process is left alone", () =>
     Effect.gen(function* () {
-      const where = yield* guest();
+      const where = yield* guestFiles();
       const other = yield* listener(where.root, "sleep");
       const { code, output } = yield* prepare(where, "aaaa1111");
 

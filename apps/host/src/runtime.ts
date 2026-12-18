@@ -11,6 +11,7 @@ import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import { Internal, Missing, readTimeout } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Capacity,
+  GuestUnavailable,
   Transfer,
   TransferFailed,
   Conflict,
@@ -142,7 +143,7 @@ export interface Activation {
 
 export interface Command {
   readonly argv: readonly string[];
-  readonly stdin?: string | undefined;
+  readonly input: Stream.Stream<Uint8Array>;
 }
 
 export interface Execution {
@@ -196,7 +197,10 @@ export interface SharedCopies {
     copy: Verified,
     port: number,
     progress: Progress
-  ) => Effect.Effect<Made, TransferFailed | Internal | Unsizable>;
+  ) => Effect.Effect<
+    Made,
+    TransferFailed | Internal | Unsizable | GuestUnavailable
+  >;
 }
 
 export interface Interface {
@@ -221,10 +225,16 @@ export interface Interface {
     machine: Identity & Sizes,
     origin: Origin,
     hostSshPort: number
-  ) => Effect.Effect<Made, RoomError | StateError | Unsizable | Invalid>;
+  ) => Effect.Effect<
+    Made,
+    RoomError | StateError | Unsizable | Invalid | GuestUnavailable
+  >;
   readonly start: (
     machine: Target
-  ) => Effect.Effect<void, RoomError | StateError>;
+  ) => Effect.Effect<void, RoomError | StateError | GuestUnavailable>;
+  readonly settle?: Effect.Effect<{
+    readonly argv: readonly [string, ...string[]];
+  }>;
   readonly stop: (machine: Target) => Effect.Effect<void, RuntimeError>;
   readonly delete: (
     machine: Identity & { readonly handle: Handle | undefined }
