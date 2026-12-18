@@ -91,6 +91,7 @@ describe("api", () => {
       ["getMachine", { id: "dev", extra: 1 }],
       ["getOperation", { id: "op-1", extra: 1 }],
       ["getSnapshot", { id: "web", extra: 1 }],
+      ["getHooks", { id: "api", extra: 1 }],
       ["listHosts", { extra: 1 }],
       ["getCapacity", { extra: 1 }],
     ] as const) {
@@ -110,6 +111,7 @@ describe("api", () => {
       ["createMachine", { ...create, id: "dev" }],
       ["createMachine", { ...create, snapshot: "a".repeat(63) }],
       ["createMachine", { ...create, cpu: 0 }],
+      ["createMachine", { ...create, hooks: "bad_name" }],
       ["resizeMachine", { id: "dev" }],
     ] as const) {
       const answer = await post(path, body);
@@ -119,6 +121,48 @@ describe("api", () => {
         Action.InvalidInput
       );
       await server?.dispose();
+    }
+  });
+
+  it("saveHooks bounds each guest options frame in UTF-8 JSON and requires a positive whole timeout", async () => {
+    const stub = stubServer();
+    const save = { name: "api", requestId: "edit" };
+    const prefix = "é\n";
+
+    const overhead = Buffer.byteLength(
+      JSON.stringify({ argv: ["run", prefix] })
+    );
+
+    const limit = prefix + "x".repeat(4_194_304 - overhead);
+
+    const start = {
+      argv: ["run", limit],
+      timeoutSeconds: Number.MAX_SAFE_INTEGER,
+    };
+
+    const ready = { argv: ["check", ""], timeoutSeconds: 1 };
+
+    const accepted = await post("saveHooks", { ...save, start, ready }, stub);
+
+    expect(accepted.status).toBe(200);
+
+    for (const command of [
+      { ...start, argv: ["run", `${limit}x`] },
+      { argv: [], timeoutSeconds: 1 },
+      { argv: ["", "bad"], timeoutSeconds: 1 },
+      { argv: ["run", "bad\0"], timeoutSeconds: 1 },
+      { argv: ["run", "\uD800"], timeoutSeconds: 1 },
+      { argv: ["run"] },
+      { ...ready, timeoutSeconds: 0 },
+      { ...ready, timeoutSeconds: 1.5 },
+      { ...ready, timeoutSeconds: Number.MAX_SAFE_INTEGER + 1 },
+      { ...ready, env: { key: "rejected-value" } },
+    ]) {
+      const answer = await post("saveHooks", { ...save, start: command }, stub);
+
+      expect(answer.status).toBe(400);
+      expect(decodeInvalidInput(answer.body).message).toContain("start");
+      expect(answer.body).not.toContain("rejected-value");
     }
   });
 

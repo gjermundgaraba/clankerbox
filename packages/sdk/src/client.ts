@@ -21,6 +21,7 @@ import {
   replyTimeout,
 } from "./api.ts";
 import type { Declared } from "./api.ts";
+import { describeIssues } from "./describe.ts";
 import { Internal, Invalid, located, Unavailable } from "./errors.ts";
 import type { ClankerboxError } from "./errors.ts";
 import { newRequestId } from "./ids.ts";
@@ -166,15 +167,16 @@ const identified = <A>(input: A, requestId: string) => ({
 
 type Submissions = Changes | "createSnapshot";
 
-type Payload<N extends ServerAction> = N extends Submissions
+type Payload<N extends ServerAction> = N extends Submissions | "saveHooks"
   ? Omit<Input<N>, "requestId"> & { readonly requestId?: string }
   : Input<N>;
 
 /**
- * Save newRequestId() before submitting a build or lifecycle change and pass it as requestId
- * to recover a lost reply with lookupRequest. If omitted, the SDK generates it and includes
- * it on errors. Mutations are never retried. Unless noWait, each waits on its own operation,
- * not the resource's current state. A failed operation fails the wait with its error.
+ * To recover a lost reply with lookupRequest, pass a saved newRequestId() as requestId
+ * on a build, lifecycle change or hook save. Otherwise the SDK generates one and reports
+ * it on a lost reply. Mutations are never retried.
+ * Unless noWait, a build or lifecycle change waits on its own operation, not the
+ * resource's current state. A failed operation fails the wait with its error.
  */
 export type Interface = {
   readonly [N in ServerAction]: (
@@ -199,6 +201,26 @@ export type Interface = {
 export class Client extends Context.Service<Client, Interface>()(
   "@gjermundgaraba/clankerbox-sdk/Client"
 ) {}
+
+const strictInput = <A>(action: {
+  readonly name: ServerAction;
+  readonly input: Schema.Decoder<A>;
+}) => {
+  const decode = Schema.decodeUnknownEffect(action.input, {
+    onExcessProperty: "error",
+  });
+
+  return (input: unknown) =>
+    decode(input).pipe(
+      Effect.mapError(
+        (error) =>
+          new Invalid({ action: action.name, message: describeIssues(error) })
+      )
+    );
+};
+
+const decodeSaveHooks = strictInput(actions.saveHooks);
+const decodeGetHooks = strictInput(actions.getHooks);
 
 const serverApi = (connection: Connection) =>
   Effect.flatMap(transport(connection, "caller"), (options) =>
@@ -574,6 +596,26 @@ export const make = (
       listMachines: (input) => send("listMachines", input ?? {}),
       getMachine: (input) => send("getMachine", input, input.id),
       getSnapshot: (input) => send("getSnapshot", input, input.id),
+      getHooks: (input) =>
+        Effect.flatMap(decodeGetHooks(input), (request) =>
+          send("getHooks", request, request.id)
+        ),
+      saveHooks: bounding(
+        (deadline) => (input: Payload<"saveHooks">) =>
+          Effect.flatMap(
+            decodeSaveHooks(
+              input.requestId === undefined
+                ? identified(input, newRequestId())
+                : input
+            ),
+            (request) =>
+              send("saveHooks", request, request.name, { deadline }).pipe(
+                Effect.mapError((error) =>
+                  located(error, { requestId: request.requestId })
+                )
+              )
+          )
+      ),
       lookupRequest: (input) => send("lookupRequest", input, input.requestId),
       getOperation: (input) => send("getOperation", input, input.id),
       followOperation: bounding(

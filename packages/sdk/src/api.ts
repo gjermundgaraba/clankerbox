@@ -18,12 +18,14 @@ import { Name, RequestId } from "./ids.ts";
 import {
   CapacityReport,
   CreateRequest,
+  Hooks,
   Host,
   ListFilter,
   Machine,
   MachineOperation,
   OperationResult,
   ResizeRequest,
+  SavedHooks,
   Snapshot,
   SnapshotOperation,
   SnapshotRequest,
@@ -144,13 +146,28 @@ export const Http = ActionHttp.make(
       input: Schema.Struct({ ...SnapshotRequest.fields, requestId: RequestId }),
       success: SnapshotOperation,
     }),
+    Action.make("saveHooks", {
+      ...write,
+      error: [Invalid, Conflict, Internal] as const,
+      description:
+        "Replace a named set of commands for future boots. Management callers can read them. Never include secrets. Commands do not run yet.",
+      input: Schema.Struct({ ...Hooks.fields, requestId: RequestId }),
+      success: SavedHooks,
+    }),
+    Action.make("getHooks", {
+      ...read,
+      error: reading,
+      description: "Read the current commands for a hook set by name.",
+      input: ById,
+      success: Hooks,
+    }),
     Action.make("lookupRequest", {
       ...read,
       error: reading,
       description:
-        "Read the operation accepted for this request without repeating a machine change or snapshot build. A missing receipt does not prove nothing ran.",
+        "Read the accepted operation or hook save without repeating the request. A missing receipt does not prove nothing ran.",
       input: Schema.Struct({ requestId: RequestId }),
-      success: OperationResult,
+      success: Schema.Union([OperationResult, SavedHooks]),
     }),
     Action.make("getOperation", {
       ...read,
