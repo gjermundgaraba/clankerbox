@@ -48,9 +48,10 @@ import {
 } from "effect";
 import type { FileSystem, Path, Scope } from "effect";
 import { Hex } from "effect/encoding";
+import type { Socket } from "effect/socket";
 
 import { connected, provisioner } from "./connection.ts";
-import { runCommand, runInGuest } from "./exec.ts";
+import { leavingPhase, runCommand, runInGuest } from "./exec.ts";
 import type { Leaving } from "./exec.ts";
 import {
   rotate,
@@ -106,6 +107,13 @@ export interface Interface {
     machines: readonly MachineRef[]
   ) => ReturnType<Runtime["Service"]["capacity"]>;
   readonly adopt: Recheck.Interface["adopt"];
+  readonly session: (
+    machine: MachineRef,
+    accept: Effect.Effect<Socket.Socket, Internal>
+  ) => Effect.Effect<
+    void,
+    GuestUnavailable | Invalid | Missing | WrongState | Internal
+  >;
   readonly exec: (
     command: ExecCommand
   ) => Effect.Effect<
@@ -618,7 +626,7 @@ export const make = (
         };
       });
 
-    const execsEnded = (name: string, leaving: Leaving) =>
+    const flightsEnded = (name: string, leaving: Leaving) =>
       Effect.suspend(() => {
         const flights = [...(inFlight.get(name) ?? [])];
 
@@ -626,7 +634,7 @@ export const make = (
           ? Effect.void
           : Effect.andThen(
               Effect.logInfo(
-                `${leaving} ${name}: first ending ${flights.length === 1 ? "the exec" : `the ${flights.length} execs`} in flight in it`
+                `${leaving} ${name}: first ending work in flight (${flights.length})`
               ),
               Effect.forEach(
                 flights,
@@ -744,7 +752,7 @@ export const make = (
         }
 
         if (seen === "running") {
-          yield* execsEnded(name, "stop");
+          yield* flightsEnded(name, "stop");
           yield* beforeLeaving(
             machine,
             "stop",
@@ -928,7 +936,7 @@ export const make = (
           const { hook } = step;
 
           return Effect.gen(function* () {
-            yield* execsEnded(step.machine.name, "stop");
+            yield* flightsEnded(step.machine.name, "stop");
             const machine = yield* machineTarget(step.machine);
 
             yield* beforeLeaving(
@@ -946,7 +954,7 @@ export const make = (
 
           return Effect.gen(function* () {
             const { name, instance } = step.machine;
-            yield* execsEnded(name, "delete");
+            yield* flightsEnded(name, "delete");
             const handle = yield* found(step.machine, "remove");
 
             const machine =
@@ -1232,27 +1240,39 @@ export const make = (
         }
       });
 
+    const runningTarget = Effect.fnUntraced(function* (
+      ref: MachineRef,
+      kind: "command" | "session"
+    ) {
+      const machine = yield* machineTarget(ref);
+
+      const seen = yield* stateNow(
+        machine,
+        kind === "command" ? "given the command" : "connected"
+      );
+
+      if (seen === "missing") {
+        return yield* missing(traits.runtime, machine);
+      }
+
+      if (seen !== "running") {
+        return yield* new WrongState({
+          message: `machine ${machine.name} is ${seen}, and a ${kind} runs only in a running machine: start it first`,
+          machine: machine.name,
+          state: seen,
+        });
+      }
+
+      return machine;
+    });
+
     const exec: Interface["exec"] = (command) =>
       surviving(
         `exec in ${command.machine.name}`,
         Effect.scoped(
           Effect.gen(function* () {
             const { left } = yield* flying(command.machine);
-
-            const machine = yield* machineTarget(command.machine);
-            const seen = yield* stateNow(machine, "given the command");
-
-            if (seen === "missing") {
-              return yield* missing(traits.runtime, machine);
-            }
-
-            if (seen !== "running") {
-              return yield* new WrongState({
-                message: `machine ${machine.name} is ${seen}, and a command runs only in a running machine: start it first`,
-                machine: machine.name,
-                state: seen,
-              });
-            }
+            const machine = yield* runningTarget(command.machine, "command");
 
             return yield* runCommand(
               guest,
@@ -1262,6 +1282,36 @@ export const make = (
           })
         )
       );
+
+    const session: Interface["session"] = Effect.fn("Operations.session")(
+      function* (ref, upgrade) {
+        const { left } = yield* flying(ref).pipe(
+          inTime(`session admission for ${ref.name}`)
+        );
+
+        yield* Effect.raceFirst(
+          Effect.flatMap(Deferred.await(left), (leaving) =>
+            Effect.fail(
+              new WrongState({
+                message: `machine ${ref.name}'s ${leaving} ended this session`,
+                machine: ref.name,
+                state: leavingPhase[leaving],
+              })
+            )
+          ),
+          runningTarget(ref, "session").pipe(
+            inTime(`the host's read of ${ref.name}`),
+            Effect.flatMap((machine) => guest.session(machine, upgrade))
+          )
+        );
+      },
+      Effect.scoped,
+      Effect.catchDefect(() =>
+        Effect.fail(
+          new Internal({ message: "The host could not serve the session" })
+        )
+      )
+    );
 
     const observed = (targets: readonly Target[]) =>
       targets.length === 0
@@ -1349,6 +1399,7 @@ export const make = (
           inTime(`the ${traits.runtime} runtime`)
         ),
       adopt: recheck.adopt,
+      session,
       exec: Effect.fn("Operations.exec")(exec),
     } satisfies Interface;
   });

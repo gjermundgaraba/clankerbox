@@ -316,10 +316,10 @@ const fromUndeclared = (
     Unconfirmed: ({ message }) => new Unavailable({ message, readOnly: false }),
   });
 
-const settle = <A, E>(
-  call: Effect.Effect<A, E | Undeclared>,
+export const settle = <A, E, R>(
+  call: Effect.Effect<A, E | Undeclared, R>,
   context: CallContext
-): Effect.Effect<A, E | Invalid | Unavailable | Internal> =>
+): Effect.Effect<A, E | Invalid | Unavailable | Internal, R> =>
   call.pipe(
     Effect.catchIf(isUndeclared, (error) =>
       Effect.fail(fromUndeclared(error, context))

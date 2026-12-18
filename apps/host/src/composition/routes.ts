@@ -1,8 +1,9 @@
-import { HostHttp } from "@clankerbox/host-contract";
+import { HostHttp, HostSession } from "@clankerbox/host-contract";
+import { sessionRoute } from "@clankerbox/serving";
 import { version } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 
 import { Operations } from "../operations.ts";
 import { Runtime, stateIn } from "../runtime.ts";
@@ -56,4 +57,9 @@ const app = (config: Served) =>
   );
 
 export const routes = (config: Served) =>
-  ActionHttp.layer(HostHttp, [app(config)]);
+  Layer.merge(
+    ActionHttp.layer(HostHttp, [app(config)]),
+    sessionRoute(HostSession, ({ machine }, accept) =>
+      Operations.use((operations) => operations.session(machine, accept))
+    )
+  );

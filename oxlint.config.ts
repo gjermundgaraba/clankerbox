@@ -22,12 +22,14 @@ const runtimeImports = [
 const domainImports = [
   "^\\./[a-z-]+\\.ts$",
   "^effect$",
-  "^effect/encoding$",
+  "^effect/(encoding|socket)$",
+  "^@gjermundgaraba/clankerbox-sdk/session-http$",
   "^@gjermundgaraba/clankerbox-sdk$",
   "^@clankerbox/host-contract(/traits)?$",
 ];
 
 const compositionImports = [
+  "^@gjermundgaraba/clankerbox-sdk/session-http$",
   "^@gjermundgaraba/clankerbox-sdk/node$",
   "^node:",
   "^@effect/platform-node/",
@@ -124,6 +126,7 @@ export default config({
             allow: [
               "^effect$",
               "^effect/http$",
+              "^@gjermundgaraba/clankerbox-sdk/session-http$",
               "^@gjermundgaraba/clankerbox-sdk$",
               "^@clankerbox/host-contract$",
               "^@gjermundgaraba/effect-actions/",
@@ -197,7 +200,8 @@ export default config({
               "^node:(crypto|fs|http|https|net)$",
               "^@effect/platform-node/NodeHttpServer$",
               "^effect$",
-              "^effect/http$",
+              "^effect/(http|socket)$",
+              "^@gjermundgaraba/clankerbox-sdk/session-http$",
               "^@gjermundgaraba/clankerbox-sdk$",
               "^@gjermundgaraba/effect-actions/Action$",
             ],
@@ -332,39 +336,40 @@ export default config({
       },
     },
     {
-      files: ["packages/sdk/src/node.ts"],
+      files: ["packages/sdk/src/node.ts", "packages/sdk/src/session.ts"],
       rules: {
         "fence/allowed-imports": [
           "error",
           {
             allow: [
-              "^\\./(client|errors)\\.ts$",
+              "^\\./(client|errors|session|session-http)\\.ts$",
               "^effect$",
-              "^@effect/platform-node/NodeHttpClient$",
-              "^node:(fs|path)$",
+              "^@effect/platform-node/(NodeHttpClient|NodeSocket)$",
+              "^node:(fs|http2|path|stream)$",
+              "^effect/socket$",
             ],
             because:
-              "./node is the client over Node's HTTP alone; serving goes in @clankerbox/serving",
+              "./node is the client over Node's HTTP and session transports; serving goes in @clankerbox/serving",
           },
         ],
       },
     },
     {
-      excludeFiles: ["packages/sdk/src/node.ts"],
+      excludeFiles: ["packages/sdk/src/node.ts", "packages/sdk/src/session.ts"],
       files: ["packages/sdk/src/**/*.ts"],
       rules: {
         "fence/allowed-imports": [
           "error",
           {
             allow: [
-              "^\\./(?!node\\.ts$)[a-z-]+\\.ts$",
+              "^\\./(?!(node|session)\\.ts$)[a-z-]+\\.ts$",
               "^\\.\\./package\\.json$",
               "^effect$",
-              "^effect/(encoding|http)$",
+              "^effect/(encoding|http|socket)$",
               "^@gjermundgaraba/effect-actions/",
             ],
             because:
-              "the SDK's . entry runs anywhere; what needs Node goes in node.ts",
+              "the SDK's . entry runs anywhere; the Node transport and its session adapter stay behind ./node",
           },
         ],
         "no-restricted-imports": [
@@ -377,6 +382,7 @@ export default config({
                   "HttpClient",
                   "HttpClientError",
                   "HttpClientRequest",
+                  "HttpIncomingMessage",
                 ],
                 message:
                   "The SDK publishes no server code: serving goes in @clankerbox/serving.",

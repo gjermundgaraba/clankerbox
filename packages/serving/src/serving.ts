@@ -1,12 +1,13 @@
 import { lstatSync, unlinkSync } from "node:fs";
-import { Server as HttpServer } from "node:http";
+import { IncomingMessage, Server as HttpServer } from "node:http";
 import { Server as HttpsServer } from "node:https";
 import { connect } from "node:net";
-import type { Socket } from "node:net";
+import type { Socket as NetSocket } from "node:net";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import {
   describeFileError,
+  readTimeout,
   Internal,
   Invalid,
   IpAddress,
@@ -17,16 +18,19 @@ import {
   versionHeader,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { checkSocket } from "@gjermundgaraba/clankerbox-sdk/node";
+import * as Session from "@gjermundgaraba/clankerbox-sdk/session-http";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Cause, Effect, Exit, FileSystem, Layer, Option, Schema } from "effect";
 import {
   Headers,
+  HttpIncomingMessage,
   HttpMiddleware,
   HttpRouter,
   HttpServerError,
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
+import type { Socket } from "effect/socket";
 
 import { callerInConstantTime, readCallers } from "./callers.ts";
 import type { Caller } from "./callers.ts";
@@ -100,6 +104,97 @@ const invalid = (message: string) =>
       status: 400,
     })
   );
+
+const silentSessionMs = 30_000;
+
+export const sessionRoute = <A, E extends Error, R>(
+  contract: Session.SessionContract<A, E>,
+  serveSession: (
+    input: A,
+    accept: Effect.Effect<Socket.Socket, Internal>
+  ) => Effect.Effect<void, E, R>
+) => {
+  const decode = HttpIncomingMessage.schemaBodyJson(contract.input, {
+    onExcessProperty: "error",
+  });
+
+  const encode = Schema.encodeSync(contract.error);
+
+  return HttpRouter.add("POST", Session.sessionPath, (request) =>
+    Effect.gen(function* () {
+      const { source } = request;
+
+      if (
+        !(source instanceof IncomingMessage) ||
+        source.httpVersion !== "1.1" ||
+        !Session.isSessionUpgrade(request.headers)
+      ) {
+        return yield* invalid(
+          `expected an HTTP/1.1 upgrade to ${Session.sessionProtocol}`
+        );
+      }
+
+      const input = yield* decode(request).pipe(
+        Effect.provideService(
+          HttpIncomingMessage.MaxBodySize,
+          Session.sessionBodyLimit
+        ),
+        Effect.timeout(readTimeout),
+        Effect.option
+      );
+
+      if (Option.isNone(input)) {
+        return yield* invalid("invalid session request");
+      }
+
+      const { socket } = source;
+
+      const destroy = () => {
+        socket.destroy();
+      };
+
+      socket.once("end", destroy);
+
+      const accept = request.upgrade.pipe(
+        Effect.mapError(
+          () => new Internal({ message: "session upgrade failed" })
+        ),
+        Effect.tap(() =>
+          Effect.sync(() => socket.setTimeout(silentSessionMs, destroy))
+        )
+      );
+
+      return yield* serveSession(input.value, accept).pipe(
+        Effect.match({
+          onSuccess: () => HttpServerResponse.empty(),
+          onFailure: (error) =>
+            HttpServerResponse.jsonUnsafe(encode(error), {
+              status: Session.sessionStatus(error) ?? internalStatus,
+            }),
+        })
+      );
+    })
+  );
+};
+
+export const relaySession = Effect.fnUntraced(
+  function* (
+    host: Socket.Socket,
+    accept: Effect.Effect<Socket.Socket, Internal>
+  ) {
+    const downstream = yield* Session.attach(host);
+    const upstream = yield* Session.attach(yield* accept);
+    yield* Effect.ignore(
+      Effect.raceFirst(
+        Session.pump(upstream, downstream),
+        Session.pump(downstream, upstream)
+      )
+    );
+  },
+  Effect.catchTag("SocketError", () =>
+    Effect.fail(new Internal({ message: "session connection failed" }))
+  )
+);
 
 const versionRefusal = (
   server: string,
@@ -218,11 +313,11 @@ class ClosingHttp extends HttpServer {
 }
 
 class ClosingHttps extends HttpsServer {
-  readonly sockets = new Set<Socket>();
+  readonly sockets = new Set<NetSocket>();
 
   constructor(options: { readonly cert: string; readonly key: string }) {
     super(options);
-    this.on("connection", (socket: Socket) => {
+    this.on("connection", (socket: NetSocket) => {
       this.sockets.add(socket);
       socket.once("close", () => {
         this.sockets.delete(socket);

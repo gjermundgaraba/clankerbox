@@ -1,10 +1,19 @@
-import { GuestUnavailable, version } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  GuestUnavailable,
+  Internal,
+  version,
+} from "@gjermundgaraba/clankerbox-sdk";
+import {
+  attach,
+  boundedWrites,
+} from "@gjermundgaraba/clankerbox-sdk/session-http";
 import { Deferred, Effect, FileSystem, Path, Pull, Stream } from "effect";
 import { Hex } from "effect/encoding";
+import type { Socket } from "effect/socket";
 
 import type { Launcher } from "./exec.ts";
 import { identityScript } from "./guest.ts";
-import { timeoutFail } from "./runtime.ts";
+import { inTime, timeoutFail } from "./runtime.ts";
 import type { Command, Interface as Runtime, Target } from "./runtime.ts";
 
 const encoder = new TextEncoder();
@@ -168,17 +177,20 @@ const verify = Effect.fnUntraced(function* (
 });
 
 const handshake = Effect.fnUntraced(
-  function* (
-    runtime: Runtime,
-    machine: Target,
-    argv: readonly string[],
-    nonce: string,
-    input: Stream.Stream<Uint8Array>
-  ) {
+  function* (runtime: Runtime, machine: Target, argv: readonly string[]) {
+    const nonce = Hex.encode(
+      globalThis.crypto.getRandomValues(new Uint8Array(16))
+    );
+
+    const accepted = yield* Deferred.make<Stream.Stream<Uint8Array>>();
+
     const task = yield* runtime
       .exec(machine, {
         argv: ["/bin/sh", "-c", launch, "guest", ...argv],
-        input,
+        input: Stream.concat(
+          Stream.make(encoder.encode(`${nonce}\n`)),
+          Stream.unwrap(Deferred.await(accepted))
+        ),
       })
       .pipe(Effect.mapError(unavailable));
 
@@ -218,47 +230,68 @@ const handshake = Effect.fnUntraced(
     }
 
     return {
-      output: Stream.fromPull(Effect.succeed(pull)),
-      exitCode: task.exitCode,
+      execution: {
+        output: Stream.fromPull(Effect.succeed(pull)),
+        exitCode: task.exitCode,
+      },
+      dispatch: (stdin = "", rest: Stream.Stream<Uint8Array> = Stream.empty) =>
+        Deferred.succeed(
+          accepted,
+          Stream.concat(Stream.make(encoder.encode(`+${stdin}`)), rest)
+        ),
     };
   },
   timeoutFail("30 seconds", notReady)
 );
+
+const acceptedPipe = (accept: Effect.Effect<Socket.Socket, Internal>) =>
+  Effect.flatMap(accept, attach).pipe(
+    Effect.catchTag("SocketError", () =>
+      Effect.fail(
+        new Internal({ message: "The host could not upgrade the session" })
+      )
+    ),
+    inTime("the session upgrade")
+  );
 
 export const connected = (runtime: Runtime) => ({
   exec: Effect.fn("Guest.connect")(function* (
     machine: Target,
     command: Launcher
   ) {
-    const nonce = Hex.encode(
-      globalThis.crypto.getRandomValues(new Uint8Array(16))
-    );
-
-    const accepted = yield* Deferred.make<undefined>();
-
-    const input = Stream.concat(
-      Stream.make(encoder.encode(`${nonce}\n`)),
-      Stream.fromEffect(
-        Effect.map(Deferred.await(accepted), () =>
-          encoder.encode(`+${command.stdin ?? ""}`)
-        )
-      )
-    );
-
-    const execution = yield* handshake(
+    const { execution, dispatch } = yield* handshake(
       runtime,
       machine,
-      command.argv,
-      nonce,
-      input
+      command.argv
     );
 
     if (command.beforeDispatch !== undefined) {
       yield* command.beforeDispatch;
     }
 
-    yield* Deferred.succeed(accepted, undefined);
+    yield* dispatch(command.stdin);
 
     return execution;
   }),
+  session: Effect.fn("Guest.session")(function* (
+    machine: Target,
+    accept: Effect.Effect<Socket.Socket, Internal>
+  ) {
+    const { execution, dispatch } = yield* handshake(runtime, machine, []);
+    const { pull, writer } = yield* acceptedPipe(accept);
+    const disconnected = yield* Deferred.make<undefined>();
+
+    const input = Stream.fromPull(Effect.succeed(pull)).pipe(
+      boundedWrites,
+      Stream.ignore,
+      Stream.ensuring(Deferred.succeed(disconnected, undefined))
+    );
+
+    yield* dispatch("", input);
+    yield* Effect.raceAllFirst([
+      Deferred.await(disconnected),
+      execution.exitCode,
+      execution.output.pipe(boundedWrites, Stream.runForEach(writer.write)),
+    ]).pipe(Effect.ignore);
+  }, Effect.scoped),
 });

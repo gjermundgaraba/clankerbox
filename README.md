@@ -425,9 +425,13 @@ Start the control plane again, and delete each leftover in the provider's consol
 
 Clients never need a host's API port. The control plane and each host refuse any request that carries an `Origin` header, as every request a browser sends does, `Invalid` naming it: a web page whose name was rebound to their address, in a browser on any machine that reaches them, could otherwise act on every machine. A proxy in front of either must not add `Origin`. The control plane logs one line when a host stops answering, and one when it answers again. On a smolvm or Tart host, guests can reach the box's public addresses: a host API listening on one is in reach of its own guests, which its token then keeps out, and anything else listening there has only its own guard. Keep the host's API on a private address where the control plane can reach it, and for smolvm and Tart only, publish machines' SSH on the public one with `publish.address`. On macOS with the application firewall on, allow incoming connections for each new `node` binary, which allows them for every program that `node` runs.
 
+**Machine sessions.** Proxies on either hop must pass HTTP/1.1 `Upgrade: clankerbox-session` on `POST /session` and leave the connection open for bidirectional traffic. No extra port is needed. A session gives operator access, not read-only terminal access.
+
 ## SDK
 
 `@gjermundgaraba/clankerbox-sdk` holds the API's schemas, errors and the client. Use `{ url, token }` for HTTPS, where `token` is a `Redacted` client credential. The Node transport also accepts `{ socket }` with an absolute path. SDK 1.2.3 talks to a control plane of release 1.2.x, which refuses other releases. It runs in Node, through `./node`, not in a browser page: the browser blocks its calls to another origin, as the control plane serves no CORS, and the control plane refuses the rest, which carry `Origin`. The SDK takes Effect and `@effect/platform-node` `~4.2.0` and `@gjermundgaraba/effect-actions` `>=0.40.0 <0.41.0` as peer dependencies: upgrade them together.
+
+`NodeClient.session(connection, id)` opens a verified connection for one Effect scope. The shipped guest does not accept any stream operations yet. Use `execMachine` for commands. A session does not keep a machine awake. Stopping, deleting or resizing a running machine cuts the connection. After a disconnect, open a fresh session explicitly: unfinished work may have run and is never replayed.
 
 ```ts
 import * as NodeServices from "@effect/platform-node/NodeServices";

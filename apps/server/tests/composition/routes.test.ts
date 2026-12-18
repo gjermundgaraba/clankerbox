@@ -10,7 +10,10 @@ import {
   versionHeader,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import {
+  callerToken,
+  postTo,
+} from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Effect, Exit, Fiber, Layer, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -36,24 +39,9 @@ const bump = (part: 1 | 2) =>
     .map((value, index) => (index === part ? String(Number(value) + 1) : value))
     .join(".");
 
-const post = (
-  url: string,
-  path: string,
-  body: Schema.Json,
-  headers: Record<string, string> = versioned(version)
-) =>
-  Effect.promise(async () => {
-    const response = await fetch(`${url}/api/${path}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...headers,
-      },
-      body: JSON.stringify(body),
-    });
+const routes = [...Http.actions, { name: "session" }] as const;
 
-    return { status: response.status, body: await response.text() };
-  });
+const post = postTo("api", versioned(version));
 
 const createRaw = (url: string, headers?: Record<string, string>) =>
   post(
@@ -311,7 +299,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "every action refuses a request with no version, another release's, or one that carries Origin, as a browser's does, and runs nothing",
+    "every action refuses Origin and missing or incompatible versions; session upgrades also refuse the wrong protocol",
     () =>
       Effect.gen(function* () {
         const { url, hosts, store } = yield* running();
@@ -326,7 +314,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const calls = [...hosts[0]!.fake.calls];
 
-        for (const { name } of Http.actions) {
+        const body = { id: row[0]!.name };
+
+        for (const { name } of routes) {
           for (const [headers, says] of [
             [authorized, /no clankerbox-version header/u],
             [versioned(bump(1)), /their major\.minor must match/u],
@@ -335,20 +325,30 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               /takes no request that carries Origin/u,
             ],
           ] as const) {
-            const answer = yield* post(
-              url,
-              name,
-              { id: row[0]!.name },
-              headers
-            );
+            const answer = yield* post(url, name, body, headers);
 
             expect(answer.status, name).toBe(400);
             expect(decodeInvalid(answer.body).message, name).toMatch(says);
           }
         }
 
+        const wrongProtocol = yield* post(url, "session", body, {
+          ...versioned(version),
+          upgrade: "clankerbox-session-v2",
+        });
+
+        expect(wrongProtocol.status).toBe(400);
+        expect(decodeInvalid(wrongProtocol.body)._tag).toBe("Invalid");
+
         expect(yield* store.machines).toStrictEqual(row);
         expect(hosts[0]!.fake.calls).toStrictEqual(calls);
+
+        const valid = yield* post(url, "session", body, {
+          ...versioned(version),
+          connection: "keep-alive, Upgrade",
+        });
+
+        expect(valid.status).toBe(101);
       })
   );
 
@@ -444,7 +444,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
   it.effect(
-    "with tokens, every action refuses a request with no token, a stranger's, or a Basic one, at 401 and runs nothing, and serves a token's caller",
+    "with tokens, every action refuses a missing or invalid bearer token with 401, as does a session upgrade",
     () =>
       Effect.gen(function* () {
         const { token: laptop, line } = mintToken("caller", "laptop");
@@ -466,7 +466,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const calls = [...hosts[0]!.fake.calls];
 
-        for (const { name } of Http.actions) {
+        const body = { id: row[0]!.name };
+
+        for (const { name } of routes) {
           for (const [headers, says] of [
             [{ [versionHeader]: version }, /carries none/u],
             [bearing(stranger), /no caller with this token/u],
@@ -479,12 +481,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               /carries none/u,
             ],
           ] as const) {
-            const answer = yield* post(
-              url,
-              name,
-              { id: row[0]!.name },
-              headers
-            );
+            const answer = yield* post(url, name, body, headers);
 
             expect(answer.status, name).toBe(401);
             expect(decodeUnauthenticated(answer.body).message, name).toMatch(

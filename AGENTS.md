@@ -80,6 +80,10 @@ These are the project's own hard boundaries: reasons to keep handling for a corn
 
 Go-aheads and limits people set for agents in this project, such as a release that needs no go-ahead or who reviews what. Each is in the words of the person who set it, with who and when, and wins over the skills. When a person sets one, record it here and update any affected skills in `.agents/skills/` in the same PR.
 
+- Gjermund Garaba, 2026-12-18, on paid checks with disposable small Boat VMs in
+  `dev`, without environment secrets or snapshots: “no need to ask. run however
+  many you want.” Delete each test VM and verify removal. This does not cover
+  existing machines.
 - Gjermund Garaba, 18 December 2026, on checking the Boxd dev account and running up to six small disposable paid VMs for LOO-1191: “no need to ask, just run em”. Only if the account is already private and suitable. Use the existing dev key, change no account settings, leave existing machines untouched, and verify all test VMs are deleted. Stop before creating anything if the privacy checks fail.
 
 ## Enforced rules
@@ -152,13 +156,16 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
 - **Service and Layer in one file.** A service's `make` and `layer` live in
   its file. An adapter's live in the adapter, and the SDK's Node Layer is in
   `node.ts` so `.` loads no Node.
-- **Operations are contracts.** The client API is one effect-actions contract,
+- **Operations are contracts.** For request and reply, the client API is one effect-actions contract,
   `packages/sdk/src/api.ts`, and the host API another,
   `packages/host-contract/src/api.ts`. The server's routes, the client's methods
   and the CLI's commands are derived from the first; `actionCommands` in
   `apps/cli/src/clankerbox.ts` fails to type-check when an action has
   no command, and each service method's errors are the contract's
-  `Declared<action>`.
+  `Declared<action>`. Machine sessions need simultaneous binary traffic in both directions,
+  so their upgrade sits beside the actions under the same guards. Only the SDK
+  and guest interpret the streams. The two relays must be able to abort without
+  waiting for a blocked peer to drain.
 - **Errors carry context.** Each failure a caller can act on is its own tagged
   error with fields. The client sets `action`; `id` is the resource the error
   is about, and `made` the machine a create made or may have

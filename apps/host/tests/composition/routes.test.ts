@@ -12,7 +12,7 @@ import {
   versionHeader,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import { hostToken, postTo } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import {
   Effect,
@@ -50,24 +50,9 @@ const bump = (part: 1 | 2) =>
     .map((value, index) => (index === part ? String(Number(value) + 1) : value))
     .join(".");
 
-const post = (
-  url: string,
-  action: string,
-  body: unknown,
-  headers: Record<string, string> = versioned(version)
-) =>
-  Effect.promise(async () => {
-    const response = await fetch(`${url}/host/${action}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...headers,
-      },
-      body: JSON.stringify(body),
-    });
+const routes = [...HostHttp.actions, { name: "session" }] as const;
 
-    return { status: response.status, body: await response.text() };
-  });
+const post = postTo("host", versioned(version));
 
 const decodeReport = Schema.decodeUnknownSync(Schema.fromJsonString(Report));
 
@@ -155,6 +140,28 @@ const keptByRuntime = (
 
 type Body<N extends HostAction> =
   (typeof hostActionsByName)[N]["input"]["Encoded"];
+
+const bodiesFor = (boot: string) => {
+  const ref = { ...dev, port: 10_022 };
+
+  const actions = {
+    readHost: {},
+    checkClone: { machine: ref, copy: dev, machines: [], taken: [] },
+    readMachines: {
+      machines: [{ name: dev.name, instance: dev.instance }],
+    },
+    readSizes: { machine: ref },
+    readCapacity: { machines: [ref] },
+    adoptMachines: { machines: [ref] },
+    runOperation: { ...made("op-1"), boot },
+    waitOperation: { id: "op-1" },
+    cancelOperation: { id: "op-1" },
+    collectOperation: { id: "op-1" },
+    execMachine: { machine: ref, argv: ["true"] },
+  } satisfies { readonly [N in HostAction]: Body<N> };
+
+  return { ...actions, session: { machine: ref } };
+};
 
 const finished = (url: string, id: string) =>
   Effect.map(post(url, "waitOperation", { id }), ({ body }) =>
@@ -553,27 +560,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "every action refuses a request with no version, another release's, or one that carries Origin, as a browser's does, and runs nothing",
+    "every action refuses Origin and missing or incompatible versions; session upgrades also refuse the wrong protocol",
     () =>
       Effect.gen(function* () {
         const { url, fake } = yield* serve();
-        const ref = { ...dev, port: 10_022 };
-
-        const bodies = {
-          readHost: {},
-          checkClone: { machine: ref, copy: dev, machines: [], taken: [] },
-          readMachines: {
-            machines: [{ name: dev.name, instance: dev.instance }],
-          },
-          readSizes: { machine: ref },
-          readCapacity: { machines: [ref] },
-          adoptMachines: { machines: [ref] },
-          runOperation: { ...made("op-1"), boot: yield* bootOf(url) },
-          waitOperation: { id: "op-1" },
-          cancelOperation: { id: "op-1" },
-          collectOperation: { id: "op-1" },
-          execMachine: { machine: ref, argv: ["true"] },
-        } satisfies { readonly [N in HostAction]: Body<N> };
+        const bodies = bodiesFor(yield* bootOf(url));
 
         const refusals = [
           {
@@ -590,15 +581,22 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           },
         ];
 
-        for (const { name } of HostHttp.actions) {
+        for (const { name } of routes) {
           for (const { headers, says } of refusals) {
             const answer = yield* post(url, name, bodies[name], headers);
-            const { message } = decodeInvalid(answer.body);
 
             expect(answer.status, name).toBe(400);
-            expect(message, name).toContain(says);
+            expect(decodeInvalid(answer.body).message, name).toContain(says);
           }
         }
+
+        const wrongProtocol = yield* post(url, "session", bodies.session, {
+          ...versioned(version),
+          upgrade: "clankerbox-session-v2",
+        });
+
+        expect(wrongProtocol.status).toBe(400);
+        expect(decodeInvalid(wrongProtocol.body)._tag).toBe("Invalid");
 
         const calls = [...fake.calls];
         const observed = [...fake.observed];
@@ -611,7 +609,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "with callers, every action refuses a request with no token, one minted for another host, or one sent as Basic, at 401, and runs nothing; the control plane's is served",
+    "with callers, every action refuses a missing or invalid bearer token with 401, as does a session upgrade",
     () =>
       Effect.gen(function* () {
         const linux = mintToken("host", "cp");
@@ -624,23 +622,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           callers: yield* readCallers(file),
         });
 
-        const ref = { ...dev, port: 10_022 };
-
-        const bodies = {
-          readHost: {},
-          checkClone: { machine: ref, copy: dev, machines: [], taken: [] },
-          readMachines: {
-            machines: [{ name: dev.name, instance: dev.instance }],
-          },
-          readSizes: { machine: ref },
-          readCapacity: { machines: [ref] },
-          adoptMachines: { machines: [ref] },
-          runOperation: { ...made("op-1"), boot: "never read" },
-          waitOperation: { id: "op-1" },
-          cancelOperation: { id: "op-1" },
-          collectOperation: { id: "op-1" },
-          execMachine: { machine: ref, argv: ["true"] },
-        } satisfies { readonly [N in HostAction]: Body<N> };
+        const bodies = bodiesFor("never read");
 
         const refusals = [
           { authorization: undefined, says: "carries none" },
@@ -658,7 +640,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           },
         ];
 
-        for (const { name } of HostHttp.actions) {
+        for (const { name } of routes) {
           for (const { authorization, says } of refusals) {
             const answer = yield* post(
               url,
