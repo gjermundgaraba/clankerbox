@@ -90,7 +90,7 @@ const machineCli = Effect.gen(function* () {
             TOKEN: "t=1",
             EMPTY: "",
           },
-          stdin: Stream.succeed(input),
+          stdin: args[0] === "exec" ? Stream.succeed(input) : Stream.empty,
         }
       )
     );

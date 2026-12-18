@@ -1,6 +1,6 @@
-import { Data, Effect, Option, Schema, Stream } from "effect";
+import { Data, Effect, Schema, Stream } from "effect";
 
-import { OperationInterrupted } from "./session.ts";
+import { frameMetadata, OperationInterrupted } from "./session.ts";
 import type { Operation, Session } from "./session.ts";
 
 const limit = 16_384;
@@ -51,9 +51,9 @@ const open = Effect.fnUntraced(function* (
   options: FileOptions
 ) {
   const { path } = options;
-  const encoded = encode(options);
+  const request = frameMetadata(encode(options), limit);
 
-  if (Option.isNone(encoded) || Buffer.byteLength(encoded.value) > limit) {
+  if (!request) {
     return yield* new FileFailure({ direction, path, reason: "invalid" });
   }
 
@@ -75,9 +75,8 @@ const open = Effect.fnUntraced(function* (
   const write = (bytes: Uint8Array) =>
     Effect.mapError(op.write(bytes), failure);
 
-  const request = Buffer.from(encoded.value);
   yield* Effect.mapError(op.accepted, failure);
-  yield* write(Buffer.concat([lengthPrefix(request.length), request]));
+  yield* write(request);
 
   return {
     write,

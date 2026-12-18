@@ -1,7 +1,7 @@
-import { Duration, Effect, Option, Schema, Stream } from "effect";
+import { Duration, Effect, Schema, Stream } from "effect";
 
 import { endTimeout, replyTimeout } from "./api.ts";
-import { OperationInterrupted } from "./session.ts";
+import { frameMetadata, OperationInterrupted } from "./session.ts";
 import type { Operation, Session } from "./session.ts";
 
 const argument = Schema.String.check(
@@ -165,21 +165,11 @@ export const exec = Effect.fn("Client.exec")(function* <E = never, R = never>(
   session: Session,
   options: ExecOptions<E, R>
 ) {
-  const encoded = encode(options);
+  const request = frameMetadata(encode(options), 4_194_304);
 
-  if (Option.isNone(encoded)) {
+  if (!request) {
     return invalid;
   }
-
-  const size = Buffer.byteLength(encoded.value);
-
-  if (size > 4_194_304) {
-    return invalid;
-  }
-
-  const request = Buffer.alloc(4 + size);
-  request.writeUInt32BE(size);
-  request.write(encoded.value, 4);
 
   const op = yield* session.open("exec");
 
