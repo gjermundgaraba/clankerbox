@@ -39,6 +39,10 @@ const stallsAt: readonly StallAt[] = ["start", "end"];
 
 export interface Fixture {
   readonly runtime: Runtime;
+  readonly inventory?: (instance: string) => {
+    readonly dispatches: number;
+    readonly disks: number;
+  };
   readonly faults: Pick<Faults, "drift"> & Partial<Faults>;
   readonly unmarked: Effect.Effect<Effect.Effect<boolean>> | undefined;
 }
@@ -344,7 +348,11 @@ export const runtimeContract = (subject: Subject): void => {
             const handle = yield* runtime.publish(machine, build);
             const absent = runtime.derivedCopyHandle(unheld);
 
-            yield* runtime.deleteCopy({ ...unheld, handle: absent });
+            yield* runtime.deleteCopy({
+              ...unheld,
+              handle: absent,
+              unconfirmed: true,
+            });
             yield* runtime.deleteCopy({ ...build, handle });
 
             expect(runtime.derivedCopyHandle(build)).toBe(handle);
@@ -647,10 +655,10 @@ export const runtimeContract = (subject: Subject): void => {
     it.live.skipIf(lacks("stall"))(
       needing(
         "stall",
-        "leaves a make cut short at any of its provider calls found, so its delete clears it, or not begun, so a make of it again makes it"
+        "cleans up a make cut at any provider call and retries an empty find only before dispatch"
       ),
       () =>
-        withFixture(({ runtime, faults }) =>
+        withFixture(({ runtime, faults, inventory }) =>
           Effect.gen(function* () {
             const stall = yield* given(faults.stall);
 
@@ -671,11 +679,31 @@ export const runtimeContract = (subject: Subject): void => {
                   break;
                 }
 
-                const handle =
-                  (yield* runtime.find(machine)) ??
-                  (yield* runtime.make(machine, fromImage, nextFree())).handle;
+                let handle = yield* runtime.find(machine);
+
+                if (handle === undefined) {
+                  const retry = runtime.make(machine, fromImage, nextFree());
+
+                  if (
+                    inventory !== undefined &&
+                    inventory(machine.instance).dispatches > 0
+                  ) {
+                    expect(yield* Effect.flip(retry)).toMatchObject({
+                      _tag: "Internal",
+                    });
+                  } else {
+                    ({ handle } = yield* retry);
+                  }
+                }
 
                 yield* runtime.delete({ ...machine, handle });
+
+                if (inventory !== undefined) {
+                  expect(inventory(machine.instance)).toStrictEqual({
+                    dispatches: 1,
+                    disks: 0,
+                  });
+                }
 
                 expect(
                   yield* runtime.find(machine),

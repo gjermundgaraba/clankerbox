@@ -211,7 +211,8 @@ export interface Interface {
   readonly checkSize: (sizes: Sizes) => Unsizable | undefined;
   readonly admission: Admission | undefined;
   readonly find: (
-    machine: Identity
+    machine: Identity,
+    purpose?: "remove"
   ) => Effect.Effect<Handle | undefined, RuntimeError>;
   readonly checkCopy: (copy: Sized) => Effect.Effect<void, RoomError | Missing>;
   readonly derivedCopyHandle: (copy: Identity) => Handle;
@@ -232,6 +233,7 @@ export interface Interface {
   readonly start: (
     machine: Target
   ) => Effect.Effect<void, RoomError | StateError | GuestUnavailable>;
+  readonly sealBuilder?: { readonly argv: readonly [string, ...string[]] };
   readonly settle?: Effect.Effect<{
     readonly argv: readonly [string, ...string[]];
   }>;
@@ -249,7 +251,7 @@ export interface Interface {
   ) => Effect.Effect<void, RuntimeError | Unsizable>;
   readonly sizes: (machine: Target) => Effect.Effect<Sizing, RuntimeError>;
   readonly deleteCopy: (
-    copy: Target
+    copy: Target & { readonly unconfirmed?: true }
   ) => Effect.Effect<void, RuntimeError | Conflict>;
   readonly exec: (
     machine: Target,

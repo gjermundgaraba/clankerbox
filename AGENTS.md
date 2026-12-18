@@ -80,6 +80,8 @@ These are the project's own hard boundaries: reasons to keep handling for a corn
 
 Go-aheads and limits people set for agents in this project, such as a release that needs no go-ahead or who reviews what. Each is in the words of the person who set it, with who and when, and wins over the skills. When a person sets one, record it here and update any affected skills in `.agents/skills/` in the same PR.
 
+- Gjermund Garaba, 18 December 2026, on checking the Boxd dev account and running up to six small disposable paid VMs for LOO-1191: “no need to ask, just run em”. Only if the account is already private and suitable. Use the existing dev key, change no account settings, leave existing machines untouched, and verify all test VMs are deleted. Stop before creating anything if the privacy checks fail.
+
 ## Enforced rules
 
 Each rule below came from review findings that repeated across PRs. Add a row when a correction repeats, following the `correct` skill, enforce it with a type, a lint rule or a test where one can, and drop the row once the mistake can't happen. This repository takes no inline lint exceptions (see Lint and format), so a rule a line can't meet changes the rule instead.
