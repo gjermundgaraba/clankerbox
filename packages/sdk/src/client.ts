@@ -563,18 +563,24 @@ export const make = (
 
     const submission = <N extends Submissions>(
       action: N,
-      identify: (input: Payload<N>, requestId: string) => Input<N>
-    ) =>
-      bounding((deadline) => (input: Payload<N>) => {
+      identify: (input: Payload<N>, requestId: string) => Input<N>,
+      validate: (
+        request: Input<N>
+      ) => Effect.Effect<Input<N>, Invalid> = Effect.succeed
+    ) => {
+      const matches = (op: OperationResult): op is Success<N> =>
+        Schema.is(actions[action].success)(op);
+
+      return bounding((deadline) => (input: Payload<N>) => {
         const requestId = input.requestId ?? newRequestId();
         const request = identify(input, requestId);
         const target = "id" in request ? request.id : undefined;
         const subject = "name" in request ? request.name : target;
 
-        const matches = (op: OperationResult): op is Success<N> =>
-          Schema.is(actions[action].success)(op);
-
-        return send(action, request, subject, { deadline }).pipe(
+        return validate(request).pipe(
+          Effect.flatMap((checked) =>
+            send(action, checked, subject, { deadline })
+          ),
           Effect.filterOrElse(
             () => noWait,
             (recorded) =>
@@ -588,6 +594,7 @@ export const make = (
           Effect.mapError((error) => located(error, { requestId }))
         );
       });
+    };
 
     return {
       listHosts: (input) => send("listHosts", input ?? {}),
@@ -623,7 +630,11 @@ export const make = (
           ({ id }) =>
             follow({ id }, "getOperation", deadline)
       ),
-      createMachine: submission("createMachine", identified),
+      createMachine: submission(
+        "createMachine",
+        identified,
+        strictInput(actions.createMachine)
+      ),
       startMachine: submission("startMachine", identified),
       stopMachine: submission("stopMachine", identified),
       resizeMachine: submission("resizeMachine", identified),

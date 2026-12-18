@@ -252,22 +252,34 @@ describe("client", () => {
     );
 
     it.effect(
-      "a label key that isn't a name is Invalid naming it, and sends nothing",
+      "create rejects undeclared fields and malformed label keys before sending",
       () =>
         Effect.gen(function* () {
           const stub = server();
 
-          const error = yield* withClient(stub, (client) =>
-            Effect.flip(
-              client.createMachine({
-                ...spec,
-                labels: { "Bad Key": "x" },
-              })
-            )
+          yield* withClient(stub, (client) =>
+            Effect.gen(function* () {
+              const typo = { ...spec, hook: "private-value" };
+              const error = yield* Effect.flip(client.createMachine(typo));
+
+              expect(error).toMatchObject({
+                _tag: "Invalid",
+                action: "createMachine",
+              });
+              expect(JSON.stringify(error)).not.toContain(typo.hook);
+
+              const label = yield* Effect.flip(
+                client.createMachine({
+                  ...spec,
+                  labels: { "Bad Key": "x" },
+                })
+              );
+
+              expect(label._tag).toBe("Invalid");
+              expect(label.message).toContain('"Bad Key"');
+            })
           );
 
-          expect(error._tag).toBe("Invalid");
-          expect(error.message).toContain('"Bad Key"');
           expect(stub.calls).toStrictEqual([]);
         })
     );
