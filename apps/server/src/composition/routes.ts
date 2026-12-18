@@ -1,7 +1,8 @@
-import { Http, NotFound } from "@gjermundgaraba/clankerbox-sdk";
+import { relaySession, sessionRoute } from "@clankerbox/serving";
+import { Client, Http, NotFound } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
-import { Effect, Option } from "effect";
+import { Effect, Layer, Option } from "effect";
 
 import { hold } from "../driver.ts";
 import { Hosts, listed } from "../hosts.ts";
@@ -95,4 +96,11 @@ const app = Action.implement(
   })
 );
 
-export const routes = ActionHttp.layer(Http, [app]);
+export const routes = Layer.merge(
+  ActionHttp.layer(Http, [app]),
+  sessionRoute(Client.session, ({ id }, accept) =>
+    Machines.use((machines) =>
+      Effect.flatMap(machines.session(id), (host) => relaySession(host, accept))
+    )
+  )
+);

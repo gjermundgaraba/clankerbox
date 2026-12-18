@@ -1,18 +1,27 @@
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import {
+  ByteSize,
   Clock,
   Context,
   Duration,
   Effect,
+  Exit,
   Layer,
   Match,
   Option,
   Schedule,
   Redacted,
   Schema,
+  SchemaAST,
+  Scope,
 } from "effect";
-import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
+import {
+  HttpClient,
+  HttpClientError,
+  HttpClientRequest,
+  HttpIncomingMessage,
+} from "effect/http";
 
 import {
   actionsByName as actions,
@@ -30,7 +39,7 @@ import {
   Unconfirmed,
 } from "./errors.ts";
 import type { ClankerboxError } from "./errors.ts";
-import { newRequestId } from "./ids.ts";
+import { Name, newRequestId } from "./ids.ts";
 import { version, versionHeader } from "./release.ts";
 import { secretKind } from "./resources.ts";
 import type {
@@ -121,6 +130,102 @@ export const transport = (connection: Connection, kind: TokenKind) =>
         HttpClientRequest.bearerToken(versioned(request), token)
       ),
     };
+  });
+
+export const session = {
+  input: Schema.Struct({ id: Name }),
+  error: Schema.Union([...actions.execMachine.error, Action.Unavailable]),
+};
+
+export const sessionPath = "/session";
+export const sessionProtocol = "clankerbox-session";
+export const sessionBodyLimit = ByteSize.kibibytes(16);
+export const hostSessionWait = Duration.seconds(57);
+
+export const isSessionUpgrade = (headers: Readonly<Record<string, string>>) =>
+  headers["upgrade"] === sessionProtocol &&
+  headers["connection"]?.toLowerCase() === "upgrade";
+
+export interface SessionContract<A, E> {
+  readonly input: Schema.Codec<A, unknown>;
+  readonly error: Schema.Codec<E, unknown>;
+}
+
+const statusOf = SchemaAST.resolveAt<number>("httpApiStatus");
+
+export const sessionStatus = (error: Error) =>
+  Schema.isSchema(error.constructor)
+    ? statusOf(error.constructor.ast)
+    : undefined;
+
+export const sessionClient = <A, E extends Error>(
+  options: Effect.Success<ReturnType<typeof transport>>,
+  contract: SessionContract<A, E>
+) =>
+  Effect.gen(function* () {
+    const client = HttpClient.withScope(
+      options.transformClient(yield* HttpClient.HttpClient)
+    );
+
+    const post = HttpClientRequest.post(sessionPath).pipe(
+      HttpClientRequest.prependUrl(options.baseUrl),
+      HttpClientRequest.upgrade(sessionProtocol)
+    );
+
+    const body = HttpClientRequest.schemaBodyJson(contract.input);
+
+    const refusal = HttpIncomingMessage.schemaBodyJson(
+      Schema.Union([contract.error, Action.Unauthenticated])
+    );
+
+    return Effect.fnUntraced(
+      function* (input: A) {
+        const request = yield* body(post, input).pipe(
+          Effect.mapError(
+            () => new Invalid({ message: "invalid session target" })
+          )
+        );
+
+        const response = yield* client.execute(request);
+
+        if (response.status === 101 && isSessionUpgrade(response.headers)) {
+          return yield* response.upgrade;
+        }
+
+        const unexpected = () =>
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.StatusCodeError({
+              request,
+              response,
+              description: "expected a session upgrade or a typed refusal",
+            }),
+          });
+
+        if (response.status < 400) {
+          return yield* unexpected();
+        }
+
+        const error = yield* refusal(response).pipe(
+          Effect.provideService(
+            HttpIncomingMessage.MaxBodySize,
+            sessionBodyLimit
+          ),
+          Effect.mapError(unexpected)
+        );
+
+        return yield* Effect.fail(
+          sessionStatus(error) === response.status ? error : unexpected()
+        );
+      },
+      (effect) =>
+        Effect.gen(function* () {
+          const scope = yield* Scope.fork(yield* Effect.scope);
+
+          return yield* Scope.provide(effect, scope).pipe(
+            Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause)))
+          );
+        })
+    );
   });
 
 type Actions = typeof actions;
@@ -316,10 +421,10 @@ const fromUndeclared = (
     Unconfirmed: ({ message }) => new Unavailable({ message, readOnly: false }),
   });
 
-const settle = <A, E>(
-  call: Effect.Effect<A, E | Undeclared>,
+export const settle = <A, E, R>(
+  call: Effect.Effect<A, E | Undeclared, R>,
   context: CallContext
-): Effect.Effect<A, E | Invalid | Unavailable | Internal> =>
+): Effect.Effect<A, E | Invalid | Unavailable | Internal, R> =>
   call.pipe(
     Effect.catchIf(isUndeclared, (error) =>
       Effect.fail(fromUndeclared(error, context))

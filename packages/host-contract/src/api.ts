@@ -352,3 +352,8 @@ export const stoppingStatus = 503;
 export const hostActionsByName = Action.byName(HostHttp.actions);
 
 export type HostAction = keyof typeof hostActionsByName;
+
+export const HostSession = {
+  input: Schema.Struct({ machine: MachineRef }),
+  error: Schema.Union(hostActionsByName.execMachine.error),
+};

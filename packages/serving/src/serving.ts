@@ -1,12 +1,14 @@
 import { lstatSync, unlinkSync } from "node:fs";
-import { Server as HttpServer } from "node:http";
+import { IncomingMessage, Server as HttpServer } from "node:http";
 import { Server as HttpsServer } from "node:https";
 import { connect } from "node:net";
-import type { Socket } from "node:net";
+import type { Socket as NetSocket } from "node:net";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import {
+  Client,
   describeFileError,
+  readTimeout,
   Internal,
   Invalid,
   IpAddress,
@@ -21,12 +23,14 @@ import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Cause, Effect, Exit, FileSystem, Layer, Option, Schema } from "effect";
 import {
   Headers,
+  HttpIncomingMessage,
   HttpMiddleware,
   HttpRouter,
   HttpServerError,
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
+import { Socket } from "effect/socket";
 
 import { callerInConstantTime, readCallers } from "./callers.ts";
 import type { Caller } from "./callers.ts";
@@ -100,6 +104,118 @@ const invalid = (message: string) =>
       status: 400,
     })
   );
+
+const silentSessionMs = 30_000;
+
+export const sessionRoute = <A, E extends Error, R>(
+  contract: Client.SessionContract<A, E>,
+  serveSession: (
+    input: A,
+    accept: Effect.Effect<Socket.Socket, Internal>
+  ) => Effect.Effect<void, E, R>
+) => {
+  const decode = HttpIncomingMessage.schemaBodyJson(contract.input, {
+    onExcessProperty: "error",
+  });
+
+  const encode = Schema.encodeSync(contract.error);
+
+  return HttpRouter.add("POST", Client.sessionPath, (request) =>
+    Effect.gen(function* () {
+      const { source } = request;
+
+      if (
+        !(source instanceof IncomingMessage) ||
+        source.httpVersion !== "1.1" ||
+        !Client.isSessionUpgrade(request.headers)
+      ) {
+        return yield* invalid(
+          `expected an HTTP/1.1 upgrade to ${Client.sessionProtocol}`
+        );
+      }
+
+      const input = yield* decode(request).pipe(
+        Effect.provideService(
+          HttpIncomingMessage.MaxBodySize,
+          Client.sessionBodyLimit
+        ),
+        Effect.timeout(readTimeout),
+        Effect.option
+      );
+
+      if (Option.isNone(input)) {
+        return yield* invalid("invalid session request");
+      }
+
+      const { socket } = source;
+
+      const destroy = () => {
+        socket.destroy();
+      };
+
+      socket.once("end", destroy);
+
+      const accept = request.upgrade.pipe(
+        Effect.mapError(
+          () => new Internal({ message: "session upgrade failed" })
+        ),
+        Effect.tap(() =>
+          Effect.sync(() => socket.setTimeout(silentSessionMs, destroy))
+        )
+      );
+
+      return yield* serveSession(input.value, accept).pipe(
+        Effect.match({
+          onSuccess: () => HttpServerResponse.empty(),
+          onFailure: (error) =>
+            HttpServerResponse.jsonUnsafe(encode(error), {
+              status: Client.sessionStatus(error) ?? internalStatus,
+            }),
+        })
+      );
+    })
+  );
+};
+
+const attach = Effect.fnUntraced(function* (socket: Socket.Socket) {
+  const pull = yield* Socket.readerBytes(socket);
+  const writer = yield* socket.writer;
+  yield* Effect.addFinalizer(() =>
+    Effect.ignore(writer.write(new Socket.CloseEvent()))
+  );
+
+  return { pull, writer };
+});
+
+type Pipe = Effect.Success<ReturnType<typeof attach>>;
+
+const pump = Effect.fnUntraced(function* (from: Pipe, to: Pipe) {
+  const chunk = 16 * 1024;
+
+  while (true) {
+    for (const bytes of yield* from.pull) {
+      for (let offset = 0; offset < bytes.length; offset += chunk) {
+        yield* to.writer.write(bytes.subarray(offset, offset + chunk));
+      }
+    }
+  }
+});
+
+export const relaySession = Effect.fnUntraced(
+  function* (
+    host: Socket.Socket,
+    accept: Effect.Effect<Socket.Socket, Internal>
+  ) {
+    const downstream = yield* attach(host);
+    const upstream = yield* attach(yield* accept);
+    yield* Effect.ignore(
+      Effect.raceFirst(pump(upstream, downstream), pump(downstream, upstream))
+    );
+  },
+  Effect.catchTag("SocketError", () =>
+    Effect.fail(new Internal({ message: "session connection failed" }))
+  )
+);
 
 const versionRefusal = (
   server: string,
@@ -218,11 +334,11 @@ class ClosingHttp extends HttpServer {
 }
 
 class ClosingHttps extends HttpsServer {
-  readonly sockets = new Set<Socket>();
+  readonly sockets = new Set<NetSocket>();
 
   constructor(options: { readonly cert: string; readonly key: string }) {
     super(options);
-    this.on("connection", (socket: Socket) => {
+    this.on("connection", (socket: NetSocket) => {
       this.sockets.add(socket);
       socket.once("close", () => {
         this.sockets.delete(socket);

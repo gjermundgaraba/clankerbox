@@ -13,6 +13,7 @@ import {
   Unsizable,
   Capacity,
   execWait,
+  Client,
   isResting,
   labelledWith,
   NotBuilt,
@@ -47,6 +48,7 @@ import {
   Result,
 } from "effect";
 import type { Duration, Scope } from "effect";
+import type { Socket } from "effect/socket";
 
 import {
   effectiveBuild,
@@ -62,6 +64,7 @@ import { driver, hold, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
+import type { HostApi } from "./hosts.ts";
 import { answering, Hosts } from "./hosts.ts";
 import {
   desiredOf,
@@ -123,6 +126,9 @@ export interface Interface {
   readonly exec: (
     request: ExecRequest
   ) => Effect.Effect<Executed, Answered<"execMachine">>;
+  readonly session: (
+    id: string
+  ) => Effect.Effect<Socket.Socket, Answered<"execMachine">, Scope.Scope>;
   readonly capacity: Effect.Effect<CapacityRead, Internal>;
 }
 
@@ -1009,37 +1015,41 @@ export const make = (
         );
     });
 
-    const stepless = (name: string) =>
-      readUntil(
+    const stepless = (name: string) => {
+      const read = madeMachine(store, name);
+
+      return readUntil(
         store,
         "machine",
         name,
-        row(name),
+        read,
         (found) => machineChart.activityOf(found.state) !== "follow"
       ).pipe(
-        Effect.timeoutOrElse({ duration: readTimeout, orElse: () => row(name) })
+        Effect.timeoutOrElse({
+          duration: readTimeout,
+          orElse: () => read,
+        })
       );
+    };
 
-    const exec = ({ id, ...command }: ExecRequest) =>
+    type AttemptError = Effect.Error<
+      ReturnType<HostApi["execMachine" | "session"]>
+    >;
+
+    const onMachine = <A, R>(
+      id: string,
+      run: (
+        api: HostApi,
+        machine: MachineRef
+      ) => Effect.Effect<A, AttemptError, R>,
+      within: Duration.Duration
+    ) =>
       Effect.gen(function* () {
-        yield* madeMachine(store, id);
-
         const found = yield* stepless(id);
-
-        if (machineChart.stageOf(found.state) !== "made") {
-          return yield* unmade(found);
-        }
-
         const ref = refOf(found);
 
-        const { timeoutSeconds } = command;
-
         return yield* hosts
-          .call(
-            found.host,
-            (api) => api.execMachine({ machine: ref, ...command }),
-            execWait(timeoutSeconds)
-          )
+          .call(found.host, (api) => run(api, ref), within)
           .pipe(
             Effect.catchTags({
               Unsent: ({ message }) => new Action.Unavailable({ message }),
@@ -1048,6 +1058,20 @@ export const make = (
             })
           );
       });
+
+    const exec = ({ id, ...command }: ExecRequest) =>
+      onMachine(
+        id,
+        (api, machine) => api.execMachine({ machine, ...command }),
+        execWait(command.timeoutSeconds)
+      );
+
+    const session = (id: string) =>
+      onMachine(
+        id,
+        (api, machine) => api.session({ machine }),
+        Client.hostSessionWait
+      );
 
     const change = (
       command: "start" | "stop" | "resize" | "delete",
@@ -1155,6 +1179,7 @@ export const make = (
         change("resize", { id, requestId }, { type: "resize", sizes }),
       delete: (input) => change("delete", input, { type: "delete" }),
       exec: Effect.fn("Machines.exec")(exec),
+      session: Effect.fn("Machines.session")(session),
       capacity: capacity(store, hosts).pipe(
         Effect.withSpan("Machines.capacity")
       ),

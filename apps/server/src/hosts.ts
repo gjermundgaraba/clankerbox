@@ -1,4 +1,8 @@
-import { HostHttp, stoppingStatus } from "@clankerbox/host-contract";
+import {
+  HostHttp,
+  HostSession,
+  stoppingStatus,
+} from "@clankerbox/host-contract";
 import type { HostInfo } from "@clankerbox/host-contract";
 import {
   HostError,
@@ -42,9 +46,14 @@ export type Unreachable = Unanswered | Incompatible | Unsent;
 const probeConcurrency = 8;
 
 const hostApi = (member: Member) =>
-  Effect.flatMap(Client.transport(member, "host"), (options) =>
-    ActionHttp.client(HostHttp, options)
-  );
+  Effect.gen(function* () {
+    const options = yield* Client.transport(member, "host");
+
+    return {
+      ...(yield* ActionHttp.client(HostHttp, options)),
+      session: yield* Client.sessionClient(options, HostSession),
+    };
+  });
 
 export type HostApi = Effect.Success<ReturnType<typeof hostApi>>;
 
@@ -67,11 +76,11 @@ export const unread = (problem: {
 
 export interface Interface {
   readonly members: readonly Member[];
-  readonly call: <A, E>(
+  readonly call: <A, E, R>(
     host: string,
-    run: (api: HostApi) => Effect.Effect<A, E>,
+    run: (api: HostApi) => Effect.Effect<A, E, R>,
     within?: Duration.Duration
-  ) => Effect.Effect<A, Extract<E, HostError> | Unreachable>;
+  ) => Effect.Effect<A, Extract<E, HostError> | Unreachable, R>;
   readonly read: (
     host: string,
     sizes?: Sizes
@@ -200,9 +209,9 @@ const unusable = (host: string, error: unknown): Unreachable => {
 
 const isHostError = Schema.is(HostError);
 
-const bounded = <A, E>(
+const bounded = <A, E, R>(
   host: string,
-  answer: Effect.Effect<A, E>,
+  answer: Effect.Effect<A, E, R>,
   within: Duration.Duration
 ) =>
   Duration.isFinite(within)
@@ -253,13 +262,13 @@ export const make = (
         return Effect.logWarning(line);
       });
 
-    const reaching = <A, E>(
+    const reaching = <A, E, R>(
       host: string,
-      run: (api: HostApi) => Effect.Effect<A, E>,
+      run: (api: HostApi) => Effect.Effect<A, E, R>,
       within: Duration.Duration = readTimeout
-    ): Effect.Effect<A, Extract<E, HostError> | Unreachable> =>
+    ): Effect.Effect<A, Extract<E, HostError> | Unreachable, R> =>
       Effect.suspend(
-        (): Effect.Effect<A, Extract<E, HostError> | Unreachable> => {
+        (): Effect.Effect<A, Extract<E, HostError> | Unreachable, R> => {
           const api = apis.get(host);
 
           return api === undefined
