@@ -9,6 +9,7 @@ bytes = "1"
 h2 = "0.4.21"
 http = "1"
 libc = "0.2"
+proto = { git = "https://github.com/gjermundgaraba/clankermux", rev = "24f1cbac95267d9896881d299226598dac40657f" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = [

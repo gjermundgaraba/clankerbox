@@ -44,6 +44,7 @@ const nodeSdk = [
   "packages/sdk/src/session.ts",
   "packages/sdk/src/exec.ts",
   "packages/sdk/src/files.ts",
+  "packages/sdk/src/terminal.ts",
 ];
 
 export default config({
@@ -350,8 +351,9 @@ export default config({
           "error",
           {
             allow: [
-              "^\\./(api|client|errors|exec|files|resources|session|session-http)\\.ts$",
+              "^\\./(api|client|errors|exec|files|resources|session|session-http|terminal)\\.ts$",
               "^effect$",
+              "^@gjermundgaraba/clankermux/proto$",
               "^@effect/platform-node/(NodeHttpClient|NodeSocket)$",
               "^node:(fs|http2|path|stream)$",
               "^effect/socket$",
@@ -370,7 +372,7 @@ export default config({
           "error",
           {
             allow: [
-              "^\\./(?!(node|session|exec|files)\\.ts$)[a-z-]+\\.ts$",
+              "^\\./(?!(node|session|exec|files|terminal)\\.ts$)[a-z-]+\\.ts$",
               "^\\.\\./package\\.json$",
               "^effect$",
               "^effect/(encoding|http|socket)$",

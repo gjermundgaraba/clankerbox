@@ -10,46 +10,13 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk/node";
 import type { ExecStatus } from "@gjermundgaraba/clankerbox-sdk/node";
 import { Console, Duration, Effect, Exit, Match, Option, Stdio } from "effect";
-import { Argument, Command, Flag } from "effect/cli";
+import { Command, Flag } from "effect/cli";
 import { Base64 } from "effect/encoding";
 
-import {
-  clientFlags,
-  Exited,
-  LocalProcess,
-  fail,
-  machineArgument,
-  parsed,
-} from "../command.ts";
+import { clientFlags, Exited, LocalProcess, fail, parsed } from "../command.ts";
 import { loadConfig } from "../config.ts";
 import { parseSeconds } from "../units.ts";
-
-const environment = Effect.fnUntraced(function* (
-  texts: readonly string[],
-  env: LocalProcess["Service"]["env"]
-) {
-  const pairs: Array<readonly [string, string]> = [];
-
-  for (const text of texts) {
-    const at = text.indexOf("=");
-
-    if (at === -1) {
-      const value = env[text];
-
-      if (!Object.hasOwn(env, text) || value === undefined) {
-        return yield* new Invalid({
-          message: "--env NAME requires a variable set in this environment",
-        });
-      }
-
-      pairs.push([text, value]);
-    } else {
-      pairs.push([text.slice(0, at), text.slice(at + 1)]);
-    }
-  }
-
-  return pairs.length === 0 ? undefined : Object.fromEntries(pairs);
-});
+import { program, programFlags } from "./program.ts";
 
 const timedOutExitCode = 124;
 
@@ -77,35 +44,13 @@ const flags = {
     ),
     Flag.optional
   ),
-  user: Flag.String("user").pipe(
-    Flag.withDescription("The user to run it as. Default: root."),
-    Flag.optional
-  ),
-  cwd: Flag.String("cwd").pipe(
-    Flag.withDescription("Working directory in the machine."),
-    Flag.optional
-  ),
-  env: Flag.String("env").pipe(
-    Flag.withMetavar("NAME[=VALUE]"),
-    Flag.withDescription(
-      "Set an environment variable; repeat for more. For secrets pass NAME alone to read its value from this environment, not the command line."
-    ),
-    Flag.atLeast(0)
-  ),
   stdin: Flag.Boolean("stdin").pipe(
     Flag.withDescription(
       "Stream stdin to the command. Otherwise send EOF immediately."
     ),
     Flag.withDefault(false)
   ),
-  machine: machineArgument,
-  program: Argument.String("program").pipe(
-    Argument.withDescription("The program to run, after `--`.")
-  ),
-  args: Argument.String("args").pipe(
-    Argument.withDescription("Its arguments."),
-    Argument.variadic()
-  ),
+  ...programFlags,
 };
 
 const execute = Effect.fnUntraced(function* (
@@ -114,7 +59,7 @@ const execute = Effect.fnUntraced(function* (
   limit: Option.Option<number>
 ) {
   const { machine: id, json } = options;
-  const env = yield* environment(options.env, local.env);
+  const command = yield* program(options, local.env);
   const config = yield* loadConfig(options.config);
 
   const unavailable = ({ _tag }: { readonly _tag: string }) => {
@@ -148,10 +93,7 @@ const execute = Effect.fnUntraced(function* (
       : local.write(_tag === "Stdout" ? "stdout" : "stderr", bytes);
 
   return yield* execInSession(link, {
-    argv: [options.program, ...options.args],
-    ...(Option.isNone(options.user) ? {} : { user: options.user.value }),
-    ...(Option.isNone(options.cwd) ? {} : { cwd: options.cwd.value }),
-    ...(env === undefined ? {} : { env }),
+    ...command,
     ...(Option.isNone(limit) ? {} : { timeoutSeconds: limit.value }),
     ...(options.stdin ? { stdin: stdio.stdin } : {}),
     stdout: output("Stdout"),

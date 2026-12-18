@@ -8,7 +8,6 @@ import {
   download,
   exec,
   readFile,
-  session,
   upload,
   writeFile,
 } from "@gjermundgaraba/clankerbox-sdk/node";
@@ -16,36 +15,19 @@ import type { Operation, Session } from "@gjermundgaraba/clankerbox-sdk/node";
 import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
 import { expect } from "vite-plus/test";
 
-import { request, seed, sessionAt, withClient } from "./support.ts";
+import { sessionMachine, shippedMachine } from "./support.ts";
 
 const machine = Effect.gen(function* () {
-  const { client, host, url } = yield* withClient();
-
-  yield* seed(client);
-
-  const {
-    machine: { id },
-  } = yield* client.createMachine(request);
-
-  const root = host.fake.root(id);
-
-  if (root === undefined) {
-    return yield* Effect.die("no machine disk");
-  }
-
+  const served = yield* sessionMachine;
   const fs = yield* FileSystem.FileSystem;
-  const dir = path.join(root, "var/lib/clankerbox");
+  const dir = path.join(served.root, "var/lib/clankerbox");
 
   const fixture = fileURLToPath(
     new URL("../../guest/target/release/examples/session", import.meta.url)
   );
 
   return {
-    id,
-    root,
-    client,
-    host,
-    connect: sessionAt(url, id),
+    ...served,
     install: Effect.andThen(
       fs.copyFile(fixture, path.join(dir, "fixture")),
       fs.rename(path.join(dir, "fixture"), path.join(dir, "guest"))
@@ -99,31 +81,13 @@ const blocked = Effect.fnUntraced(function* (link: Session) {
   return { stall, writing };
 });
 
-const shippedSession = Effect.gen(function* () {
-  const socket = process.env["CLANKERBOX_TEST_SOCKET"];
-  const id = process.env["CLANKERBOX_TEST_MACHINE"];
-
-  if (process.env["CLANKERBOX_LIVE"] === "1") {
-    if (socket === undefined || id === undefined) {
-      return yield* Effect.die(
-        "a live session needs a test socket and machine"
-      );
-    }
-
-    return { link: yield* session({ socket }, id), dir: "/tmp" };
-  }
-
-  const { connect, root } = yield* machine;
-
-  return { link: yield* connect, dir: root };
-});
-
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
     "guest commands drain binary pipes separately, cancel one stalled command and confirm a timeout even after exec env -i",
     () =>
       Effect.gen(function* () {
-        const { link } = yield* shippedSession;
+        const { connect } = yield* shippedMachine;
+        const link = yield* connect;
 
         for (const forged of [
           { argv: ["true"], env: { CLANKERBOX_EXEC: "substitute" } },
@@ -221,7 +185,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "guest files can be replaced during a stalled download but not by an incomplete upload",
     () =>
       Effect.gen(function* () {
-        const { link, dir } = yield* shippedSession;
+        const { connect, dir } = yield* shippedMachine;
+        const link = yield* connect;
         const file = { path: path.join(dir, "literal $name ☃") };
         const input = randomBytes(4 * 1024 * 1024 + 7);
         const source = Stream.make(Buffer.alloc(0), input);

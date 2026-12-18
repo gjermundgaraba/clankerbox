@@ -22,6 +22,7 @@ import {
   mkdir,
   remove,
   read,
+  stat,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
@@ -2065,10 +2066,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           makes("builder", { setup: { script: hostKeySetup } })
         );
 
-        const hook = path.join(
-          host.fake.root("builder") ?? "",
-          "etc/clankerbox/start"
-        );
+        const root = host.fake.root("builder") ?? "";
+        const hook = path.join(root, "etc/clankerbox/start");
+        yield* chmod(path.join(root, "var/lib/clankerbox/clankermux"), 0o700);
 
         yield* mkdir(path.dirname(hook));
         yield* write(
@@ -2119,6 +2119,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "dev\n"
         );
         expect(yield* read(guest("started"))).toBe("dev-instance\n");
+        expect(
+          (yield* stat(guest("var/lib/clankerbox/guest"))).mode & 0o777
+        ).toBe(0o700);
+        expect(
+          (yield* stat(guest("var/lib/clankerbox/clankermux"))).mode & 0o777
+        ).toBe(0o755);
         expect(yield* read(guest("home/admin/.ssh/authorized_keys"))).toContain(
           operatorKey
         );

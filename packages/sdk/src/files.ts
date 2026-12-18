@@ -1,7 +1,7 @@
 import { Data, Effect, Schema, Stream } from "effect";
 
-import { frameMetadata, OperationInterrupted } from "./session.ts";
-import type { Operation, Session } from "./session.ts";
+import { exchange, frameMetadata } from "./session.ts";
+import type { Session } from "./session.ts";
 
 const limit = 16_384;
 
@@ -59,34 +59,11 @@ const open = Effect.fnUntraced(function* (
 
   const op = yield* session.open(direction);
 
-  const interrupted = () =>
-    new OperationInterrupted({ id: op.id, outcome: "unknown" });
-
-  const failure = (error: Effect.Error<Operation["end"]>) => {
-    if (error._tag === "OperationFailed") {
-      return validReason(error.detail)
-        ? new FileFailure({ direction, path, reason: error.detail })
-        : interrupted();
-    }
-
-    return error._tag === "InputClosed" ? interrupted() : error;
-  };
-
-  const write = (bytes: Uint8Array) =>
-    Effect.mapError(op.write(bytes), failure);
-
-  yield* Effect.mapError(op.accepted, failure);
-  yield* write(request);
-
-  return {
-    write,
-    end: op.end.pipe(
-      Effect.catchTag("InputClosed", () => Effect.void),
-      Effect.mapError(failure)
-    ),
-    output: Stream.mapError(op.output, failure),
-    interrupted,
-  };
+  return yield* exchange(op, request, (detail) =>
+    validReason(detail)
+      ? new FileFailure({ direction, path, reason: detail })
+      : undefined
+  );
 });
 
 /**

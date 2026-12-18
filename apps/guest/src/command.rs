@@ -83,7 +83,13 @@ impl Options {
     }
 }
 
-pub fn identify(user: Option<String>, command: Option<&mut Command>) -> Option<()> {
+pub struct Account {
+    pub uid: libc::uid_t,
+    group: libc::gid_t,
+    name: CString,
+}
+
+pub fn account(user: Option<String>, command: Option<&mut Command>) -> Option<Account> {
     let name = user.map(|name| CString::new(name).unwrap());
     unsafe {
         let uid = libc::geteuid();
@@ -107,14 +113,23 @@ pub fn identify(user: Option<String>, command: Option<&mut Command>) -> Option<(
                 .env("LOGNAME", login)
                 .env("USER", login);
         }
-        let (target, group) = (account.pw_uid, account.pw_gid);
-        if uid != 0 {
-            return (target == uid).then_some(());
+        (uid == 0 || uid == account.pw_uid).then_some(Account {
+            uid: account.pw_uid,
+            group: account.pw_gid,
+            name: username,
+        })
+    }
+}
+
+impl Account {
+    pub fn enter(self) -> Option<()> {
+        unsafe {
+            (libc::geteuid() != 0
+                || (libc::initgroups(self.name.as_ptr(), self.group as _) == 0
+                    && libc::setgid(self.group) == 0
+                    && libc::setuid(self.uid) == 0))
+                .then_some(())
         }
-        (libc::initgroups(username.as_ptr(), group as _) == 0
-            && libc::setgid(group) == 0
-            && libc::setuid(target) == 0)
-            .then_some(())
     }
 }
 
@@ -127,7 +142,10 @@ pub fn end() -> Command {
 pub fn launch(options: Options, host: Option<(&str, File)>) -> &'static str {
     let mut command = Command::new(&options.argv[0]);
     command.env_clear().args(&options.argv[1..]);
-    if identify(options.user, Some(&mut command)).is_none() {
+    if account(options.user, Some(&mut command))
+        .and_then(Account::enter)
+        .is_none()
+    {
         return "user";
     }
     if options

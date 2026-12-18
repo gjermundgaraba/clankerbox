@@ -58,6 +58,7 @@ import type {
   Target,
 } from "../src/runtime.ts";
 import { allotted, inUse } from "../src/usage.ts";
+import { guestRoots } from "./guest-roots.ts";
 import { lateLandings } from "./late-landing.ts";
 import type { Dropped, Faults } from "./runtime-contract.ts";
 
@@ -726,6 +727,7 @@ export const fakeRuntime = (options: FakeOptions) => {
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const layerScope = yield* Effect.scope;
+      const roots = yield* guestRoots;
 
       const bin = yield* Effect.sync(() =>
         writeStubs(options.dir, preset.uname)
@@ -931,6 +933,7 @@ export const fakeRuntime = (options: FakeOptions) => {
                 const found = machineOf(machine);
 
                 if (found !== undefined) {
+                  roots.stop(found.root);
                   found.state = "stopped";
                 }
               })
@@ -1001,6 +1004,7 @@ export const fakeRuntime = (options: FakeOptions) => {
                       return;
                     }
 
+                    roots.stop(found.root);
                     machines.delete(found.handle);
                   })
                 ),
@@ -1056,7 +1060,8 @@ export const fakeRuntime = (options: FakeOptions) => {
               const spawned = spawner.spawn(
                 ChildProcess.make(file, args, {
                   env: {
-                    CLANKERBOX_ROOT: root,
+                    CLANKERBOX_ROOT:
+                      args.at(-1) === "guest" ? roots.short(root) : root,
                     CLANKERBOX_USER: "root",
                     PATH: `${bin}:${process.env["PATH"] ?? ""}`,
                   },

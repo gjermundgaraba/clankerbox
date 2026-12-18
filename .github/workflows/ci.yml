@@ -80,6 +80,8 @@ jobs:
             "$bin" --help | grep -qF -- "--config"
             if "$bin" >/dev/null 2>&1; then exit 1; fi
           done
+      - name: Run the installed Linux guest and Clankermux
+        run: bash apps/guest/test.sh "$RUNNER_TEMP/host-prefix/lib/node_modules/$(jq -r .name apps/host/package.json)"
       - name: Stop the installed host with an exec running
         working-directory: apps/host
         run: CLANKERBOX_HOST_PROGRAM="$RUNNER_TEMP/host-prefix/bin/clankerbox-host" vp test run tests/program.test.ts
@@ -92,9 +94,9 @@ jobs:
       - *setup-vp
       - *install
       - run: vp run --filter ./apps/host --fail-if-no-match build
-      - name: Check every packaged guest and run the Apple Silicon one
+      - name: Check all packaged binaries and run the Apple Silicon guest and Clankermux
         run: bash .github/packed-guests.sh
-      - name: Round-trip files with the native macOS guest
+      - name: Round-trip files and share terminals with the native macOS guest
         working-directory: apps/server
         env:
           CLANKERBOX_GUEST_PREBUILT: "1"
@@ -102,6 +104,8 @@ jobs:
         run: |
           vp test run tests/session.test.ts -t 'guest files' --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/files.json"
           jq -e '.numPassedTests > 0' "$RUNNER_TEMP/files.json"
+          vp test run tests/terminal.test.ts --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/terminals.json"
+          jq -e '.numPassedTests > 0' "$RUNNER_TEMP/terminals.json"
 
   check:
     needs: [host, workspace, guests]

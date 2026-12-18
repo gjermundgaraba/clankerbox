@@ -5,9 +5,11 @@ cd "${1:-$(dirname "$0")/../host}"
 native=$(node -p 'process.platform + "-" + process.arch')
 version=$(node -p 'require("./package.json").version')
 for guest in linux-x64 linux-arm64 "$native"; do
-  file="guests/$guest"
-  shasum -a 256 "$file" | cut -d ' ' -f 1 | cmp - "$file.sha256"
+  for file in "guests/$guest" "guests/$guest-clankermux"; do
+    shasum -a 256 "$file" | cut -d ' ' -f 1 | cmp - "$file.sha256"
+  done
 done
+"guests/$native-clankermux" --version
 
 disk=$(mktemp -d)
 trap 'rm -rf "$disk"' EXIT

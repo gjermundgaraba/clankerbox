@@ -352,11 +352,29 @@ clankerbox capacity
 - `ssh` pins the machine's host key and logs in as `admin`. `get` shows the login under `SSH` while the machine runs, and while its host can't be read (`STATE` `unknown`), if it was last read running and is asked to run still, as its VM may run then; a machine with no host key on record has none, and `ssh` answers `WrongState` saying so. The control plane can't tell whether a client reaches a host it can't, so it shows the login; where the runtime's endpoint is the host's relay, as on Tart and boat, a host that doesn't answer leaves that login dead too, as the relay runs in the host. So `ssh` and `ssh-proxy` give up on an endpoint that hasn't connected and sent its banner within 15 s of the dial, which follows a read of the machine, itself up to 10 s on a host that doesn't answer: `ssh` with ssh's own `Connection timed out during banner exchange`, naming the address, and `ssh-proxy`, and so an ssh through the SSH config clankerbox keeps, with `Unavailable`, naming the machine and the address. That config sets no `ConnectTimeout`, as one would end ssh while the proxy still reads the machine, naming none. Once the endpoint has sent its banner, both `ssh` and that config have ssh ask a quiet endpoint whether it is there every 30 s and end the session, saying `Timeout, server not responding`, after 4 asks go unanswered, so a relay that holds a dead host's connection open ends the session within two and a half minutes, and a network that drops for less than two minutes doesn't end one. `ssh` sets them ahead of your arguments, so a later `-o ServerAliveInterval` doesn't change them; in the config, a `ServerAliveInterval` or `ServerAliveCountMax` of your own for the machine comes first and wins.
 - Plain OpenSSH reaches machines as `<id>.cbx`, so `ssh "$id.cbx"`, scp, rsync and tools that run ssh work. On the default client config, commands keep `~/.ssh/clankerbox` with one `Host *.cbx` block, as `admin`, and end `~/.ssh/config` with `Match all` and `Include clankerbox`, so your own entries come first and win. `exec` suppresses SSH config warnings to keep the command’s stderr intact. Each connection runs `clankerbox ssh-proxy` and `clankerbox ssh-known-hosts` for the machine's current endpoint and host key, so nothing goes stale when a port changes, and the connection goes straight to the machine's host. Both run through your login shell, `$SHELL` as of the command that wrote the file (`/bin/sh` without one), so `clankerbox` must be on the `PATH` that shell sets up, even for an app started outside a terminal. `CLANKERBOX_SSH_CONFIG=false` removes both.
 
+### Shared terminals
+
+Use `terminal run` instead of `exec` when a program should keep running after you disconnect. It runs in a PTY, so stdout and stderr share one stream and the terminal can echo input. Keep the machine ID, account (root by default) and terminal ID. A terminal doesn't keep the machine awake or preserve a process across a reboot.
+
+```sh
+term=$(clankerbox terminal run "$id" --user admin -- sh -c 'read line; echo "got $line"; exit 17')
+clankerbox terminal inspect "$id" "$term" --user admin
+clankerbox terminal send "$id" "$term" 'hello
+' --user admin
+clankerbox terminal follow "$id" "$term" --user admin --timeout-ms 5000
+```
+
+`send` adds no newline. `follow` returns JSON with base64 `data` and, when known, an `exit` code or signal. Pass `next` as `--after` on the next call. Each reader has its own cursor. By default you get an immediate answer; `--timeout-ms` waits for completion, not new output. `terminal stop` requests termination. Use `follow` to confirm it.
+
+- **This is a tail, not pages.** You get at most the newest 65,536 bytes since the offset. `gap` counts skipped bytes before `start`. A gap doesn't imply a damaged log. `incomplete` means output may be missing, and `unsaved` means the result won't survive a Clankermux restart.
+- The live screen expires shortly after exit. Even if `inspect` can no longer find it, `follow` can still read a saved result. A missing result is unknown. Don't automatically repeat a launch or input after losing the reply: it may have run, even if you never received an ID.
+- **Output can include secrets.** Clankermux keeps the full raw log and exit record on the machine, with no automatic expiration. Monitor disk usage. Once a terminal is finished, the account can remove its `<id>.log` in `/var/lib/clankerbox/terminals-<uid>/log` to free space while keeping the saved exit. Removing `<id>.exit` too loses that result once the session is gone.
+
 ### Writing a setup
 
 Setup runs once as `admin` in its home on a private builder. Linux holds the script in memory in `/dev/shm`. On macOS the interpreter reads a pipe at `/dev/fd/3`, so it must accept a non-seekable script. Neither platform saves the script in the snapshot. Anything the script writes to disk can reach every clone.
 
-Keep `/var/lib/clankerbox` for the host. Only a new disk gets a new identity and the matching guest executable. Each connection uses the runtime’s private VM agent or Boat’s pinned SSH session. The host checks the disk’s machine ID, instance and guest version on that connection before sending work. This catches misdirected commands, not a malicious guest administrator. The guest program opens no port.
+Keep `/var/lib/clankerbox` for the host. Only a new disk gets a new identity and the matching guest and Clankermux executables. Each connection uses the runtime’s private VM agent or Boat’s pinned SSH session. The host checks the disk’s machine ID, instance and guest version on that connection before sending work. This catches misdirected commands, not a malicious guest administrator. The guest program opens no port.
 
 Before setup, clankerbox prepares the guest as root:
 
@@ -437,7 +455,7 @@ Clients never need a host's API port. The control plane and each host refuse any
 
 `@gjermundgaraba/clankerbox-sdk` holds the API's schemas, errors and the client. Use `{ url, token }` for HTTPS, where `token` is a `Redacted` client credential. The Node transport also accepts `{ socket }` with an absolute path. SDK 1.2.3 talks to a control plane of release 1.2.x, which refuses other releases. It runs in Node, through `./node`, not in a browser page: the browser blocks its calls to another origin, as the control plane serves no CORS, and the control plane refuses the rest, which carry `Origin`. The SDK takes Effect and `@effect/platform-node` `~4.2.0` and `@gjermundgaraba/effect-actions` `>=0.40.0 <0.41.0` as peer dependencies: upgrade them together.
 
-`NodeClient.session(connection, id)` opens a verified connection for one Effect scope. Share it across commands and file transfers within that scope. A session does not keep a machine awake. Stopping, deleting or resizing a running machine cuts the connection. After a disconnect, open a fresh session explicitly: unfinished work may have run and is never replayed.
+`NodeClient.session(connection, id)` opens a verified connection for one Effect scope. Share it across commands, file transfers and terminal viewers within that scope. A session does not keep a machine awake. Stopping, deleting or resizing a running machine cuts the connection. After a disconnect, open a fresh session explicitly: unfinished work may have run and is never replayed.
 
 ```ts
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -511,9 +529,27 @@ program.pipe(
 - The result is `Exited` with `code`, `Signaled` with `signal`, `TimedOut` with `confirmed`, or `NotStarted` with `reason`. If you get `OperationInterrupted` instead, the outcome is unknown. Do not retry blindly.
 - `client.listMachines()` lists every machine and takes `{ labels }` to filter by labels.
 
+### Attach a viewer
+
+Keep the machine connection in your application. Authenticate each viewer, choose the terminal and grant either `"watch"` or `"interact"` each time they connect. A watcher sees that terminal’s screen, history and metadata, including command arguments. An interactor can also type, paste and resize. Treat that as shell access with the account's privileges.
+
+```ts
+const terminal =
+  yield *
+  NodeClient.runTerminal(session, {
+    user: "admin",
+    argv: ["/bin/sh"],
+  });
+const viewer = yield * NodeClient.attachTerminal(session, terminal, "watch");
+```
+
+Relay only `viewer.frames` and `viewer.write(frame)`, one binary [Clankermux v2 frame](https://github.com/gjermundgaraba/clankermux/blob/v0.11.0/PROTOCOL.md#attach) at a time in each direction, starting with the viewer's HELLO. Use a matching renderer (`ghostty-vt@1.1.0`); the SDK doesn't render. Close the viewer's Effect scope to detach. To reconnect, attach again with the same terminal reference. Only resume from an incarnation, offset and marker if the renderer still has that screen. A fresh snapshot can show a live terminal.
+
+`inspectTerminal` distinguishes a restored screen (no process) from running and exited. A running screen can lack a PID while output drains. Use `sendTerminal` for bytes, `stopTerminal` to request termination and `followTerminal(session, terminal, { after: 0 })` for the [tail and exit](#shared-terminals). The SDK returns bytes directly. These are trusted caller operations, not viewer permissions.
+
 ## Build and release
 
-Run `vp install` to install the workspace dependencies. Install `rustup` before building the host or running the app tests: both build the guest, using the toolchain in `rust-toolchain.toml`. Run `vp run guest` to build just the guest binaries. Packaging all three requires an Apple Silicon Mac. The guest takes its version from the host package at compile time.
+Run `vp install` to install the workspace dependencies. Install `rustup` before building the host or running the app tests: both build the guest, using the toolchain in `rust-toolchain.toml`. Run `vp run guest` to build just the guest binaries. The first build uses `curl` to fetch the pinned Clankermux releases and verifies their SHA-256 digests. The host bundles them so guests need no download; the Linux terminal binary requires glibc. Packaging all three requires an Apple Silicon Mac. The guest takes its version from the host package at compile time.
 
 A pushed tag publishes. Bump the version of every published package, commit, tag `v<version>`, and push the tag. `.github/workflows/npm.yml` checks that the tag names that version, then publishes each package whose version npm doesn't have yet, through npm trusted publishing. A new package's first version is published by hand with `vp pm publish`, then trusted with `npm trust github <package> --repo <repo> --file npm.yml --allow-publish`, which confirms at a terminal and signs in through the browser.
 

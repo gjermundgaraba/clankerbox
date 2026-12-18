@@ -145,6 +145,26 @@ test "$(cb exec "$second" --user admin -- id -un)" = admin
     vp test run tests/session.test.ts -t 'guest commands' --reporter=default --reporter=json --outputFile.json="$dir/exec.json"
   jq -e '[.testResults[].assertionResults[] | select(.status == "passed")] | length == 1' "$dir/exec.json"
 )
+(
+  cd apps/server
+  sudo env "PATH=$PATH" CLANKERBOX_LIVE=1 CLANKERBOX_GUEST_PREBUILT=1 CLANKERBOX_TEST_SOCKET="$sockets/server" CLANKERBOX_TEST_MACHINE="$second" \
+    vp test run tests/terminal.test.ts --reporter=default --reporter=json --outputFile.json="$dir/terminals.json"
+  jq -e '.numPassedTests > 0' "$dir/terminals.json"
+)
+cut_bridge() {
+  bridge=$(ps -eww -o pid=,args= | awk -v bin="$prefix/smolvm-bin" -v vm="$native" '$2 == bin && $3 == "machine" && $4 == "exec" && $5 == "--name" && $6 == vm { print $1 }')
+  [[ "$bridge" =~ ^[0-9]+$ ]]
+  sudo kill -KILL "$bridge"
+  if wait "$1"; then exit 1; fi
+}
+terminal=$(cb terminal run "$second" --user admin --cwd /tmp -- sh -ec '
+  test "$(id -un)" = admin
+  saved=held-$$
+  read -r key
+  echo "$key-$saved"
+  exit 17
+')
+pid=$(cb terminal inspect "$second" "$terminal" --user admin | jq -er .pid)
 cb exec "$second" --timeout 120s -- sh -ec '
   cd /root
   echo $$ > parent
@@ -159,10 +179,7 @@ for i in $(seq 1 60); do
   sleep .25
 done
 grep -qx ready "$dir/active"
-bridge=$(ps -eww -o pid=,args= | awk -v bin="$prefix/smolvm-bin" -v vm="$native" '$2 == bin && $3 == "machine" && $4 == "exec" && $5 == "--name" && $6 == vm { print $1 }')
-[[ "$bridge" =~ ^[0-9]+$ ]]
-sudo kill -KILL "$bridge"
-if wait "$active"; then exit 1; fi
+cut_bridge "$active"
 sm exec --name "$native" --user root -- sh -ec '
   cd /root
   parent=$(cat parent)
@@ -180,6 +197,22 @@ sm exec --name "$native" --user root -- sh -ec '
   exit 1
 '
 echo "Killing the smolvm bridge ended the command and its TERM-ignoring new-session child without late writes"
+cb terminal follow "$second" "$terminal" --user admin --timeout-ms 60000 >"$dir/follow" &
+following=$!
+sm exec --name "$native" --user root -- sh -ec '
+  for i in $(seq 1 200); do
+    for proc in /proc/[0-9]*; do
+      if test "$(readlink "$proc/exe" || :)" = /var/lib/clankerbox/guest && grep -aq -- --terminal "$proc/cmdline"; then exit 0; fi
+    done
+    sleep .1
+  done
+  exit 1
+'
+cut_bridge "$following"
+test "$(cb terminal inspect "$second" "$terminal" --user admin | jq -er .pid)" = "$pid"
+cb terminal send "$second" "$terminal" $'resumed\n' --user admin
+cb terminal follow "$second" "$terminal" --user admin --timeout-ms 10000 | jq -er 'select(.exit.code == 17) | .data' | base64 -d | tr -d '\r' | grep -Fx "resumed-held-$pid"
+echo "The admin terminal kept its PID and shell variable across disconnects and a hard cut during follow"
 cb file upload "$second" "$dir/web.yaml" /tmp/web.yaml --user admin
 test "$(cb exec "$second" -- stat -c %U:%a /tmp/web.yaml)" = admin:600
 cb file download "$second" /tmp/web.yaml - --user admin | cmp "$dir/web.yaml" -

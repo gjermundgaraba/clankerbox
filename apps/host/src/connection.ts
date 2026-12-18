@@ -35,13 +35,22 @@ const unavailable = () => new GuestUnavailable({ reason: "transport" });
 
 const notReady = () => new GuestUnavailable({ reason: "not-ready" });
 
-const executable = `\${CLANKERBOX_ROOT-}/var/lib/clankerbox/guest`;
+const directory = `\${CLANKERBOX_ROOT-}/var/lib/clankerbox`;
 
-const launch = `exec "${executable}" "$@"`;
+const programs = [
+  { name: "guest", suffix: "", mode: "700" },
+  { name: "clankermux", suffix: "-clankermux", mode: "755" },
+];
+
+const launch = `exec "${directory}/guest" "$@"`;
 
 const digest = [
   "hash() {",
-  '  if command -v sha256sum >/dev/null; then sha256sum <"$1"; else shasum -a 256 <"$1"; fi',
+  "  if command -v sha256sum >/dev/null; then",
+  '    sha256sum <"$1"',
+  "  else",
+  '    shasum -a 256 <"$1"',
+  '  fi | cut -d " " -f 1',
   "}",
 ].join("\n");
 
@@ -52,20 +61,28 @@ const inspect = [
   identityScript,
   ")",
   "/usr/bin/uname -sm",
-  `if [ -x "${executable}" ] && [ -f "${executable}" ] && [ ! -L "${executable}" ]; then hash "${executable}"; fi`,
+  `cd "${directory}"`,
+  "check() {",
+  '  if [ -O "$1" ] && [ -n "$(find "$1" -prune -type f -perm "$2" -print)" ]; then',
+  '    hash "$1"',
+  "  else",
+  "    echo -",
+  "  fi",
+  "}",
+  ...programs.map(({ name, mode }) => `check ${name} ${mode}`),
 ].join("\n");
 
 const install = [
   "set -eu",
   "umask 077",
   digest,
-  `dst="${executable}"`,
+  `dst="${directory}/$1"`,
+  '[ ! -d "$dst" ]',
   'tmp=$(mktemp "$dst.XXXXXX")',
   `trap 'rm -f "$tmp"' EXIT`,
   'cat >"$tmp"',
-  'set -- "$1" $(hash "$tmp")',
-  '[ "$1" = "$2" ]',
-  'chmod 700 "$tmp"',
+  '[ "$3" = "$(hash "$tmp")" ]',
+  'chmod "$2" "$tmp"',
   'mv -f "$tmp" "$dst"',
 ].join("\n");
 
@@ -136,30 +153,32 @@ export const provisioner = Effect.fnUntraced(function* (runtime: Runtime) {
         input: Stream.empty,
       });
 
-      const [system = "", existing] = text.split("\n");
+      const [system = "", ...existing] = text.split("\n");
       const target = artifact(system);
 
       if (target === undefined) {
         return yield* new GuestUnavailable({ reason: "version" });
       }
 
-      const file = yield* path.fromFileUrl(
-        new URL(`../guests/${target}`, import.meta.url)
-      );
+      for (const [index, { name, suffix, mode }] of programs.entries()) {
+        const file = yield* path.fromFileUrl(
+          new URL(`../guests/${target}${suffix}`, import.meta.url)
+        );
 
-      const hash = (yield* fs.readFileString(`${file}.sha256`)).trim();
+        const hash = (yield* fs.readFileString(`${file}.sha256`)).trim();
 
-      if (!/^[a-f0-9]{64}$/u.test(hash)) {
-        return yield* notReady();
-      }
+        if (!/^[a-f0-9]{64}$/u.test(hash)) {
+          return yield* notReady();
+        }
 
-      if (existing?.split(" ")[0] !== hash) {
-        const bytes = yield* fs.readFile(file);
+        if (existing[index] !== hash) {
+          const bytes = yield* fs.readFile(file);
 
-        yield* bootstrap(runtime, machine, {
-          argv: ["/bin/sh", "-c", install, "install", hash],
-          input: Stream.make(bytes),
-        });
+          yield* bootstrap(runtime, machine, {
+            argv: ["/bin/sh", "-c", install, "install", name, mode, hash],
+            input: Stream.make(bytes),
+          });
+        }
       }
     },
     Effect.mapError((error) =>

@@ -323,6 +323,43 @@ export const withClient = (options?: Parameters<typeof running>[0]) =>
     return { ...served, client, host: firstHost(served) };
   });
 
+export const sessionMachine = Effect.gen(function* () {
+  const { client, host, url } = yield* withClient();
+
+  yield* seed(client);
+
+  const {
+    machine: { id },
+  } = yield* client.createMachine(request);
+
+  const root = host.fake.root(id);
+
+  if (root === undefined) {
+    return yield* Effect.die("no machine disk");
+  }
+
+  return { client, host, id, root, connect: sessionAt(url, id) };
+});
+
+export const shippedMachine = Effect.gen(function* () {
+  const socket = process.env["CLANKERBOX_TEST_SOCKET"];
+  const id = process.env["CLANKERBOX_TEST_MACHINE"];
+
+  if (process.env["CLANKERBOX_LIVE"] === "1") {
+    if (socket === undefined || id === undefined) {
+      return yield* Effect.die(
+        "a live session needs a test socket and machine"
+      );
+    }
+
+    return { connect: session({ socket }, id), dir: "/tmp" };
+  }
+
+  const { connect, root } = yield* sessionMachine;
+
+  return { connect, dir: root };
+});
+
 export const callsTo = (host: TestHost, operation: string) =>
   host.fake.calls.filter((call) => call.startsWith(`${operation} `));
 

@@ -111,6 +111,39 @@ export interface Session {
   >;
 }
 
+export const exchange = Effect.fnUntraced(function* <E>(
+  op: Operation,
+  request: Uint8Array,
+  refusal: (detail: string | undefined) => E | undefined
+) {
+  const interrupted = () =>
+    new OperationInterrupted({ id: op.id, outcome: "unknown" });
+
+  const failure = (error: Effect.Error<Operation["end"]>) => {
+    if (error._tag === "OperationFailed") {
+      return refusal(error.detail) ?? interrupted();
+    }
+
+    return error._tag === "InputClosed" ? interrupted() : error;
+  };
+
+  const write = (bytes: Uint8Array) =>
+    Effect.mapError(op.write(bytes), failure);
+
+  yield* Effect.mapError(op.accepted, failure);
+  yield* write(request);
+
+  return {
+    write,
+    end: op.end.pipe(
+      Effect.catchTag("InputClosed", () => Effect.void),
+      Effect.mapError(failure)
+    ),
+    output: Stream.mapError(op.output, failure),
+    interrupted,
+  };
+});
+
 const operation = Effect.fnUntraced(function* (
   stream: ClientHttp2Stream,
   id: number,

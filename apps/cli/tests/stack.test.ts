@@ -715,6 +715,54 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
+    "terminal sends UTF-8 without adding a newline and prints the output tail as base64",
+    () =>
+      Effect.gen(function* () {
+        const { call, id } = yield* machineCli;
+
+        const started = yield* call([
+          "terminal",
+          "run",
+          id,
+          "--env",
+          "TOKEN",
+          "--",
+          "sh",
+          "-c",
+          'read -r line; printf "%s:%s" "$TOKEN" "$line"; exit 17',
+        ]);
+
+        expect(started.code, started.stderr).toBe(0);
+        expect(started.stderr).toBe("");
+
+        const target = [id, started.stdout.toString().trim()];
+
+        for (const text of ["æ", "x\n"]) {
+          const sent = yield* call(["terminal", "send", ...target, text]);
+          expect(sent.code, sent.stderr).toBe(0);
+        }
+
+        const result = yield* call([
+          "terminal",
+          "follow",
+          ...target,
+          "--after",
+          "1",
+          "--max-bytes",
+          "7",
+          "--timeout-ms",
+          "5000",
+        ]);
+
+        expect(result.code, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout.toString())).toMatchObject({
+          data: Buffer.from("t=1:æx").toString("base64"),
+          exit: { code: 17 },
+        });
+      })
+  );
+
+  it.effect(
     "exec preserves the pipes, status, environment and working directory, and distinguishes a stopped machine",
     () =>
       Effect.gen(function* () {

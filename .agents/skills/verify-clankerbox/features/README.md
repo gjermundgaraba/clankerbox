@@ -58,6 +58,7 @@ Use the commands above up to the point each check needs. For a fresh run, build
 | SSH config sync | `cb machines` | `$(cat "$RUN/home")/.ssh/clankerbox` has the one block `Host *.cbx`. |
 | Host key | `cb ssh-known-hosts "$id" app.example` | Prints `app.example <hostKey>`. |
 | Exec | `printf 'a\0b' > "$RUN/input"`, then `cb exec "$id" --stdin --cwd /tmp --env TOKEN=t -- sh -c 'cat; echo "$TOKEN" >&2; exit 3' < "$RUN/input" > "$RUN/output"`. Repeat with `--json`. Then `cb stop "$id"` and `cb exec "$id" --json -- true`. | Exit 3, `cmp "$RUN/input" "$RUN/output"` succeeds and stderr prints `t`. JSON lines carry base64 stdout and stderr, then `Exited` with code 3. On a stopped machine, `WrongState`. |
+| Shared terminals | `term=$(cb terminal run "$id" -- sh -c 'read line; echo "$line"; exit 17')`, `cb terminal inspect "$id" "$term"`, `cb terminal send "$id" "$term" "$(printf 'done\r')"`, then `cb terminal follow "$id" "$term" --timeout-ms 5000`. | Exit 17 and a base64 PTY tail. Repeat with `--max-bytes 1`: the gap counts skipped bytes. |
 | Files | `remote=$(cb exec "$id" -- sh -ec 'echo "$CLANKERBOX_ROOT/report"')`, `printf 'a\0b' > "$RUN/input"`, `cb file upload "$id" "$RUN/input" "$remote"`, then `cb file download "$id" "$remote" "$RUN/output"`. Try `cb file download "$id" "$remote.missing" "$RUN/output"` too. | The missing source fails. `cmp "$RUN/input" "$RUN/output"` still succeeds. |
 | Machine labels | `cb machines --label app=web`, then `--label app=api` | The first list includes the tagged machine. The second omits it. |
 

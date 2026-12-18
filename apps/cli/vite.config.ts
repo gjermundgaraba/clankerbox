@@ -11,6 +11,7 @@ export default defineConfig({
         "effect",
         "@effect/platform-node",
         "@effect/platform-node-shared",
+        "@gjermundgaraba/clankermux",
         "@gjermundgaraba/effect-actions",
       ],
     },
