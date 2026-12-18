@@ -19,8 +19,7 @@ my %mode = (guest => 0700, clankermux => 0755);
 sub digest {
   my ($file, $name) = @_;
   my @stat = lstat $file;
-  return "-" if !@stat && $!{ENOENT};
-  die unless @stat && -f _ && $stat[4] == $> && ($stat[2] & 07777) == $mode{$name};
+  return "-" unless @stat && -f _ && $stat[4] == $> && ($stat[2] & 07777) == $mode{$name};
   my @sum = -x "/usr/bin/sha256sum" ? ("/usr/bin/sha256sum") : ("/usr/bin/shasum", "-a", "256");
   open my $pipe, "-|", @sum, $file or die;
   my $line = <$pipe>;
@@ -31,9 +30,11 @@ sub digest {
 `;
 
 const inspection = String.raw`${inventory}
+my $kind = shift;
 print qx(/usr/bin/uname -sm);
 for my $name (@ARGV) {
   my $hash = digest($name, $name);
+  die if $kind eq "upgrade" && $name eq "guest" && $hash eq "-";
   print "$hash\n";
 }
 `;
@@ -47,6 +48,7 @@ export const inspect = (
     "-e",
     inspection,
     "--",
+    kind,
     ...programs.map(({ name }) => name),
   ];
 
@@ -68,9 +70,14 @@ use Fcntl qw(:DEFAULT :flock);
 my ($id, $instance, $system, $nonce, $version) = splice @ARGV, 0, 5;
 open my $lock, "<", "instance" or die;
 flock $lock, LOCK_EX or die;
-open my $machine, "<", "machine-id" or die;
-die unless <$lock> eq "$instance\n" && eof $lock;
-die unless <$machine> eq "$id\n" && eof $machine;
+sub verify {
+  my ($file, $expected) = @_;
+  open my $in, "<", $file or die;
+  read($in, my $actual, length($expected) + 2) or die;
+  die unless $actual eq "$expected\n";
+}
+verify("instance", $instance);
+verify("machine-id", $id);
 die unless qx(/usr/bin/uname -sm) eq "$system\n";
 
 my @files;
@@ -83,10 +90,11 @@ while (@ARGV) {
 
 my %staged;
 END { unlink values %staged if $lock }
+my %temporary = map { $_ => ".clankerbox-install-$_" } keys %mode;
+unlink values %temporary;
 for (@files) {
   my ($name, $hash, $size, $changed) = @$_;
-  my $tmp = ".clankerbox-install-$name";
-  unlink $tmp;
+  my $tmp = $temporary{$name};
   read(STDIN, my $bytes, $size) == $size or die;
   next unless $changed;
   sysopen my $out, $tmp, O_WRONLY|O_CREAT|O_EXCL, 0600 or die;
