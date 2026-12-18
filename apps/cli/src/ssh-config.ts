@@ -1,13 +1,5 @@
 import { Client, loginUser } from "@gjermundgaraba/clankerbox-sdk";
-import {
-  Config,
-  Console,
-  Duration,
-  Effect,
-  FileSystem,
-  Option,
-  Path,
-} from "effect";
+import { Config, Duration, Effect, FileSystem, Option, Path } from "effect";
 
 export const includeLines = "Match all\nInclude clankerbox\n";
 
@@ -68,10 +60,8 @@ const update = (
       : fs.writeFileString(file, after, { mode: 0o600 });
   });
 
-const warn = (reason: string) =>
-  Console.error(
-    `clankerbox: couldn't update the SSH config: ${reason}; CLANKERBOX_SSH_CONFIG=false stops trying`
-  );
+const warning = (reason: string) =>
+  `clankerbox: couldn't update the SSH config: ${reason}; CLANKERBOX_SSH_CONFIG=false stops trying`;
 
 export const syncSshConfig = Effect.suspend(() =>
   Effect.gen(function* () {
@@ -104,7 +94,7 @@ export const syncSshConfig = Effect.suspend(() =>
     }
 
     if (!usableShell.test(shell)) {
-      return yield* warn(
+      return warning(
         `SHELL ${JSON.stringify(shell)} isn't an absolute path ssh_config can take`
       );
     }
@@ -112,5 +102,7 @@ export const syncSshConfig = Effect.suspend(() =>
     yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
     yield* update(fs, managed, () => renderSshConfig(shell));
     yield* update(fs, userConfig, withInclude);
-  }).pipe(Effect.catch((error) => warn(error.message)))
+
+    return undefined;
+  }).pipe(Effect.catch((error) => Effect.succeed(warning(error.message))))
 );

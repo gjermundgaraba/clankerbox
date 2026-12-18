@@ -82,13 +82,18 @@ const failText = (error: { readonly _tag: string; readonly message: string }) =>
     Effect.fail(new Exited({ code: 1 }))
   );
 
-export const fail = (json: boolean) => (error: Failure) =>
-  json
-    ? Effect.andThen(
-        Console.log(JSON.stringify({ error: errorDocument(error) })),
-        Effect.fail(new Exited({ code: 1 }))
-      )
-    : failText(error);
+export const fail =
+  (
+    json: boolean,
+    writeJson: (text: string) => Effect.Effect<void> = Console.log
+  ) =>
+  (error: Failure) =>
+    json
+      ? Effect.andThen(
+          writeJson(JSON.stringify({ error: errorDocument(error) })),
+          Effect.fail(new Exited({ code: 1 }))
+        )
+      : failText(error);
 
 export const table = (rows: ReadonlyArray<readonly string[]>): string => {
   const widths: number[] = [];
@@ -248,6 +253,10 @@ export const withClient = <A, R>(
     );
 
     const config = yield* loadConfig(flags.config);
+
+    if (config.sshWarning !== undefined) {
+      yield* Console.error(config.sshWarning);
+    }
 
     const client = yield* Client.make(config.connection, {
       timeout: Option.getOrUndefined(Option.map(timeout, Duration.seconds)),

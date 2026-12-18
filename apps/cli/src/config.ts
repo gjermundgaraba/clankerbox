@@ -15,6 +15,7 @@ const decodeConfig = Schema.decodeUnknownEffect(
 export interface LoadedConfig {
   readonly file: string;
   readonly connection: Client.Connection;
+  readonly sshWarning: string | undefined;
 }
 
 const defaultPath = Effect.gen(function* () {
@@ -76,9 +77,7 @@ export const loadConfig = (
 
     const connection = yield* Client.readConnection(config, relative, "caller");
 
-    if (Option.isNone(flag)) {
-      yield* syncSshConfig;
-    }
+    const sshWarning = Option.isNone(flag) ? yield* syncSshConfig : undefined;
 
-    return { file, connection };
+    return { file, connection, sshWarning };
   });

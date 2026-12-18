@@ -117,11 +117,11 @@ const flags = {
 };
 
 const execute = Effect.fnUntraced(function* (
-  options: Command.Command.Config.Infer<typeof flags>
+  options: Command.Command.Config.Infer<typeof flags>,
+  local: ExecProcess["Service"]
 ) {
   const { machine: id, json } = options;
   const limit = yield* parsed(options.timeout, "--timeout", parseSeconds);
-  const local = yield* ExecProcess;
   const env = yield* environment(options.env, local.env);
   const config = yield* loadConfig(options.config);
 
@@ -186,7 +186,15 @@ const execute = Effect.fnUntraced(function* (
 
 export const exec = Command.make("exec", flags, (options) =>
   Effect.gen(function* () {
-    const code = yield* execute(options).pipe(Effect.catch(fail(options.json)));
+    const local = yield* ExecProcess;
+
+    const code = yield* execute(options, local).pipe(
+      Effect.catch(
+        fail(options.json, (text) =>
+          Effect.ignore(local.write("stdout", `${text}\n`))
+        )
+      )
+    );
 
     if (code !== 0) {
       return yield* new Exited({ code });

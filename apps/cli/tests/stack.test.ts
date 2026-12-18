@@ -618,8 +618,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "exec preserves the pipes, status, environment and working directory, and distinguishes a stopped machine",
     () =>
       Effect.gen(function* () {
-        const { dir, run, makeMachine } = yield* setUp();
+        const { dir, run, makeMachine, url } = yield* setUp();
         const id = yield* makeMachine;
+        const config = path.join(dir, "clankerbox");
+        yield* mkdir(config);
+        yield* writeConfig(config, url);
         const ca = path.join(dir, "ca.pem");
         yield* write(ca, testTls.cert);
 
@@ -638,12 +641,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
                 path.join(import.meta.dirname, "../dist/clankerbox.mjs"),
                 "exec",
                 id,
-                "--config",
-                path.join(dir, "config.json"),
                 ...args,
               ],
               {
-                env: { NODE_EXTRA_CA_CERTS: ca, TOKEN: "t=1", EMPTY: "" },
+                env: {
+                  HOME: dir,
+                  XDG_CONFIG_HOME: dir,
+                  SHELL: "fish",
+                  CLANKERBOX_SSH_CONFIG: "true",
+                  NODE_EXTRA_CA_CERTS: ca,
+                  TOKEN: "t=1",
+                  EMPTY: "",
+                },
                 stdin: Stream.succeed(input),
               }
             )

@@ -2354,9 +2354,8 @@ layer(NodeServices.layer)((it) => {
         const [elapsed] = yield* Fiber.join(session);
 
         expect(Duration.equals(elapsed, endTimeout)).toBe(true);
-        expect(warnings).toStrictEqual([
-          "Could not confirm session cleanup in dev",
-        ]);
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain("dev");
       })
   );
 

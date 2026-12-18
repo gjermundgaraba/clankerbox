@@ -145,33 +145,41 @@ test "$(cb exec "$second" --user admin -- id -un)" = admin
     vp test run tests/session.test.ts -t 'guest commands' --reporter=default --reporter=json --outputFile.json="$dir/exec.json"
   jq -e '[.testResults[].assertionResults[] | select(.status == "passed")] | length == 1' "$dir/exec.json"
 )
-sudo env HOME="$dir/home" XDG_CONFIG_HOME="$dir/home/.config" CLANKERBOX_SSH_CONFIG=false "$node" --input-type=module - "$second" <<'JS'
-import {spawn} from 'node:child_process';
-import {once} from 'node:events';
-import assert from 'node:assert/strict';
-const cli = spawn(process.execPath, ['apps/cli/dist/clankerbox.mjs', 'exec', process.argv[2], '--', 'sh', '-ec',
-  'setsid sh -c \'echo $$ >/root/isolated; exec sleep 120\' & echo $$ >/root/parent; while ! test -s /root/isolated; do sleep .05; done; echo ready; wait'
-], {stdio:['ignore', 'pipe', 'inherit'], timeout: 30000});
-const closed = once(cli, 'close');
-try {
-  const [bytes] = await Promise.race([once(cli.stdout, 'data'), closed]);
-  assert.equal(bytes.toString(), 'ready\n');
-} finally {
-  cli.kill('SIGKILL');
-}
-assert.equal((await closed)[1], 'SIGKILL');
-JS
+cb exec "$second" --timeout 120s -- sh -ec '
+  cd /root
+  echo $$ > parent
+  setsid sh -ec '\''trap "" TERM; echo $$ > isolated; while :; do echo tick >> ticks; sleep .25; done'\'' &
+  until test -s ticks; do sleep .05; done
+  echo ready
+  wait
+' >"$dir/active" &
+active=$!
+for i in $(seq 1 60); do
+  grep -qx ready "$dir/active" && break
+  sleep .25
+done
+grep -qx ready "$dir/active"
+bridge=$(ps -eww -o pid=,args= | awk -v bin="$prefix/smolvm-bin" -v vm="$native" '$2 == bin && $3 == "machine" && $4 == "exec" && $5 == "--name" && $6 == vm { print $1 }')
+[[ "$bridge" =~ ^[0-9]+$ ]]
+sudo kill -KILL "$bridge"
+if wait "$active"; then exit 1; fi
 sm exec --name "$native" --user root -- sh -ec '
-  parent=$(cat /root/parent)
-  child=$(cat /root/isolated)
+  cd /root
+  parent=$(cat parent)
+  child=$(cat isolated)
   gone() { ! test -e "/proc/$1/stat" || grep -q ") [ZX] " "/proc/$1/stat"; }
-  for i in $(seq 1 80); do
-    if gone "$parent" && gone "$child"; then exit 0; fi
+  for i in $(seq 1 300); do
+    if gone "$parent" && gone "$child"; then
+      before=$(wc -l <ticks)
+      sleep 1
+      test "$before" = "$(wc -l <ticks)"
+      exit 0
+    fi
     sleep .25
   done
   exit 1
 '
-echo "Killed CLI left neither the attached command nor its new-session child running"
+echo "Killing the smolvm bridge ended the command and its TERM-ignoring new-session child without late writes"
 (
   cd apps/guest
   cargo build --locked --release --target-dir target --target x86_64-unknown-linux-musl --example session

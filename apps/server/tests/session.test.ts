@@ -140,10 +140,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         const stalled = yield* Deferred.make<undefined>();
+        const cancelled = '"${CLANKERBOX_ROOT-}/var/lib/clankerbox/cancelled"';
 
         const blockedWriter = yield* Effect.forkChild(
           exec(link, {
-            argv: ["cat", "/dev/zero"],
+            argv: ["sh", "-ec", `echo $$ > ${cancelled}; exec cat /dev/zero`],
             stdout: () =>
               Effect.andThen(
                 Deferred.succeed(stalled, undefined),
@@ -162,7 +163,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           argv: [
             "/bin/sh",
             "-c",
-            'cat; head -c 131072 /dev/zero >&2; printf "%s" "$NOTE" >&2; exit 9',
+            '(head -c 131072 /dev/zero; printf "%s" "$NOTE") >&2 & cat; wait; exit 9',
           ],
           env: { NOTE: "tail\n" },
           stdin: Stream.make(input),
@@ -194,7 +195,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(child).toMatch(/^\d+$/u);
 
         const check = yield* exec(link, {
-          argv: ["sh", "-c", '! kill -0 "$1" 2>/dev/null', "check", child],
+          argv: [
+            "sh",
+            "-ec",
+            `other=$(cat ${cancelled}); rm ${cancelled}; ! kill -0 "$1" 2>/dev/null && ! kill -0 "$other" 2>/dev/null`,
+            "check",
+            child,
+          ],
           stdout: discard,
           stderr: discard,
         });
