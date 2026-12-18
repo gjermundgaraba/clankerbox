@@ -35,10 +35,10 @@ const limited = (id: string, limit: number) => ({
   },
 });
 
-const progress = (read: ReturnType<Client.Interface["getOperation"]>) =>
+const progress = (read: ReturnType<Client.Interface["lookupRequest"]>) =>
   read.pipe(
     Effect.repeat({
-      until: (op) => op.transfer !== undefined,
+      until: (op) => "transfer" in op,
       schedule: Schedule.spaced("100 millis").pipe(
         Schedule.upTo({ duration: Duration.seconds(12) })
       ),
@@ -71,8 +71,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const build = yield* asking.createSnapshot(web);
         yield* saving.entered;
         expect(
-          (yield* client.getOperation({ id: build.id }).pipe(progress)).transfer
-        ).toStrictEqual({ phase: "upload", done: 1, total: 2 });
+          yield* client.getOperation({ id: build.id }).pipe(progress)
+        ).toMatchObject({ transfer: { phase: "upload", done: 1, total: 2 } });
         yield* saving.release;
         yield* eventually(
           client.getOperation({ id: build.id }),
@@ -104,10 +104,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* copying.entered;
         yield* client.deleteSnapshot({ id: "web" });
         expect(
-          (yield* client
+          yield* client
             .lookupRequest({ requestId: input.requestId })
-            .pipe(progress)).transfer
-        ).toStrictEqual({ phase: "download", done: 1, total: 2 });
+            .pipe(progress)
+        ).toMatchObject({ transfer: { phase: "download", done: 1, total: 2 } });
         expect((yield* asking.createMachine(input)).id).toBe(op.id);
         expect(
           (yield* store.copies).some(

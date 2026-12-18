@@ -140,56 +140,70 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           error: new GuestUnavailable({ reason: "version" }),
         });
         expect(build).toMatchObject({ status: "failed", step: "setup" });
-        expect(build.error).toStrictEqual(
+        expect("error" in build && build.error).toStrictEqual(
           new GuestUnavailable({ reason: "identity" })
         );
       })
   );
 
   it.effect(
-    "a control plane killed mid-create finishes the create when it comes back",
+    "a create survives a hook edit and a restart mid-make; replay changes neither the machine nor the hooks",
     () =>
       Effect.gen(function* () {
-        const planned = yield* plane();
-        const [host] = planned.hosts;
-
-        const first = yield* planned.start();
-        const client = yield* clientOf(first.url, { noWait: true });
-
-        yield* seed(yield* clientOf(first.url));
-        const copying = host!.fake.holdNext("create");
-
+        const { client, asking, fake, restart } = yield* killedPlane();
         const requestId = "make";
-        const input = { ...request, requestId };
+        const hooks = "web";
+        const input = { ...request, requestId, hooks };
 
-        const {
-          id,
-          machine: { id: dev },
-        } = yield* client.createMachine(input);
+        expect(yield* Effect.flip(client.createMachine(input))).toMatchObject({
+          _tag: "NotFound",
+          id: hooks,
+        });
+        expect(
+          yield* Effect.flip(client.lookupRequest({ requestId }))
+        ).toMatchObject({
+          _tag: "NotFound",
+        });
 
-        yield* copying.entered;
-        yield* first.crash;
-        yield* copying.release;
+        const edit = {
+          name: hooks,
+          requestId: "first",
+          start: { argv: ["serve"], timeoutSeconds: 30 },
+        } as const;
 
-        const second = yield* planned.start();
-
-        yield* Effect.addFinalizer(() => second.crash);
-
-        const row = yield* eventually(second.store.findMachine(dev), (found) =>
-          Option.exists(
-            found,
-            (rest) => machineChart.phaseOf(rest.state) === "settled"
+        yield* client.saveHooks(edit);
+        expect(
+          yield* Effect.flip(
+            client.createMachine({ ...input, requestId: edit.requestId })
           )
-        );
+        ).toMatchObject({ _tag: "Conflict" });
 
-        expect(machineChart.stageOf(Option.getOrThrow(row).state)).toBe("made");
-        const back = yield* clientOf(second.url);
+        const copying = fake.holdNext("create");
+        const pending = yield* asking.createMachine(input);
+        const dev = pending.machine.id;
+        yield* copying.entered;
+        yield* client.saveHooks({ name: hooks });
+        expect(yield* asking.createMachine(input)).toStrictEqual(pending);
+        const { client: back, rests } = yield* restart;
+        yield* copying.release;
+        yield* rests(dev);
+
         const result = yield* back.lookupRequest({ requestId });
         expect(result).toMatchObject({
-          id,
+          id: pending.id,
           status: "succeeded",
-          machine: { id: dev, state: "running" },
+          machine: { id: dev, state: "running", hooks },
         });
+        expect(
+          yield* back.lookupRequest({ requestId: edit.requestId })
+        ).toStrictEqual({ savedHooks: hooks });
+        expect(yield* back.saveHooks(edit)).toStrictEqual({
+          savedHooks: hooks,
+        });
+        expect(yield* back.getHooks({ id: hooks })).toStrictEqual({
+          name: hooks,
+        });
+
         yield* back.deleteSnapshot({ id: request.snapshot });
         yield* back.deleteMachine({ id: dev });
         expect(yield* back.createMachine(input)).toStrictEqual(result);
@@ -197,9 +211,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* Effect.flip(back.createMachine({ ...input, ...doubled }))
         ).toMatchObject({ _tag: "Conflict" });
         expect(
+          yield* Effect.flip(back.createMachine({ ...request, requestId }))
+        ).toMatchObject({ _tag: "Conflict" });
+        expect(
           yield* Effect.flip(back.createSnapshot({ ...web, requestId }))
         ).toMatchObject({ _tag: "Conflict" });
-        expect(counted(host!.fake.calls, `create ${dev}`)).toBe(1);
+        expect(
+          yield* Effect.flip(back.saveHooks({ name: hooks, requestId }))
+        ).toMatchObject({ _tag: "Conflict" });
+        expect(counted(fake.calls, `create ${dev}`)).toBe(1);
       })
   );
 
@@ -274,7 +294,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           status: "succeeded",
           machine: { id: dev, state: "missing" },
         });
-        expect(deletingOp).toMatchObject({ id: result.id });
+        expect(deletingOp).toMatchObject({ id: "id" in result && result.id });
         expect(
           yield* second.client.deleteMachine({ id: dev, requestId })
         ).toStrictEqual(result);

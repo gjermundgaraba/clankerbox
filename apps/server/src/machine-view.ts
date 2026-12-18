@@ -73,6 +73,7 @@ export const machineOf = (found: MachineRow, seen?: MachineState): Machine => ({
   state: seen ?? "unknown",
   desired: desiredOf(found),
   phase: phaseShown(found, seen),
+  ...(found.hooks === undefined ? {} : { hooks: found.hooks }),
   ...(found.labels === undefined ? {} : { labels: found.labels }),
   ...(found.error === undefined ? {} : { error: found.error }),
   boots: found.boots,

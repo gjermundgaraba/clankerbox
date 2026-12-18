@@ -23,7 +23,6 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Answered,
-  CreateRequest,
   Declared,
   ListFilter,
   Machine,
@@ -774,8 +773,11 @@ export const make = (
     const plan = Effect.fnUntraced(function* (
       resolved: Effect.Success<ReturnType<typeof resolve>>,
       sizes: Sizes,
-      owner?: string,
-      labels?: CreateRequest["labels"]
+      {
+        owner,
+        labels,
+        hooks,
+      }: Partial<Pick<MachineRow, "owner" | "labels" | "hooks">>
     ) {
       const { source } = resolved;
       const name = `${owner === undefined ? "machine" : "builder"}-${newId()}`;
@@ -799,6 +801,7 @@ export const make = (
         memoryMiB: sizes.memoryMiB,
         diskGiB: sizes.diskGiB,
         labels,
+        hooks,
         host: info.id,
         handle: undefined,
         desired: "running",
@@ -856,6 +859,7 @@ export const make = (
       requestId,
       snapshot,
       labels,
+      hooks,
       ...sizes
     }: Request<"createMachine">) {
       const original = store.fingerprint(
@@ -865,6 +869,7 @@ export const make = (
           sizes.cpu,
           sizes.memoryMiB,
           sizes.diskGiB,
+          hooks,
           labels === undefined
             ? null
             : Object.keys(labels)
@@ -892,7 +897,7 @@ export const make = (
       const placement = yield* Effect.result(
         Effect.flatMap(
           resolve({ type: "snapshot", name: snapshot }, sizes),
-          (resolved) => plan(resolved, sizes, undefined, labels)
+          (resolved) => plan(resolved, sizes, { labels, hooks })
         )
       );
 
@@ -969,7 +974,7 @@ export const make = (
       }
 
       const owner = newId();
-      const placement = yield* Effect.result(plan(resolved, sizes, owner));
+      const placement = yield* Effect.result(plan(resolved, sizes, { owner }));
 
       if (Result.isFailure(placement)) {
         return (yield* join) ?? (yield* placement.failure);

@@ -168,7 +168,7 @@ const decided = ({ context, event }: On<"read">) => {
   if (seen === "missing") {
     return {
       target: "#machine.made.lost",
-      context: { resize: undefined },
+      context: { resize: undefined, booting: false },
     } as const;
   }
 

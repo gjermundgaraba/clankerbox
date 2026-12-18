@@ -62,7 +62,9 @@ const slowSetup = (dir: string) => {
   return { runs, go, script };
 };
 
-const inSetup = (readOperation: ReturnType<Client.Interface["getOperation"]>) =>
+const inSetup = (
+  readOperation: ReturnType<Client.Interface["lookupRequest"]>
+) =>
   readOperation.pipe(
     Effect.repeat({
       until: (op) => "step" in op && op.step === "setup",

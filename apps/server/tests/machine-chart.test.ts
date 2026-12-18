@@ -844,10 +844,10 @@ const factsWritten: readonly Write[] = [
     },
   ],
   [
-    "a machine its runtime no longer has is recorded lost unasked",
-    rowAt("made.settled", { ...prepared, boots: 2 }),
+    "a machine missing after a lost start ends that boot attempt and is recorded lost unasked",
+    rowAt("made.observing", { booting: true }),
     read("missing"),
-    { state: "made.lost", unasked: { what: "lost", at } },
+    { state: "made.lost", booting: false, unasked: { what: "lost", at } },
   ],
   [
     "a lost machine read lost again keeps when it was first found lost",

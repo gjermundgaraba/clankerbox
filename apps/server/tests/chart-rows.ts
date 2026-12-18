@@ -32,6 +32,7 @@ export const facts = (fields?: Partial<Facts>): Facts => ({
   owner: undefined,
   undoneAt: undefined,
   labels: undefined,
+  hooks: undefined,
   boots: 0,
   booting: false,
   unasked: undefined,
