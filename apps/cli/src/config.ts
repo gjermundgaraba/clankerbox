@@ -6,6 +6,8 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Config, Effect, FileSystem, Option, Path, Schema } from "effect";
 
+import { syncSshConfig } from "./ssh-config.ts";
+
 const decodeConfig = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Client.ConnectionFile)
 );
@@ -72,8 +74,11 @@ export const loadConfig = (
 
     const relative = (given: string) => path.resolve(path.dirname(file), given);
 
-    return {
-      file,
-      connection: yield* Client.readConnection(config, relative, "caller"),
-    };
+    const connection = yield* Client.readConnection(config, relative, "caller");
+
+    if (Option.isNone(flag)) {
+      yield* syncSshConfig;
+    }
+
+    return { file, connection };
   });

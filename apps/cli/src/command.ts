@@ -18,15 +18,12 @@ import {
   Option,
   Runtime,
   Schema,
-  Stdio,
-  Stream,
 } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 
 import { loadConfig } from "./config.ts";
-import { syncSshConfig } from "./ssh-config.ts";
 import { parseSeconds } from "./units.ts";
 
 export class Exited extends Data.TaggedError("Exited")<{
@@ -181,13 +178,12 @@ export const parsed = <A>(
 
 const pairPattern = /^(?<key>[^=]+)=(?<value>.*)$/su;
 
-export const parsePairs = (
-  flag: string,
+export const labelled = (
   texts: readonly string[]
-): Effect.Effect<Record<string, string> | undefined, Invalid> =>
+): Effect.Effect<{ readonly labels?: Labels }, Invalid> =>
   Effect.gen(function* () {
     if (texts.length === 0) {
-      return undefined;
+      return {};
     }
 
     const pairs: Record<string, string> = {};
@@ -197,14 +193,14 @@ export const parsePairs = (
 
       if (key === undefined || value === undefined) {
         return yield* new Invalid({
-          message: `${flag} ${JSON.stringify(text)} isn't a KEY=VALUE pair`,
+          message: `--label ${JSON.stringify(text)} isn't a KEY=VALUE pair`,
         });
       }
 
       pairs[key] = value;
     }
 
-    return pairs;
+    return { labels: pairs };
   });
 
 export const labelFlag = Flag.String("label").pipe(
@@ -223,13 +219,6 @@ export const labelFilterFlag = Flag.String("label").pipe(
   Flag.atLeast(0)
 );
 
-export const labelled = (
-  texts: readonly string[]
-): Effect.Effect<{ readonly labels?: Labels }, Invalid> =>
-  Effect.map(parsePairs("--label", texts), (labels) =>
-    labels === undefined ? {} : { labels }
-  );
-
 export const pairsText = (
   pairs: Readonly<Record<string, string>> | undefined
 ): string =>
@@ -238,38 +227,6 @@ export const pairsText = (
     : Object.entries(pairs)
         .map(([key, value]) => `${key}=${value}`)
         .join(" ");
-
-export const readStdin: Effect.Effect<string, Invalid, Stdio.Stdio> =
-  Effect.gen(function* () {
-    const stdio = yield* Stdio.Stdio;
-
-    const chunks = yield* Stream.runCollect(stdio.stdin).pipe(
-      Effect.mapError(
-        (error) =>
-          new Invalid({ message: `couldn't read stdin: ${error.message}` })
-      )
-    );
-
-    return yield* Effect.try({
-      try: () => {
-        const decoder = new TextDecoder("utf-8", {
-          fatal: true,
-          ignoreBOM: true,
-        });
-
-        return (
-          chunks
-            .map((chunk) => decoder.decode(chunk, { stream: true }))
-            .join("") + decoder.decode()
-        );
-      },
-      catch: () =>
-        new Invalid({
-          message:
-            "stdin isn't UTF-8 text, which is all an exec's stdin carries: encode it, with base64 say, and decode it in the command",
-        }),
-    });
-  });
 
 type Services =
   | FileSystem.FileSystem
@@ -300,10 +257,6 @@ export const withClient = <A, R>(
         ({ message }) => new Invalid({ message, file: config.file })
       )
     );
-
-    if (Option.isNone(flags.config)) {
-      yield* syncSshConfig;
-    }
 
     return yield* body(client);
   }).pipe(Effect.catch(fail(flags.json)));

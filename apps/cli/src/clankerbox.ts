@@ -6,13 +6,13 @@ import { capacity, hosts } from "./hosts.ts";
 import {
   create,
   deleteMachine,
-  exec,
   getMachine,
   machines,
   resize,
   start,
   stop,
 } from "./machines/commands.ts";
+import { exec } from "./machines/exec.ts";
 import { operation, lookupRequest, getOperation } from "./operations.ts";
 import {
   createSnapshot,

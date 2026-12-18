@@ -138,6 +138,40 @@ test "$(cb exec "$second" -- cat /root/marker)" = private
 echo "Two machines kept independent edits across snapshot replacement, deletion and restart"
 
 native=$(sm ls --json | jq -er --arg id "$second" '.[] | .name | select(startswith("cbx-" + $id + "-"))')
+test "$(cb exec "$second" --user admin -- id -un)" = admin
+(
+  cd apps/server
+  sudo env "PATH=$PATH" CLANKERBOX_LIVE=1 CLANKERBOX_GUEST_PREBUILT=1 CLANKERBOX_TEST_SOCKET="$sockets/server" CLANKERBOX_TEST_MACHINE="$second" \
+    vp test run tests/session.test.ts -t 'guest commands' --reporter=default --reporter=json --outputFile.json="$dir/exec.json"
+  jq -e '[.testResults[].assertionResults[] | select(.status == "passed")] | length == 1' "$dir/exec.json"
+)
+sudo env HOME="$dir/home" XDG_CONFIG_HOME="$dir/home/.config" CLANKERBOX_SSH_CONFIG=false "$node" --input-type=module - "$second" <<'JS'
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import assert from 'node:assert/strict';
+const cli = spawn(process.execPath, ['apps/cli/dist/clankerbox.mjs', 'exec', process.argv[2], '--', 'sh', '-ec',
+  'setsid sh -c \'echo $$ >/root/isolated; exec sleep 120\' & echo $$ >/root/parent; while ! test -s /root/isolated; do sleep .05; done; echo ready; wait'
+], {stdio:['ignore', 'pipe', 'inherit'], timeout: 30000});
+const closed = once(cli, 'close');
+try {
+  const [bytes] = await Promise.race([once(cli.stdout, 'data'), closed]);
+  assert.equal(bytes.toString(), 'ready\n');
+} finally {
+  cli.kill('SIGKILL');
+}
+assert.equal((await closed)[1], 'SIGKILL');
+JS
+sm exec --name "$native" --user root -- sh -ec '
+  parent=$(cat /root/parent)
+  child=$(cat /root/isolated)
+  gone() { ! test -e "/proc/$1/stat" || grep -q ") [ZX] " "/proc/$1/stat"; }
+  for i in $(seq 1 80); do
+    if gone "$parent" && gone "$child"; then exit 0; fi
+    sleep .25
+  done
+  exit 1
+'
+echo "Killed CLI left neither the attached command nor its new-session child running"
 (
   cd apps/guest
   cargo build --locked --release --target-dir target --target x86_64-unknown-linux-musl --example session

@@ -1,4 +1,5 @@
 import { constants, performServerHandshake } from "node:http2";
+import type { ServerHttp2Stream } from "node:http2";
 import { duplexPair } from "node:stream";
 
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
@@ -6,7 +7,9 @@ import { it } from "@effect/vitest";
 import { Deferred, Effect, Fiber, Stream } from "effect";
 import { expect } from "vite-plus/test";
 
+import { exec } from "../src/node.ts";
 import { session } from "../src/session.ts";
+import { elapsing } from "./clock.ts";
 
 it.effect(
   "a refused open releases its transport before the caller scope ends",
@@ -26,27 +29,30 @@ it.effect(
     })
 );
 
+const connected = Effect.gen(function* () {
+  const [wire, peer] = duplexPair();
+
+  const guest = performServerHandshake(peer, {
+    settings: { initialWindowSize: 32_768 },
+  });
+
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      guest.destroy();
+      peer.destroy();
+    })
+  );
+
+  const client = yield* session(NodeSocket.fromDuplex(Effect.succeed(wire)));
+
+  return { client, guest };
+});
+
 it.effect(
   "interrupting blocked input cancels its operation; a peer reset after output leaves an unknown outcome",
   () =>
     Effect.gen(function* () {
-      const [wire, peer] = duplexPair();
-
-      const guest = performServerHandshake(peer, {
-        settings: { initialWindowSize: 32_768 },
-      });
-
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          guest.destroy();
-          peer.destroy();
-        })
-      );
-
-      const client = yield* session(
-        NodeSocket.fromDuplex(Effect.succeed(wire))
-      );
-
+      const { client, guest } = yield* connected;
       const cancelled = yield* Deferred.make<number>();
       guest.once("stream", (stream) => {
         stream.respond();
@@ -89,5 +95,126 @@ it.effect(
         outcome: "unknown",
         resetCode: constants.NGHTTP2_CANCEL,
       });
+    })
+);
+
+const output = Buffer.from([1, 0, 0, 0, 1, 42]);
+
+const withTrailers = (stream: ServerHttp2Stream) => {
+  stream.respond({}, { waitForTrailers: true });
+  stream.once("wantTrailers", () => {
+    stream.sendTrailers({ "x-outcome": "ok" });
+    stream.close(constants.NGHTTP2_NO_ERROR);
+  });
+};
+
+const exited = Buffer.from('{"_tag":"Exited","code":9}');
+
+const status = Buffer.concat([
+  Buffer.from([3, 0, 0, 0, exited.length]),
+  exited,
+]);
+
+it.effect(
+  "exec stops a blocked upload on trailers without discarding unread output",
+  () =>
+    Effect.gen(function* () {
+      const { client, guest } = yield* connected;
+      const peer = yield* Deferred.make<ServerHttp2Stream>();
+      const stopped = yield* Deferred.make<undefined>();
+      guest.once("stream", (stream) => {
+        withTrailers(stream);
+        Deferred.doneUnsafe(peer, Effect.succeed(stream));
+      });
+
+      const stdin = Stream.fromEffect(
+        Effect.gen(function* () {
+          const stream = yield* Deferred.await(peer);
+          stream.write(output);
+
+          return new Uint8Array(65_536);
+        })
+      ).pipe(Stream.ensuring(Deferred.succeed(stopped, undefined)));
+
+      const outcome = yield* exec(client, {
+        argv: ["exit"],
+        stdin,
+        stdout: () =>
+          Effect.gen(function* () {
+            const stream = yield* Deferred.await(peer);
+            stream.end(status);
+            yield* Deferred.await(stopped);
+          }),
+        stderr: () => Effect.void,
+      });
+
+      expect(outcome).toStrictEqual({ _tag: "Exited", code: 9 });
+    })
+);
+
+it.effect("exec requires one complete status and successful trailers", () =>
+  Effect.gen(function* () {
+    const { client, guest } = yield* connected;
+
+    for (const { body, trailers } of [
+      { body: status, trailers: false },
+      { body: status.subarray(0, -1), trailers: true },
+      { body: Buffer.concat([status, status]), trailers: true },
+      { body: Buffer.from([3, 0, 0, 0, 2, 123, 125]), trailers: true },
+    ]) {
+      guest.once("stream", (stream) => {
+        if (trailers) {
+          withTrailers(stream);
+        } else {
+          stream.respond();
+        }
+
+        stream.end(body);
+      });
+
+      const run = exec(client, {
+        argv: ["exit"],
+        stdout: () => Effect.void,
+        stderr: () => Effect.void,
+      });
+
+      expect(yield* Effect.flip(run)).toMatchObject({
+        _tag: "OperationInterrupted",
+        outcome: "unknown",
+      });
+    }
+  })
+);
+
+it.effect(
+  "exec resets a stream stalled at the output sink when its deadline elapses",
+  () =>
+    Effect.gen(function* () {
+      const { client, guest } = yield* connected;
+      const blocked = yield* Deferred.make<undefined>();
+      const reset = yield* Deferred.make<number>();
+      guest.once("stream", (stream) => {
+        stream.respond();
+        stream.write(output);
+        stream.once("aborted", () => {
+          Deferred.doneUnsafe(reset, Effect.succeed(stream.rstCode));
+        });
+      });
+
+      const run = exec(client, {
+        argv: ["run"],
+        timeoutSeconds: 1,
+        stdout: () =>
+          Effect.andThen(Deferred.succeed(blocked, undefined), Effect.never),
+        stderr: () => Effect.void,
+      });
+
+      expect(
+        yield* elapsing("31 seconds", Effect.flip(run), Deferred.await(blocked))
+      ).toMatchObject({
+        _tag: "OperationInterrupted",
+        outcome: "unknown",
+      });
+      expect(yield* Deferred.await(reset)).toBe(constants.NGHTTP2_CANCEL);
     })
 );

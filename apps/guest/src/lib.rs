@@ -9,8 +9,12 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
+mod command;
+mod exec;
 mod session;
-pub use session::{CHUNK, accept, finish, refuse, write};
+mod supervisor;
+pub use exec::handle;
+pub use session::{CHUNK, Cleanup, accept, finish, refuse, write};
 
 const MAX_IDENTITY: usize = 62;
 const BUILD: &str = env!("CLANKERBOX_VERSION");
@@ -71,10 +75,19 @@ fn authorize() -> io::Result<(File, File)> {
 
 pub fn run<F>(handle: impl Fn(Request<RecvStream>, SendResponse<Bytes>) -> F) -> ExitCode
 where
-    F: Future<Output = Result<(), h2::Error>> + Send + 'static,
+    F: Future<Output = Cleanup> + Send + 'static,
 {
     let mut command = env::args_os().skip(1);
     if let Some(launcher) = command.next() {
+        if launcher == "--supervise" {
+            return supervisor::inherited()
+                .and_then(supervisor::supervise)
+                .unwrap_or(ExitCode::FAILURE);
+        }
+        if launcher == "--launch" {
+            let _ = supervisor::inherited().and_then(supervisor::launch);
+            return ExitCode::FAILURE;
+        }
         if let Ok((_, output)) = authorize() {
             let _ = Command::new(launcher).args(command).stderr(output).exec();
         }
@@ -82,7 +95,7 @@ where
     }
 
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
+        .enable_all()
         .build()
     else {
         return ExitCode::FAILURE;

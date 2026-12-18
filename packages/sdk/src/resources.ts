@@ -450,15 +450,7 @@ const ArgumentText = Schema.String.check(
   )
 );
 
-/**
- * A command run in a running machine as `user`, root when it is left out, with `env` set for it,
- * `stdin`, which is text, written whole, and ended with exit code 124 after `timeoutSeconds`.
- * Nothing logs or stores `env` or `stdin`: they can carry secrets. A canceled or timed-out request
- * asks the host to end the command in the guest. Arguments, `user` and `env` values cannot hold
- * a NUL byte. Each `env` key is a variable's name; the host reserves `CLANKERBOX_EXEC`.
- */
-export const ExecRequest = Schema.Struct({
-  id: Name,
+const command = {
   argv: Schema.NonEmptyArray(ArgumentText),
   user: Schema.optionalKey(ArgumentText.check(Schema.isNonEmpty())),
   env: Schema.optionalKey(
@@ -472,8 +464,27 @@ export const ExecRequest = Schema.Struct({
       ArgumentText
     )
   ),
-  stdin: Schema.optionalKey(Schema.String),
   timeoutSeconds: Schema.optionalKey(Size),
+};
+
+export const ExecMetadata = Schema.Struct({
+  ...command,
+  cwd: Schema.optionalKey(ArgumentText),
+}).check(
+  Schema.makeFilter(({ env }) => !env || !Object.hasOwn(env, "CLANKERBOX_EXEC"))
+);
+
+/**
+ * A command run in a running machine as `user`, root when it is left out, with `env` set for it,
+ * `stdin`, which is text, written whole, and ended with exit code 124 after `timeoutSeconds`.
+ * Nothing logs or stores `env` or `stdin`: they can carry secrets. A canceled or timed-out request
+ * asks the host to end the command in the guest. Arguments, `user` and `env` values cannot hold
+ * a NUL byte. Each `env` key is a variable's name; the host reserves `CLANKERBOX_EXEC`.
+ */
+export const ExecRequest = Schema.Struct({
+  id: Name,
+  ...command,
+  stdin: Schema.optionalKey(Schema.String),
 });
 
 export type ExecRequest = typeof ExecRequest.Type;

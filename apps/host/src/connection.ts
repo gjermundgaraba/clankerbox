@@ -1,4 +1,5 @@
 import {
+  endTimeout,
   GuestUnavailable,
   Internal,
   version,
@@ -7,7 +8,17 @@ import {
   attach,
   boundedWrites,
 } from "@gjermundgaraba/clankerbox-sdk/session-http";
-import { Deferred, Effect, FileSystem, Path, Pull, Stream } from "effect";
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Path,
+  Pull,
+  Scope,
+  Stream,
+} from "effect";
 import { Hex } from "effect/encoding";
 import type { Socket } from "effect/socket";
 
@@ -278,7 +289,9 @@ export const connected = (runtime: Runtime) => ({
     accept: Effect.Effect<Socket.Socket, Internal>
   ) {
     const { execution, dispatch } = yield* handshake(runtime, machine, []);
-    const { pull, writer } = yield* acceptedPipe(accept);
+    const client = yield* Scope.fork(yield* Effect.scope);
+    const { pull, writer } = yield* Scope.provide(acceptedPipe(accept), client);
+    const exited = yield* Effect.forkScoped(execution.exitCode);
     const disconnected = yield* Deferred.make<undefined>();
 
     const input = Stream.fromPull(Effect.succeed(pull)).pipe(
@@ -287,11 +300,30 @@ export const connected = (runtime: Runtime) => ({
       Stream.ensuring(Deferred.succeed(disconnected, undefined))
     );
 
-    yield* dispatch("", input);
-    yield* Effect.raceAllFirst([
-      Deferred.await(disconnected),
-      execution.exitCode,
-      execution.output.pipe(boundedWrites, Stream.runForEach(writer.write)),
-    ]).pipe(Effect.ignore);
+    yield* Effect.acquireUseRelease(
+      dispatch("", input),
+      () =>
+        Effect.raceAllFirst([
+          Deferred.await(disconnected),
+          Fiber.await(exited),
+          execution.output.pipe(boundedWrites, Stream.runForEach(writer.write)),
+        ]).pipe(Effect.ignore),
+      (_, exit) =>
+        Effect.gen(function* () {
+          yield* Scope.close(client, exit);
+          yield* Effect.forkScoped(Stream.runDrain(execution.output));
+
+          const status = yield* Fiber.join(exited).pipe(
+            Effect.timeout(endTimeout),
+            Effect.exit
+          );
+
+          if (Exit.isFailure(status) || status.value !== 0) {
+            yield* Effect.logWarning(
+              `Could not confirm session cleanup in ${machine.name}`
+            );
+          }
+        })
+    );
   }, Effect.scoped),
 });

@@ -1,11 +1,14 @@
 import path from "node:path";
+import { Duplex } from "node:stream";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
 import type { Report, Step } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import { layer } from "@effect/vitest";
 import {
+  endTimeout,
   Internal,
   Missing,
   readTimeout,
@@ -24,9 +27,12 @@ import {
 import { operatorKey } from "@gjermundgaraba/clankerbox-sdk/testing/keys";
 import {
   Deferred,
+  Duration,
   Effect,
   Exit,
   Fiber,
+  FileSystem,
+  Function,
   Logger,
   Ref,
   Scope,
@@ -1839,6 +1845,57 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     })
   );
 
+  it.effect("a stop hook sees session cleanup even with a blocked client", () =>
+    Effect.gen(function* () {
+      const host = yield* runner();
+
+      yield* finished(host, makes("dev"));
+      yield* identified(host);
+      yield* leaveHooks(host);
+
+      const guest = rootOf(host, "var/lib/clankerbox/guest");
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.rename(guest, `${guest}.real`);
+      yield* write(
+        guest,
+        [
+          "#!/bin/sh -e",
+          "read -r nonce",
+          `echo "CBX1 $nonce ${version} dev dev-instance"`,
+          "dd bs=1 count=1 >/dev/null",
+          "echo ready",
+          "cat >/dev/null",
+          "dd if=/dev/zero bs=65536 count=32",
+          `echo cleaned >>"${leftIn(host)}"`,
+        ].join("\n")
+      );
+      yield* chmod(guest, 0o700);
+
+      const blocked = yield* Deferred.make<undefined>();
+
+      const client = new Duplex({
+        highWaterMark: 1,
+        read: Function.constVoid,
+        write() {
+          Deferred.doneUnsafe(blocked, Effect.undefined);
+        },
+      });
+
+      const session = yield* Effect.forkChild(
+        host.operations.session(
+          ref("dev"),
+          NodeSocket.fromDuplex(Effect.succeed(client))
+        )
+      );
+
+      yield* Deferred.await(blocked);
+      yield* fs.rename(`${guest}.real`, guest);
+      expect((yield* finished(host, hooked(stopping), 2)).status).toBe("done");
+      yield* Fiber.await(session);
+      expect(yield* hooksRun(host)).toStrictEqual(["cleaned", "stop"]);
+    })
+  );
+
   for (const { step, sent, hook, ends } of leavings) {
     it.effect(
       `a ${step} that asks for its hook reads the VM once, runs the guest's ${hook} hook while it runs, then ends it ${ends}`,
@@ -2253,6 +2310,56 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 });
 
 layer(NodeServices.layer)((it) => {
+  it.effect(
+    "a stalled guest cannot hold a disconnected session beyond its cleanup budget",
+    () =>
+      Effect.gen(function* () {
+        const eof = yield* Deferred.make<undefined>();
+        const warnings: string[] = [];
+
+        const host = yield* runner({
+          runtime: (runtime) => ({
+            ...runtime,
+            exec: (target, { input }) =>
+              runtime.exec(target, {
+                argv: [
+                  "/bin/sh",
+                  "-c",
+                  `read -r nonce; echo "CBX1 $nonce ${version} dev dev-instance"; cat >/dev/null; exec sleep 60`,
+                ],
+                input: Stream.onEnd(input, Deferred.succeed(eof, undefined)),
+              }),
+          }),
+        });
+
+        keptByRuntime(host, "dev");
+
+        const client = new Duplex({
+          read() {
+            this.push(null);
+          },
+        });
+
+        const session = yield* Effect.forkChild(
+          host.operations
+            .session(ref("dev"), NodeSocket.fromDuplex(Effect.succeed(client)))
+            .pipe(
+              Effect.provide(Logger.layer([capturing(warnings)])),
+              Effect.timed
+            )
+        );
+
+        yield* Deferred.await(eof);
+        yield* TestClock.adjust(endTimeout);
+        const [elapsed] = yield* Fiber.join(session);
+
+        expect(Duration.equals(elapsed, endTimeout)).toBe(true);
+        expect(warnings).toStrictEqual([
+          "Could not confirm session cleanup in dev",
+        ]);
+      })
+  );
+
   it.effect("a partial greeting cannot hold a command open forever", () =>
     Effect.gen(function* () {
       const reading = yield* Deferred.make<undefined>();

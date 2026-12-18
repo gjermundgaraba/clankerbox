@@ -39,6 +39,12 @@ const compositionImports = [
   "^effect(/[a-z]+)?$",
 ];
 
+const nodeSdk = [
+  "packages/sdk/src/node.ts",
+  "packages/sdk/src/session.ts",
+  "packages/sdk/src/exec.ts",
+];
+
 export default config({
   jsPlugins: [{ name: "fence", specifier: "./tools/lint-fence/src/index.ts" }],
   testBlocks: ["it", "it.effect", "it.live", "it.prop", "it.effect.prop"],
@@ -307,6 +313,7 @@ export default config({
               "^\\.\\.?/[a-z-]+(/[a-z-]+)?\\.ts$",
               "^effect$",
               "^effect/(cli|encoding|http|process|socket)$",
+              "^@gjermundgaraba/clankerbox-sdk/node$",
               "^@gjermundgaraba/clankerbox-sdk$",
             ],
             because:
@@ -336,13 +343,13 @@ export default config({
       },
     },
     {
-      files: ["packages/sdk/src/node.ts", "packages/sdk/src/session.ts"],
+      files: nodeSdk,
       rules: {
         "fence/allowed-imports": [
           "error",
           {
             allow: [
-              "^\\./(client|errors|session|session-http)\\.ts$",
+              "^\\./(api|client|errors|exec|resources|session|session-http)\\.ts$",
               "^effect$",
               "^@effect/platform-node/(NodeHttpClient|NodeSocket)$",
               "^node:(fs|http2|path|stream)$",
@@ -355,14 +362,14 @@ export default config({
       },
     },
     {
-      excludeFiles: ["packages/sdk/src/node.ts", "packages/sdk/src/session.ts"],
+      excludeFiles: nodeSdk,
       files: ["packages/sdk/src/**/*.ts"],
       rules: {
         "fence/allowed-imports": [
           "error",
           {
             allow: [
-              "^\\./(?!(node|session)\\.ts$)[a-z-]+\\.ts$",
+              "^\\./(?!(node|session|exec)\\.ts$)[a-z-]+\\.ts$",
               "^\\.\\./package\\.json$",
               "^effect$",
               "^effect/(encoding|http|socket)$",

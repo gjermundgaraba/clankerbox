@@ -4,10 +4,10 @@ import { fileURLToPath } from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { session } from "@gjermundgaraba/clankerbox-sdk/node";
+import { exec, session } from "@gjermundgaraba/clankerbox-sdk/node";
 import type { Operation, Session } from "@gjermundgaraba/clankerbox-sdk/node";
 import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
-import { Effect, Fiber, FileSystem, Stream } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
 import { expect } from "vite-plus/test";
 
 import { request, seed, withClient } from "./support.ts";
@@ -50,6 +50,13 @@ const machine = Effect.gen(function* () {
 const bytes = (op: Operation) =>
   Effect.map(Stream.runCollect(op.output), (parts) => Buffer.concat(parts));
 
+const discard = () => Effect.void;
+
+const append = (parts: Uint8Array[]) => (chunk: Uint8Array) =>
+  Effect.sync(() => {
+    parts.push(chunk);
+  });
+
 const delayed = Effect.fnUntraced(function* (link: Session, input: Uint8Array) {
   const op = yield* link.open("echo");
 
@@ -85,7 +92,7 @@ const blocked = Effect.fnUntraced(function* (link: Session) {
   return { stall, writing };
 });
 
-const testSession = Effect.gen(function* () {
+const testSession = Effect.fnUntraced(function* (guest: "shipped" | "fixture") {
   const socket = process.env["CLANKERBOX_TEST_SOCKET"];
   const id = process.env["CLANKERBOX_TEST_MACHINE"];
 
@@ -101,17 +108,106 @@ const testSession = Effect.gen(function* () {
 
   const { connect, install } = yield* machine;
 
-  yield* install;
+  if (guest === "fixture") {
+    yield* install;
+  }
 
   return yield* connect;
 });
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
+    "guest commands drain binary pipes separately, cancel one stalled command and confirm a timeout even after exec env -i",
+    () =>
+      Effect.gen(function* () {
+        const link = yield* testSession("shipped");
+        const forged = yield* link.open("exec");
+
+        const options = JSON.stringify({
+          argv: ["true"],
+          env: { CLANKERBOX_EXEC: "substitute" },
+        });
+
+        const size = Buffer.alloc(4);
+        size.writeUInt32BE(Buffer.byteLength(options));
+        yield* forged.write(Buffer.concat([size, Buffer.from(options)]));
+        yield* forged.end;
+        const refusal = yield* bytes(forged);
+        yield* forged.result;
+        expect(JSON.parse(refusal.toString("utf8", 5))).toStrictEqual({
+          _tag: "NotStarted",
+          reason: "invalid",
+        });
+
+        const stalled = yield* Deferred.make<undefined>();
+
+        const blockedWriter = yield* Effect.forkChild(
+          exec(link, {
+            argv: ["cat", "/dev/zero"],
+            stdout: () =>
+              Effect.andThen(
+                Deferred.succeed(stalled, undefined),
+                Effect.never
+              ),
+            stderr: discard,
+          })
+        );
+
+        yield* Deferred.await(stalled);
+        const input = randomBytes(1024 * 1024 + 7);
+        const out: Uint8Array[] = [];
+        const err: Uint8Array[] = [];
+
+        const status = yield* exec(link, {
+          argv: [
+            "/bin/sh",
+            "-c",
+            'cat; head -c 131072 /dev/zero >&2; printf "%s" "$NOTE" >&2; exit 9',
+          ],
+          env: { NOTE: "tail\n" },
+          stdin: Stream.make(input),
+          stdout: append(out),
+          stderr: append(err),
+        });
+
+        expect(status).toStrictEqual({ _tag: "Exited", code: 9 });
+        expect(Buffer.concat(out).equals(input)).toBe(true);
+        expect(
+          Buffer.concat(err).equals(
+            Buffer.concat([Buffer.alloc(131_072), Buffer.from("tail\n")])
+          )
+        ).toBe(true);
+        yield* Fiber.interrupt(blockedWriter);
+
+        const pid: Uint8Array[] = [];
+
+        const timeout = yield* exec(link, {
+          argv: ["sh", "-c", 'printf %s "$$"; exec env -i sleep 60'],
+          timeoutSeconds: 1,
+          stdout: append(pid),
+          stderr: discard,
+        });
+
+        expect(timeout).toStrictEqual({ _tag: "TimedOut", confirmed: true });
+        const child = Buffer.concat(pid).toString();
+
+        expect(child).toMatch(/^\d+$/u);
+
+        const check = yield* exec(link, {
+          argv: ["sh", "-c", '! kill -0 "$1" 2>/dev/null', "check", child],
+          stdout: discard,
+          stderr: discard,
+        });
+
+        expect(check).toStrictEqual({ _tag: "Exited", code: 0 });
+      })
+  );
+
+  it.effect(
     "a blocked transfer can be reset without resuming it or losing keystrokes or bulk bytes",
     () =>
       Effect.gen(function* () {
-        const link = yield* testSession;
+        const link = yield* testSession("fixture");
         const { stall, writing } = yield* blocked(link);
         const bulk = yield* link.open("echo");
         const input = randomBytes(4 * 1024 * 1024);
