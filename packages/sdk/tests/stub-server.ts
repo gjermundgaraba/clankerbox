@@ -355,7 +355,11 @@ export const stubServer = (options: StubServerOptions = {}) => {
       : Effect.succeed(current);
   };
 
-  const recordCreate = ({ snapshot: name, ...fields }: CreateRequest) =>
+  const recordCreate = ({
+    snapshot: name,
+    env: _env,
+    ...fields
+  }: CreateRequest) =>
     Effect.gen(function* () {
       const { platform } = yield* cloned(name);
       nextMachine += 1;
@@ -541,6 +545,12 @@ export const stubServer = (options: StubServerOptions = {}) => {
         "startMachine",
         "machine.start",
         accepted("start", requestId, asked(id, "running"))
+      ),
+    retryMachine: ({ id, requestId }) =>
+      recording(
+        "retryMachine",
+        "machine.retry",
+        accepted("retry", requestId, findMade(id))
       ),
     stopMachine: ({ id, requestId }) =>
       recording(

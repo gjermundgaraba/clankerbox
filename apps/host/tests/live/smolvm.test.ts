@@ -195,6 +195,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
             if (source._tag !== "base" && report.outcome.prepared !== true) {
               yield* step(name, {
                 _tag: "start",
+                wake: true,
                 machine: refOf(name, handle, sizes),
                 machines: others(),
               });
@@ -249,6 +250,7 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
 
         yield* step("builder", {
           _tag: "start",
+          wake: true,
           machine: refOf("builder", held.get("builder"), grown),
           machines: others(),
         });

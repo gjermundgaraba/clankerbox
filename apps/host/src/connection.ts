@@ -2,6 +2,7 @@ import {
   endTimeout,
   GuestUnavailable,
   Internal,
+  StartupHook,
   version,
 } from "@gjermundgaraba/clankerbox-sdk";
 import {
@@ -20,17 +21,20 @@ import {
   Option,
   Path,
   Pull,
+  Schema,
   Scope,
   Stream,
 } from "effect";
 import { Hex } from "effect/encoding";
 import type { Socket } from "effect/socket";
 
-import { markName } from "./exec.ts";
+import { admin, markName } from "./exec.ts";
 import type { Launcher } from "./exec.ts";
 import { inspect, install, launch, programs } from "./installation.ts";
 import { atLeast, inTime, timeoutFail } from "./runtime.ts";
 import type { Execution, Interface as Runtime, Target } from "./runtime.ts";
+
+const isStartup = Schema.is(StartupHook);
 
 const encoder = new TextEncoder();
 
@@ -207,6 +211,7 @@ const request = (
     readonly argv: readonly string[];
     readonly env?: Readonly<Record<string, string>> | undefined;
     readonly user?: string;
+    readonly startup?: StartupHook;
     readonly scriptBytes?: number;
   },
   stdin: Stream.Stream<Uint8Array>
@@ -348,6 +353,8 @@ export const connected = Effect.fnUntraced(function* (runtime: Runtime) {
   return {
     provision: (machine: Target) =>
       provision(machine).pipe(timeoutFail("60 seconds", notReady)),
+    verify: (machine: Target) =>
+      open(machine, [], false).pipe(Effect.asVoid, Effect.scoped),
     exec: Effect.fn("Guest.connect")(function* (
       machine: Target,
       command: Launcher
@@ -355,7 +362,9 @@ export const connected = Effect.fnUntraced(function* (runtime: Runtime) {
       const { execution, dispatch } = yield* open(
         machine,
         "end" in command ? ["--end"] : ["--run", `${markName}=${command.mark}`],
-        "end" in command || command.leaving
+        "end" in command ||
+          command.kind === "beforeStop" ||
+          command.kind === "beforeDelete"
       );
 
       if ("end" in command) {
@@ -377,11 +386,17 @@ export const connected = Effect.fnUntraced(function* (runtime: Runtime) {
           "script" in input
             ? {
                 argv: [],
-                user: input.user,
+                user: admin,
                 scriptBytes: bytes.length,
                 env: input.env,
               }
-            : { argv: input.argv, env: input.env },
+            : {
+                argv: input.argv,
+                env: input.env,
+                ...(isStartup(command.kind)
+                  ? { startup: command.kind, user: admin }
+                  : {}),
+              },
           bytes.length === 0 ? Stream.empty : Stream.make(bytes)
         );
 

@@ -30,7 +30,12 @@ import {
   withClient,
 } from "../command.ts";
 import { envFlag, operationEnv } from "../environment.ts";
-import { encodeMachine, machineFields, machineRows } from "./view.ts";
+import {
+  encodeMachine,
+  machineFields,
+  machineRows,
+  startupText,
+} from "./view.ts";
 
 export const machines = Command.make(
   "machines",
@@ -64,7 +69,7 @@ export const getMachine = Command.make(
     })
 ).pipe(
   Command.withDescription(
-    `${actionsByName.getMachine.description} Prints its current and desired state, what the host is doing and any error from its last step.`
+    `${actionsByName.getMachine.description} Prints its current and desired state, project startup, what the host is doing and any error from its last step.`
   )
 );
 
@@ -90,7 +95,20 @@ const changing = <R>(
 ) =>
   printResource(flags, {
     call: (client) =>
-      Effect.flatMap(requestFor(flags), (requestId) => call(client, requestId)),
+      Effect.gen(function* () {
+        const op = yield* call(client, yield* requestFor(flags));
+
+        if (
+          !flags.json &&
+          op.status === "succeeded" &&
+          op.machine.state === "running" &&
+          op.machine.startup?._tag === "notReady"
+        ) {
+          yield* Console.error(startupText(op.machine));
+        }
+
+        return op;
+      }),
     encode: (op) =>
       flags.noWait ? encodeOperation(op) : encodeMachine(op.machine),
     text: (op) => (flags.noWait ? op.id : text(op.machine)),
@@ -100,6 +118,7 @@ export const create = Command.make(
   "create",
   {
     ...mutationFlags,
+    env: envFlag,
     snapshot: Flag.String("snapshot").pipe(
       Flag.withDescription(
         "Name of the published snapshot to clone (required)."
@@ -107,7 +126,7 @@ export const create = Command.make(
     ),
     hooks: Flag.String("hooks").pipe(
       Flag.withDescription(
-        "Keep this hook set name for the life of the machine. Each boot selects the current commands for shutdown."
+        "Keep this hook set name for the life of the machine. Each boot selects the current startup and shutdown commands."
       ),
       Flag.optional
     ),
@@ -118,15 +137,19 @@ export const create = Command.make(
     changing(
       flags,
       (client, requestId) =>
-        Effect.flatMap(labelled(flags.label), (labels) =>
-          client.createMachine({
+        Effect.gen(function* () {
+          const labels = yield* labelled(flags.label);
+          const env = yield* operationEnv(flags.env);
+
+          return yield* client.createMachine({
             snapshot: flags.snapshot,
             ...(Option.isSome(flags.hooks) ? { hooks: flags.hooks.value } : {}),
             requestId,
             ...flags.resources,
             ...labels,
-          })
-        ),
+            ...env,
+          });
+        }),
       newId
     )
 ).pipe(
@@ -135,36 +158,27 @@ export const create = Command.make(
   )
 );
 
-const machineState = (machine: {
-  readonly id: string;
-  readonly state: string;
-}) => `${machine.id} ${machine.state}`;
+const changeState = (verb: "start" | "retry" | "stop") => {
+  const action = `${verb}Machine` as const;
 
-export const start = Command.make(
-  "start",
-  { ...mutationFlags, machine: machineArgument },
-  (flags) =>
-    changing(
-      flags,
-      (client, requestId) =>
-        client.startMachine({ requestId, id: flags.machine }),
-      machineState
-    )
-).pipe(Command.withDescription(actionsByName.startMachine.description));
+  return Command.make(
+    verb,
+    { ...mutationFlags, env: envFlag, machine: machineArgument },
+    (flags) =>
+      changing(
+        flags,
+        (client, requestId) =>
+          Effect.flatMap(operationEnv(flags.env), (env) =>
+            client[action]({ requestId, id: flags.machine, ...env })
+          ),
+        (machine) => `${machine.id} ${machine.state}`
+      )
+  ).pipe(Command.withDescription(actionsByName[action].description));
+};
 
-export const stop = Command.make(
-  "stop",
-  { ...mutationFlags, env: envFlag, machine: machineArgument },
-  (flags) =>
-    changing(
-      flags,
-      (client, requestId) =>
-        Effect.flatMap(operationEnv(flags.env), (env) =>
-          client.stopMachine({ requestId, id: flags.machine, ...env })
-        ),
-      machineState
-    )
-).pipe(Command.withDescription(actionsByName.stopMachine.description));
+export const start = changeState("start");
+export const retry = changeState("retry");
+export const stop = changeState("stop");
 
 const sized = (machine: Machine) =>
   `${machine.id}: ${formatCpu(machine.cpu)}, ${formatMib(machine.memoryMiB)} RAM, ${formatGib(machine.diskGiB)} disk`;

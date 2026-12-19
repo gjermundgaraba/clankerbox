@@ -51,16 +51,11 @@ import type { Socket } from "effect/socket";
 import { connected } from "./connection.ts";
 import { leavingPhase, runInGuest, runPrivate } from "./exec.ts";
 import type { Leaving } from "./exec.ts";
-import {
-  rotate,
-  newIdentity,
-  prepareBase,
-  prepare,
-  runBuild,
-} from "./guest.ts";
+import { rotate, newIdentity, prepareBase, runBuild } from "./guest.ts";
 import {
   inTime,
   missing,
+  notRunning,
   Runtime,
   sizedBy,
   stateIn,
@@ -148,6 +143,7 @@ const incompatible = () =>
   });
 
 interface Entry {
+  readonly kind: Step["_tag"];
   readonly fiber: Fiber.Fiber<void, HostError>;
   readonly progress: Progress;
 }
@@ -741,7 +737,7 @@ export const make = (
 
         if (step.builder === undefined) {
           yield* newIdentity(guest, ref);
-          yield* prepare(guest, ref);
+          yield* guest.verify(ref);
         } else {
           for (const buildStep of buildSteps) {
             const command = step.builder[buildStep];
@@ -769,6 +765,21 @@ export const make = (
         progress.outcome = { ...progress.outcome, prepared: true };
       });
 
+    const runningTarget = Effect.fnUntraced(function* (ref: MachineRef) {
+      const machine = yield* machineTarget(ref);
+      const seen = yield* stateNow(machine, "connected");
+
+      if (seen === "missing") {
+        return yield* missing(traits.runtime, machine);
+      }
+
+      if (seen !== "running") {
+        return yield* notRunning(machine, seen);
+      }
+
+      return machine;
+    });
+
     const perform = (
       progress: Progress,
       step: Step
@@ -787,22 +798,48 @@ export const make = (
               return yield* missing(traits.runtime, machine);
             }
 
+            if (seen === "stopped" && !step.wake) {
+              return yield* notRunning(machine, seen);
+            }
+
             const sizes = yield* allocation(machine);
             progress.outcome = { ...progress.outcome, sizes };
 
-            const admit =
-              seen === "running"
-                ? Effect.void
-                : admitted(
-                    "startMachine",
-                    { ...machine, ...sizes },
-                    step.machines
-                  );
+            const sized = { ...machine, ...sizes };
 
-            yield* Effect.scoped(Effect.andThen(admit, runtime.start(machine)));
+            yield* seen === "stopped"
+              ? Effect.scoped(
+                  Effect.andThen(
+                    admitted("startMachine", sized, step.machines),
+                    runtime.start(machine)
+                  )
+                )
+              : (runtime.prepareRunning?.(sized) ?? Effect.void);
+
             yield* settle(machine);
-            yield* prepare(guest, machine);
+            yield* guest.verify(machine);
           });
+        }
+
+        case "startup": {
+          const { hook, command } = step;
+
+          if (command === "inputsLost") {
+            return Effect.fail(scriptFailed(hook, { _tag: "inputsLost" }));
+          }
+
+          return runningTarget(step.machine).pipe(
+            Effect.mapError(() => scriptFailed(hook, { _tag: "refused" })),
+            Effect.flatMap((machine) =>
+              runPrivate(
+                guest,
+                machine,
+                hook,
+                { argv: command.argv, env: command.env },
+                command.timeoutSeconds
+              )
+            )
+          );
         }
 
         case "stop": {
@@ -957,7 +994,7 @@ export const make = (
           const held = scopes.get(key);
           const step = held === undefined ? undefined : entries.get(held.id);
 
-          if (step?.progress.status === "running") {
+          if (step?.progress.status === "running" && step.kind !== "startup") {
             return step.fiber;
           }
 
@@ -1009,7 +1046,7 @@ export const make = (
         forkOnHost
       );
 
-      entries.set(id, { fiber, progress });
+      entries.set(id, { fiber, progress, kind: step._tag });
       scopes.set(keyOf(scope), { sequence, id });
 
       return reported(id, progress);
@@ -1070,25 +1107,6 @@ export const make = (
         }
       });
 
-    const sessionTarget = Effect.fnUntraced(function* (ref: MachineRef) {
-      const machine = yield* machineTarget(ref);
-      const seen = yield* stateNow(machine, "connected");
-
-      if (seen === "missing") {
-        return yield* missing(traits.runtime, machine);
-      }
-
-      if (seen !== "running") {
-        return yield* new WrongState({
-          message: `machine ${machine.name} is ${seen}, and a session runs only in a running machine: start it first`,
-          machine: machine.name,
-          state: seen,
-        });
-      }
-
-      return machine;
-    });
-
     const session: Interface["session"] = Effect.fn("Operations.session")(
       function* (ref, upgrade) {
         const close = yield* admitSession(ref.name).pipe(
@@ -1097,7 +1115,7 @@ export const make = (
 
         yield* Effect.raceFirst(
           Deferred.await(close),
-          sessionTarget(ref).pipe(
+          runningTarget(ref).pipe(
             inTime(`the host's read of ${ref.name}`),
             Effect.flatMap((machine) => guest.session(machine, upgrade))
           )

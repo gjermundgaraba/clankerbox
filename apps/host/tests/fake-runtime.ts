@@ -15,6 +15,7 @@ import {
   Capacity,
   Internal,
   RuntimeName,
+  StartupHook,
   TransferFailed,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Reading } from "@gjermundgaraba/clankerbox-sdk";
@@ -164,11 +165,12 @@ export interface FakeOptions {
 
 const macLogin = "admin:x:501:20::/Users/admin:/bin/zsh\n";
 
-const adminScript = Schema.decodeUnknownOption(
+const adminCommand = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      argv: Schema.Tuple([]),
-      scriptBytes: Schema.Int,
+      argv: Schema.Array(Schema.String),
+      scriptBytes: Schema.optionalKey(Schema.Int),
+      startup: Schema.optionalKey(StartupHook),
       user: Schema.Literal("admin"),
       env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     })
@@ -181,20 +183,20 @@ export const withAdmin = (root: string) =>
       return bytes;
     }
 
-    const options = adminScript(new TextDecoder().decode(bytes.subarray(4)));
+    const options = adminCommand(new TextDecoder().decode(bytes.subarray(4)));
 
     if (Option.isNone(options)) {
       return bytes;
     }
 
-    const { user, env, ...script } = options.value;
+    const { user, env, ...command } = options.value;
     const home = path.join(root, "home", "admin");
 
     return (
       frameMetadata(
         Option.some(
           JSON.stringify({
-            ...script,
+            ...command,
             cwd: home,
             env: { HOME: home, USER: user, LOGNAME: user, ...env },
           })
@@ -448,6 +450,7 @@ export const fakeRuntime = (options: FakeOptions) => {
     readonly entered: Deferred.Deferred<undefined>;
     readonly until: Deferred.Deferred<undefined>;
     readonly reading: readonly string[] | undefined;
+    readonly when: "before" | "after";
   }> = [];
 
   const preset: Preset = presets[options.as ?? "smolvm"];
@@ -663,12 +666,14 @@ export const fakeRuntime = (options: FakeOptions) => {
       const [held] = at === -1 ? [] : observeHolds.splice(at, 1);
 
       if (held !== undefined) {
-        return Effect.tap(states(refs), () =>
-          Effect.andThen(
-            Deferred.succeed(held.entered, undefined),
-            Deferred.await(held.until)
-          )
+        const pause = Effect.andThen(
+          Deferred.succeed(held.entered, undefined),
+          Deferred.await(held.until)
         );
+
+        return held.when === "before"
+          ? Effect.andThen(pause, states(refs))
+          : Effect.tap(states(refs), () => pause);
       }
 
       const failure = observeFailures.shift();
@@ -1079,8 +1084,7 @@ export const fakeRuntime = (options: FakeOptions) => {
               const spawned = spawner.spawn(
                 ChildProcess.make(file, args, {
                   env: {
-                    CLANKERBOX_ROOT:
-                      args.at(-1) === "guest" ? roots.short(root) : root,
+                    CLANKERBOX_ROOT: roots.short(root),
                     CLANKERBOX_USER: "root",
                     PATH: `${bin}:${process.env["PATH"] ?? ""}`,
                   },
@@ -1255,11 +1259,14 @@ export const fakeRuntime = (options: FakeOptions) => {
     dieNextObserve: () => {
       observeFailures.push("die");
     },
-    holdNextObserve: (reading?: readonly string[]) => {
+    holdNextObserve: (
+      reading?: readonly string[],
+      when: "before" | "after" = "after"
+    ) => {
       const until = Deferred.makeUnsafe<undefined>();
       const entered = Deferred.makeUnsafe<undefined>();
 
-      observeHolds.push({ entered, until, reading: reading?.toSorted() });
+      observeHolds.push({ entered, until, when, reading: reading?.toSorted() });
 
       return {
         release: Deferred.succeed(until, undefined),

@@ -605,7 +605,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* deliver(
           host.url,
-          onDev("op-3", 3, { _tag: "start", machine, machines: [] })
+          onDev("op-3", 3, { _tag: "start", wake: true, machine, machines: [] })
         );
         yield* host.resumed;
         yield* deliver(host.url, onDev("op-4", 4, stop));

@@ -66,7 +66,12 @@ import type { CapacityRead, Swept } from "./fleet.ts";
 import { answering, Hosts } from "./hosts.ts";
 import { desiredOf, machineChart, wants } from "./machine-chart.ts";
 import type { MachineEvent, MachineRow, Fallback } from "./machine-chart.ts";
-import { machineOf, readStates, stateIn, stateOf } from "./machine-view.ts";
+import {
+  observedMachine,
+  readStates,
+  stateIn,
+  stateOf,
+} from "./machine-view.ts";
 import { collect, cutShort, poll, unreported } from "./operations.ts";
 import { placing } from "./placement.ts";
 import { machineStep, refOf, others, copyRefOf } from "./steps.ts";
@@ -86,7 +91,12 @@ type Request<N extends keyof typeof actionsByName> =
   (typeof actionsByName)[N]["input"]["Type"];
 
 type Change<
-  N extends "startMachine" | "stopMachine" | "resizeMachine" | "deleteMachine",
+  N extends
+    | "startMachine"
+    | "retryMachine"
+    | "stopMachine"
+    | "resizeMachine"
+    | "deleteMachine",
 > = (input: Request<N>) => Effect.Effect<MachineOperation, Declared<N>>;
 
 export interface Interface {
@@ -110,6 +120,7 @@ export interface Interface {
     id: string
   ) => Effect.Effect<void, NotFound | Internal>;
   readonly start: Change<"startMachine">;
+  readonly retry: Change<"retryMachine">;
   readonly stop: Change<"stopMachine">;
   readonly resize: Change<"resizeMachine">;
   readonly delete: Change<"deleteMachine">;
@@ -123,12 +134,25 @@ export class Machines extends Context.Service<Machines, Interface>()(
   "@clankerbox/server/Machines"
 ) {}
 
-export const stoppedUnasked = (machine: string) =>
-  new WrongState({
-    message: `${machine} was stopped by its runtime, not by a request. It won't restart automatically. Start it to use the same disk, then check which processes survived`,
-    machine,
-    state: "stopped",
+const unexpectedState = ({ name, owner }: MachineRow, state: MachineState) => {
+  if (owner !== undefined) {
+    return new Internal({
+      message:
+        state === "running"
+          ? "the builder's guest preparation could not be confirmed; build again"
+          : "the builder stopped unexpectedly before saving; build again",
+    });
+  }
+
+  return new WrongState({
+    message:
+      state === "running"
+        ? `${name} is running, but guest preparation could not be confirmed. Start it to verify the guest`
+        : `${name} was stopped by its runtime, not by a request. It won't restart automatically. Start it to use the same disk, then check which processes survived`,
+    machine: name,
+    state,
   });
+};
 
 const absent = ({ name, state, error }: MachineRow): NotFound => {
   switch (machineChart.stageOf(state)) {
@@ -280,16 +304,14 @@ export const make = (
 
     const readings = new Map<string, Swept & { readonly sweepId: number }>();
 
-    const row = (name: string) =>
-      Effect.flatMap(store.findMachine(name), (found) =>
-        Effect.fromOption(found, () => notFound("machine", name))
+    const visible = (name: string) =>
+      Effect.map(store.findMachine(name), (found) =>
+        Option.filter(found, ({ owner }) => owner === undefined)
       );
 
-    const visible = (id: string) =>
-      Effect.flatMap(row(id), (found) =>
-        found.owner === undefined
-          ? Effect.void
-          : Effect.fail(notFound("machine", id))
+    const row = (name: string) =>
+      Effect.flatMap(visible(name), (found) =>
+        Effect.fromOption(found, () => notFound("machine", name))
       );
 
     const applying = advancing(store, machineChart);
@@ -660,20 +682,18 @@ export const make = (
             ? (swept?.seen ?? (yield* stateOf(hosts, found)))
             : "unknown";
 
-        return yield* applying(name, {
-          type: "read",
-          seen,
-          boot: info.boot,
-          id: newId(),
-          at: yield* DateTime.now,
-          stoppedUnasked:
-            found.owner === undefined
-              ? stoppedUnasked(name)
-              : new Internal({
-                  message:
-                    "the builder stopped unexpectedly before saving; build again",
-                }),
-        });
+        return yield* applying(
+          name,
+          {
+            type: "read",
+            seen,
+            boot: info.boot,
+            id: newId(),
+            at: yield* DateTime.now,
+            unexpectedState: unexpectedState(found, seen),
+          },
+          found.state
+        );
       });
 
     const { drive, beginSweep, rechecking } = yield* driver(
@@ -767,6 +787,7 @@ export const make = (
         desired: "running",
         state: "making.due",
         prepared: false,
+        startup: undefined,
         error: undefined,
         resize: undefined,
         reservedMiB: undefined,
@@ -781,7 +802,7 @@ export const make = (
         boot: info.boot,
         seen: "unknown",
         at: created.createdAt,
-        stoppedUnasked: stoppedUnasked(name),
+        unexpectedState: unexpectedState(created, "unknown"),
       } as const;
 
       return { created, first, untried };
@@ -807,6 +828,7 @@ export const make = (
       snapshot,
       labels,
       hooks,
+      env,
       ...sizes
     }: Request<"createMachine">) {
       const original = store.fingerprint(
@@ -818,6 +840,7 @@ export const make = (
           sizes.diskGiB,
           hooks,
           labels === undefined ? null : sortedPairs(labels),
+          sortedPairs(env ?? {}),
         ])
       );
 
@@ -855,6 +878,7 @@ export const make = (
         row: created,
         read: first,
         untried,
+        ...(env === undefined ? {} : { env }),
       });
     });
 
@@ -952,7 +976,9 @@ export const make = (
         "machine",
         id,
         read,
-        ({ state }) => machineChart.activityOf(state) !== "follow"
+        ({ state }) =>
+          state === "made.stepping.startup" ||
+          machineChart.activityOf(state) !== "follow"
       ).pipe(
         Effect.timeoutOrElse({
           duration: readTimeout,
@@ -976,9 +1002,12 @@ export const make = (
     });
 
     const change = (
-      command: "start" | "stop" | "resize" | "delete",
+      command: "start" | "stop" | "resize" | "delete" | "retry",
       { id: name, requestId, env }: Request<"stopMachine">,
-      event: Extract<MachineEvent, { type: "ask" | "delete" | "resize" }>
+      event: Extract<
+        MachineEvent,
+        { type: "ask" | "delete" | "resize" | "retry" }
+      >
     ) =>
       submit(
         requestId,
@@ -996,9 +1025,12 @@ export const make = (
       );
 
     const read = (id: string) =>
-      Effect.flatMap(row(id), (found) =>
-        Effect.map(stateOf(hosts, found), (state) => machineOf(found, state))
-      );
+      Effect.gen(function* () {
+        const found = yield* row(id);
+        const seen = yield* stateOf(hosts, found);
+
+        return observedMachine(found, seen, yield* row(id));
+      });
 
     const tick = recheckHosts(store, hosts, settings.failedRowsLast);
 
@@ -1053,21 +1085,28 @@ export const make = (
 
           const states = yield* readStates(hosts, rows);
 
-          return rows.map((found) => machineOf(found, stateIn(found, states)));
+          const current = new Map(
+            (yield* store.machines).map((latest) => [latest.name, latest])
+          );
+
+          return rows.flatMap((found) => {
+            const latest = current.get(found.name);
+
+            return latest === undefined
+              ? []
+              : [observedMachine(found, stateIn(found, states), latest)];
+          });
         })
       ),
       get: Effect.fn("Machines.get")((id, holdSeconds) =>
         Effect.andThen(
-          Effect.andThen(
+          hold(
+            store,
+            "machine",
+            id,
             visible(id),
-            hold(
-              store,
-              "machine",
-              id,
-              store.findMachine(id),
-              (found) => isResting(machineChart.phaseOf(found.state)),
-              holdSeconds
-            )
+            (found) => isResting(machineChart.phaseOf(found.state)),
+            holdSeconds
           ),
           read(id)
         )
@@ -1076,6 +1115,7 @@ export const make = (
       makeBuilder,
       start: (input) =>
         change("start", input, { type: "ask", desired: "running" }),
+      retry: (input) => change("retry", input, { type: "retry" }),
       stop: (input) =>
         change("stop", input, { type: "ask", desired: "stopped" }),
       resize: ({ cpu, memoryMiB, diskGiB, ...input }) =>

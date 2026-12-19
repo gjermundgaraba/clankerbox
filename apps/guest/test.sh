@@ -11,9 +11,16 @@ for guest in linux-x64 linux-arm64 "$native"; do
 done
 "guests/$native-clankermux" --version
 
-disk=$(mktemp -d)
-trap 'rm -rf "$disk"' EXIT
+disk=$(mktemp -d /tmp/cbx.XXXXXXXX)
+cleanup() {
+  if [[ -f "$disk/pid" ]]; then
+    kill "$(<"$disk/pid")" 2>/dev/null || true
+  fi
+  rm -rf "$disk"
+}
+trap cleanup EXIT
 cp "guests/$native" "$disk/guest"
+cp "guests/$native-clankermux" "$disk/mux"
 cd "$disk"
 
 export CLANKERBOX_ROOT="$disk"
@@ -47,6 +54,35 @@ exchange "$nonce\n-" "$hello dev-1 AB\n" 1
 exchange "$nonce\n" "$hello dev-1 AB\n" 1
 exchange "$nonce!\n+" "" 1
 exchange "X${nonce:1}\n+" "" 1
+
+mkdir -p var/lib/clankerbox
+cat > var/lib/clankerbox/clankermux <<'SH'
+#!/bin/sh
+set -eu
+test -z "${TOKEN+x}${CLANKERBOX_EXEC+x}${CLANKERBOX_ROOT+x}"
+disk=${0%/var/lib/clankerbox/clankermux}
+echo $$ > "$disk/pid"
+exec "$disk/mux" "$@"
+SH
+chmod +x var/lib/clankerbox/clankermux
+for hook in initialize ready start; do
+  node - "$hook" > options <<'JS'
+const { username, uid } = require("node:os").userInfo()
+const startup = process.argv[2]
+const options = Buffer.from(JSON.stringify({
+  startup, user: username, env: { TOKEN: "private", PATH: "/missing" },
+  argv: ["/bin/sh", "-ec", [
+    'test "$TOKEN:$PATH" = private:/missing',
+    'test "$CLANKERMUX_SOCKET" = "$1"',
+    startup === "start" ? 'test -S "$1"' : 'test ! -e "$1"'
+  ].join("\n"), "sh", process.env.CLANKERBOX_ROOT + "/var/lib/clankerbox/terminals-" + uid + "/s"]
+}))
+const size = Buffer.alloc(4)
+size.writeUInt32BE(options.length)
+process.stdout.write(Buffer.concat([size, options]))
+JS
+  exchange "$nonce\n+" "$hello dev-1 AB\n" 0
+done
 
 cat > interpret <<'SH'
 #!/bin/sh

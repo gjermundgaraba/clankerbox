@@ -4,7 +4,11 @@ import {
   scriptFailed,
   ScriptFailed,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { BuildStep, OperationEnv } from "@gjermundgaraba/clankerbox-sdk";
+import type {
+  BuildStep,
+  OperationEnv,
+  StartupHook,
+} from "@gjermundgaraba/clankerbox-sdk";
 import { Duration, Effect, Exit, Option, References, Stream } from "effect";
 import type { Scope } from "effect";
 import { Hex } from "effect/encoding";
@@ -20,7 +24,7 @@ interface Invocation {
 }
 
 type Command = { readonly env?: OperationEnv | undefined } & (
-  | { readonly script: string; readonly user: string }
+  | { readonly script: string }
   | Invocation
 );
 
@@ -28,7 +32,7 @@ export type Launcher =
   | {
       readonly input: Command;
       readonly mark: string;
-      readonly leaving: boolean;
+      readonly kind: Script | "preparation";
       readonly beforeDispatch: Effect.Effect<void>;
     }
   | { readonly end: string };
@@ -39,6 +43,8 @@ export interface GuestRuntime {
     command: Launcher
   ) => Effect.Effect<Execution, GuestError, Scope.Scope>;
 }
+
+export const admin = "admin";
 
 export const markName = "CLANKERBOX_EXEC";
 
@@ -107,7 +113,7 @@ const end = Effect.fnUntraced(function* (
   }
 });
 
-type Script = BuildStep | "beforeStop" | "beforeDelete";
+type Script = BuildStep | StartupHook | "beforeStop" | "beforeDelete";
 
 const launch = (
   runtime: GuestRuntime,
@@ -126,7 +132,7 @@ const launch = (
   const command = {
     input,
     mark,
-    leaving: script === "beforeStop" || script === "beforeDelete",
+    kind: script,
     beforeDispatch: Effect.sync(() => {
       dispatched = true;
     }),

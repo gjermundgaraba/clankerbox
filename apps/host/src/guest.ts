@@ -9,7 +9,7 @@ import type { Effect } from "effect";
 import { Duration } from "effect";
 import { Hex } from "effect/encoding";
 
-import { runInGuest, runPrivate } from "./exec.ts";
+import { admin, runInGuest, runPrivate } from "./exec.ts";
 import type { GuestError, GuestRuntime } from "./exec.ts";
 import type { Target } from "./runtime.ts";
 
@@ -19,8 +19,6 @@ const guestPath =
   "PATH=$root/usr/local/sbin:$root/usr/local/bin:$root/usr/sbin:$root/usr/bin:$root/sbin:$root/bin";
 
 const stateDir = "$root/var/lib/clankerbox";
-
-const admin = "admin";
 
 const baseScript = [
   "set -eu",
@@ -75,7 +73,7 @@ export const runBuild = (
     runtime,
     machine,
     step,
-    { script: command.script, user: admin, env },
+    { script: command.script, env },
     command.timeoutSeconds ?? defaultBuildTimeoutSeconds
   );
 
@@ -124,15 +122,6 @@ const newIdentityScript = [
   "fi",
 ].join("\n");
 
-export const startScript = [
-  "set -eu",
-  "root=${CLANKERBOX_ROOT-}",
-  guestPath,
-  `if [ -e "$root/etc/clankerbox/start" ]; then`,
-  `  "$root/etc/clankerbox/start" </dev/null`,
-  "fi",
-].join("\n");
-
 const seedBytes = 64;
 
 export const rotate = (
@@ -161,16 +150,5 @@ export const newIdentity = (
     {
       argv: ["/bin/sh", "-c", newIdentityScript, "clankerbox-new-identity"],
     },
-    preparationTimeout
-  );
-
-export const prepare = (
-  runtime: GuestRuntime,
-  machine: Target
-): Effect.Effect<void, GuestError | ScriptFailed> =>
-  runInGuest(
-    runtime,
-    machine,
-    { argv: ["/bin/sh", "-c", startScript, "clankerbox-start"] },
     preparationTimeout
   );

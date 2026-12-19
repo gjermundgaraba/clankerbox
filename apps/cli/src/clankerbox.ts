@@ -12,6 +12,7 @@ import {
   getMachine,
   machines,
   resize,
+  retry,
   start,
   stop,
 } from "./machines/commands.ts";
@@ -31,6 +32,7 @@ export const actionCommands = {
   getMachine,
   createMachine: create,
   startMachine: start,
+  retryMachine: retry,
   stopMachine: stop,
   resizeMachine: resize,
   deleteMachine,
@@ -58,6 +60,7 @@ export const clankerbox = Command.make("clankerbox").pipe(
     hooks,
     create,
     start,
+    retry,
     stop,
     resize,
     deleteMachine,

@@ -38,7 +38,7 @@ import type { Scope } from "effect";
 
 import { buildStep, previous, isBuild } from "../builds.ts";
 import { applied } from "../chart.ts";
-import { commandOn, outcomeOf } from "../commands.ts";
+import { commandOn, outcomeOf, startupFor } from "../commands.ts";
 import { copyChart } from "../copy-chart.ts";
 import type { MachineRow, Read } from "../machine-chart.ts";
 import { machineChart } from "../machine-chart.ts";
@@ -69,7 +69,7 @@ import type {
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_7e;
+export const applicationId = 0x63_62_78_7f;
 
 const receiptLifetime = Duration.toMillis(Duration.days(7));
 const keyBytes = 32;
@@ -116,6 +116,7 @@ const schema = `CREATE TABLE hook_sets (
     runtime TEXT NOT NULL,
     boots INTEGER NOT NULL,
     booting INTEGER NOT NULL,
+    startup TEXT,
     unasked TEXT
   ) STRICT;
   CREATE INDEX machines_by_host ON machines(host);
@@ -125,18 +126,6 @@ const schema = `CREATE TABLE hook_sets (
     stop_owner TEXT,
     remove_owner TEXT
   ) STRICT;
-  CREATE TRIGGER hooks_at_make AFTER INSERT ON machines WHEN NEW.hooks IS NOT NULL
-  BEGIN
-    INSERT INTO selected_hooks(machine,definition)
-      SELECT NEW.name,definition FROM hook_sets WHERE name=NEW.hooks;
-  END;
-  CREATE TRIGGER hooks_at_resume AFTER UPDATE OF booting ON machines
-    WHEN NEW.hooks IS NOT NULL AND NOT OLD.booting AND NEW.booting
-  BEGIN
-    UPDATE selected_hooks SET stop_owner=NULL,remove_owner=NULL,
-      definition=(SELECT definition FROM hook_sets WHERE name=NEW.hooks)
-      WHERE machine=NEW.name;
-  END;
   CREATE TABLE copies (
     name TEXT PRIMARY KEY,
     instance TEXT NOT NULL,
@@ -168,6 +157,7 @@ const schema = `CREATE TABLE hook_sets (
     id TEXT PRIMARY KEY,
     machine TEXT NOT NULL,
     command TEXT NOT NULL,
+    expects_env INTEGER NOT NULL,
     outcome TEXT,
     expires_at INTEGER,
     CHECK ((expires_at IS NULL) = (outcome IS NULL))
@@ -379,6 +369,14 @@ const hooksColumn = Schema.fromJsonString(HookCommands);
 const decodeHooks = Schema.decodeUnknownSync(hooksColumn);
 const encodeHooks = Schema.encodeSync(hooksColumn);
 
+const startupOf = Schema.decodeUnknownSync(
+  snakeColumns({
+    id: Schema.String,
+    definition: hooksColumn,
+    expectsEnv: Schema.BooleanFromBit,
+  })
+);
+
 const errorColumn = Schema.fromJsonString(HostError);
 const encodeError = Schema.encodeSync(errorColumn);
 
@@ -461,7 +459,12 @@ const operationColumns = Schema.encodeSync(Operation);
 
 interface Table<R, O> {
   readonly select: StatementSync;
-  readonly update: (row: R, afterCommit: AfterCommit, begin?: Begin) => void;
+  readonly update: (
+    row: R,
+    afterCommit: AfterCommit,
+    begin?: Begin,
+    prior?: R
+  ) => R;
   readonly remove: StatementSync;
   readonly decoded: (raw: unknown) => R;
 
@@ -651,10 +654,24 @@ export const open = (
        AND (hook_expires_at IS NULL OR hook_expires_at>?)`
     );
 
-    const hasHooks = yield* prepare("SELECT 1 FROM hook_sets WHERE name=?");
-
     const selectHooks = yield* prepare(
       "SELECT definition FROM hook_sets WHERE name=?"
+    );
+
+    const hookDefinition = (name: string | undefined) =>
+      name === undefined
+        ? undefined
+        : Schema.decodeUnknownSync(Schema.UndefinedOr(Schema.String))(
+            selectHooks.get(name)?.["definition"]
+          );
+
+    const activateHooks = yield* prepare(
+      `INSERT INTO selected_hooks(machine,definition) VALUES(?,?)
+       ON CONFLICT(machine) DO UPDATE SET definition=excluded.definition,stop_owner=NULL,remove_owner=NULL`
+    );
+
+    const selectedDefinition = yield* prepare(
+      "SELECT definition FROM selected_hooks WHERE machine=?"
     );
 
     const claimStop = yield* prepare(
@@ -670,7 +687,7 @@ export const open = (
     );
 
     const selectedHooks = yield* prepare(
-      `SELECT h.definition, h.stop_owner, h.remove_owner, c.id, c.command
+      `SELECT h.definition, h.stop_owner, h.remove_owner, c.id, c.command, c.expects_env
        FROM selected_hooks h JOIN operations o ON o.id=? AND o.name=h.machine
        LEFT JOIN machine_commands c ON c.machine=h.machine AND c.outcome IS NULL
        WHERE h.machine=?`
@@ -700,11 +717,11 @@ export const open = (
     );
 
     const startCommand = yield* prepare(
-      "INSERT INTO machine_commands(id,machine,command) VALUES(?,?,?)"
+      "INSERT INTO machine_commands(id,machine,command,expects_env) VALUES(?,?,?,?)"
     );
 
     const finishCommand = yield* prepare(
-      "UPDATE machine_commands SET outcome=?,expires_at=? WHERE id=?"
+      "UPDATE machine_commands SET outcome=?,expires_at=?,expects_env=0 WHERE id=?"
     );
 
     const commandReceipt = yield* prepare(
@@ -829,11 +846,39 @@ export const open = (
       }
     };
 
+    const writeMachine = (
+      next: MachineRow,
+      definition: string | undefined,
+      prior?: MachineRow
+    ) => {
+      const write = prior === undefined ? insertMachine : updateMachine;
+
+      const row =
+        definition === undefined
+          ? next
+          : { ...next, startup: startupFor(decodeHooks(definition), prior) };
+
+      write.run(machineColumns(row));
+
+      if (definition !== undefined) {
+        activateHooks.run(row.name, definition);
+      }
+
+      return row;
+    };
+
     const tables: Tables = {
       machine: {
         select: selectMachine,
-        update: (row, afterCommit, begin) => {
-          updateMachine.run(machineColumns(row));
+        update: (next, afterCommit, begin, prior = next) => {
+          const row = writeMachine(
+            next,
+            !prior.booting && next.booting
+              ? hookDefinition(next.hooks)
+              : undefined,
+            prior
+          );
+
           complete(row.name, row, afterCommit);
 
           if (row.hooks !== undefined) {
@@ -856,6 +901,8 @@ export const open = (
           ) {
             unpin.run(row.name);
           }
+
+          return row;
         },
         remove: deleteMachine,
         decoded: rowOf,
@@ -866,6 +913,8 @@ export const open = (
         select: selectCopy,
         update: (row) => {
           updateCopy.run(copyColumns(row));
+
+          return row;
         },
         remove: deleteCopy,
         decoded: copyOf,
@@ -947,6 +996,8 @@ export const open = (
           deleteOperation.run(op.id);
         }
 
+        let saved = next;
+
         if (next === "removed") {
           if (resource === "machine") {
             complete(name, "removed", commit);
@@ -954,13 +1005,13 @@ export const open = (
 
           table.remove.run(name);
         } else if (next !== row) {
-          table.update(next, commit, begin);
+          saved = table.update(next, commit, begin, row);
         }
 
         const moved = next !== row;
 
         return {
-          answer: { at: "written", next, moved },
+          answer: { at: "written", next: saved, moved },
           wrote: moved || begin !== undefined || (finish && op !== undefined),
         };
       }).pipe(
@@ -1151,7 +1202,11 @@ export const open = (
           });
     };
 
-    const insert = (row: MachineRow, read: Read | undefined) => {
+    const insert = (
+      row: MachineRow,
+      read: Read | undefined,
+      definition = hookDefinition(row.hooks)
+    ) => {
       const { source } = row;
 
       const { next, begin: first } =
@@ -1163,7 +1218,7 @@ export const open = (
         throw new Error("create removed its machine");
       }
 
-      insertMachine.run(machineColumns(next));
+      const created = writeMachine(next, definition);
 
       if (source.type === "snapshot") {
         pin.run(row.name, source.copy);
@@ -1173,7 +1228,7 @@ export const open = (
         begun(first);
       }
 
-      return next;
+      return created;
     };
 
     const store: Interface = {
@@ -1234,12 +1289,13 @@ export const open = (
             }
 
             const { hooks } = submission.row;
+            const definition = hookDefinition(hooks);
 
-            if (hooks !== undefined && hasHooks.get(hooks) === undefined) {
+            if (hooks !== undefined && definition === undefined) {
               return notFound("hooks", hooks);
             }
 
-            next = insert(submission.row, submission.read);
+            next = insert(submission.row, submission.read, definition);
             const { untried } = submission;
 
             if (untried !== undefined && untried.length > 0) {
@@ -1253,10 +1309,15 @@ export const open = (
               raw === undefined ? undefined : rowOf(raw),
               Schema.decodeUnknownSync(Schema.UndefinedOr(Schema.String))(
                 currentCommand.get(name)?.["id"]
-              )
+              ),
+              (hook) =>
+                decodeHooks(selectedDefinition.get(name)?.["definition"])[
+                  hook
+                ] !== undefined
             );
 
             if (
+              decision instanceof Conflict ||
               decision instanceof NotFound ||
               decision instanceof Busy ||
               decision instanceof Unsizable
@@ -1269,16 +1330,17 @@ export const open = (
             if (command === "stop" || command === "resize") {
               clearStop.run(name);
             }
+          }
 
-            const { env } = submission;
+          const { env } = submission;
+          const expectsEnv = env !== undefined && Object.keys(env).length > 0;
 
-            if (env !== undefined) {
-              commit.push(() => environments.set(id, env));
-            }
+          if (expectsEnv) {
+            commit.push(() => environments.set(id, env));
           }
 
           removeReceipt.run(requestId);
-          startCommand.run(id, name, command);
+          startCommand.run(id, name, command, expectsEnv ? 1 : 0);
           commandReceipt.run(requestId, original, id);
 
           if (next === "removed") {
@@ -1347,15 +1409,32 @@ export const open = (
       }),
       getHooks: Effect.fn("Store.getHooks")(function* (name) {
         const hooks = yield* sql("read hooks", () => {
-          const row = selectHooks.get(name);
+          const definition = hookDefinition(name);
 
-          return row === undefined ? undefined : decodeHooks(row["definition"]);
+          return definition === undefined ? undefined : decodeHooks(definition);
         });
 
         return hooks === undefined
           ? yield* notFound("hooks", name)
           : { name, ...hooks };
       }),
+      startupCommand: ({ id, name }, hook) =>
+        sql("read startup command", () => {
+          const selected = startupOf(selectedHooks.get(id, name));
+          const env = environments.get(selected.id);
+
+          if (selected.expectsEnv && env === undefined) {
+            return "inputsLost";
+          }
+
+          const command = selected.definition[hook];
+
+          if (command === undefined) {
+            throw new Error(`no ${hook} selected for ${name}`);
+          }
+
+          return env === undefined ? command : { ...command, env };
+        }),
       leaveHook: ({ id, name, kind }) =>
         sql("read selected hook", () => {
           const selected = selectedHooks.get(id, name);

@@ -114,6 +114,7 @@ describe("machines", () => {
             "DISK",
             "AGE",
             "HOOKS",
+            "STARTUP",
             "ERROR",
           ]);
           expect(rows[1]?.split(/\s+/u).slice(2, 7)).toStrictEqual([

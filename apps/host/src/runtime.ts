@@ -8,7 +8,12 @@ import type {
   Ref,
 } from "@clankerbox/host-contract";
 import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
-import { Internal, Missing, readTimeout } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  Internal,
+  Missing,
+  WrongState,
+  readTimeout,
+} from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Capacity,
   GuestUnavailable,
@@ -19,7 +24,6 @@ import type {
   Reading,
   RuntimeName,
   Unsizable,
-  WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Context, Duration, Effect, Schema } from "effect";
 import type { Scope, Stream } from "effect";
@@ -160,6 +164,13 @@ export const missing = (
     machine: machine.name,
   });
 
+export const notRunning = (machine: Target, state: string) =>
+  new WrongState({
+    message: `machine ${machine.name} is ${state}; start it first`,
+    machine: machine.name,
+    state,
+  });
+
 export const missingCopy = (
   runtime: RuntimeName,
   copy: Pick<Ref, "name">
@@ -222,6 +233,9 @@ export interface Interface {
   readonly start: (
     machine: Target
   ) => Effect.Effect<void, RoomError | StateError | GuestUnavailable>;
+  readonly prepareRunning?: (
+    machine: Sized
+  ) => Effect.Effect<void, RuntimeError | StateError | GuestUnavailable>;
   readonly sealBuilder?: { readonly argv: readonly [string, ...string[]] };
   readonly settle?: Effect.Effect<{
     readonly argv: readonly [string, ...string[]];

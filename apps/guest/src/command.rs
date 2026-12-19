@@ -1,17 +1,13 @@
-use crate::script;
+use crate::{account::Account, mux, script};
 use serde::{Deserialize, Deserializer};
 use std::{
     collections::BTreeMap,
     env,
-    ffi::{CStr, CString, OsStr},
     fs::File,
     io::{self, Read},
     os::{
         fd::AsFd,
-        unix::{
-            ffi::OsStrExt,
-            process::{CommandExt, ExitStatusExt},
-        },
+        unix::process::{CommandExt, ExitStatusExt},
     },
     path::PathBuf,
     process::{Command, ExitCode},
@@ -21,12 +17,22 @@ pub const MARK: &str = "CLANKERBOX_EXEC";
 pub const MAX_OPTIONS: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Startup {
+    Initialize,
+    Start,
+    Ready,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Options {
     argv: Vec<String>,
     #[serde(default, deserialize_with = "present")]
     script_bytes: Option<u64>,
-    #[serde(default, deserialize_with = "username")]
+    #[serde(default, deserialize_with = "present")]
+    startup: Option<Startup>,
+    #[serde(default, deserialize_with = "crate::account::username")]
     user: Option<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
@@ -40,14 +46,6 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
     T::deserialize(d).map(Some)
 }
 
-pub fn username<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let name = String::deserialize(d)?;
-    if name.is_empty() || name.contains('\0') {
-        return Err(serde::de::Error::custom("invalid user"));
-    }
-    Ok(Some(name))
-}
-
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name != MARK
@@ -59,7 +57,7 @@ fn valid_name(name: &str) -> bool {
 
 impl Options {
     pub fn session(bytes: &[u8]) -> Option<Self> {
-        Self::decode(bytes).filter(|cmd| cmd.script_bytes.is_none())
+        Self::decode(bytes).filter(|cmd| cmd.script_bytes.is_none() && cmd.startup.is_none())
     }
 
     fn decode(bytes: &[u8]) -> Option<Self> {
@@ -68,6 +66,7 @@ impl Options {
         }
         let cmd: Self = serde_json::from_slice(bytes).ok()?;
         (cmd.argv.is_empty() == cmd.script_bytes.is_some()
+            && (cmd.startup.is_none() || cmd.script_bytes.is_none())
             && cmd.argv.iter().all(|s| !s.contains('\0'))
             && cmd.cwd.as_ref().is_none_or(|s| !s.contains('\0'))
             && cmd
@@ -91,10 +90,18 @@ impl Options {
             }
         };
         command.env_clear();
-        let home = account(self.user, Some(&mut command))
-            .and_then(Account::enter)
-            .ok_or("user")?;
-        let cwd = self.cwd.map(PathBuf::from).or_else(|| script.map(|_| home));
+        let account = Account::resolve(self.user).ok_or("user")?;
+        if matches!(self.startup, Some(Startup::Start)) {
+            let socket = mux::connect(&account, None).map_err(|_| "unavailable")?;
+            mux::verify(socket).map_err(|_| "unavailable")?;
+        } else {
+            account.enter().ok_or("user")?;
+        }
+        account.configure(&mut command);
+        let cwd = self
+            .cwd
+            .map(PathBuf::from)
+            .or_else(|| (script.is_some() || self.startup.is_some()).then_some(account.home));
         if let Some(dir) = cwd {
             env::set_current_dir(dir).map_err(|_| "cwd")?;
         }
@@ -104,6 +111,9 @@ impl Options {
             }
         }
         command.envs(self.env);
+        if self.startup.is_some() {
+            command.env("CLANKERMUX_SOCKET", mux::socket(account.uid));
+        }
         Ok(command)
     }
 }
@@ -119,56 +129,6 @@ fn read() -> Option<Vec<u8>> {
     let mut bytes = vec![0; size];
     input.read_exact(&mut bytes).ok()?;
     Some(bytes)
-}
-
-pub struct Account {
-    pub uid: libc::uid_t,
-    pub home: PathBuf,
-    group: libc::gid_t,
-    name: CString,
-}
-
-pub fn account(user: Option<String>, command: Option<&mut Command>) -> Option<Account> {
-    let name = user.map(|name| CString::new(name).unwrap());
-    unsafe {
-        let uid = libc::geteuid();
-        let account = match name {
-            Some(name) => libc::getpwnam(name.as_ptr()),
-            None => libc::getpwuid(uid),
-        }
-        .as_ref()?;
-        let username = CStr::from_ptr(account.pw_name).to_owned();
-        let home = PathBuf::from(OsStr::from_bytes(CStr::from_ptr(account.pw_dir).to_bytes()));
-        if let Some(command) = command {
-            let login = OsStr::from_bytes(username.to_bytes());
-            command
-                .env("HOME", &home)
-                .env(
-                    "SHELL",
-                    OsStr::from_bytes(CStr::from_ptr(account.pw_shell).to_bytes()),
-                )
-                .env("LOGNAME", login)
-                .env("USER", login);
-        }
-        (uid == 0 || uid == account.pw_uid).then_some(Account {
-            uid: account.pw_uid,
-            home,
-            group: account.pw_gid,
-            name: username,
-        })
-    }
-}
-
-impl Account {
-    pub fn enter(self) -> Option<PathBuf> {
-        unsafe {
-            (libc::geteuid() != 0
-                || (libc::initgroups(self.name.as_ptr(), self.group as _) == 0
-                    && libc::setgid(self.group) == 0
-                    && libc::setuid(self.uid) == 0))
-                .then_some(self.home)
-        }
-    }
 }
 
 pub fn end() -> Command {

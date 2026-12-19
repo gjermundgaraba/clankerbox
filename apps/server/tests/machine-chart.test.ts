@@ -38,7 +38,7 @@ const seens = MachineState.literals;
 
 const earlier = new Internal({ message: "an earlier failure" });
 
-const stoppedUnasked = new Internal({ message: "stopped unasked" });
+const unexpectedState = new Internal({ message: "unexpected state" });
 
 const cut = new Internal({ message: "the make of dev ended on its host" });
 
@@ -46,8 +46,15 @@ const sizes = { cpu: 2, memoryMiB: 2048, diskGiB: 20 };
 
 const handle = Handle.make("mach-1");
 
+const due = { remaining: ["initialize", "start", "ready"] } as const;
+
+const blocked = { ...due, reason: { _tag: "refused" } } as const;
+
 const rowAt = (state: Leaf, fields?: Partial<Facts>): MachineRow => ({
-  ...facts(fields),
+  ...facts({
+    startup: state === "made.stepping.startup" ? due : undefined,
+    ...fields,
+  }),
   state,
 });
 
@@ -97,7 +104,7 @@ const read = (seen: MachineState): Extract<MachineEvent, { type: "read" }> => ({
   boot: freshBoot("fresh"),
   id: "new",
   at,
-  stoppedUnasked,
+  unexpectedState,
 });
 
 const reported = (
@@ -135,6 +142,8 @@ const gone: MachineEvent = { type: "lost", error };
 
 const ask = (desired: Wish): MachineEvent => ({ type: "ask", desired });
 
+const retry: MachineEvent = { type: "retry" };
+
 const removal: MachineEvent = { type: "delete" };
 
 const resizing: MachineEvent = { type: "resize", sizes: doubled };
@@ -167,7 +176,12 @@ const inputs: readonly Input[] = (
   )
 );
 
-const inputLeaves = ({ stage, desired }: Input): readonly Leaf[] => {
+const inputLeaves = ({
+  stage,
+  desired,
+  prepared,
+  resizing: owing,
+}: Input): readonly Leaf[] => {
   if (stage === "undone") {
     return ["undone"];
   }
@@ -186,7 +200,17 @@ const inputLeaves = ({ stage, desired }: Input): readonly Leaf[] => {
     }
 
     case "made": {
-      return ["made.observing", "made.settled", "made.lost"];
+      const leaves: Leaf[] = ["made.observing", "made.settled", "made.lost"];
+
+      if (desired === "running" && !owing) {
+        leaves.push("made.checkingStart");
+
+        if (prepared) {
+          leaves.push("made.checkingRetry");
+        }
+      }
+
+      return leaves;
     }
   }
 };
@@ -258,6 +282,7 @@ const decidedBy = (from: Leaf, input: Input): Leaf => {
   if (
     seen === "stopped" &&
     input.desired === "running" &&
+    from !== "made.checkingStart" &&
     (from === "made.settled" || from === "made.lost" || (prepared && !owing))
   ) {
     return "made.failed";
@@ -265,6 +290,14 @@ const decidedBy = (from: Leaf, input: Input): Leaf => {
 
   if (owing) {
     return "made.stepping.resizing";
+  }
+
+  if (
+    input.desired === "running" &&
+    !prepared &&
+    (from === "made.lost" || from === "made.settled")
+  ) {
+    return "made.failed";
   }
 
   const wish = input.desired === "deleted" ? "running" : input.desired;
@@ -307,7 +340,7 @@ describe("a read", () => {
       }))
     );
 
-    expect(table).toHaveLength(336);
+    expect(table).toHaveLength(348);
     expect(
       table.filter(({ chart, decided }) => chart !== decided)
     ).toStrictEqual([]);
@@ -433,6 +466,17 @@ describe("a read", () => {
           input.stage !== "undoing" && askedOf(input) && !restsWithin(input, 3)
       )
     ).toStrictEqual([]);
+  });
+
+  it("a machine that goes missing between hooks cannot run the next on a sweep", () => {
+    const first = rowAt("made.stepping.startup", { prepared: true });
+    const missing = after(after(first, done), read("missing"));
+    const found = after(missing, read("running"));
+
+    expect(found).toMatchObject({
+      state: "made.settled",
+      startup: { remaining: ["start", "ready"], reason: { _tag: "refused" } },
+    });
   });
 
   it("a failed machine takes no read: it rests until the next request", () => {
@@ -572,7 +616,7 @@ describe("a request", () => {
     );
 
     const stays = atRest.flatMap((state) =>
-      [...wishes.map(ask), resizing, removal].flatMap((event) => {
+      [...wishes.map(ask), retry, resizing, removal].flatMap((event) => {
         const row = rowAt(state);
         const { next: moved } = go(row, event);
 
@@ -598,10 +642,13 @@ describe("a request", () => {
     expect(new Set(stays.map(String))).toStrictEqual(
       new Set([
         "undoing.held,ask",
+        "undoing.held,retry",
         "undoing.held,resize",
         "undone,ask",
+        "undone,retry",
         "undone,resize",
         "deleting.held,ask",
+        "deleting.held,retry",
         "deleting.held,resize",
       ])
     );
@@ -611,11 +658,14 @@ describe("a request", () => {
 const phases: Readonly<Record<Leaf, MachinePhase>> = {
   "making.due": "observing",
   "making.sent": "creating",
+  "made.checkingStart": "observing",
+  "made.checkingRetry": "observing",
   "made.observing": "observing",
   "made.settled": "settled",
   "made.lost": "lost",
   "made.failed": "failed",
   "made.stepping.starting": "starting",
+  "made.stepping.startup": "starting",
   "made.stepping.stopping": "stopping",
   "made.stepping.resizing": "resizing",
   "undoing.due": "observing",
@@ -629,7 +679,9 @@ const phases: Readonly<Record<Leaf, MachinePhase>> = {
 };
 
 const edgesEvents = [
-  ["ask", ask("stopped")],
+  ["start", ask("running")],
+  ["stop", ask("stopped")],
+  ["retry", retry],
   ["resize", resizing],
   ["delete", removal],
   ["ran", { type: "ran", handle }],
@@ -644,7 +696,9 @@ type Edge = (typeof edgesEvents)[number][0];
 type Edges = Readonly<Partial<Record<Edge, Leaf | "removed">>>;
 
 const madeAtRest = {
-  ask: "made.observing",
+  start: "made.checkingStart",
+  stop: "made.observing",
+  retry: "made.checkingRetry",
   resize: "made.observing",
   delete: "deleting.due",
 } as const;
@@ -669,11 +723,14 @@ const edges: Readonly<Record<Leaf, Edges>> = {
     cancelled: "undoing.due",
     lost: "undoing.due",
   },
+  "made.checkingStart": { delete: "deleting.due" },
+  "made.checkingRetry": { delete: "deleting.due" },
   "made.observing": { delete: "deleting.due" },
   "made.settled": madeAtRest,
   "made.lost": madeAtRest,
   "made.failed": madeAtRest,
   "made.stepping.starting": stepping,
+  "made.stepping.startup": { ...stepping, failed: "made.observing" },
   "made.stepping.stopping": stepping,
   "made.stepping.resizing": stepping,
   "undoing.due": { delete: "deleting.due" },
@@ -713,7 +770,7 @@ const kindsOf = (state: Leaf) => {
   const { step } = machineChart.metaOf(state);
 
   return step === "any"
-    ? (["make", "start", "stop", "resize"] as const)
+    ? (["make", "start", "startup", "stop", "resize"] as const)
     : [step];
 };
 
@@ -784,7 +841,7 @@ const factsWritten: readonly Write[] = [
     read("stopped"),
     {
       state: "made.failed",
-      error: stoppedUnasked,
+      error: unexpectedState,
       unasked: { what: "stopped", at },
     },
   ],
@@ -794,7 +851,7 @@ const factsWritten: readonly Write[] = [
     read("stopped"),
     {
       state: "made.failed",
-      error: stoppedUnasked,
+      error: unexpectedState,
       unasked: { what: "stopped", at },
     },
   ],
@@ -808,7 +865,7 @@ const factsWritten: readonly Write[] = [
     read("stopped"),
     {
       state: "made.failed",
-      error: stoppedUnasked,
+      error: unexpectedState,
       unasked: { what: "stopped", at },
     },
   ],
@@ -825,13 +882,14 @@ const factsWritten: readonly Write[] = [
     { state: "made.settled" },
   ],
   [
-    "a start asked of a machine its runtime stopped unasked boots it",
-    rowAt("made.observing", {
+    "a start asked of a machine its runtime stopped unasked boots it and requires fresh preparation",
+    rowAt("made.checkingStart", {
+      ...prepared,
       boots: 2,
       unasked: { what: "stopped", at },
     }),
     read("stopped"),
-    { state: "made.stepping.starting", booting: true },
+    { state: "made.stepping.starting", booting: true, prepared: false },
   ],
   [
     "a machine at rest stopped that runs unasked is recorded so, with its boot, and stopped again",
@@ -863,6 +921,37 @@ const factsWritten: readonly Write[] = [
     rowAt("made.stepping.starting"),
     done,
     { state: "made.observing", prepared: true },
+  ],
+  [
+    "a failed preparation blocks the first unattempted hook",
+    rowAt("made.stepping.starting", { startup: due, booting: true }),
+    failed,
+    { state: "made.failed", booting: false, error, startup: blocked },
+  ],
+  [
+    "a stopped retry preserves the block without waking the VM",
+    rowAt("made.checkingRetry", { ...prepared, startup: blocked }),
+    read("stopped"),
+    {
+      state: "made.failed",
+      error: unexpectedState,
+      unasked: { what: "stopped", at },
+    },
+  ],
+  [
+    "a retry consumes permission in the write that leases the hook",
+    rowAt("made.checkingRetry", { ...prepared, startup: blocked }),
+    read("running"),
+    { state: "made.stepping.startup", startup: due },
+  ],
+  [
+    "a hook cut short cannot be assumed not to have run",
+    rowAt("made.stepping.startup", prepared),
+    cancelled,
+    {
+      state: "made.observing",
+      startup: { ...due, reason: { _tag: "unconfirmed" } },
+    },
   ],
   [
     "a stop done leaves the machine to prepare again",
@@ -907,7 +996,7 @@ const factsWritten: readonly Write[] = [
     { state: "made.observing", desired: "stopped", ...sizes },
   ],
   [
-    "a step lost is decided afresh, and says nothing",
+    "a VM start lost is decided afresh, and says nothing",
     rowAt("made.stepping.starting"),
     gone,
     { state: "made.observing" },
@@ -953,10 +1042,10 @@ const factsWritten: readonly Write[] = [
     "stop",
   ],
   [
-    "a wish to run leaves the machine to prepare, and clears what failed",
+    "a wish to run clears the error but keeps preparation until a stopped read",
     rowAt("made.failed", { error: earlier, ...prepared }),
     ask("running"),
-    { state: "made.observing", prepared: false, error: undefined },
+    { state: "made.checkingStart", error: undefined },
   ],
   [
     "any other wish keeps what is prepared",
@@ -991,6 +1080,7 @@ const madeFrom = (desired: Wish) =>
 
 const representatives: readonly MachineEvent[] = [
   ...wishes.map(ask),
+  retry,
   removal,
   resizing,
   ...seens.map((seen) => read(seen)),
@@ -1080,7 +1170,7 @@ describe("the chart", () => {
       });
     });
 
-    expect(table).toHaveLength(machineChart.leaves.length * 8);
+    expect(table).toHaveLength(machineChart.leaves.length * edgesEvents.length);
     expect(table.filter(({ chart, named }) => chart !== named)).toStrictEqual(
       []
     );
@@ -1155,7 +1245,7 @@ describe("the chart", () => {
 
   it("reaches every leaf, with these events from a create", () => {
     const adjacency = getAdjacencyMap(machine, {
-      input: facts(),
+      input: facts({ startup: due }),
       events: [...representatives],
       serializeState: ({ value, context }) =>
         JSON.stringify({

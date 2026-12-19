@@ -255,32 +255,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a child gets its own identity and build, never runs the parent's start hook, and stays private even by machine ID",
+    "a child gets its own identity and build and stays private even by machine ID",
     () =>
       Effect.gen(function* () {
         const { client, host, dir, store, url } = yield* withClient();
-        const starts = path.join(dir, "starts");
         const runs = path.join(dir, "runs");
         const identity = 'cat "$CLANKERBOX_ROOT/var/lib/clankerbox/machine-id"';
-        yield* seed(client, {
-          ...web,
-          build: {
-            script: [
-              "#!/bin/sh",
-              `${identity} >>"${runs}"`,
-              'mkdir -p "$CLANKERBOX_ROOT/etc/clankerbox"',
-              `printf '#!/bin/sh\\necho start >>"%s"\\n' "${starts}" >"$CLANKERBOX_ROOT/etc/clankerbox/start"`,
-              'chmod 755 "$CLANKERBOX_ROOT/etc/clankerbox/start"',
-            ].join("\n"),
-          },
-        });
+        const build = { script: `#!/bin/sh\n${identity} >>"${runs}"\n` };
+        yield* seed(client, { ...web, build });
         const asking = yield* clientOf(url, { noWait: true });
         const saving = host.fake.holdNext("publish");
 
-        const op = yield* asking.createSnapshot({
-          ...child,
-          build: { script: `#!/bin/sh\n${identity} >>"${runs}"\n` },
-        });
+        const op = yield* asking.createSnapshot({ ...child, build });
 
         yield* saving.entered;
         const [builder] = yield* store.machines;
@@ -293,6 +279,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* Effect.flip(client.getMachine({ id })),
           yield* Effect.flip(client.stopMachine({ id })),
           yield* Effect.flip(client.startMachine({ id })),
+          yield* Effect.flip(client.retryMachine({ id })),
           yield* Effect.flip(client.resizeMachine({ id, ...doubled })),
           yield* Effect.flip(sessionAt(url, id)),
         ]) {
@@ -300,7 +287,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         }
 
         expect(yield* client.deleteMachine({ id })).toBe("absent");
-        expect(yield* exists(starts)).toBe(false);
         const removing = host.fake.holdNext("delete");
         yield* saving.release;
         yield* removing.entered;
@@ -314,8 +300,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(
           (yield* client.getSnapshot({ id: "child" })).current
         ).toMatchObject({ ...standard, platform: "linux", origin: parent });
-        yield* client.createMachine({ ...request, snapshot: "child" });
-        expect(yield* read(starts)).toBe("start\n");
         const identities = (yield* read(runs)).trim().split("\n");
         expect(identities).toStrictEqual([expect.any(String), id]);
         expect(identities[0]).not.toBe(id);
@@ -684,6 +668,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const hooks = "web";
         yield* client.saveHooks({
           name: hooks,
+          ready: {
+            argv: [
+              "/bin/sh",
+              "-ec",
+              'echo "$CBX_LEAVE" >&2; exec /bin/sleep 60',
+            ],
+            timeoutSeconds: 1,
+          },
           beforeStop: {
             argv: ["/bin/sh", "-ec", 'echo "$CBX_LEAVE" >&2; exit 1'],
             timeoutSeconds: 5,
@@ -693,6 +685,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { machine: made } = yield* client.createMachine({
           ...request,
           hooks,
+          env: { CBX_LEAVE: credential },
+        });
+
+        expect(made.startup).toStrictEqual({
+          _tag: "notReady",
+          hook: "ready",
+          reason: { _tag: "deadline", timeoutSeconds: 1 },
         });
 
         expect(yield* read(path.join(host.fake.root(made.id)!, "marker"))).toBe(
@@ -721,6 +720,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           error,
           ended,
           timeout,
+          made,
           stopped,
           unconfirmed,
           save,

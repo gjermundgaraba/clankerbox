@@ -9,6 +9,8 @@ import {
   Name,
   NotFound,
   RuntimeName,
+  ScriptFailure,
+  StartupHook,
   Sizes,
   Unasked,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -108,7 +110,7 @@ export const Resize = Schema.Struct({
 export const Operations = {
   machine: Schema.Union([
     Schema.Struct(
-      operationFields("machine", ["make", "start", "stop", "remove"])
+      operationFields("machine", ["make", "start", "startup", "stop", "remove"])
     ),
     Resize,
   ]),
@@ -140,12 +142,18 @@ const made = {
   error: UndefinedFromNull(Schema.fromJsonString(HostError)),
 };
 
+const StartupCursor = Schema.Struct({
+  remaining: Schema.NonEmptyArray(StartupHook),
+  reason: Schema.optionalKey(ScriptFailure),
+});
+
 export const Facts = Schema.Struct({
   ...made,
   handle: UndefinedFromNull(Handle),
   runtime: RuntimeName,
   labels: UndefinedFromNull(Schema.fromJsonString(Labels)),
   hooks: UndefinedFromNull(Name),
+  startup: UndefinedFromNull(Schema.fromJsonString(StartupCursor)),
   desired: Desired.pick(["running", "stopped"]),
   prepared: Schema.BooleanFromBit,
   resize: UndefinedFromNull(Schema.fromJsonString(Sizes)),
@@ -210,6 +218,7 @@ export interface Placement {
 export type Submission =
   | {
       readonly command: "create";
+      readonly env?: OperationEnv;
       readonly row: MachineRow;
       readonly read: Read;
       readonly untried?: readonly string[];
@@ -220,7 +229,7 @@ export type Submission =
       readonly env?: OperationEnv;
       readonly event: Extract<
         MachineEvent,
-        { readonly type: "ask" | "resize" | "delete" }
+        { readonly type: "ask" | "resize" | "delete" | "retry" }
       >;
     };
 
@@ -299,6 +308,10 @@ export interface Interface {
   readonly getHooks: (
     name: string
   ) => Effect.Effect<Hooks, NotFound | Internal>;
+  readonly startupCommand: (
+    op: OperationOn<"machine">,
+    hook: StartupHook
+  ) => Effect.Effect<Extract<Step, { _tag: "startup" }>["command"], Internal>;
   readonly leaveHook: (
     op: OperationOn<"machine">
   ) => Effect.Effect<Extract<Step, { _tag: "stop" }>["hook"], Internal>;

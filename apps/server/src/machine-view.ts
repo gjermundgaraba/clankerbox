@@ -61,6 +61,38 @@ export const phaseShown = (
   return seen === "unknown" && phase !== "failed" ? "waiting" : phase;
 };
 
+const startupOf = (
+  { startup, prepared, state, desired }: MachineRow,
+  seen: MachineState | undefined
+): Pick<Machine, "startup"> => {
+  const stage = machineChart.stageOf(state);
+
+  if (stage !== "made" && stage !== "making") {
+    return {};
+  }
+
+  if (startup !== undefined) {
+    const {
+      remaining: [hook],
+      reason,
+    } = startup;
+
+    return {
+      startup:
+        reason === undefined
+          ? { _tag: "pending", hook }
+          : { _tag: "notReady", hook, reason },
+    };
+  }
+
+  return seen === "running" &&
+    desired === "running" &&
+    prepared &&
+    machineChart.phaseOf(state) === "settled"
+    ? { startup: { _tag: "ready" } }
+    : {};
+};
+
 export const machineOf = (found: MachineRow, seen?: MachineState): Machine => ({
   id: found.name,
   runtime: found.runtime,
@@ -73,9 +105,25 @@ export const machineOf = (found: MachineRow, seen?: MachineState): Machine => ({
   state: seen ?? "unknown",
   desired: desiredOf(found),
   phase: phaseShown(found, seen),
+  ...startupOf(found, seen),
   ...(found.hooks === undefined ? {} : { hooks: found.hooks }),
   ...(found.labels === undefined ? {} : { labels: found.labels }),
   ...(found.error === undefined ? {} : { error: found.error }),
   boots: found.boots,
   ...(found.unasked === undefined ? {} : { unasked: found.unasked }),
 });
+
+export const observedMachine = (
+  before: MachineRow,
+  seen: MachineState,
+  current: MachineRow
+) =>
+  machineOf(
+    current,
+    before.instance === current.instance &&
+      before.state === current.state &&
+      before.boots === current.boots &&
+      before.desired === current.desired
+      ? seen
+      : "unknown"
+  );

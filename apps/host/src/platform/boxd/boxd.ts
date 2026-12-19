@@ -17,7 +17,13 @@ import {
   Semaphore,
 } from "effect";
 
-import { Handle, Runtime, missingCopy, timeoutFail } from "../../runtime.ts";
+import {
+  Handle,
+  Runtime,
+  missingCopy,
+  notRunning,
+  timeoutFail,
+} from "../../runtime.ts";
 import type {
   Identity,
   Interface,
@@ -232,11 +238,8 @@ export const make = Effect.fnUntraced(function* (api: Api.Api, host: Host) {
       )
     );
 
-  const ready = Effect.fnUntraced(function* (machine: Target, expected: Sizes) {
-    const vm = yield* waitFor(machine, "running");
+  const guestReady = Effect.fnUntraced(function* (vm: Api.Vm, expected: Sizes) {
     yield* verifySize(vm, expected);
-    yield* protectedVm(vm);
-    yield* api.check(vm.id);
     yield* Exec.ready(api.open, vm.id).pipe(
       Effect.retry(poll),
       timeoutFail(
@@ -244,6 +247,13 @@ export const make = Effect.fnUntraced(function* (api: Api.Api, host: Host) {
         () => new GuestUnavailable({ reason: "not-ready" })
       )
     );
+  });
+
+  const ready = Effect.fnUntraced(function* (machine: Target, expected: Sizes) {
+    const vm = yield* waitFor(machine, "running");
+    yield* protectedVm(vm);
+    yield* api.check(vm.id);
+    yield* guestReady(vm, expected);
   });
 
   const start = Effect.fnUntraced(function* (
@@ -261,6 +271,16 @@ export const make = Effect.fnUntraced(function* (api: Api.Api, host: Host) {
     }
 
     yield* ready(machine, expected ?? vm);
+  });
+
+  const prepareRunning = Effect.fnUntraced(function* (machine: Sized) {
+    const vm = yield* checked(machine);
+
+    if (vm.state !== "running") {
+      return yield* notRunning(machine, vm.state);
+    }
+
+    yield* guestReady(vm, machine);
   });
 
   const stop = Effect.fnUntraced(function* (machine: Target) {
@@ -389,6 +409,7 @@ export const make = Effect.fnUntraced(function* (api: Api.Api, host: Host) {
       Effect.map(api.quota, (quota) => [{ resource: "machines", ...quota }]),
     make: (machine, origin) => exclusive(machine, fork(machine, origin)),
     start: (machine) => exclusive(machine, start(machine)),
+    prepareRunning: (machine) => exclusive(machine, prepareRunning(machine)),
     stop: (machine) => exclusive(machine, stop(machine)),
     resize: (machine, to) => exclusive(machine, resize(machine, to)),
     sizes: (machine) => Effect.map(held.machine(machine), sizesOf),

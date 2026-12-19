@@ -25,11 +25,9 @@ import { runPrivate } from "../src/exec.ts";
 import {
   identityScript,
   newIdentity,
-  prepare as prepareGuest,
   prepareBase,
   rotate,
   rotateScript,
-  startScript,
   runBuild,
 } from "../src/guest.ts";
 import { furnish, writeStubs } from "./fake-runtime.ts";
@@ -58,13 +56,7 @@ const prepare = (
   Effect.map(
     outputOf(
       "/bin/sh",
-      [
-        "-c",
-        `${identityScript}\n${rotateScript}\n${startScript}`,
-        "prepare",
-        instance,
-        "dev",
-      ],
+      ["-c", `${identityScript}\n${rotateScript}`, "prepare", instance, "dev"],
       {
         env: { CLANKERBOX_ROOT: where.root, PATH: "/nowhere" },
         extendEnv: true,
@@ -157,7 +149,7 @@ const builder = Effect.tap(based, ({ guest, machine }) =>
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "build and shutdown inputs stay off the runtime command line and disk while running",
+    "build and hook inputs stay off the runtime command line and disk while running",
     () =>
       Effect.gen(function* () {
         const { runtime, machine, fake } = yield* based;
@@ -184,7 +176,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* runBuild(recording, machine, "build", { script }, env);
         yield* rotate(recording, machine);
         yield* newIdentity(recording, machine);
-        yield* prepareGuest(recording, machine);
+        yield* runPrivate(
+          recording,
+          machine,
+          "ready",
+          {
+            argv: [
+              "/bin/sh",
+              "-ec",
+              'test -n "$CLANKERMUX_SOCKET"; test ! -S "$CLANKERMUX_SOCKET"; test "$USER" = admin; test "$PWD" = "$HOME"; test -n "$TOKEN"',
+              "private-ready",
+            ],
+            env,
+          },
+          10
+        );
         yield* runPrivate(
           recording,
           machine,
@@ -355,7 +361,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ]);
 
         yield* prepareBase(guest, machine);
-        yield* prepareGuest(guest, machine);
         expect(
           yield* Effect.all([
             readFile(path.join(root, "etc/passwd")),
@@ -392,17 +397,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a new instance reseeds, writes the machine ID and the instance, and runs start",
+    "a new instance reseeds and writes the machine ID and the instance",
     () =>
       Effect.gen(function* () {
         const where = yield* guestFiles();
         const seed = seedOf();
-
-        yield* hook(
-          where.root,
-          "start",
-          `cat "$CLANKERBOX_ROOT/var/lib/clankerbox/machine-id" >"$CLANKERBOX_ROOT/started"`
-        );
 
         const { code, output } = yield* prepare(where, "aaaa1111", seed);
 
@@ -419,7 +418,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* read(where.root, "var/lib/clankerbox/instance")).toBe(
           "aaaa1111\n"
         );
-        expect(yield* read(where.root, "started")).toBe("dev\n");
       })
   );
 
@@ -522,23 +520,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "rotation changes the seed and keys, and subsequent starts reuse them",
+    "rotation supplies a fresh seed and verification preserves the new host key",
     () =>
       Effect.gen(function* () {
         const { guest, fake, machine } = yield* based;
         const root = fake.root(machine.name) ?? "";
 
         yield* withHostKeys(root);
-        yield* hook(root, "start", `echo start >>"$CLANKERBOX_ROOT/starts"`);
         yield* rotate(guest, machine);
 
         const key = "etc/ssh/ssh_host_ed25519_key.pub";
         const minted = yield* read(root, key);
-        yield* prepareGuest(guest, machine);
-        yield* prepareGuest(guest, machine);
+        yield* guest.verify(machine);
 
         expect(yield* read(root, "dev/random")).toMatch(/^[0-9a-f]{128}$/u);
-        expect(yield* read(root, "starts")).toBe("start\nstart\n");
         expect(yield* read(root, key)).toBe(minted);
       })
   );
@@ -592,19 +587,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
         expect(error.message).toContain(`${machine.name}\n${machine.instance}`);
       })
-  );
-
-  it.effect("a failing start fails preparation with its output", () =>
-    Effect.gen(function* () {
-      const where = yield* guestFiles();
-
-      yield* hook(where.root, "start", `echo "hook failed"; exit 2`);
-
-      const { code, output } = yield* prepare(where, "aaaa1111");
-
-      expect(code).toBe(2);
-      expect(output).toContain("hook failed");
-    })
   );
 
   it.effect(

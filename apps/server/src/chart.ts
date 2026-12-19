@@ -326,7 +326,9 @@ export const advancing =
     }>,
     chart: Chart<S, L, E, K>
   ) =>
-  (name: string, event: E) =>
+  (name: string, event: E, expectedState?: L) =>
     store.advance(chart.resource, name, (found, op) =>
-      applied(chart, found, event, op)
+      expectedState !== undefined && expectedState !== found.state
+        ? { next: found, finish: false }
+        : applied(chart, found, event, op)
     );

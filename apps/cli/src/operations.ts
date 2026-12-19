@@ -7,6 +7,7 @@ import { Schema } from "effect";
 import { Argument, Command } from "effect/cli";
 
 import { clientFlags, mutationFlags, printResource, table } from "./command.ts";
+import { startupText } from "./machines/view.ts";
 
 const operationView = {
   encode: Schema.encodeSync(OperationResult),
@@ -21,6 +22,7 @@ const operationView = {
             ...(op.machine.hooks === undefined
               ? []
               : [["HOOKS", op.machine.hooks]]),
+            ["STARTUP", startupText(op.machine)],
           ]
         : [
             ["SNAPSHOT", op.name],

@@ -32,6 +32,7 @@ import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
 import { connected } from "../../src/connection.ts";
+import { runPrivate } from "../../src/exec.ts";
 import { prepareBase, rotate, runBuild } from "../../src/guest.ts";
 import * as BoatApi from "../../src/platform/boat/api.ts";
 import {
@@ -142,7 +143,7 @@ const posts = (boat: FakeBoat, route: string) =>
 
 describe("the boat runtime over fake boat", () => {
   it.live(
-    "sends no byte of a build script or its environment to boat's API",
+    "keeps build and startup inputs off boat's API",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
@@ -168,10 +169,26 @@ describe("the boat runtime over fake boat", () => {
               "utf8"
             )
           ).toBe(`${token}\n`);
+          yield* runPrivate(
+            guest,
+            machine,
+            "start",
+            {
+              argv: [
+                "/bin/sh",
+                "-ec",
+                'test -S "$CLANKERMUX_SOCKET"; test "$TOKEN" = "$(cat build-ran)"',
+                "private-start",
+              ],
+              env: { TOKEN: token },
+            },
+            10
+          );
           const observed = JSON.stringify([boat.requests, boat.calls]);
 
           expect(observed).not.toContain(token);
           expect(observed).not.toContain("private-body");
+          expect(observed).not.toContain("private-start");
         })
       ),
     30_000

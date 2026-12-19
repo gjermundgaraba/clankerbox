@@ -22,7 +22,13 @@ import type { FileSystem, Scope } from "effect";
 import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 
-import { CannotStart, Handle, missing, Runtime } from "../../runtime.ts";
+import {
+  CannotStart,
+  Handle,
+  missing,
+  notRunning,
+  Runtime,
+} from "../../runtime.ts";
 import type {
   Identity,
   Interface,
@@ -359,7 +365,7 @@ export const make = (
         }
       });
 
-    const freshPin = (machine: Target) =>
+    const pinRunning = (machine: Target) =>
       Effect.gen(function* () {
         pins.delete(machine.handle);
 
@@ -369,12 +375,21 @@ export const make = (
           pollEvery
         );
 
-        if (held !== "running") {
-          return yield* unavailable();
+        const state = readAs[held];
+
+        if (state === "missing") {
+          return yield* missing(traits.runtime, machine);
+        }
+
+        if (state !== "running") {
+          return yield* notRunning(machine, state);
         }
 
         return yield* authorize(machine);
-      }).pipe(
+      });
+
+    const freshPin = (machine: Target) =>
+      pinRunning(machine).pipe(
         Effect.mapError(
           () => new Internal({ message: "Boat's SSH connection failed" })
         )
@@ -754,6 +769,11 @@ export const make = (
 
           yield* ready(machine, "start");
         }).pipe(bounded(`start ${machine.name}`)),
+      prepareRunning: (machine) =>
+        pinRunning(machine).pipe(
+          Effect.asVoid,
+          bounded(`prepare ${machine.name}`)
+        ),
       stop: (machine) => bounded(`stop ${machine.name}`)(stopped(machine)),
       delete: (machine) =>
         Effect.gen(function* () {

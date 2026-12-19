@@ -506,8 +506,8 @@ layer(NodeServices.layer)((it) => {
             return undefined;
           }
 
-          return call.args[3] === "cbx-two-01234567"
-            ? status("stopped")
+          return call.args[3] === "cbx-dev-01234567"
+            ? unknown
             : { hangs: true };
         });
 
@@ -519,14 +519,14 @@ layer(NodeServices.layer)((it) => {
 
         const { value, waited } = yield* timed(
           runtime
-            .observe([sized({ ...machine, name: "two" }), ...hanging])
+            .observe([machine, ...hanging])
             .pipe(Effect.provide(Logger.layer([])))
         );
 
         expect(Duration.format(waited)).toBe("8s");
         expect(value).toStrictEqual(
           new Map([
-            ["two", "stopped"],
+            ["dev", "missing"],
             ...hanging.map(({ name }) => [name, "unknown"] as const),
           ])
         );

@@ -156,6 +156,7 @@ export type Deleted = "deleted" | "absent";
 type Changes =
   | "createMachine"
   | "startMachine"
+  | "retryMachine"
   | "stopMachine"
   | "resizeMachine"
   | "deleteMachine";
@@ -177,6 +178,7 @@ type Payload<N extends ServerAction> = N extends Submissions | "saveHooks"
  * it on a lost reply. Mutations are never retried.
  * Unless noWait, a build or lifecycle change waits on its own operation, not the
  * resource's current state. A failed operation fails the wait with its error.
+ * Project startup failure is a successful operation with `machine.startup._tag` of `notReady`.
  */
 export type Interface = {
   readonly [N in ServerAction]: (
@@ -623,6 +625,7 @@ export const make = (
       ),
       createMachine: submission("createMachine"),
       startMachine: submission("startMachine"),
+      retryMachine: submission("retryMachine"),
       stopMachine: submission("stopMachine"),
       resizeMachine: submission("resizeMachine"),
       createSnapshot: submission("createSnapshot"),

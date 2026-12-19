@@ -8,7 +8,7 @@ import {
   Internal,
   retryable,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { read } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { read, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { DateTime, Duration, Effect, Latch, Option, Schedule } from "effect";
 import { expect, vi } from "vite-plus/test";
 
@@ -18,11 +18,13 @@ import { doubled, expanded } from "./resources.ts";
 import {
   applying,
   at,
+  awaitFile,
   callsTo,
   clientOf,
   createHooked,
   eventually,
   leaveHook,
+  marker,
   pause,
   plane,
   request,
@@ -84,7 +86,7 @@ const unsent = (
 
     id: `unsent-${name}`,
     at: DateTime.makeUnsafe(0),
-    stoppedUnasked: new Internal({ message: "stopped unasked" }),
+    unexpectedState: new Internal({ message: "unexpected state" }),
   });
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
@@ -95,6 +97,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { planned, client, restart } = yield* killedPlane();
         const { operations } = planned.hosts[0]!;
         const { machine } = yield* client.createMachine(request);
+        yield* client.stopMachine({ id: machine.id });
         const wait = vi.spyOn(operations, "wait");
 
         const refuse = (
@@ -152,13 +155,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a create survives a hook edit and a restart mid-make; replay changes neither the machine nor the hooks",
+    "a restart mid-make keeps the selected initializer but not its inputs, even on replay",
     () =>
       Effect.gen(function* () {
-        const { client, asking, fake, restart } = yield* killedPlane();
+        const { client, asking, fake, restart, planned } = yield* killedPlane();
+        const file = path.join(planned.dir, "initialized");
         const requestId = "make";
         const hooks = "web";
-        const input = { ...request, requestId, hooks };
+
+        const input = {
+          ...request,
+          requestId,
+          hooks,
+          env: { CBX_PASS: "lost" },
+        };
 
         expect(yield* Effect.flip(client.createMachine(input))).toMatchObject({
           _tag: "NotFound",
@@ -173,7 +183,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const edit = {
           name: hooks,
           requestId: "first",
-          start: { argv: ["serve"], timeoutSeconds: 30 },
+          initialize: marker(file, "selected"),
         } as const;
 
         yield* client.saveHooks(edit);
@@ -189,7 +199,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* copying.entered;
         yield* client.saveHooks({ name: hooks });
         expect(yield* asking.createMachine(input)).toStrictEqual(pending);
-        const { client: back, rests } = yield* restart;
+        const { client: back, rests, url } = yield* restart;
+        const replay = yield* clientOf(url, { noWait: true });
+        expect((yield* replay.createMachine(input)).id).toBe(pending.id);
+        expect(
+          yield* Effect.flip(replay.createMachine({ ...input, env: {} }))
+        ).toMatchObject({ _tag: "Conflict" });
         yield* copying.release;
         yield* rests(dev);
 
@@ -197,8 +212,19 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(result).toMatchObject({
           id: pending.id,
           status: "succeeded",
-          machine: { id: dev, state: "running", hooks },
+          machine: {
+            id: dev,
+            state: "running",
+            hooks,
+            startup: {
+              _tag: "notReady",
+              hook: "initialize",
+              reason: { _tag: "inputsLost" },
+            },
+          },
         });
+        yield* back.retryMachine({ id: dev, env: { CBX_PASS: "fresh" } });
+        expect(yield* read(file)).toBe("selected:fresh\n");
         expect(
           yield* back.lookupRequest({ requestId: edit.requestId })
         ).toStrictEqual({ savedHooks: hooks });
@@ -225,6 +251,140 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* Effect.flip(back.saveHooks({ name: hooks, requestId }))
         ).toMatchObject({ _tag: "Conflict" });
         expect(counted(fake.calls, `create ${dev}`)).toBe(1);
+      })
+  );
+
+  for (const [hook, trace] of [
+    ["initialize", "initialize:first\ninitialize:\nstart:\nready:\n"],
+    ["start", "initialize:first\nstart:first\nstart:\nready:\n"],
+    ["ready", "initialize:first\nstart:first\nready:first\nready:\n"],
+  ] as const) {
+    it.effect(
+      `loss before the ${hook} checkpoint blocks that command; loss after it resumes past it`,
+      () =>
+        Effect.gen(function* () {
+          const { first, planned, asking, client, fake, restart } =
+            yield* killedPlane();
+
+          const [host] = planned.hosts;
+          const file = path.join(planned.dir, "runs");
+
+          const command = (name: string) =>
+            marker(
+              file,
+              name,
+              name === hook
+                ? ': >"$1.wait-$CBX_PASS"; while [ ! -e "$1.go-$CBX_PASS" ]; do sleep 0.05; done'
+                : ":"
+            );
+
+          yield* client.saveHooks({
+            name: "web",
+            initialize: command("initialize"),
+            start: command("start"),
+            ready: command("ready"),
+          });
+
+          const create = yield* asking.createMachine({
+            ...request,
+            hooks: "web",
+            env: { CBX_PASS: "first" },
+          });
+
+          const { id } = create.machine;
+          yield* awaitFile(`${file}.wait-first`);
+
+          const op = Option.getOrThrow(
+            yield* first.store.operationOn("machine", id)
+          );
+
+          yield* first.crash;
+          yield* write(`${file}.go-first`, "");
+          expect((yield* host!.operations.wait(op.id)).status).toBe("done");
+          const nextHost = yield* restartedHost(host!);
+
+          const second = yield* restart;
+          expect(
+            yield* second.client.followOperation({ id: create.id })
+          ).toMatchObject({
+            status: "succeeded",
+            machine: {
+              startup: {
+                _tag: "notReady",
+                hook,
+                reason: { _tag: "unconfirmed" },
+              },
+            },
+          });
+          const back = yield* clientOf(second.url, { noWait: true });
+          const retry = yield* back.retryMachine({ id, env: {} });
+          yield* awaitFile(`${file}.wait-`);
+          expect(yield* Effect.flip(back.retryMachine({ id }))).toMatchObject({
+            _tag: "Busy",
+            operationId: retry.id,
+          });
+          const reading = fake.holdNextObserve([id]);
+          yield* write(`${file}.go-`, "");
+          yield* reading.entered;
+          yield* second.crash;
+          yield* reading.release;
+          yield* restartedHost(nextHost);
+
+          const third = yield* restart;
+          expect(
+            yield* third.client.followOperation({ id: retry.id })
+          ).toMatchObject({
+            machine: { startup: { _tag: "ready" } },
+          });
+          expect(yield* read(file)).toBe(trace);
+        })
+    );
+  }
+
+  it.effect(
+    "an identical retry failure consumes permission before observation; replay recovers the frozen result",
+    () =>
+      Effect.gen(function* () {
+        const { client, asking, fake, planned, restart } = yield* killedPlane();
+        const file = path.join(planned.dir, "runs");
+
+        const id = yield* createHooked(client, {
+          name: "web",
+          ready: marker(file, "ready", '[ "$CBX_PASS" = fixed ] || exit 23'),
+        });
+
+        const input = { id, requestId: "again", env: { CBX_PASS: "accepted" } };
+        const checking = fake.holdNext("exec");
+        const retry = yield* asking.retryMachine(input);
+        yield* checking.entered;
+        const second = yield* restart;
+        const observing = fake.holdNextObserve([id]);
+        yield* checking.release;
+        yield* observing.entered;
+        yield* second.crash;
+        yield* observing.release;
+        const { client: back } = yield* restart;
+        const result = yield* back.followOperation({ id: retry.id });
+        expect(result).toMatchObject({
+          command: "retry",
+          status: "succeeded",
+          machine: {
+            startup: {
+              _tag: "notReady",
+              hook: "ready",
+              reason: { _tag: "exit", status: 23 },
+            },
+          },
+        });
+
+        const fixed = yield* back.retryMachine({
+          id,
+          env: { CBX_PASS: "fixed" },
+        });
+
+        expect(fixed.machine.startup).toStrictEqual({ _tag: "ready" });
+        expect(yield* back.retryMachine(input)).toStrictEqual(result);
+        expect(yield* read(file)).toBe("ready:\nready:accepted\nready:fixed\n");
       })
   );
 
