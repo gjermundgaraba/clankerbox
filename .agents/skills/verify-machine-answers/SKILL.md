@@ -235,7 +235,7 @@ Each model part stands for this code:
 | `Wants`                          | `machine-chart.ts` `wants`, for a cut and for a failure                    |
 | `Decide`                         | `machine-chart.ts` `read`; `machines.ts` `looking`; `chart.ts` `advancing` discards a read if the leaf changed before the write |
 | `Create`                         | `apps/server/src/machines.ts` `plan`, `store.submit`, `store.acceptBuild`                |
-| `Request`                        | `machine-chart.ts` `ask`, `retry`, `delete`; `commands.ts` `commandOn`; `store.submit` |
+| `Request`                        | `machine-chart.ts` `ask`, `retry`, `delete`; `commands.ts` `admission`, `commandOn`; `store.submit` |
 | `Read`                           | `machine-view.ts` `stateOf`                                                |
 | `Send`, `Cut`, `Delivery` | `apps/server/src/operations.ts` `poll`, `steps.ts` `machineStep` |
 | `Collect`                        | `machine-chart.ts` `reported`, `lost`; `machines.ts` `following`; `operations.ts` `poll`, `collect`; `store.advance` |
