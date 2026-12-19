@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { StatementSync } from "node:sqlite";
 
@@ -6,6 +6,7 @@ import {
   Conflict,
   MachineOperation,
   Busy,
+  HoldLost,
   Unsizable,
   Internal,
   HostError,
@@ -38,7 +39,14 @@ import type { Scope } from "effect";
 
 import { buildStep, previous, isBuild } from "../builds.ts";
 import { applied } from "../chart.ts";
-import { commandOn, outcomeOf, startupFor } from "../commands.ts";
+import {
+  admission,
+  commandOn,
+  holdLost,
+  outcomeOf,
+  startupFor,
+} from "../commands.ts";
+import type { Intent } from "../commands.ts";
 import { copyChart } from "../copy-chart.ts";
 import type { MachineRow, Read } from "../machine-chart.ts";
 import { machineChart } from "../machine-chart.ts";
@@ -69,8 +77,10 @@ import type {
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_7f;
+export const applicationId = 0x63_62_78_80;
 
+const lifetimeSeconds = 180;
+const holdLifetime = Duration.toMillis(Duration.seconds(lifetimeSeconds));
 const receiptLifetime = Duration.toMillis(Duration.days(7));
 const keyBytes = 32;
 const expiryBatch = 32;
@@ -120,6 +130,13 @@ const schema = `CREATE TABLE hook_sets (
     unasked TEXT
   ) STRICT;
   CREATE INDEX machines_by_host ON machines(host);
+  CREATE TABLE holds (
+    id TEXT PRIMARY KEY,
+    machine TEXT NOT NULL REFERENCES machines(name) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX machine_holds ON holds(machine,expires_at);
+  CREATE INDEX hold_expiry ON holds(expires_at);
   CREATE TABLE selected_hooks (
     machine TEXT PRIMARY KEY REFERENCES machines(name) ON DELETE CASCADE,
     definition TEXT NOT NULL,
@@ -563,6 +580,28 @@ export const open = (
       "SELECT name,instance,handle,cpu,memory_mib,reserved_mib,disk_gib,state FROM machines WHERE host=? AND name<>?"
     );
 
+    const insertHold = yield* prepare(
+      "INSERT INTO holds(id,machine,expires_at) VALUES(?,?,?)"
+    );
+
+    const extendHold = yield* prepare(
+      "UPDATE holds SET expires_at=? WHERE id=? AND machine=? AND expires_at>?"
+    );
+
+    const liveHold = yield* prepare(
+      "SELECT 1 FROM holds WHERE id=? AND machine=? AND expires_at>?"
+    );
+
+    const releaseHold = yield* prepare(
+      "DELETE FROM holds WHERE id=? AND machine=?"
+    );
+
+    const revokeHolds = yield* prepare("DELETE FROM holds WHERE machine=?");
+
+    const forgetHolds = yield* prepare(
+      "DELETE FROM holds WHERE id IN (SELECT id FROM holds WHERE expires_at<=? ORDER BY expires_at LIMIT ?)"
+    );
+
     const selectMachines = yield* prepare(
       "SELECT * FROM machines ORDER BY created_at, name"
     );
@@ -804,6 +843,10 @@ export const open = (
       )(raiseSequence.get());
 
       insertOperation.run(operationColumns({ ...operation, sequence: last }));
+
+      if (operation.kind === "stop") {
+        revokeHolds.run(operation.name);
+      }
     };
 
     const environments = new Map<string, OperationEnv>();
@@ -1231,6 +1274,19 @@ export const open = (
       return created;
     };
 
+    const admit = (name: string, intent: Intent) => {
+      const raw = selectMachine.get(name);
+
+      return admission(
+        name,
+        raw === undefined ? undefined : rowOf(raw),
+        Schema.decodeUnknownSync(Schema.UndefinedOr(Schema.String))(
+          currentCommand.get(name)?.["id"]
+        ),
+        intent
+      );
+    };
+
     const store: Interface = {
       watch: (resource, name) =>
         Effect.map(PubSub.subscribe(written), (writes) =>
@@ -1259,6 +1315,45 @@ export const open = (
       ),
       findCommand: (id) =>
         sql("read command", () => Option.fromNullishOr(commandById(id))),
+      holdMachine: Effect.fn("Store.holdMachine")(function* ({ id, viewer }) {
+        const result = yield* transaction(db, "reserve machine", () => {
+          const row = admit(id, viewer === true ? "viewer" : "hold");
+
+          if (row instanceof NotFound || row instanceof Busy) {
+            return Result.fail(row);
+          }
+
+          const holdId = randomUUID();
+          insertHold.run(
+            holdId,
+            id,
+            clock.currentTimeMillisUnsafe() + holdLifetime
+          );
+
+          return Result.succeed({ holdId, lifetimeSeconds });
+        });
+
+        return yield* Effect.fromResult(result);
+      }),
+      renewHold: Effect.fn("Store.renewHold")(function* ({ id, holdId }) {
+        const updated = yield* transaction(db, "renew hold", () => {
+          const now = clock.currentTimeMillisUnsafe();
+
+          return extendHold.run(now + holdLifetime, holdId, id, now);
+        });
+
+        if (updated.changes === 0) {
+          return yield* holdLost(id);
+        }
+
+        return { lifetimeSeconds };
+      }),
+      releaseHold: ({ id, holdId }) =>
+        sql("release hold", () => {
+          releaseHold.run(holdId, id);
+
+          return null;
+        }),
       submit: Effect.fn("Store.submit")(function* (identity, submission) {
         const { requestId, original, id } = identity;
         const { command } = submission;
@@ -1302,30 +1397,47 @@ export const open = (
               commit.push(() => placements.set(name, { untried }));
             }
           } else {
-            const raw = selectMachine.get(name);
+            const { hold } = submission;
+
+            if (
+              hold !== undefined &&
+              liveHold.get(
+                hold.holdId,
+                name,
+                clock.currentTimeMillisUnsafe()
+              ) === undefined
+            ) {
+              return hold.lost();
+            }
+
+            const row = admit(name, command);
+
+            if (row instanceof NotFound || row instanceof Busy) {
+              return row;
+            }
 
             const decision = commandOn(
               submission,
-              raw === undefined ? undefined : rowOf(raw),
-              Schema.decodeUnknownSync(Schema.UndefinedOr(Schema.String))(
-                currentCommand.get(name)?.["id"]
-              ),
+              row,
               (hook) =>
                 decodeHooks(selectedDefinition.get(name)?.["definition"])[
                   hook
                 ] !== undefined
             );
 
-            if (
-              decision instanceof Conflict ||
-              decision instanceof NotFound ||
-              decision instanceof Busy ||
-              decision instanceof Unsizable
-            ) {
+            if (decision instanceof Conflict || decision instanceof Unsizable) {
               return decision;
             }
 
             next = decision;
+
+            if (
+              command === "stop" ||
+              command === "resize" ||
+              command === "delete"
+            ) {
+              revokeHolds.run(name);
+            }
 
             if (command === "stop" || command === "resize") {
               clearStop.run(name);
@@ -1363,6 +1475,7 @@ export const open = (
           result instanceof Conflict ||
           result instanceof NotFound ||
           result instanceof Busy ||
+          result instanceof HoldLost ||
           result instanceof Unsizable
         ) {
           return yield* result;
@@ -1529,12 +1642,14 @@ export const open = (
           deleteExpired.run(DateTime.formatIso(before))
         );
 
-        const full = sql("expire operation receipts", () => {
+        const full = sql("expire receipts and holds", () => {
+          const holds = forgetHolds.run(now, expiryBatch);
           const builds = forget.run(now, expiryBatch);
           const commands = forgetCommands.run(now, expiryBatch);
           const hooks = forgetHooks.run(now, expiryBatch);
 
           return (
+            holds.changes === expiryBatch ||
             builds.changes === expiryBatch ||
             commands.changes === expiryBatch ||
             hooks.changes === expiryBatch

@@ -16,6 +16,8 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Conflict,
+  Declared,
+  HoldLost,
   Busy,
   Unsizable,
   Transfer,
@@ -215,7 +217,7 @@ export interface Placement {
   readonly builder?: Builder;
 }
 
-export type Submission =
+export type Submission<E extends HoldLost = HoldLost> =
   | {
       readonly command: "create";
       readonly env?: OperationEnv;
@@ -226,6 +228,7 @@ export type Submission =
   | {
       readonly command: Exclude<MachineOperation["command"], "create">;
       readonly name: string;
+      readonly hold?: HoldCheck<E>;
       readonly env?: OperationEnv;
       readonly event: Extract<
         MachineEvent,
@@ -285,6 +288,15 @@ export type AdvanceOf<R, K extends Lease["resource"]> = (
   decide: Decide<R, K>
 ) => Effect.Effect<Advanced<R>, Internal>;
 
+export interface HoldCheck<E extends HoldLost> {
+  readonly holdId: string;
+  readonly lost: () => E;
+}
+
+type HoldAction<N extends "holdMachine" | "renewHold" | "releaseHold"> = (
+  input: (typeof actionsByName)[N]["input"]["Type"]
+) => Effect.Effect<(typeof actionsByName)[N]["success"]["Type"], Declared<N>>;
+
 export interface Interface {
   readonly watch: (
     resource: Watched,
@@ -317,12 +329,15 @@ export interface Interface {
   ) => Effect.Effect<Extract<Step, { _tag: "stop" }>["hook"], Internal>;
   readonly placement: (name: string) => Placement | undefined;
   readonly fingerprint: (input: string) => string;
-  readonly submit: (
+  readonly holdMachine: HoldAction<"holdMachine">;
+  readonly renewHold: HoldAction<"renewHold">;
+  readonly releaseHold: HoldAction<"releaseHold">;
+  readonly submit: <E extends HoldLost = never>(
     identity: CommandIdentity,
-    submission: Submission
+    submission: Submission<E>
   ) => Effect.Effect<
     MachineOperation,
-    Conflict | Busy | NotFound | Unsizable | Internal
+    Conflict | Busy | NotFound | Unsizable | Internal | NoInfer<E>
   >;
   readonly findCommand: (
     id: string

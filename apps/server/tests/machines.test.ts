@@ -14,7 +14,7 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { testTls } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
-import { Duration, Effect, Fiber, Option, Result } from "effect";
+import { Duration, Effect, Exit, Fiber, Option, Result } from "effect";
 import { expect } from "vite-plus/test";
 
 import { standard, doubled } from "./resources.ts";
@@ -284,6 +284,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { id } = op.machine;
         yield* awaitFile(entered);
         expect((yield* client.getMachine({ id })).state).toBe("running");
+        expect(
+          yield* Effect.flip(client.holdMachine({ id, viewer: true }))
+        ).toMatchObject({ _tag: "Busy" });
         expect(yield* Effect.flip(sessionAt(url, id))).toMatchObject({
           _tag: "NotMade",
         });
@@ -298,6 +301,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           script: "preparation",
         });
         yield* eventually(row(id), ({ state }) => state === "undone");
+        expect(yield* Effect.flip(client.holdMachine({ id }))).toMatchObject({
+          _tag: "NotFound",
+        });
         const failed = yield* client.getOperation({ id: op.id });
         expect(failed).not.toHaveProperty("machine.startup");
         expect(yield* exists(left)).toBe(false);
@@ -337,6 +343,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             "pending"
           );
 
+          expect(yield* Effect.flip(client.holdMachine({ id }))).toMatchObject({
+            _tag: "Busy",
+            operationId: op.id,
+          });
+          const { holdId } = yield* client.holdMachine({ id, viewer: true });
+
           const session = yield* sessionAt(url, id).pipe(
             Effect.timeout("5 seconds")
           );
@@ -348,6 +360,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               stderr: () => Effect.void,
             })
           ).toStrictEqual({ _tag: "Exited", code: 0 });
+          yield* client.releaseHold({ id, holdId });
         }
 
         expect(yield* client.followOperation({ id: op.id })).toMatchObject({
@@ -471,6 +484,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           hook: "initialize",
           reason: { _tag: "exit", status: 23 },
         });
+        expect(
+          yield* client.withMachine({ id }, (outer) =>
+            client.withMachine({ id }, (inner) =>
+              Effect.succeed([outer.startup, inner.startup])
+            )
+          )
+        ).toStrictEqual([startup, startup]);
         yield* client.saveHooks({ name, ready: marker(file, "too-early") });
         fake.calls.length = 0;
         expect(
@@ -1214,7 +1234,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* client.stopMachine({ id });
         const boot = fake.holdNext("start");
-        const input = { id, requestId: "resume" };
+        const { holdId } = yield* client.holdMachine({ id });
+        const other = yield* client.holdMachine({ id });
+        const input = { id, requestId: "resume", holdId };
         const accepted = yield* asking.startMachine(input);
         yield* boot.entered;
         expect(yield* Effect.flip(asking.stopMachine({ id }))).toMatchObject({
@@ -1230,12 +1252,34 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* Effect.flip(asking.deleteMachine({ id }))).toMatchObject({
           _tag: "Busy",
         });
-        expect(yield* Effect.flip(asking.stopMachine(input))).toMatchObject({
+        expect(
+          yield* Effect.flip(
+            asking.stopMachine({ id, requestId: input.requestId })
+          )
+        ).toMatchObject({
           _tag: "Conflict",
         });
+        yield* client.renewHold({ id, holdId });
         yield* boot.release;
         const completed = yield* client.startMachine(input);
-        yield* client.stopMachine({ id });
+        const stop = client.stopMachine({ id, requestId: "displace" });
+        yield* stop;
+        expect(
+          yield* Effect.flip(client.renewHold({ id, holdId }))
+        ).toMatchObject({ _tag: "HoldLost" });
+        expect(
+          yield* Effect.flip(client.startMachine({ id, holdId: other.holdId }))
+        ).toMatchObject({ _tag: "HoldLost" });
+        expect(yield* client.startMachine(input)).toStrictEqual(completed);
+        expect(
+          yield* Effect.flip(
+            client.startMachine({ ...input, holdId: other.holdId })
+          )
+        ).toMatchObject({ _tag: "Conflict" });
+        const next = yield* client.holdMachine({ id });
+        yield* stop;
+        yield* client.renewHold({ id, holdId: next.holdId });
+        expect(fake.machines.get(id)?.state).toBe("stopped");
         expect(
           yield* client.lookupRequest({ requestId: input.requestId })
         ).toStrictEqual(completed);
@@ -1246,6 +1290,79 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
       })
   );
+
+  it.effect(
+    "interrupting a held wake leaves one accepted start recoverable by request ID",
+    () =>
+      Effect.gen(function* () {
+        const { client, asking, fake } = yield* served();
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        yield* client.stopMachine({ id });
+        const requestId = "wake";
+        const boot = fake.holdNext("start");
+
+        const caller = yield* Effect.forkChild(
+          asking.withMachine({ id, requestId }, () => Effect.void)
+        );
+
+        yield* boot.entered;
+        yield* Fiber.interrupt(caller);
+        expect(Exit.hasInterrupts(yield* Fiber.await(caller))).toBe(true);
+        const receipt = yield* client.lookupRequest({ requestId });
+        expect(receipt).toMatchObject({ command: "start", status: "pending" });
+        yield* boot.release;
+
+        if ("id" in receipt) {
+          expect(
+            yield* client.followOperation({ id: receipt.id })
+          ).toMatchObject({
+            status: "succeeded",
+            machine: { id, state: "running" },
+          });
+        }
+
+        expect(
+          fake.calls.filter((call) => call === `start ${id}`)
+        ).toHaveLength(1);
+      })
+  );
+
+  it.effect(
+    "a passive stop revokes prior holds at lease time and refuses new ones until it rests",
+    () =>
+      Effect.gen(function* () {
+        const { client, fake, rests } = yield* served({
+          recheck: Duration.millis(100),
+        });
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        yield* client.stopMachine({ id });
+        const sweep = fake.holdNextObserve([id]);
+        const stop = fake.holdNext("stop");
+        turned(fake, id, "running");
+        yield* sweep.entered;
+        const { holdId } = yield* client.holdMachine({ id });
+        yield* sweep.release;
+        yield* stop.entered;
+        expect(
+          yield* Effect.flip(client.renewHold({ id, holdId }))
+        ).toMatchObject({ _tag: "HoldLost" });
+        expect(
+          yield* Effect.flip(client.holdMachine({ id, viewer: true }))
+        ).toMatchObject({ _tag: "Busy" });
+        yield* stop.release;
+        yield* rests(id);
+        yield* client.holdMachine({ id });
+      })
+  );
+
   it.effect("a stop and start keep the same instance", () =>
     Effect.gen(function* () {
       const { client, row } = yield* served();
@@ -2183,10 +2300,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* client.stopMachine({ id: dev });
         fake.calls.length = 0;
 
+        const { holdId } = yield* client.holdMachine({ id: dev });
+
         const { machine: resized } = yield* client.resizeMachine({
           id: dev,
           ...doubled,
         });
+
+        expect(
+          yield* Effect.flip(client.renewHold({ id: dev, holdId }))
+        ).toMatchObject({ _tag: "HoldLost" });
 
         expect(sizesOf(resized)).toStrictEqual([4, 8192, 80]);
         expect(at(resized)).toStrictEqual(["stopped", "stopped", "settled"]);

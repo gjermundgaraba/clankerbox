@@ -24,6 +24,7 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Answered,
+  HoldLost,
   Declared,
   ListFilter,
   Machine,
@@ -57,6 +58,7 @@ import {
 } from "./builds.ts";
 import type { BuildRequest } from "./builds.ts";
 import { advancing, applied } from "./chart.ts";
+import { holdLost } from "./commands.ts";
 import type { CopyRow } from "./copy-chart.ts";
 import { copyChart } from "./copy-chart.ts";
 import { driver, hold, recording } from "./driver.ts";
@@ -80,6 +82,7 @@ import type {
   Interface as StoreInterface,
   OperationOn,
   Submission,
+  HoldCheck,
 } from "./store.ts";
 
 export interface Settings {
@@ -808,10 +811,10 @@ export const make = (
       return { created, first, untried };
     });
 
-    const submit = (
+    const submit = <E extends HoldLost = never>(
       requestId: string,
       original: string,
-      submission: Submission
+      submission: Submission<E>
     ) => {
       const id = newId();
 
@@ -1001,13 +1004,14 @@ export const make = (
         );
     });
 
-    const change = (
+    const change = <E extends HoldLost = never>(
       command: "start" | "stop" | "resize" | "delete" | "retry",
       { id: name, requestId, env }: Request<"stopMachine">,
       event: Extract<
         MachineEvent,
         { type: "ask" | "delete" | "resize" | "retry" }
-      >
+      >,
+      guard?: HoldCheck<E>
     ) =>
       submit(
         requestId,
@@ -1019,9 +1023,16 @@ export const make = (
               ? [event.sizes.cpu, event.sizes.memoryMiB, event.sizes.diskGiB]
               : null,
             sortedPairs(env ?? {}),
+            guard?.holdId,
           ])
         ),
-        { command, name, event, ...(env === undefined ? {} : { env }) }
+        {
+          command,
+          name,
+          event,
+          ...(env === undefined ? {} : { env }),
+          ...(guard === undefined ? {} : { hold: guard }),
+        }
       );
 
     const read = (id: string) =>
@@ -1114,7 +1125,14 @@ export const make = (
       create,
       makeBuilder,
       start: (input) =>
-        change("start", input, { type: "ask", desired: "running" }),
+        change(
+          "start",
+          input,
+          { type: "ask", desired: "running" },
+          input.holdId === undefined
+            ? undefined
+            : { holdId: input.holdId, lost: () => holdLost(input.id) }
+        ),
       retry: (input) => change("retry", input, { type: "retry" }),
       stop: (input) =>
         change("stop", input, { type: "ask", desired: "stopped" }),

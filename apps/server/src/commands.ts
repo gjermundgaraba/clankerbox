@@ -7,6 +7,7 @@ import {
   isResting,
   startupHooks,
   Internal,
+  HoldLost,
   NotFound,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
@@ -45,14 +46,33 @@ export const startupFor = (
   return blocked === undefined ? { remaining } : { remaining, reason: blocked };
 };
 
-export const commandOn = (
-  { name, event }: Exclude<Submission, { command: "create" }>,
+export const holdLost = (id: string) =>
+  new HoldLost({
+    id,
+    message: `machine ${id}'s hold is no longer live; check any effects before acquiring again`,
+  });
+
+export type Intent = Submission["command"] | "hold" | "viewer";
+
+export const admission = (
+  name: string,
   row: MachineRow | undefined,
   active: string | undefined,
-  selected: (hook: StartupHook) => boolean
+  intent: Intent
 ) => {
   if (row === undefined || row.owner !== undefined) {
     return notFound("machine", name);
+  }
+
+  if (
+    intent === "viewer" &&
+    row.prepared &&
+    row.desired === "running" &&
+    row.startup !== undefined &&
+    row.startup.reason === undefined &&
+    (row.state === "made.stepping.startup" || row.state === "made.observing")
+  ) {
+    return row;
   }
 
   if (active !== undefined) {
@@ -63,7 +83,7 @@ export const commandOn = (
     });
   }
 
-  if (row.state === "undone" && event.type !== "delete") {
+  if (row.state === "undone" && intent !== "delete") {
     return new NotFound({
       id: name,
       message: `machine ${name}'s create failed, so there is no machine ${name}: ${row.error?.message ?? "it ended"}; delete it, or create it again`,
@@ -75,7 +95,7 @@ export const commandOn = (
   if (
     !isResting(machineChart.phaseOf(row.state)) ||
     stage === "undoing" ||
-    (stage === "deleting" && event.type !== "delete")
+    (stage === "deleting" && intent !== "delete")
   ) {
     return new Busy({
       id: name,
@@ -83,6 +103,14 @@ export const commandOn = (
     });
   }
 
+  return row;
+};
+
+export const commandOn = (
+  { name, event }: Exclude<Submission, { command: "create" }>,
+  row: MachineRow,
+  selected: (hook: StartupHook) => boolean
+) => {
   if (event.type === "retry") {
     if (
       !row.prepared ||
