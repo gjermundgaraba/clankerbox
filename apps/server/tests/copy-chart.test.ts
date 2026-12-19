@@ -335,13 +335,10 @@ describe("the chart", () => {
       const row = rowAt(state);
       const { begin } = go(row, read);
 
-      expect(begin?.kind).toBe(
-        state === "publishing.due" ? "publish" : "deleteCopy"
-      );
-      expect(begin?.leases).toContainEqual({
+      expect(begin).toMatchObject({
+        kind: state === "publishing.due" ? "publish" : "deleteCopy",
         resource: "copy",
         name: row.name,
-        mode: "own",
       });
     }
   });

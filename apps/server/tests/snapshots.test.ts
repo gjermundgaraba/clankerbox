@@ -354,9 +354,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a clone and child pin their input across replacement; only new requests see the new disk, and deleting the parent affects neither",
     () =>
       Effect.gen(function* () {
-        const { client, host, store, url } = yield* withClient({
-          recheck: Duration.millis(100),
-        });
+        const { client, host, store, url } = yield* withClient();
 
         const marker = (id: string) => path.join(host.fake.root(id)!, "marker");
         yield* seed(client, { ...web, build: marked("old") });
@@ -393,6 +391,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ).toBe("NotBuilt");
         const { machine: latest } = yield* client.createMachine(request);
         expect(yield* read(marker(latest.id))).toBe("new\n");
+        yield* building.release;
+        const built = yield* Fiber.join(derived);
+        yield* cleaned(client, replacement.id);
+        yield* cleaned(client, built.id);
+        expect(callsTo(host, "deleteCopy")).toStrictEqual([]);
         yield* copying.release;
 
         const {
@@ -401,9 +404,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(yield* read(marker(id))).toBe("old\n");
         yield* write(marker(id), "edited");
-        expect(callsTo(host, "deleteCopy")).toStrictEqual([]);
-        yield* building.release;
-        const built = yield* Fiber.join(derived);
         yield* eventually(store.copies, (rows) => rows.length === 2);
         expect(callsTo(host, "deleteCopy")).toStrictEqual([
           `deleteCopy ${old?.name}`,
@@ -434,9 +434,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
   it.effect("a failed create keeps its source pinned until its undo ends", () =>
     Effect.gen(function* () {
-      const { client, host, store } = yield* withClient({
-        recheck: Duration.millis(100),
-      });
+      const { client, host, store } = yield* withClient();
 
       yield* seed(client);
       const [disk] = yield* store.copies;

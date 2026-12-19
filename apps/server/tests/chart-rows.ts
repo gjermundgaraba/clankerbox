@@ -51,7 +51,6 @@ const operation = {
   host: "linux",
   boot: "boot",
   sequence: 1,
-  leases: [],
 };
 
 export const flight = (

@@ -17,7 +17,12 @@ import { driver } from "../src/driver.ts";
 import type { Heard, Resource } from "../src/driver.ts";
 import { Unanswered } from "../src/hosts.ts";
 import type { Polled } from "../src/operations.ts";
-import type { Advanced, Lease, Operation, OperationOn } from "../src/store.ts";
+import type {
+  Advanced,
+  Subject,
+  Operation,
+  OperationOn,
+} from "../src/store.ts";
 import { copyFlight, flight } from "./chart-rows.ts";
 
 type State = "reading" | "following" | "rechecking" | "resting";
@@ -65,7 +70,7 @@ interface Hooks {
   polling?: Resource<Row, "machine">["polling"];
   following?: Resource<Row, "machine">["following"];
   operationOn?: (
-    resource: Lease["resource"],
+    resource: Subject,
     name: string
   ) => Effect.Effect<Option.Option<Operation>>;
   noOperation?: boolean;

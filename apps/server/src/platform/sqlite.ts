@@ -77,13 +77,13 @@ import type {
   Placement,
   Rows,
   Source,
-  Lease,
+  Subject,
   Watched,
 } from "../store.ts";
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_83;
+export const applicationId = 0x63_62_78_84;
 
 const lifetimeSeconds = 180;
 const holdLifetime = Duration.toMillis(Duration.seconds(lifetimeSeconds));
@@ -181,6 +181,7 @@ const schema = `CREATE TABLE hook_sets (
     build TEXT NOT NULL UNIQUE REFERENCES snapshot_operations(id),
     handle TEXT
   ) STRICT;
+  CREATE INDEX publishers ON copies(machine,name);
   CREATE TABLE snapshot_operations(
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -242,23 +243,17 @@ const schema = `CREATE TABLE hook_sets (
     build TEXT PRIMARY KEY REFERENCES copies(build) ON DELETE CASCADE
   ) STRICT;
   CREATE TABLE operations (
-    id TEXT PRIMARY KEY,
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL,
     resource TEXT NOT NULL,
     name TEXT NOT NULL,
     host TEXT NOT NULL,
     boot TEXT NOT NULL,
-    sequence INTEGER NOT NULL,
-    leases TEXT NOT NULL,
     transfer TEXT,
     "to" TEXT
   ) STRICT;
-  CREATE INDEX operation_on ON operations(resource,name,sequence);
-  CREATE TABLE sequence (
-    one INTEGER PRIMARY KEY CHECK (one = 1),
-    last INTEGER NOT NULL
-  ) STRICT;
-  INSERT INTO sequence (one, last) VALUES (1, 0);`;
+  CREATE UNIQUE INDEX operation_on ON operations(resource,name);`;
 
 const isSqliteError = (
   cause: unknown
@@ -536,30 +531,26 @@ const machineColumns = Schema.encodeSync(StoredMachine);
 
 const copyColumns = Schema.encodeSync(StoredCopy);
 
-const operationColumns = Schema.encodeSync(Operation);
+const encodeSizes = Schema.encodeSync(Resize.fields.to);
 
 interface Table<R, O> {
   readonly select: StatementSync;
+  readonly blocker: (row: R, begin: Begin) => ReturnType<StatementSync["get"]>;
   readonly update: (
     row: R,
     afterCommit: AfterCommit,
     begin?: Begin,
     prior?: R
   ) => R;
-  readonly remove: StatementSync;
+  readonly remove: (name: string, commit: AfterCommit) => void;
   readonly decoded: (raw: unknown) => R;
 
   readonly operation: (raw: unknown) => O;
 }
 
 type Tables = {
-  readonly [K in Lease["resource"]]: Table<Rows[K], OperationOn<K>>;
+  readonly [K in Subject]: Table<Rows[K], OperationOn<K>>;
 };
-
-const conflicting = (wanted: Lease, held: Lease): boolean =>
-  wanted.resource === held.resource &&
-  wanted.name === held.name &&
-  (wanted.mode === "own" || held.mode === "own");
 
 export type Owner = Pick<ServerSettings, "stateDir" | "idleStopSeconds">;
 
@@ -775,19 +766,23 @@ export const open = (
 
     const deleteCopy = yield* prepare("DELETE FROM copies WHERE name = ?");
 
-    const selectOperations = yield* prepare(
-      "SELECT * FROM operations ORDER BY sequence"
+    const selectPublisher = yield* prepare(
+      `SELECT * FROM operations WHERE sequence = (
+         SELECT MIN(o.sequence) FROM copies c CROSS JOIN operations o
+         ON o.resource='copy' AND o.name=c.name
+         WHERE c.machine=? AND o.kind='publish'
+       )`
     );
 
     const selectOperation = yield* prepare(
-      "SELECT * FROM operations WHERE resource = ? AND name = ? ORDER BY sequence LIMIT 1"
+      "SELECT * FROM operations WHERE resource = ? AND name = ?"
     );
 
     const writeTransfer = yield* prepare(
       "UPDATE operations SET transfer=$sample WHERE id=$id AND transfer IS NOT $sample"
     );
 
-    const transferring = (resource: Lease["resource"], name: string) => {
+    const transferring = (resource: Subject, name: string) => {
       const transfer = transferOf(
         selectOperation.get(resource, name)?.["transfer"] ?? null
       );
@@ -795,14 +790,12 @@ export const open = (
       return transfer === null ? {} : { transfer };
     };
 
-    const insertOperation = yield* prepare(insertInto("operations", Resize));
+    const insertOperation = yield* prepare(
+      insertInto("operations", Resize.mapFields(Struct.omit(["sequence"])))
+    );
 
     const deleteOperation = yield* prepare(
       "DELETE FROM operations WHERE id = ?"
-    );
-
-    const raiseSequence = yield* prepare(
-      "UPDATE sequence SET last = last + 1 RETURNING last"
     );
 
     const summaries = `SELECT s.name, s.writer, c.name AS current,
@@ -944,15 +937,19 @@ export const open = (
     const dropName = yield* prepare("DELETE FROM snapshot_names WHERE name=?");
 
     const pin = yield* prepare("INSERT INTO pins(machine,copy) VALUES(?,?)");
-    const unpin = yield* prepare("DELETE FROM pins WHERE machine=?");
+
+    const unpin = yield* prepare(
+      `DELETE FROM pins WHERE machine=?
+       RETURNING copy, (SELECT build FROM copies WHERE name=pins.copy) AS build`
+    );
 
     const retire = yield* prepare(
       "INSERT OR IGNORE INTO retirements(build) SELECT build FROM copies WHERE name=?"
     );
 
     const disposable = yield* prepare(
-      `SELECT 1 FROM retirements WHERE build = ?
-       AND NOT EXISTS (SELECT 1 FROM pins WHERE copy = ?)`
+      `SELECT 1 FROM retirements WHERE build = $build
+       AND NOT EXISTS (SELECT 1 FROM pins WHERE copy = $copy)`
     );
 
     const selectPending = yield* prepare(
@@ -969,22 +966,11 @@ export const open = (
       return yield* keyFailure();
     }
 
-    const holderOf = (wanted: readonly Lease[]): Operation | undefined =>
-      selectOperations
-        .all()
-        .map((raw) => operationOf(raw))
-        .find(({ leases }) =>
-          wanted.some((lease) =>
-            leases.some((held) => conflicting(lease, held))
-          )
-        );
-
     const begun = (operation: Begin) => {
-      const { last } = Schema.decodeUnknownSync(
-        Schema.Struct({ last: Schema.Int })
-      )(raiseSequence.get());
-
-      insertOperation.run(operationColumns({ ...operation, sequence: last }));
+      insertOperation.run({
+        ...operation,
+        to: operation.kind === "resize" ? encodeSizes(operation.to) : null,
+      });
     };
 
     const environments = new Map<string, OperationEnv>();
@@ -1060,9 +1046,27 @@ export const open = (
       return row;
     };
 
+    const snapshotChanged = yield* Latch.make();
+    const wakeSnapshots = () => snapshotChanged.openUnsafe();
+
+    const releasePin = (name: string, commit: AfterCommit) => {
+      const released = unpin.get(name);
+
+      if (released !== undefined && disposable.get(released) !== undefined) {
+        commit.push(wakeSnapshots);
+      }
+    };
+
+    const removeMachine = (name: string, commit: AfterCommit) => {
+      complete(name, "removed", commit);
+      releasePin(name, commit);
+      deleteMachine.run(name);
+    };
+
     const tables: Tables = {
       machine: {
         select: selectMachine,
+        blocker: (row) => selectPublisher.get(row.name),
         update: (next, afterCommit, begin, prior = next) => {
           const row = writeMachine(
             next,
@@ -1092,24 +1096,30 @@ export const open = (
             (row.state === "undone" ||
               machineChart.stageOf(row.state) === "made")
           ) {
-            unpin.run(row.name);
+            releasePin(row.name, afterCommit);
           }
 
           return row;
         },
-        remove: deleteMachine,
+        remove: removeMachine,
         decoded: rowOf,
 
         operation: machineOperationOf,
       },
       copy: {
         select: selectCopy,
+        blocker: (row, begin) =>
+          begin.kind === "publish"
+            ? selectOperation.get("machine", row.machine)
+            : undefined,
         update: (row) => {
           updateCopy.run(copyColumns(row));
 
           return row;
         },
-        remove: deleteCopy,
+        remove: (name) => {
+          deleteCopy.run(name);
+        },
         decoded: copyOf,
 
         operation: copyOperationOf,
@@ -1121,18 +1131,13 @@ export const open = (
       readonly name: string;
     }>();
 
-    const changed = yield* Latch.make();
-
     const told = (resource: Watched, name: string) =>
-      Effect.andThen(
-        changed.open,
-        Effect.asVoid(PubSub.publish(written, { resource, name }))
-      );
+      Effect.asVoid(PubSub.publish(written, { resource, name }));
 
     const inserting = <A>(
-      resource: Lease["resource"],
+      resource: Subject,
       name: string,
-      run: () => Conflict | A
+      run: (commit: AfterCommit) => Conflict | A
     ) =>
       transaction(db, `insert ${resource} ${name}`, run).pipe(
         Effect.flatMap((error) =>
@@ -1148,8 +1153,8 @@ export const open = (
       readonly wrote: boolean;
     }
 
-    const advanced = <R extends Rows[Lease["resource"]], O extends Operation>(
-      resource: Lease["resource"],
+    const advanced = <R extends Rows[Subject], O extends Operation>(
+      resource: Subject,
       table: Table<R, O>,
       name: string,
       decide: (
@@ -1187,7 +1192,14 @@ export const open = (
             };
           }
 
-          const by = holderOf(begin.leases);
+          const other = table.blocker(row, begin);
+          const shared = other === undefined ? undefined : operationOf(other);
+
+          const by =
+            op !== undefined &&
+            (shared === undefined || op.sequence < shared.sequence)
+              ? op
+              : shared;
 
           if (by !== undefined) {
             return { answer: { at: "busy", by }, wrote: false };
@@ -1203,16 +1215,16 @@ export const open = (
         let saved = next;
 
         if (next === "removed") {
-          if (resource === "machine") {
-            complete(name, "removed", commit);
-          }
-
-          table.remove.run(name);
+          table.remove(name, commit);
         } else if (next !== row) {
           saved = table.update(next, commit, begin, row);
         }
 
         const moved = next !== row;
+
+        if (moved && ("build" in row || row.owner !== undefined)) {
+          commit.push(wakeSnapshots);
+        }
 
         return {
           answer: { at: "written", next: saved, moved },
@@ -1256,7 +1268,8 @@ export const open = (
         builder,
         output,
         retire:
-          output !== undefined && disposable.get(id, output.name) !== undefined,
+          output !== undefined &&
+          disposable.get({ build: id, copy: output.name }) !== undefined,
       };
     };
 
@@ -1455,8 +1468,7 @@ export const open = (
       startCommand.run(id, name, command, expectsEnv ? 1 : 0, null, null);
 
       if (next === "removed") {
-        complete(name, next, commit);
-        deleteMachine.run(name);
+        removeMachine(name, commit);
       } else if (command !== "create") {
         tables.machine.update(next, commit);
       }
@@ -1664,11 +1676,11 @@ export const open = (
           selectPeers.all(host, except).map((raw) => peerOf(raw))
         ),
       findMachine,
-      insertMachine: Effect.fn("Store.insertMachine")((row, read) =>
+      insertMachine: Effect.fn("Store.insertMachine")((row) =>
         inserting(
           "machine",
           row.name,
-          () => sourceChanged(row.source) ?? insert(row, read)
+          () => sourceChanged(row.source) ?? insert(row, undefined)
         )
       ),
       findCommand: (id) =>
@@ -1959,6 +1971,8 @@ export const open = (
               afterCommit.push(() => placements.set(row.name, placement));
             }
 
+            afterCommit.push(wakeSnapshots);
+
             return recordReceipt(identity, row.owner);
           }).pipe(
             Effect.flatMap((answer) => {
@@ -2011,7 +2025,7 @@ export const open = (
         })
       ),
       insertCopy: Effect.fn("Store.insertCopy")((record) =>
-        inserting("copy", record.name, () => {
+        inserting("copy", record.name, (commit) => {
           if (building.get(record.build) === undefined) {
             return new Conflict({
               id: record.build,
@@ -2020,11 +2034,12 @@ export const open = (
           }
 
           insertCopy.run(copyColumns(record));
+          commit.push(wakeSnapshots);
 
           return undefined;
         })
       ),
-      changed,
+      snapshotChanged,
       snapshots: sql("list snapshots", () => listSnapshots.all().map(snapshot)),
       findSnapshot: (name) =>
         sql("read snapshot", () =>
@@ -2108,8 +2123,10 @@ export const open = (
             }
           }
 
+          afterCommit.push(wakeSnapshots);
+
           return Result.succeed(
-            writer === null ? changed.open : told("snapshotOperation", writer)
+            writer === null ? Effect.void : told("snapshotOperation", writer)
           );
         }).pipe(
           Effect.flatMap(Effect.fromResult),

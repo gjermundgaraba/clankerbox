@@ -14,7 +14,7 @@ import {
   scratch,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Arbitrary, DateTime, Effect, Fiber, Option, Schema } from "effect";
+import { DateTime, Effect, Fiber, Option, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
@@ -33,7 +33,6 @@ import type {
   Begin,
   CommandHold,
   Interface,
-  Lease,
   Operation,
   OperationOn,
   ProbeResult,
@@ -60,21 +59,14 @@ const opening = (stateDir: string) =>
 const stateIn = Effect.map(scratch, (dir) => path.join(dir, "state"));
 
 const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
-  ...facts(),
-  name,
-  instance: "0123456789abcdef0123456789abcdef",
-  createdAt: DateTime.makeUnsafe("2026-10-04T12:00:00Z"),
+  ...facts({ name }),
   state: "making.due",
   ...fields,
 });
 
 const copy = (name: string, fields?: Partial<CopyRow>): CopyRow => ({
-  ...copyFacts(),
-  name,
-  instance: "fedcba9876543210fedcba9876543210",
-  createdAt: DateTime.makeUnsafe("2026-10-04T13:00:00Z"),
+  ...copyFacts({ name, build: name }),
   state: "publishing.due",
-  build: name,
   ...fields,
 });
 
@@ -95,7 +87,6 @@ const operation = (
     name,
     host: "linux",
     boot: "boot-1",
-    leases: [{ resource: "machine", name, mode: "own" }],
     ...fields,
   };
 };
@@ -157,28 +148,14 @@ const begun = (store: Interface, wanted: Begin<OperationOn<"machine">>) =>
 const found = (store: Interface, name: string) =>
   Effect.map(store.findMachine(name), Option.getOrThrow);
 
-const Generated = Schema.Union([
-  Schema.Struct({
-    action: Schema.Literal("begin"),
-    subject: Schema.Literals(["machine", "copy"]),
-    leases: Schema.Array(
-      Schema.Struct({
-        resource: Schema.Literals(["machine", "copy"]),
-        name: Schema.Literals(["one", "two"]),
-        mode: Schema.Literals(["own", "share"]),
-      })
-    ).check(Schema.isMaxLength(3)),
-  }),
-  Schema.Struct({ action: Schema.Literal("finish") }),
-]);
-
-const holds = (wanted: Lease, held: readonly Lease[]): boolean =>
-  held.every(
-    (lease) =>
-      lease.resource !== wanted.resource ||
-      lease.name !== wanted.name ||
-      (lease.mode === "share" && wanted.mode === "share")
-  );
+const copyOperation = (
+  name: string,
+  kind: OperationOn<"copy">["kind"]
+): Begin<OperationOn<"copy">> => ({
+  ...operation(name),
+  resource: "copy",
+  kind,
+});
 
 const terminal = (machine: MachineRow, holdId: string): CommandHold => ({
   id: machine.name,
@@ -1024,13 +1001,11 @@ layer(NodeServices.layer)((it) => {
               requestId: "second",
               ...second,
             });
-            yield* store.insertMachine(row("other"));
+            yield* insertCopy(store, copy("snap"));
+            yield* beginningCopy(store, copyOperation("snap", "publish"));
 
-            const lease = yield* begun(
-              store,
-              operation("other", {
-                leases: [{ resource: "machine", name: "dev", mode: "share" }],
-              })
+            const lease = Option.getOrThrow(
+              yield* store.operationOn("copy", "snap")
             );
 
             expect(
@@ -1118,38 +1093,64 @@ layer(NodeServices.layer)((it) => {
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
-        const snap = copy("snap", { state: "ready" });
+        const snap = copy("snap");
+        const owner = snap.build;
+        const builder = { ...row("dev"), owner };
+        const make = { ...runningRead, seen: "missing", id: "make" } as const;
 
         const held = yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
-            yield* store.insertMachine(row("dev"));
-            yield* insertCopy(store, snap);
+            yield* store.acceptBuild(
+              {
+                requestId: owner,
+                target: owner,
+                original: owner,
+                effective: owner,
+              },
+              builder,
+              make
+            );
+            yield* store.insertCopy(snap);
 
-            return yield* begun(store, operation("dev"));
+            return Option.getOrThrow(
+              yield* store.operationOn("machine", builder.name)
+            );
           })
         );
 
-        const [operations, conflict, later, copies, machine] = yield* withStore(
-          stateDir,
-          (store) =>
-            Effect.gen(function* () {
-              yield* store.insertMachine(row("other"));
+        expect(held).toMatchObject({
+          id: make.id,
+          kind: "make",
+          boot: make.boot,
+        });
 
-              return [
-                yield* store.operationOn("machine", "dev"),
-                yield* beginning(store, operation("dev")),
-                yield* begun(store, operation("other")),
-                yield* store.copies,
-                yield* found(store, "dev"),
-              ] as const;
-            })
+        const publish = copyOperation(snap.name, "publish");
+
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            expect(yield* store.copies).toStrictEqual([snap]);
+            expect(yield* beginningCopy(store, publish)).toStrictEqual({
+              at: "busy",
+              by: held,
+            });
+            yield* finishing(store, held);
+          })
         );
 
-        expect(operations).toStrictEqual(Option.some(held));
-        expect(conflict).toStrictEqual({ at: "busy", by: held });
-        expect(later.sequence).toBeGreaterThan(held.sequence);
-        expect(copies).toStrictEqual([snap]);
-        expect(machine).toStrictEqual(row("dev"));
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* beginningCopy(store, publish);
+
+            const reader = Option.getOrThrow(
+              yield* store.operationOn("copy", snap.name)
+            );
+
+            expect(reader.sequence).toBeGreaterThan(held.sequence);
+            expect(
+              yield* beginning(store, operation(builder.name))
+            ).toStrictEqual({ at: "busy", by: reader });
+          })
+        );
       })
   );
 
@@ -1246,7 +1247,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  for (const id of [0, 0x63_62_78_81]) {
+  for (const id of [0, 0x63_62_78_83]) {
     it.effect(
       `a database with application ID ${id} is refused without erasing it`,
       () =>
@@ -1490,85 +1491,136 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect.prop(
-    "a begin takes every lease of an operation or none, against what the operations in flight hold, and one refused writes nothing",
-    [
-      Arbitrary.array(Arbitrary.schema(Generated), {
-        minLength: 1,
-        maxLength: 30,
-      }),
-    ],
-    ([script]) =>
+  it.effect(
+    "ordinary machine writes wake snapshot work only when the last pin on a retired disk commits",
+    () =>
+      Effect.gen(function* () {
+        const stateDir = yield* stateIn;
+        const source = { type: "snapshot", name: "web", copy: "snap" } as const;
+
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* insertCopy(
+              store,
+              copy(source.copy, { state: "ready", build: source.name })
+            );
+            yield* store.advanceSnapshot(source.name, () => ({
+              current: source.copy,
+            }));
+            yield* store.snapshotChanged.close;
+
+            for (const name of ["dev", "one", "last"]) {
+              yield* store.insertMachine(row(name, { source }));
+            }
+
+            yield* settle(store);
+            expect(store.snapshotChanged.isOpen()).toBe(false);
+            yield* store.advanceSnapshot(source.name, () => ({
+              current: null,
+            }));
+            expect(store.snapshotChanged.isOpen()).toBe(true);
+            yield* store.snapshotChanged.close;
+            yield* removing(store, "one");
+            expect(store.snapshotChanged.isOpen()).toBe(false);
+          })
+        );
+
+        const file = path.join(stateDir, databaseFile);
+        {
+          using db = new DatabaseSync(file);
+          db.exec(`CREATE TRIGGER abort_removal BEFORE DELETE ON machines
+                   BEGIN SELECT RAISE(FAIL, 'kept'); END`);
+        }
+
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* Effect.flip(removing(store, "last"));
+            expect(store.snapshotChanged.isOpen()).toBe(false);
+          })
+        );
+        {
+          using db = new DatabaseSync(file);
+          db.exec("DROP TRIGGER abort_removal");
+        }
+
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* removing(store, "last");
+            expect(store.snapshotChanged.isOpen()).toBe(true);
+          })
+        );
+      })
+  );
+
+  it.effect(
+    "a step waits for the oldest conflicting owner or reader, never another reader",
+    () =>
       Effect.gen(function* () {
         const store = yield* open({ stateDir: yield* stateIn });
+        const names = ["dev", "web"];
 
-        yield* store.insertMachine(row("subject"));
-        yield* insertCopy(store, copy("subject"));
-
-        for (const name of ["one", "two"]) {
+        for (const name of names) {
           yield* store.insertMachine(row(name));
           yield* insertCopy(store, copy(name));
         }
 
-        let held: readonly Operation[] = [];
-        let cpu = 1;
-        let last = 0;
+        interface Request {
+          readonly begin: Begin;
+          readonly owns: string;
+          readonly shares?: string;
+        }
 
-        for (const step of script) {
-          if (step.action === "finish") {
-            const [oldest, ...rest] = held;
+        const requests: readonly Request[] = names.flatMap((name) => [
+          { begin: operation(name), owns: name },
+          {
+            begin: copyOperation(name, "publish"),
+            owns: `copy-${name}`,
+            shares: "dev",
+          },
+          { begin: copyOperation(name, "deleteCopy"), owns: `copy-${name}` },
+        ]);
 
-            if (oldest !== undefined) {
-              yield* finishing(store, oldest);
-              held = rest;
-            }
-          } else {
-            const onMachine = operation("subject", {
-              leases: step.leases.map(({ resource, name, mode }) => ({
-                resource,
-                name,
-                mode,
-              })),
-            });
+        let sequence = 0;
 
-            const wanted: Begin =
-              step.subject === "machine"
-                ? onMachine
-                : { ...onMachine, resource: "copy", kind: "publish" };
+        const histories = requests.flatMap((first) =>
+          requests.flatMap((second) =>
+            requests.map((third) => [first, second, third])
+          )
+        );
+
+        for (const history of histories) {
+          const held: Array<Request & { readonly step: Operation }> = [];
+
+          for (const request of history) {
+            const { begin, owns, shares } = request;
 
             const by = held.find(
-              ({ leases }) =>
-                !step.leases.every((lease) => holds(lease, leases))
+              (lease) =>
+                lease.owns === owns ||
+                lease.owns === shares ||
+                lease.shares === owns
             );
 
-            const answered =
-              wanted.resource === "machine"
-                ? yield* store.advance("machine", "subject", (given) => ({
-                    next: { ...given, cpu: given.cpu + 1 },
-                    begin: wanted,
-                    finish: false,
-                  }))
-                : yield* beginningCopy(store, wanted);
+            const answer =
+              begin.resource === "machine"
+                ? yield* beginning(store, begin)
+                : yield* beginningCopy(store, begin);
 
             if (by === undefined) {
-              expect(answered.at).toBe("written");
-              last += 1;
-              cpu += step.subject === "machine" ? 1 : 0;
-              held = [...held, { ...wanted, sequence: last }];
+              expect(answer.at).toBe("written");
+              sequence += 1;
+              held.push({ ...request, step: { ...begin, sequence } });
             } else {
-              expect(answered).toStrictEqual({ at: "busy", by });
+              expect(answer).toStrictEqual({ at: "busy", by: by.step });
             }
           }
 
-          for (const resource of ["machine", "copy"] as const) {
-            expect(yield* store.operationOn(resource, "subject")).toStrictEqual(
-              Option.fromUndefinedOr(
-                held.find((op) => op.resource === resource)
-              )
-            );
+          for (const { step } of held) {
+            expect(
+              yield* store.operationOn(step.resource, step.name)
+            ).toStrictEqual(Option.some(step));
+            yield* finishing(store, step);
           }
-
-          expect((yield* found(store, "subject")).cpu).toBe(cpu);
         }
       }).pipe(Effect.scoped)
   );
@@ -1682,41 +1734,6 @@ layer(NodeServices.layer)((it) => {
         );
 
         expect(hook).toStrictEqual(beforeStop);
-      })
-  );
-
-  it.effect(
-    "operationOn reads the oldest operation of a resource, and of no other",
-    () =>
-      Effect.gen(function* () {
-        const stateDir = yield* stateIn;
-
-        const [first, read, of, none] = yield* withStore(stateDir, (store) =>
-          Effect.gen(function* () {
-            yield* store.insertMachine(row("dev"));
-            yield* store.insertMachine(row("other"));
-
-            const start = yield* begun(store, operation("dev"));
-
-            yield* beginning(
-              store,
-              operation("dev", {
-                leases: [{ resource: "machine", name: "other", mode: "share" }],
-              })
-            );
-
-            return [
-              start,
-              yield* store.operationOn("machine", "dev"),
-              yield* store.operationOn("copy", "dev"),
-              yield* store.operationOn("machine", "other"),
-            ] as const;
-          })
-        );
-
-        expect(read).toStrictEqual(Option.some(first));
-        expect(of).toStrictEqual(Option.none());
-        expect(none).toStrictEqual(Option.none());
       })
   );
 

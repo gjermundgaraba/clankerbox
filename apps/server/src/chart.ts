@@ -13,13 +13,13 @@ import type {
   Begin,
   Decision,
   Facts,
-  Lease,
+  Subject,
   OperationOn,
 } from "./store.ts";
 
 export type Activity = "read" | "follow" | "recheck" | "none";
 
-export interface LeafMeta<Phase, K extends Lease["resource"]> {
+export interface LeafMeta<Phase, K extends Subject> {
   readonly phase: Phase;
   readonly step?: OperationOn<K>["kind"] | "any";
   readonly activity: Activity;
@@ -54,7 +54,7 @@ export interface Chart<
   S extends Snapshot<L>,
   L extends string,
   E extends EventObject,
-  K extends Lease["resource"],
+  K extends Subject,
 > {
   readonly resource: K;
   readonly resolve: (value: StateValue, context: S["context"]) => S;
@@ -81,7 +81,7 @@ interface Reported<D> {
 }
 
 export const deletingRegion = <
-  const Id extends Lease["resource"],
+  const Id extends Subject,
   const Phase extends string,
   const Draining extends object,
 >(
@@ -129,7 +129,7 @@ export const deletingRegion = <
   }) as const;
 
 export const undoingRegion = <
-  const Id extends Lease["resource"],
+  const Id extends Subject,
   const Phase extends string,
   D extends { readonly status: "done" },
   const Done,
@@ -191,11 +191,7 @@ export const leavesOf = (
 
 export type TopOf<L> = L extends `${infer Top}.${string}` ? Top : L;
 
-interface Charted<
-  M extends AnyStateMachine,
-  Phase,
-  K extends Lease["resource"],
-> {
+interface Charted<M extends AnyStateMachine, Phase, K extends Subject> {
   readonly getStateNodeById: (id: string) => {
     readonly meta?: LeafMeta<Phase, K> | undefined;
   };
@@ -208,7 +204,7 @@ interface Charted<
 export const chartOf = <
   M extends AnyStateMachine,
   Phase,
-  const K extends Lease["resource"],
+  const K extends Subject,
 >(
   machine: M & Charted<M, Phase, K>,
   resource: K,
@@ -268,7 +264,7 @@ export const applied = <
   S extends Snapshot<L>,
   L extends string,
   E extends EventObject,
-  K extends Lease["resource"],
+  K extends Subject,
 >(
   chart: Chart<S, L, E, K>,
   row: Stated<S["context"], L>,
@@ -319,7 +315,7 @@ export const advancing =
     S extends Snapshot<L>,
     L extends string,
     E extends EventObject,
-    K extends Lease["resource"],
+    K extends Subject,
   >(
     store: NoInfer<{
       readonly advance: AdvanceOf<Stated<S["context"], L>, K>;

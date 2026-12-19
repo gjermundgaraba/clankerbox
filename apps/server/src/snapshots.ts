@@ -132,7 +132,7 @@ export const make = (settings: {
     );
 
     const pass = Effect.gen(function* () {
-      yield* store.changed.close;
+      yield* store.snapshotChanged.close;
       yield* forPending(store, progress);
     }).pipe(
       Effect.catchCause(() =>
@@ -146,7 +146,7 @@ export const make = (settings: {
       Effect.forever(
         Effect.andThen(
           pass,
-          Effect.timeoutOption(store.changed.await, settings.recheck)
+          Effect.timeoutOption(store.snapshotChanged.await, settings.recheck)
         )
       )
     );

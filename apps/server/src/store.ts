@@ -72,23 +72,15 @@ export type Source = typeof Source.Type;
 
 export const originOf = ({ type, name }: Source): Origin => ({ type, name });
 
-export const Lease = Schema.Struct({
-  resource: Schema.Literals(["machine", "copy"]),
-  name: Schema.String,
-  mode: Schema.Literals(["own", "share"]),
-});
+export type Subject = keyof Rows;
 
-export type Lease = typeof Lease.Type;
+export type Watched = Subject | "snapshotOperation";
 
-export type Watched = Lease["resource"] | "snapshotOperation";
-
-export const notFound = (
-  resource: Lease["resource"] | "hooks",
-  name: string
-): NotFound => new NotFound({ message: `no ${resource} ${name}`, id: name });
+export const notFound = (resource: Subject | "hooks", name: string): NotFound =>
+  new NotFound({ message: `no ${resource} ${name}`, id: name });
 
 const operationFields = <
-  const R extends Lease["resource"],
+  const R extends Subject,
   const K extends ReadonlyArray<Step["_tag"]>,
 >(
   resource: R,
@@ -101,7 +93,6 @@ const operationFields = <
   host: Schema.String,
   boot: Schema.String,
   sequence: Schema.Int,
-  leases: Schema.fromJsonString(Schema.Array(Lease)),
 });
 
 export const Resize = Schema.Struct({
@@ -123,8 +114,7 @@ export const Operation = Schema.Union([Operations.machine, Operations.copy]);
 
 export type Operation = typeof Operation.Type;
 
-export type OperationOn<K extends Lease["resource"]> =
-  (typeof Operations)[K]["Type"];
+export type OperationOn<K extends Subject> = (typeof Operations)[K]["Type"];
 
 export type Begin<O extends Operation = Operation> = O extends unknown
   ? Omit<O, "sequence">
@@ -286,13 +276,13 @@ export interface Decision<R, O extends Operation> {
   readonly finish: boolean;
 }
 
-export type Decide<R, K extends Lease["resource"]> = (
+export type Decide<R, K extends Subject> = (
   row: R,
   op: OperationOn<K> | undefined,
   canPlace: (owner: string | undefined) => boolean
 ) => Decision<R, OperationOn<K>>;
 
-export type AdvanceOf<R, K extends Lease["resource"]> = (
+export type AdvanceOf<R, K extends Subject> = (
   resource: K,
   name: string,
   decide: Decide<R, K>
@@ -340,8 +330,7 @@ export interface Interface {
     name: string
   ) => Effect.Effect<Option.Option<MachineRow>, Internal>;
   readonly insertMachine: (
-    row: MachineRow,
-    read?: Read
+    row: MachineRow
   ) => Effect.Effect<MachineRow, Conflict | Internal>;
   readonly saveHooks: (
     input: typeof actionsByName.saveHooks.input.Type
@@ -408,7 +397,7 @@ export interface Interface {
     id: string,
     step: NonNullable<Outcome["buildStep"]>
   ) => Effect.Effect<void, Internal>;
-  readonly advance: <K extends Lease["resource"]>(
+  readonly advance: <K extends Subject>(
     resource: K,
     name: string,
     decide: Decide<Rows[K], K>
@@ -442,8 +431,8 @@ export interface Interface {
   readonly pending: (
     after: string
   ) => Effect.Effect<readonly Pending[], Internal>;
-  readonly changed: Latch.Latch;
-  readonly operationOn: <K extends Lease["resource"]>(
+  readonly snapshotChanged: Latch.Latch;
+  readonly operationOn: <K extends Subject>(
     resource: K,
     name: string
   ) => Effect.Effect<Option.Option<OperationOn<K>>, Internal>;
