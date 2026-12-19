@@ -1057,7 +1057,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const failed = yield* eventually(
           client.getMachine({ id: dev }),
-          ({ phase }) => phase === "failed"
+          ({ phase, state }) => phase === "failed" && state !== "unknown"
         );
 
         expect([failed.state, failed.error?._tag]).toStrictEqual([
