@@ -158,12 +158,10 @@ Each: what Tart does, where, and what of ours depends on it.
   darwin VM's vCPUs or memory below its minimum throw "… at minimum (requested
   N)" before the config is saved (`setCPU`, `setMemory`, VMConfig.swift).
   `--cpu` and `--disk-size` parse as `UInt16`, `--memory` as `UInt64` (`Set`).
-  Ours: the core stops a running VM before it resizes it, on every runtime,
-  once it refused a smaller disk, and the control plane starts it again; `resize` passes the vCPUs, memory and disk the
-  request names, a create from a base sets all three, and a clone sets only
-  those that differ from its build's. Skip `--disk-size` when `tart get`
-  reports the requested GiB to avoid the ASIF shrink refusal. `set`
-  makes `minimumRefusal` `Unsizable`, for a create too;
+  Ours: the core refuses a smaller disk before stopping a running VM for
+  resize. A resize, a base clone and a shared clone request all three sizes;
+  a local snapshot clone requests only changes from its build.
+  `set` maps `minimumRefusal` to `Unsizable`.
   `sizes` can use the last confirmed capacity for a null `Disk` only when
   `State` is `running` and `DiskFormat` is `asif`. After an interrupted or
   failed resize, only a fresh measurement can confirm the new capacity.
@@ -271,9 +269,9 @@ Each: what Tart does, where, and what of ours depends on it.
   start, with `VZErrorDomain Code=1 "The virtual machine failed to start."` in
   the job's log, 3 runs of 3 with a `tart get` loop of the same VM beside the
   boot; a `tart get` loop of another VM failed neither a start nor a
-  `tart set --disk-size` grow, 3 of 3 each. Ours: no read opens a disk, so
-  reads never wait on a disk opener; `sizes` reads a machine whose step or
-  loop holds it, which no boot of its own runs beside. A `tart list` someone
+  `tart set --disk-size` grow, 3 of 3 each. Ours: power checks never open
+  disks. Only measure sizes while holding the machine so a boot cannot
+  overlap the measurement. A `tart list` someone
   else runs over the host's Tart home opens every stopped VM's disk, the
   booting one's too, so it can still fail a boot: inferred from the above,
   not run.
