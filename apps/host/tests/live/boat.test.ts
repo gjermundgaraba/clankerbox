@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import path from "node:path";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
@@ -10,7 +10,7 @@ import {
   scratch,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Context, Duration, Effect, FileSystem, Layer } from "effect";
+import { Context, Duration, Effect, FileSystem, Layer, Redacted } from "effect";
 import { Hex } from "effect/encoding";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
@@ -20,16 +20,17 @@ import { newIdentity, prepareBase, rotate } from "../../src/guest.ts";
 import * as Api from "../../src/platform/boat/api.ts";
 import type { BoatType, Sandbox, SshKey } from "../../src/platform/boat/api.ts";
 import * as Boat from "../../src/platform/boat/boat.ts";
-import { apiKey } from "../../src/platform/boat/http.ts";
 import { Runtime } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
 import { probe } from "../guest-session.ts";
 import { initialSizes, grownSizes } from "../sizes.ts";
 import { ended, endsACutCommand } from "./cut.ts";
 import { liveHostId } from "./marks.ts";
+import { liveMode } from "./mode.ts";
 import {
+  fileOf,
   ledgerOf,
-  listOnly,
+  ledgersIn,
   liveLedgers,
   namedOver,
   over,
@@ -42,7 +43,7 @@ import type { Found } from "./sweep.ts";
 
 const key = process.env["BOAT_API_KEY"];
 
-const live = process.env["CLANKERBOX_LIVE"] === "1" && key !== undefined;
+const live = liveMode !== "off" && key !== undefined;
 
 const evidence = process.env["CLANKERBOX_LIVE_EVIDENCE"];
 
@@ -106,22 +107,22 @@ const services = Layer.mergeAll(
   NodeHttpClient.layerNodeHttp
 );
 
+const direct = Api.make(api, Redacted.make(key?.trim() ?? ""), environment);
+
 const client = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* scratch;
-  const file = path.join(dir, "boat-key");
 
-  yield* fs.writeFileString(file, key ?? "", { mode: 0o600 });
+  yield* fs.writeFileString(settings(dir).apiKeyFile, key ?? "", {
+    mode: 0o600,
+  });
 
-  return {
-    api: yield* Api.make(api, yield* apiKey(file), environment),
-    dir,
-  };
+  return { api: yield* direct, dir };
 });
 
-const leftovers = (boat: Api.Api) =>
+const leftovers = (boat: Api.Api, ledgers = ledger.ledgers) =>
   sweepRead(
-    ledger.ledgers,
+    ledgers,
     Effect.map(
       Effect.all([boat.sandboxes({}), boat.savedSnapshots("cbx-")]),
       ([machines, copies]) => ({ machines, copies })
@@ -150,12 +151,8 @@ const swept = (boat: Api.Api) =>
     const before = yield* leftovers(boat);
 
     yield* finding(
-      `the sweep selects ${described(before.swept)}${listOnly ? ", and deletes none of it, as CLANKERBOX_LIVE_LIST_ONLY asks" : ""}; it lists, of other live runs, ${described(before.listed)}`
+      `the sweep selects ${described(before.swept)}; it lists, of other live runs, ${described(before.listed)}`
     );
-
-    if (listOnly) {
-      return before;
-    }
 
     for (let pass = 0; pass < 5; pass += 1) {
       const now = yield* leftovers(boat);
@@ -273,6 +270,27 @@ const sshAs = (
   });
 
 describe.runIf(live)("boat, against the real account", () => {
+  if (liveMode === "inventory") {
+    it.live(
+      "lists sweep candidates without changing them",
+      () =>
+        Effect.gen(function* () {
+          const { swept: candidates, listed } = yield* leftovers(
+            yield* direct,
+            () => ledgersIn(liveLedgers)
+          );
+
+          expect(existsSync(fileOf(liveLedgers, host))).toBe(false);
+          process.stdout.write(
+            `The next sweep would delete: ${described(candidates)}. Other live runs: ${described(listed)}.\n`
+          );
+        }).pipe(Effect.provide(NodeHttpClient.layerNodeHttp)),
+      { timeout: 5 * 60 * 1000 }
+    );
+
+    return;
+  }
+
   it.live(
     "answers as the planning probe found, and settles what it left open",
     () =>

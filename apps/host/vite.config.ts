@@ -1,5 +1,7 @@
 import { defineConfig } from "vite-plus";
 
+import { liveMode } from "./tests/live/mode.ts";
+
 export default defineConfig({
   pack: {
     entry: { "clankerbox-host": "src/main.ts" },
@@ -8,9 +10,12 @@ export default defineConfig({
     dts: false,
   },
   test: {
-    globalSetup: "../../tools/test-guest.ts",
+    globalSetup: liveMode === "inventory" ? [] : ["../../tools/test-guest.ts"],
     setupFiles: ["@gjermundgaraba/clankerbox-sdk/testing/equality"],
-    include: ["tests/**/*.test.ts"],
+    include:
+      liveMode === "inventory"
+        ? ["tests/live/boat.test.ts"]
+        : ["tests/**/*.test.ts"],
   },
   run: {
     tasks: {

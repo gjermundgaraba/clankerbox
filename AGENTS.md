@@ -95,6 +95,14 @@ Go-aheads and limits people set for agents in this project, such as a release th
   Decide within scope, build and merge without waiting for him. Keep independent
   reviews, checks and branch protections. This grants no release, deployment,
   Cosmos Bot change or new access to paid resources, credentials or accounts.
+- [Gjermund Garaba, 2026-12-19](https://cosmos-bot-web.fly.dev/chat/1958),
+  for ClankerBox’s Correctness and simplification milestone only. Asked:
+  “Can I use the same approval arrangement as last time for this milestone?
+  I recommend letting me choose the designs and merge reviewed, green ClankerBox PRs.
+  The previous delegation only covered the last five tickets. This won’t include
+  a release, deployment, new paid access or Cosmos Bot integration.”
+  He answered “Yes, decide and merge green PRs”. Keep independent reviews,
+  checks and branch protections.
 
 ## Enforced rules
 
@@ -102,6 +110,7 @@ Each rule below came from review findings that repeated across PRs. Add a row wh
 
 | Rule | Enforced by |
 | --- | --- |
+| A preview stays read-only even with live tests enabled or a release tag selected. | `.github/boat-inventory.ts` and `.github/test-npm.sh` exercise the conflicting inputs offline. |
 | A loop or host step that outlives a request must not inherit its context. Clearing log fields still retains the request body. | `apps/server/tests/driver.test.ts` and `apps/host/tests/composition/routes.test.ts` check the running fiber. |
 
 ## Boundaries
@@ -134,15 +143,17 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   checked free before a bind can be taken by another test.
 - Each runtime passes `apps/host/tests/runtime-contract.ts` over its own fake
   provider.
-- `vp run test:live` in `apps/host`, with
-  `BOAT_API_KEY` and `BOAT_BASE` (a dedicated saved snapshot's `name@snapshotId`)
-  set, checks the real account. Set `BOAT_ENVIRONMENT` as well for a key
-  limited to one environment. It
-  never runs in CI. It spends money on the operator's account. Run
-  `CLANKERBOX_LIVE=1 vp test
-  tests/live/boat.test.ts`, in a shell that loads the key for that
-  command alone and never with `set -x`. After a killed run,
-  `CLANKERBOX_LIVE_LIST_ONLY=1` shows what the next sweep would take.
+- For Boat checks in `apps/host`, load `BOAT_API_KEY` for that command alone,
+  never with `set -x`. Set `BOAT_ENVIRONMENT` for a key limited to one environment.
+  - After a killed run, preview the sweep without changing the account or its
+    ledgers: `CLANKERBOX_LIVE=1 CLANKERBOX_LIVE_LIST_ONLY=1 vp test run tests/live/boat.test.ts`.
+    This needs no base snapshot. Use a checkout with the inventory fix.
+  - The full Boat suite spends money, sweeps old runs, resizes to default
+    and large, and saves snapshots. The small-VM allowance above does not
+    cover it. Only with separate permission and `BOAT_BASE` set to a dedicated
+    saved snapshot’s `name@snapshotId`, run
+    `CLANKERBOX_LIVE=1 vp test run tests/live/boat.test.ts`.
+    `vp run test:live` can also start other configured runtimes.
 - `tests/live/smolvm.test.ts` drives the real smolvm runtime, as root, with
   `CLANKERBOX_LIVE=1` and `SMOLVM_PREFIX` naming an install that carries no
   POSIX ACL. CI runs it under nested KVM, followed by
