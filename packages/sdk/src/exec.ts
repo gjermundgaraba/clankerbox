@@ -2,7 +2,8 @@ import { Duration, Effect, Schema, Stream } from "effect";
 
 import { endTimeout, replyTimeout } from "./api.ts";
 import { maxExecOptionsBytes, variable } from "./guest-options.ts";
-import { frameMetadata, OperationInterrupted } from "./session.ts";
+import { frameMetadata } from "./session-http.ts";
+import { OperationInterrupted } from "./session.ts";
 import type { Operation, Session } from "./session.ts";
 
 const argument = Schema.String.check(
@@ -143,7 +144,7 @@ const sending = (write: Operation["end"]) =>
 
 const send = Effect.fnUntraced(function* <E, R>(
   op: Operation,
-  request: Buffer,
+  request: Uint8Array,
   stdin?: Stream.Stream<Uint8Array, E, R>
 ) {
   yield* op.accepted;
