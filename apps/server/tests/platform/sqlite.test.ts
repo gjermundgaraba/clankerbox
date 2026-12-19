@@ -266,9 +266,13 @@ layer(NodeServices.layer)((it) => {
                   state: "made.settled",
                 })
               );
+
+              if (index === 32) {
+                yield* TestClock.adjust("1 second");
+              }
             }
 
-            yield* TestClock.adjust("1799 seconds");
+            yield* TestClock.adjust("1798 seconds");
             expect(yield* store.stopIdle(newId)).toHaveLength(0);
           })
         );
@@ -277,28 +281,31 @@ layer(NodeServices.layer)((it) => {
           stateDir,
           (store) =>
             Effect.gen(function* () {
-              yield* TestClock.adjust("1 second");
+              yield* TestClock.adjust("2 seconds");
               const page = yield* store.stopIdle(newId);
               expect(page).toHaveLength(32);
 
-              const late = yield* store.holdMachine({ id: "vm-32" });
+              const late = yield* store.holdMachine({ id: "vm-31" });
               yield* TestClock.adjust("10 seconds");
               expect(yield* store.stopIdle(newId)).toHaveLength(0);
-              yield* store.releaseHold({ id: "vm-32", holdId: late.holdId });
+              yield* store.releaseHold({ id: "vm-31", holdId: late.holdId });
+
+              yield* TestClock.adjust("9 seconds");
+              expect(yield* store.stopIdle(newId)).toHaveLength(0);
 
               return page[0];
             }),
           10
         );
 
-        yield* TestClock.adjust("11 seconds");
+        yield* TestClock.adjust("1 second");
         yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
             expect(
-              yield* Effect.flip(store.holdMachine({ id: "vm-00" }))
+              yield* Effect.flip(store.holdMachine({ id: "vm-32" }))
             ).toMatchObject({ _tag: "Busy", operationId: first?.id });
             expect(yield* store.stopIdle(newId)).toMatchObject([
-              { name: "vm-32" },
+              { name: "vm-31" },
             ]);
             expect(yield* store.stopIdle(newId)).toHaveLength(0);
           })

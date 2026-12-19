@@ -442,7 +442,7 @@ clankerbox capacity
 
 ### Hold a machine through a block of work
 
-**Without a hold, your machine stops automatically.** The countdown starts when startup finishes, even if a project hook failed. A hold cancels it. A full interval starts when the last hold ends or expires. If the stop was already accepted, follow the operation named by `Busy`, then acquire again. Starting the same machine resumes its disk, not its processes.
+**Without a hold, your machine stops automatically.** The countdown starts when startup finishes, even if a project hook failed. A hold cancels it. A full interval starts when the last hold ends or expires. If the stop was already accepted, follow the operation named by `Busy`, then acquire again. Starting the same machine resumes its disk. A process may survive a quick restart on Boat. Check before launching it again.
 
 Reading a machine, joining one already running, or leaving a shell open doesn't count as use. Exec, file transfers and forwarded connections can be interrupted. Keep a hold for the whole job, attach a viewer or [hold for a detached command](#keep-the-machine-awake-for-a-command). A stop runs the usual shutdown hooks without reusing environment values from earlier requests.
 

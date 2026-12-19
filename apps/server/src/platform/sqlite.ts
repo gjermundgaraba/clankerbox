@@ -53,6 +53,7 @@ import { copyChart } from "../copy-chart.ts";
 import type { MachineRow, Read } from "../machine-chart.ts";
 import { machineChart } from "../machine-chart.ts";
 import { stillNeeded } from "../placement.ts";
+import type { ServerSettings } from "../settings.ts";
 import {
   CannotStart,
   CommandHold,
@@ -537,10 +538,7 @@ const conflicting = (wanted: Lease, held: Lease): boolean =>
   wanted.name === held.name &&
   (wanted.mode === "own" || held.mode === "own");
 
-export interface Owner {
-  readonly idleStopSeconds?: number | undefined;
-  readonly stateDir: string;
-}
+export type Owner = Pick<ServerSettings, "stateDir" | "idleStopSeconds">;
 
 export const open = (
   owner: Owner
