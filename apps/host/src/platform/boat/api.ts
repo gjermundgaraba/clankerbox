@@ -32,22 +32,74 @@ export const Sandbox = Schema.Struct({
 
 export type Sandbox = typeof Sandbox.Type;
 
-export const running: ReadonlySet<string> = new Set([
-  "ready",
-  "idle",
-  "running",
-]);
+/**
+ * `cancelled`, `error` and `expired` as https://docs.boat.dev/openapi/boat-v1.yaml's
+ * `Sandbox.state` and `dataExpiredAt`, and https://docs.boat.dev/llms-full.txt's "A sandbox is in
+ * error", define them: a create that got no machine, read once before a 404; a machine
+ * boat lost or failed to start, unbilled, which the docs say a resume recovers; and a sandbox whose
+ * data boat deleted after at least 14 days stopped, which no resume can bring back.
+ */
+export type Held =
+  | "running"
+  | "stopped"
+  | "expired"
+  | "error"
+  | "moving"
+  | "cancelled"
+  | "gone";
 
-export const stopping = (sandbox: Sandbox) =>
-  sandbox.stop?.status === "pending" || sandbox.stop?.status === "failing";
+export const heldOf = (sandbox: Sandbox | undefined): Held => {
+  if (sandbox === undefined) {
+    return "gone";
+  }
 
-export const restricted = (sandbox: Sandbox) =>
-  sandbox.monitoring === true ||
-  sandbox.holdsCreatorLogins === true ||
-  ((sandbox.dataExpiredAt ?? null) === null &&
-    !stopping(sandbox) &&
-    (running.has(sandbox.state) || sandbox.state === "archived") &&
-    (sandbox.monitoring !== false || sandbox.holdsCreatorLogins !== false));
+  if ((sandbox.dataExpiredAt ?? null) !== null) {
+    return "expired";
+  }
+
+  if (
+    sandbox.stop?.status === "pending" ||
+    sandbox.stop?.status === "failing"
+  ) {
+    return "moving";
+  }
+
+  switch (sandbox.state) {
+    case "ready":
+    case "idle":
+    case "running": {
+      return "running";
+    }
+
+    case "archived": {
+      return "stopped";
+    }
+
+    case "error":
+    case "cancelled": {
+      return sandbox.state;
+    }
+
+    default: {
+      return "moving";
+    }
+  }
+};
+
+export const restricted = (sandbox: Sandbox) => {
+  const held = heldOf(sandbox);
+
+  return (
+    sandbox.monitoring === true ||
+    sandbox.holdsCreatorLogins === true ||
+    ((held === "running" || held === "stopped") &&
+      (sandbox.monitoring !== false || sandbox.holdsCreatorLogins !== false))
+  );
+};
+
+export const readyFor = (sandbox: Sandbox, state: "running" | "stopped") =>
+  heldOf(sandbox) === state &&
+  (state === "stopped" || sandbox.hydrated !== false);
 
 const Window = Schema.NullOr(
   Schema.Struct({ limit: Schema.Int, used: Schema.Int })
@@ -240,18 +292,12 @@ export const make = (
         )
       );
 
-    const confirmed = (id: string, state: "running" | "archived") =>
+    const confirmed = (id: string, state: "running" | "stopped") =>
       sandbox(id).pipe(
         Effect.mapError(unconfirmed),
         Effect.filterOrFail(
           (box) =>
-            box !== undefined &&
-            !restricted(box) &&
-            (box.dataExpiredAt ?? null) === null &&
-            !stopping(box) &&
-            (state === "archived"
-              ? box.state === "archived"
-              : running.has(box.state) && box.hydrated !== false),
+            box !== undefined && !restricted(box) && readyFor(box, state),
           unconfirmed
         ),
         Effect.asVoid
@@ -274,12 +320,7 @@ export const make = (
         ),
       sandbox,
       sandboxes: list,
-      resume: (id: string) =>
-        Effect.map(
-          call(resumeOf(id, undefined), Schema.Unknown, "once"),
-          resumed(id)
-        ),
-      retype: (id: string, type: BoatType) =>
+      resume: (id: string, type?: BoatType) =>
         Effect.map(
           call(resumeOf(id, type), Schema.Unknown, "once"),
           resumed(id)
@@ -322,7 +363,7 @@ export const make = (
             ),
             Schema.Unknown,
             "once",
-            confirmed(id, "archived")
+            confirmed(id, "stopped")
           )
         ),
       saved: (name: string) =>

@@ -38,7 +38,7 @@ import type {
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
 import * as Api from "./api.ts";
-import type { Sandbox, SshKey } from "./api.ts";
+import type { Held, Sandbox, SshKey } from "./api.ts";
 import {
   noRoom,
   KeyedApiUrl,
@@ -79,58 +79,9 @@ const checkGuest = (sandbox: Sandbox | undefined) =>
     ? Effect.fail(denied())
     : Effect.void;
 
-/**
- * `cancelled`, `error` and `expired` as https://docs.boat.dev/openapi/boat-v1.yaml's
- * `Sandbox.state` and `dataExpiredAt`, and https://docs.boat.dev/llms-full.txt's "A sandbox is in
- * error", define them: a create that got no machine, read once before a 404; a machine
- * boat lost or failed to start, unbilled, which the docs say a resume recovers; and a sandbox whose
- * data boat deleted after at least 14 days stopped, which no resume can bring back.
- */
-type Held =
-  | "running"
-  | "stopped"
-  | "expired"
-  | "error"
-  | "moving"
-  | "cancelled"
-  | "gone";
-
 type Rested = Exclude<Held, "moving">;
 
 const rests = (held: Held): held is Rested => held !== "moving";
-
-const heldOf = (sandbox: Sandbox | undefined): Held => {
-  if (sandbox === undefined) {
-    return "gone";
-  }
-
-  if ((sandbox.dataExpiredAt ?? null) !== null) {
-    return "expired";
-  }
-
-  if (Api.stopping(sandbox)) {
-    return "moving";
-  }
-
-  if (Api.running.has(sandbox.state)) {
-    return "running";
-  }
-
-  switch (sandbox.state) {
-    case "archived": {
-      return "stopped";
-    }
-
-    case "error":
-    case "cancelled": {
-      return sandbox.state;
-    }
-
-    default: {
-      return "moving";
-    }
-  }
-};
 
 const readAs: Readonly<Record<Held, MachineState>> = {
   running: "running",
@@ -163,7 +114,7 @@ interface Restoring {
 }
 
 const restoringOf = (sandbox: Sandbox | undefined): Restoring => ({
-  held: heldOf(sandbox),
+  held: Api.heldOf(sandbox),
   hydrated: sandbox?.hydrated !== false,
 });
 
@@ -293,10 +244,10 @@ export const make = (
       Effect.tap(read(machine), checkGuest);
 
     const rested = (machine: Target) =>
-      untilRest(Effect.map(guestRead(machine), heldOf), rests, pollEvery);
+      untilRest(Effect.map(guestRead(machine), Api.heldOf), rests, pollEvery);
 
     const seenAs = (machine: Target, sandbox: Sandbox | undefined) => {
-      const power = readAs[heldOf(sandbox)];
+      const power = readAs[Api.heldOf(sandbox)];
 
       const state =
         power === "running" && sandbox !== undefined && Api.restricted(sandbox)
@@ -411,7 +362,7 @@ export const make = (
         yield* untilRest(
           Effect.map(
             purpose === "resize" ? guestRead(machine) : read(machine),
-            heldOf
+            Api.heldOf
           ),
           endsAt("stopped"),
           pollEvery
@@ -472,7 +423,7 @@ export const make = (
         found.find(
           (sandbox) =>
             (purpose === "guest" && Api.restricted(sandbox)) ||
-            heldOf(sandbox) !== "cancelled"
+            Api.heldOf(sandbox) !== "cancelled"
         )
       );
 
@@ -544,7 +495,7 @@ export const make = (
 
         while (true) {
           const sandbox = yield* read(machine);
-          const held = heldOf(sandbox);
+          const held = Api.heldOf(sandbox);
 
           const now = sandboxType(sandbox) ?? "unknown";
 
@@ -621,7 +572,7 @@ export const make = (
 
               pins.delete(machine.handle);
 
-              const answer = yield* api.retype(machine.handle, type).pipe(
+              const answer = yield* api.resume(machine.handle, type).pipe(
                 Effect.catchTags({
                   Unanswered: () =>
                     Effect.succeed({ reason: "its answer was lost" }),
@@ -836,7 +787,7 @@ export const make = (
             .remove(machine.handle)
             .pipe(Effect.mapError(internal(`couldn't delete ${machine.name}`)));
           yield* untilRest(
-            Effect.map(read(machine), heldOf),
+            Effect.map(read(machine), Api.heldOf),
             endsAt("gone"),
             pollEvery
           );

@@ -18,6 +18,7 @@ import type { Scope } from "effect";
 import {
   Cause,
   Context,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -1836,6 +1837,63 @@ describe("boat SSH authorization", () => {
 });
 
 describe("a boat refusal that asks to be waited out", () => {
+  it.effect(
+    "a restricted builder prevents a save retry and frees its name for a fresh publication",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const copy = { name: "build", instance: instanceOf("build") };
+          const name = `cbx-${copy.instance}`;
+          const busy = yield* Deferred.make<undefined>();
+          const sandbox = { ...safe, state: "archived", hydrated: false };
+          let sends = 0;
+
+          const { runtime } = yield* scriptedBoat((route) => {
+            if (route === "GET /sandboxes/bx1") {
+              return Response.json({ sandbox });
+            }
+
+            if (route === "POST /saved-snapshots") {
+              sends += 1;
+
+              if (sends === 1) {
+                sandbox.monitoring = true;
+                Deferred.doneUnsafe(busy, Effect.undefined);
+
+                return new Response(null, { status: 429 });
+              }
+
+              return Response.json({});
+            }
+
+            if (route === `GET /saved-snapshots/${name}` && sends === 2) {
+              return Response.json({
+                snapshot: {
+                  name,
+                  status: "ready",
+                  snapshotId: "frozen",
+                  sourceSandboxId: bx1.handle,
+                },
+              });
+            }
+
+            return undefined;
+          });
+
+          const first = yield* Effect.forkChild(runtime.publish(bx1, copy));
+          yield* Deferred.await(busy);
+          yield* TestClock.adjust("1 minute");
+          expect(yield* Effect.flip(Fiber.join(first))).toMatchObject({
+            _tag: "Internal",
+          });
+          expect(sends).toBe(1);
+
+          sandbox.monitoring = false;
+          expect(yield* runtime.publish(bx1, copy)).toBe(name);
+        })
+      )
+  );
+
   it.effect(
     "is a bare 429, waited as its Retry-After asks, and the call sent again once that wait ends",
     () =>
