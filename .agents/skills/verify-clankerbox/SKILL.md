@@ -54,9 +54,8 @@ fleet's order and are named `<runtime>-<n>`, numbered per runtime: `fixed-1`,
 
 - `CLANKERBOX_FAKE_SHARED=1` on `launch.sh` and `fault.sh start-host` shares `runtimes/archives` among fake smolvm and Tart hosts. It models placement and pins, not the real transport or cache.
 - `smolvm` and `tart` model local disks;
-- `fixed`, which stands for no provider: machines that stop unasked and carry the host's
-  mark, so that at each recheck the host deletes what it marked whose instance
-  the control plane retired and no step it holds names. Its base is `ubuntu`;
+- `fixed` models machines that can stop unasked. The host independently
+  sweeps marked machines whose instances it has retired. Its base is `ubuntu`;
 - `boat` runs the real adapter over a fake API,
   `fake-boat.ts`, that runs as its own process so it outlives a host
   `fault.sh` kills, shared by every host of that runtime in the run. Its base
@@ -100,7 +99,7 @@ outlives its host as a real runtime's does) and `evidence/`.
 | `boat-api.log` | the fake API's own log                                         |
 
 Use the ID printed by `create`. The base is `macos` on tart and `ubuntu` on
-every other runtime. The recheck runs every 2 seconds. For the [idle-stop
+every other runtime. The control plane rechecks every 2 seconds. For the [idle-stop
 recipe](features/README.md#renewable-hold-and-idle-stop), set
 `CLANKERBOX_FAKE_SHORT_IDLE=1` on launch or server restart to shorten the
 idle interval from 30 minutes to 15 seconds. The optional budget is
@@ -165,6 +164,7 @@ After undo has missed the machine, use `fault.sh <run> release-late <id>`
 to land it. A second arm or release before a make is refused. Restarting a
 fixed host loses the pending make. Boat hosts share faults in the run's fake
 API, which survives a host restart. Use one host to tell which call took a fault.
+Allow for the host’s own sweep interval (100 ms on fixed, 30 seconds on Boat).
 Distinguish a [sweep from ordinary undo](features/README.md#related-checks).
 
 `fault.sh <run> quota <id> on|off` has the host's fake refuse every make for
@@ -175,11 +175,12 @@ in-memory runtimes have no provider connection to cut.
 `fault.sh <run> setup-go` lets the `slow` recipe's build script finish. Each is written
 to the transcript.
 
-`drift`, `land-late`, `release-late`, `quota` and `drop-answer` ask the host itself: `fault.sh` writes
-the fault to `hosts/<id>.fault`, sends the host `USR2`, and waits up to 10
-seconds for its answer, `hosts/<id>.fault.ok` or `hosts/<id>.fault.refused`. The
-host logs the answer as a `fault:` line in `host-<id>.log`, with its time, and
-`fault.sh` writes it to the transcript. A refusal also goes to stderr, with exit
+`drift`, `land-late`, `release-late`, `quota` and `drop-answer` signal the
+process that holds the fake: `boat-api` for Boat, the host otherwise.
+`fault.sh` writes `hosts/<process>.fault`, sends `USR2` and waits up to
+10 seconds for a `.fault.ok` or `.fault.refused` reply. Look for `fault:` in
+`boat-api.log` or `host-<id>.log` and the answer in the transcript.
+A refusal also goes to stderr, with exit
 1: `smolvm` and `tart`, whose fakes keep their machines running, refuse
 `drift`, as does any host with no running machine of that name. A host whose fake marks nothing refuses `land-late`, since nothing would
 sweep what landed. A fake runtime's host started with `CLANKERBOX_FAKE_FAIL_FIND` set to

@@ -44,7 +44,7 @@ registerHooks({
 const entry = process.argv[2];
 await import("./" + entry);
 if (entry === "root.mts") assert.deepEqual([...builtins], []);
-else assert(builtins.has("node:http"));
+else assert(builtins.size > 0);
 JS
 
 check() {

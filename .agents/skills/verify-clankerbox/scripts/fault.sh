@@ -6,8 +6,11 @@ action=${2:?usage: fault.sh <run-dir> kill-server|start-server|kill-host <id>|st
 
 ask() {
   host=$1
-  request=$run/hosts/$host.fault
-  pid=$(host_pid "$host")
+  target=$host
+  runtime=$(cat "$run/hosts/$host.runtime")
+  if [ "$runtime" = boat ]; then target=boat-api; fi
+  request=$run/hosts/$target.fault
+  pid=$(serving "$run/hosts/$target.pid")
   rm -f "$request.ok" "$request.refused"
   printf '%s\n' "$2" >"$request.part"
   mv "$request.part" "$request"
@@ -88,6 +91,7 @@ case $action in
     ;;
   setup-go)
     touch "$run/setup-go"
+    echo "setup-go" >>"$evidence/transcript.txt"
     ;;
   *)
     echo "fault: no action $action" >&2

@@ -40,7 +40,8 @@ server_pid() {
 }
 
 host_pid() {
-  serving "$run/hosts/${1:?host id}.pid"
+  [ -e "$run/hosts/${1:?host id}.runtime" ] || return 1
+  serving "$run/hosts/$1.pid"
 }
 
 stop() {

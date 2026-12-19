@@ -1,32 +1,20 @@
 import { appendFileSync } from "node:fs";
-import { createServer } from "node:http";
 import path from "node:path";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { mkdir, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   Console,
-  Context,
   Effect,
   FileSystem,
   Layer,
   Logger,
   Queue,
   Schema,
-  Stream,
 } from "effect";
 import type { Scope, Duration } from "effect";
-import {
-  HttpClient,
-  HttpClientRequest,
-  HttpClientResponse,
-  HttpRouter,
-  HttpServer,
-  HttpServerResponse,
-} from "effect/http";
 
 import { hostLayer } from "../src/composition/host.ts";
 import * as Boat from "../src/platform/boat/boat.ts";
@@ -34,7 +22,7 @@ import { fakeBoat, fakeBoatSsh, image } from "./fake-boat.ts";
 import type { Faults } from "./runtime-contract.ts";
 import { hostConfig } from "./support.ts";
 
-export const Fault = Schema.TaggedUnion({
+const Fault = Schema.TaggedUnion({
   drift: { machine: Schema.String },
   "land-late": {},
   "release-late": {},
@@ -42,16 +30,14 @@ export const Fault = Schema.TaggedUnion({
   "drop-answer": { call: Schema.Literals(["make", "delete"]) },
 });
 
-export type Fault = typeof Fault.Type;
+type Fault = typeof Fault.Type;
 
 const decodeFault = Schema.decodeUnknownEffect(Schema.fromJsonString(Fault));
 
-export const Answer = Schema.Struct({
-  took: Schema.Boolean,
-  said: Schema.String,
-});
-
-export type Answer = typeof Answer.Type;
+interface Answer {
+  readonly took: boolean;
+  readonly said: string;
+}
 
 const refused = (said: string): Answer => ({ took: false, said });
 
@@ -127,17 +113,6 @@ export const taking = (faulted: Faulted) => {
     });
 };
 
-const doorbell = Stream.callback<undefined>((queue) => {
-  const ring = () => {
-    Queue.offerUnsafe(queue, undefined);
-  };
-
-  return Effect.acquireRelease(
-    Effect.sync(() => process.on("SIGUSR2", ring)),
-    () => Effect.sync(() => process.off("SIGUSR2", ring))
-  );
-});
-
 const published = (file: string, text: string) =>
   Effect.flatMap(FileSystem.FileSystem, (fs) =>
     Effect.andThen(
@@ -146,10 +121,52 @@ const published = (file: string, text: string) =>
     )
   );
 
+type Take = (fault: Fault) => Effect.Effect<Answer>;
+
+const receive = Effect.fnUntraced(function* (
+  run: string,
+  id: string,
+  take: Take
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const request = path.join(run, "hosts", `${id}.fault`);
+  const queue = yield* Queue.unbounded<undefined>();
+
+  const ring = () => {
+    Queue.offerUnsafe(queue, undefined);
+  };
+
+  yield* Effect.acquireRelease(
+    Effect.sync(() => process.on("SIGUSR2", ring)),
+    () => Effect.sync(() => process.off("SIGUSR2", ring))
+  );
+
+  const answered = Effect.gen(function* () {
+    const text = yield* fs.readFileString(request);
+
+    yield* fs.remove(request);
+
+    return yield* take(yield* decodeFault(text));
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.succeed(refused(`${id} couldn't read its fault: ${error.message}`))
+    ),
+    Effect.tap(({ said }) => Effect.logInfo(`fault: ${said}`)),
+    Effect.flatMap(({ took, said }) =>
+      published(`${request}.${took ? "ok" : "refused"}`, said)
+    ),
+    Effect.orDie
+  );
+
+  yield* Effect.forkScoped(
+    Effect.forever(Effect.andThen(Queue.take(queue), answered))
+  );
+});
+
 export interface Served {
   readonly url: string;
   readonly runtime: string;
-  readonly take: (fault: Fault) => Effect.Effect<Answer>;
+  readonly take?: Take;
 }
 
 export const serveHost = <E, R>(
@@ -162,7 +179,6 @@ export const serveHost = <E, R>(
     const hosts = path.join(run, "hosts");
     const url = path.join(hosts, `${id}.url`);
     const pid = path.join(hosts, `${id}.pid`);
-    const request = path.join(hosts, `${id}.fault`);
 
     yield* Effect.forEach([path.join(run, "evidence"), hosts], mkdir);
 
@@ -172,26 +188,10 @@ export const serveHost = <E, R>(
       fs.remove(pid, { force: true }).pipe(Effect.ignore)
     );
 
-    const answered = Effect.gen(function* () {
-      const text = yield* fs.readFileString(request);
+    if (host.take) {
+      yield* receive(run, id, host.take);
+    }
 
-      yield* fs.remove(request);
-
-      return yield* host.take(yield* decodeFault(text));
-    }).pipe(
-      Effect.catch((error) =>
-        Effect.succeed(
-          refused(`host ${id} couldn't read its fault: ${error.message}`)
-        )
-      ),
-      Effect.tap(({ said }) => Effect.logInfo(`fault: ${said}`)),
-      Effect.flatMap(({ took, said }) =>
-        published(`${request}.${took ? "ok" : "refused"}`, said)
-      ),
-      Effect.orDie
-    );
-
-    yield* Effect.forkScoped(Stream.runForEach(doorbell, () => answered));
     yield* Console.log(`ready ${host.runtime} host ${id} at ${host.url}`);
     yield* published(url, host.url);
     yield* published(pid, String(process.pid));
@@ -213,7 +213,6 @@ const filesOf = (run: string) => {
   return {
     home,
     url: path.join(home, "url"),
-    control: path.join(home, "control"),
     key: path.join(home, "key"),
     pid: path.join(run, "hosts", "boat-api.pid"),
     calls: path.join(run, "evidence", "boat-calls.txt"),
@@ -249,35 +248,8 @@ const fakeApi = (run: string, keepsStoppedFor: Duration.Duration | undefined) =>
       sweeps: true,
     });
 
-    const control = yield* Layer.build(
-      HttpRouter.serve(
-        HttpRouter.add("POST", "/", (request) =>
-          request.text.pipe(
-            Effect.flatMap(decodeFault),
-            Effect.flatMap(take),
-            Effect.catch((error) =>
-              Effect.succeed(refused(`no fault: ${error.message}`))
-            ),
-            Effect.map((answer) => HttpServerResponse.jsonUnsafe(answer))
-          )
-        )
-      ).pipe(
-        Layer.provideMerge(
-          NodeHttpServer.layer(() => createServer(), {
-            host: "127.0.0.1",
-            port: 0,
-          })
-        )
-      )
-    );
-
+    yield* receive(run, "boat-api", take);
     yield* write(files.key, `${fake.apiKey}\n`);
-    yield* published(
-      files.control,
-      HttpServer.formatAddress(
-        Context.get(control, HttpServer.HttpServer).address
-      )
-    );
     yield* published(files.url, fake.url);
     yield* published(files.pid, String(process.pid));
     yield* Console.log(`ready fake boat API at ${fake.url}`);
@@ -295,7 +267,6 @@ const apiOf = (run: string) =>
 
     return {
       url: yield* read(files.url),
-      control: yield* read(files.control),
       key: yield* read(files.key),
       keyFile: files.key,
     };
@@ -319,7 +290,7 @@ const boatHost = (run: string, id: string, budget: string | undefined) =>
         new Map([["ubuntu", image]])
       );
 
-      const context = yield* Layer.build(
+      yield* Layer.build(
         hostLayer(
           config,
           Boat.layer({ apiKeyFile: api.keyFile, api: api.url }, config).pipe(
@@ -327,35 +298,14 @@ const boatHost = (run: string, id: string, budget: string | undefined) =>
           ),
           { socket }
         ).pipe(
-          Layer.provideMerge(NodeHttpClient.layerNodeHttp),
-          Layer.provideMerge(
-            Logger.layer([Logger.consolePretty({ colors: false })])
-          )
+          Layer.provide(NodeHttpClient.layerNodeHttp),
+          Layer.provide(Logger.layer([Logger.consolePretty({ colors: false })]))
         )
       );
-
-      const http = Context.get(context, HttpClient.HttpClient);
-
-      const take = (fault: Fault) =>
-        http
-          .execute(
-            HttpClientRequest.post(api.control).pipe(
-              HttpClientRequest.bodyJsonUnsafe(fault)
-            )
-          )
-          .pipe(
-            Effect.flatMap(HttpClientResponse.schemaBodyJson(Answer)),
-            Effect.catch((error) =>
-              Effect.succeed(
-                refused(`the fake boat API didn't answer: ${error.message}`)
-              )
-            )
-          );
 
       return {
         url: socket,
         runtime: "boat",
-        take,
       };
     })
   );
