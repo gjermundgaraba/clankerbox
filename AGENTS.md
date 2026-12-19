@@ -110,6 +110,8 @@ Each rule below came from review findings that repeated across PRs. Add a row wh
 
 | Rule | Enforced by |
 | --- | --- |
+| Only an assertion failure in the named test counts against an auth weakening. | `tools/weakenings.ts` checks Vitest’s failure diagnostic as well as the runner exit. |
+| A subprocess flag cannot keep a removed CLI flag documented. | `.github/stale-doc-names.ts` tracks declarations separately. |
 | A preview stays read-only even with live tests enabled or a release tag selected. | `.github/boat-inventory.ts` and `.github/test-npm.sh` exercise the conflicting inputs offline. |
 | A missing Tart VM or a successful delete is not proof that its disk is gone. | `apps/host/tests/platform/tart/{tart,archives}.test.ts` check the instance directory. |
 | A loop or host step that outlives a request must not inherit its context. Clearing log fields still retains the request body. | `apps/server/tests/driver.test.ts` and `apps/host/tests/composition/routes.test.ts` check the running fiber. |
@@ -273,4 +275,4 @@ Lint comes from `@clanker-stuff/oxlint-config` through `config()` in `oxlint.con
 
 npm dependencies move by hand through the pnpm catalog in `pnpm-workspace.yaml`; Dependabot keeps only the SHA-pinned actions in `.github/workflows` current. Registry releases wait a day (`minimumReleaseAge`), except what `minimumReleaseAgeExclude` lists (the toolchain, Effect, xstate and our own scopes), so their bumps land the day they publish.
 
-`xstate` is pinned to one alpha, on the server alone, and sits on the write path. For a bump, `.agents/skills/verify-machine-answers/model/Chart.tla` is the golden file of what the model holds of a row: a chart that decides differently there changes it. The table leaves out a resize and the events the model doesn't send, as the skill's bounds say; `apps/server/tests/machine-chart.test.ts` holds those.
+Only the server uses `xstate`, pinned in [the catalog](pnpm-workspace.yaml). It sits on the write path. For a bump, `.agents/skills/verify-machine-answers/model/Chart.tla` is the golden file of what the model holds of a row: a chart that decides differently there changes it. The table leaves out a resize and the events the model doesn't send, as the skill's bounds say; `apps/server/tests/machine-chart.test.ts` holds those.

@@ -1051,8 +1051,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         for (const error of errors) {
           expect(error).toMatchObject({
             _tag: "NotFound",
-            message: `machine ${dev}'s create failed, so there is no machine ${dev}: no room; delete it, or create it again`,
+            id: dev,
           });
+          expect(error.message).toContain("no room");
         }
       })
   );

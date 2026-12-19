@@ -76,6 +76,7 @@ const onFake = (as: FakeRuntimeName) => {
     image,
     sizes: { cpu: 1, memoryMiB: 1024, diskGiB: 10 },
     lacks: {
+      dropAnswer: "the in-memory runtime has no provider connection to lose",
       stall:
         "the fake runtime is no adapter: it answers each call in memory, with no provider call to hold",
     },

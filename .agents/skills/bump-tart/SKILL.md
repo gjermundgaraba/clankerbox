@@ -121,8 +121,7 @@ Each: what Tart does, where, and what of ours depends on it.
   `runGarbageCollection` in Root.swift). It doesn't require a stopped source,
   only a stacked one must be stopped ("must be stopped before cloning"). Ours:
   publish only from a stopped builder. A running VM's disk is crash-consistent
-  at best. A make whose boot Apple refuses fails `Capacity` and leaves its
-  clone to the make's undo, which removes it before the create moves.
+  at best.
 - Clone regenerates a colliding MAC, checking one Tart home only
   (`hasVMsWithMACAddress`, Commands/Clone.swift;
   `hasRunningMACCollision`, Commands/Run.swift). Ours: no `--random-mac`;
@@ -143,9 +142,10 @@ Each: what Tart does, where, and what of ours depends on it.
   `Unsizable`, and `searchPath` holds `/usr/sbin`, where `diskutil` is. The
   pinned base's disk is ASIF with a 140 GB capacity, which `diskutil` reports
   as 140000002048 bytes, so `--disk-size 140`, 130 GiB rounded up, is refused
-  as a shrink too, and a `diskGiB` below 131 is `Unsizable`; the file holds
-  about 90 GB of it. Growing it one GB took 12.5 s on a VM, and `tart`, in
-  `tart.ts`, runs a command under no deadline, so a `set` waits it out.
+  as a shrink. The host accepts 130 GiB: it omits `--disk-size`
+  when the GB from `tart get` convert to the requested GiB. A smaller
+  request fails `Unsizable`. The file holds about 90 GB. Growing it one GB
+  took 12.5 s on a VM.
 - `tart set` saves `--cpu` and `--memory` (MiB) to the VM's config before it
   resizes its disk (`run`, Commands/Set.swift), so a disk refusal leaves them
   set, and a `--disk-size` of a raw disk's own size changes nothing, where an
@@ -158,12 +158,10 @@ Each: what Tart does, where, and what of ours depends on it.
   darwin VM's vCPUs or memory below its minimum throw "… at minimum (requested
   N)" before the config is saved (`setCPU`, `setMemory`, VMConfig.swift).
   `--cpu` and `--disk-size` parse as `UInt16`, `--memory` as `UInt64` (`Set`).
-  Ours: the core stops a running VM before it resizes it, on every runtime,
-  once it refused a smaller disk, and the control plane starts it again; `resize` passes the vCPUs, memory and disk the
-  request names, a create from a base sets all three, and a clone sets only
-  those that differ from its build's. Skip `--disk-size` when `tart get`
-  reports the requested GiB to avoid the ASIF shrink refusal. `set`
-  makes `minimumRefusal` `Unsizable`, for a create too;
+  Ours: the core refuses a smaller disk before stopping a running VM for
+  resize. A resize, a base clone and a shared clone request all three sizes;
+  a local snapshot clone requests only changes from its build.
+  `set` maps `minimumRefusal` to `Unsizable`.
   `sizes` can use the last confirmed capacity for a null `Disk` only when
   `State` is `running` and `DiskFormat` is `asif`. After an interrupted or
   failed resize, only a fresh measurement can confirm the new capacity.
@@ -179,7 +177,7 @@ Each: what Tart does, where, and what of ours depends on it.
 - `tart get` opens local VMs only (`VMStorageLocal().open`,
   Commands/Get.swift), not an OCI reference, and `tart list` reports no
   OS (`VMInfo`, Commands/List.swift). Ours: no check of `diskGiB` against the
-  base before the create; Tart's refusal at `tart set` is the check.
+  base before cloning. The host checks the local clone instead.
 
 **State, stop and capacity**
 
@@ -271,9 +269,9 @@ Each: what Tart does, where, and what of ours depends on it.
   start, with `VZErrorDomain Code=1 "The virtual machine failed to start."` in
   the job's log, 3 runs of 3 with a `tart get` loop of the same VM beside the
   boot; a `tart get` loop of another VM failed neither a start nor a
-  `tart set --disk-size` grow, 3 of 3 each. Ours: no read opens a disk, so
-  reads never wait on a disk opener; `sizes` reads a machine whose step or
-  loop holds it, which no boot of its own runs beside. A `tart list` someone
+  `tart set --disk-size` grow, 3 of 3 each. Ours: power checks never open
+  disks. Only measure sizes while holding the machine so a boot cannot
+  overlap the measurement. A `tart list` someone
   else runs over the host's Tart home opens every stopped VM's disk, the
   booting one's too, so it can still fail a boot: inferred from the above,
   not run.
@@ -298,10 +296,13 @@ Each: what Tart does, where, and what of ours depends on it.
   the same home's VMs only. Ours: `vmLimit`; `admit` and `capacity` count the
   machines the host is booting or whose lock a process holds, and every other
   `tart run` process on the Mac, of any Tart home or user (`tartRuns`, over
-  `ps -axo pid=,ucomm=,args=`), so the operator's own VMs count; a Linux VM a Tart runs counts too, which Apple
-  doesn't, and a macOS VM another program runs doesn't, which the kernel then
-  refuses; `limitRefusal` reads that refusal from the job's log as
-  `Capacity`.
+  `ps -axo pid=,ucomm=,args=`). That includes the operator's own VMs and
+  Linux VMs Apple doesn't count, but misses macOS VMs run by other programs.
+  Admission refuses a third VM with `Capacity` before cloning. If Apple
+  refuses the boot instead, `limitRefusal` in the job log
+  means `Capacity` except after cloning a shared snapshot. There the host
+  returns `Internal` so the create won't move to another Mac. Free a slot
+  and retry with a fresh request ID.
 
 **Softnet and the network**
 

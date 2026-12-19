@@ -265,7 +265,13 @@ const Report = Schema.fromJsonString(
         name: Schema.String,
         message: Schema.String,
         assertionResults: Schema.Array(
-          Schema.Struct({ fullName: Schema.String, status: Schema.String })
+          Schema.Struct({
+            fullName: Schema.String,
+            status: Schema.String,
+            failureMessages: Schema.optionalKey(
+              Schema.Array(Schema.NullOr(Schema.String))
+            ),
+          })
         ),
       })
     ),
@@ -298,11 +304,7 @@ const vpTest = (pkg: string, test: string, ...options: string[]) => {
 
   return {
     run,
-    tests: new Set(
-      results
-        .filter(({ status }) => status === "failed")
-        .map(({ fullName }) => fullName)
-    ),
+    failed: results.filter(({ status }) => status === "failed"),
     passed: results
       .filter(({ status }) => status === "passed")
       .map(({ fullName }) => fullName),
@@ -379,13 +381,17 @@ for (const weakening of weakenings) {
 
   writeFileSync(file, planted);
 
-  const { run, tests, files } = vpTest(weakening.package, weakening.test);
+  const { run, failed, files } = vpTest(weakening.package, weakening.test);
 
   const refused =
     run.error === undefined &&
     run.status === 1 &&
     files.length === 0 &&
-    [...tests].some((name) => name.includes(weakening.by));
+    failed.some(
+      ({ fullName, failureMessages }) =>
+        fullName.includes(weakening.by) &&
+        failureMessages?.[0]?.startsWith("AssertionError:") === true
+    );
 
   const passed = run.error === undefined && run.status === 0;
 
@@ -399,8 +405,8 @@ for (const weakening of weakenings) {
 
   console.log(`${verdict}  ${weakening.what}`);
 
-  for (const name of tests) {
-    console.log(`           by ${name}`);
+  for (const { fullName } of failed) {
+    console.log(`           by ${fullName}`);
   }
 
   if (!refused && !passed) {

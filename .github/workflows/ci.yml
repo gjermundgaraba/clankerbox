@@ -64,6 +64,8 @@ jobs:
       - run: bash .github/test-npm.sh
       - run: vp run --filter '!.' --filter '!./apps/host' --fail-if-no-match test
       - run: vp run -r build
+      - name: Check both packed SDK entries and their declarations
+        run: bash .github/packed-sdk.sh
       - name: Check that the build left the tree clean
         run: git diff --exit-code
       - name: Pack, install and run each program

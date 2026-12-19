@@ -681,7 +681,7 @@ export const fakeBoat = (
       const held = lateMakes.next();
 
       if (held !== undefined) {
-        await held(async () => {
+        held(async () => {
           const landed = await land();
 
           if (key !== undefined && !idempotent.has(key.key)) {
@@ -1434,6 +1434,8 @@ export const fakeBoat = (
     const dropAnswer = (call: BoatCall) =>
       Effect.sync(() => {
         dropping.add(call);
+
+        return () => !dropping.has(call);
       });
 
     const faults: Faults = {
@@ -1598,7 +1600,7 @@ export interface FakeBoat {
   readonly layerOf: (id: string) => ReturnType<typeof Boat.layer>;
   readonly faults: Faults;
   readonly unmarked: Effect.Effect<Effect.Effect<boolean>>;
-  readonly dropAnswer: (call: BoatCall) => Effect.Effect<void>;
+  readonly dropAnswer: (call: BoatCall) => Effect.Effect<() => boolean>;
   readonly loseRequest: (call: BoatCall, times?: number) => Effect.Effect<void>;
   readonly landSaveDuringDelete: Effect.Effect<void>;
   readonly listsLag: (times: number) => Effect.Effect<void>;

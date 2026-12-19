@@ -81,28 +81,6 @@ const refusedSession = (host: Runner, machine = ref("dev")) =>
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "a make whose provider answer was dropped answers the machine it finds by instance, and makes no second one",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* runner({ as: "fixed" });
-
-        yield* host.fake.faults.dropAnswer("make");
-
-        const report = yield* finished(host, makes("dev"));
-
-        expect([report.status, report.outcome.handle]).toStrictEqual([
-          "done",
-          host.fake.machines.get("dev")?.handle,
-        ]);
-        expect([
-          host.fake.machines.size,
-          counted(host.fake.calls, "create dev"),
-          counted(host.fake.calls, "lost the answer of make"),
-        ]).toStrictEqual([1, 1, 1]);
-      })
-  );
-
-  it.effect(
     "a remove with no handle finds the machine by its instance and deletes it, and one that finds none is done touching nothing",
     () =>
       Effect.gen(function* () {

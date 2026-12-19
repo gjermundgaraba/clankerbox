@@ -12,44 +12,18 @@ import {
   stat,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { hostToken, postTo } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
-import { Redacted, Duration, Effect, Fiber, Layer, Logger } from "effect";
+import { Redacted, Duration, Effect, Fiber, Logger } from "effect";
 import { expect } from "vite-plus/test";
 
-import { hostLayer } from "../../src/composition/host.ts";
-import type { HostSettings } from "../../src/settings.ts";
-import { fakeRuntime } from "../fake-runtime.ts";
-import type { FakeRuntimeName } from "../fake-runtime.ts";
-import { finished, makes, ref, runningCommand } from "../operations-kit.ts";
-import type { TestHost } from "../support.ts";
 import {
-  connection,
-  emptyAnswer,
-  hostConfig,
-  testHost as started,
-  loopbackServer,
-} from "../support.ts";
-
-const refused = (
-  settings: HostSettings & { readonly port?: number },
-  dir: string,
-  as?: FakeRuntimeName,
-  calls: string[] = []
-) =>
-  Effect.flip(
-    Layer.build(
-      hostLayer(
-        settings,
-        fakeRuntime({
-          dir,
-          as,
-          onCall: (call) => {
-            calls.push(call);
-          },
-        }).layer,
-        loopbackServer(settings.port)
-      )
-    )
-  ).pipe(Effect.scoped, Effect.provide(Logger.layer([])));
+  finished,
+  hostClient,
+  makes,
+  ref,
+  runningCommand,
+} from "../operations-kit.ts";
+import type { TestHost } from "../support.ts";
+import { connection, emptyAnswer, testHost as started } from "../support.ts";
 
 const running = (host: TestHost, name = "dev", digit = "1") =>
   Effect.gen(function* () {
@@ -130,7 +104,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             }))
           );
 
-        const command = yield* runningCommand(url, dev, "");
+        const client = yield* hostClient(
+          { url: host.url, token: hostToken },
+          host.id
+        );
+
+        const command = yield* runningCommand(client, dev, "");
+
         const stopping = yield* Effect.forkChild(Effect.timed(host.dispose));
 
         expect(yield* Effect.flip(Fiber.join(command))).toMatchObject({
@@ -254,7 +234,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const { url } = yield* started({ dir });
       const port = Number(new URL(url).port);
 
-      const failure = yield* refused({ ...hostConfig(dir), port }, dir);
+      const failure = yield* Effect.flip(started({ dir, port }));
 
       expect(failure._tag).toBe("Internal");
       expect(failure.message).toContain(`couldn't listen on 127.0.0.1:${port}`);

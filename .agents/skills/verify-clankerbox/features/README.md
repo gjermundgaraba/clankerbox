@@ -53,11 +53,12 @@ Use the commands above up to the point each check needs. For a fresh run, build
 | RAM budget | `launch.sh smolvm 8192`; make a machine using all 8192 MiB, then another from the same snapshot | Second create: `Capacity`. Check the limit in `capacity --json`. |
 | Placement | `launch.sh smolvm 8192 2`; fill the first host and build a new name from the same base | The next host takes the build. A clone of the first snapshot still needs the first host. |
 | Unreachable host | `fault.sh "$RUN" kill-host smolvm-2` on a two-host run | The host stops answering. A machine there reads `unknown`. |
-| Missing base | Give a snapshot recipe the base name `fedora` | `NotOffered`, no make in `runtime-calls.txt`. |
+| Missing base | Give a snapshot recipe the base name `fedora` | `NotOffered`, no builder `create` in `runtime-calls.txt` (boat: no POST to /sandboxes). |
 | Mixed fleet | `launch.sh fixed:1,smolvm:1`, `cb hosts --json` | Both hosts report `up`, their runtimes and platforms. |
 | Exact resources | On a fake boat run, ask for 3 CPUs. | `Unsizable`, never a different allocation. |
 | Unasked stop | `fault.sh "$RUN" drift fixed-1 "$id"` on a running machine on fixed | After a recheck, `failed` with `unasked` stopped. No restart until asked. |
-| Late make | `fault.sh "$RUN" land-late fixed-1` just before `create --json` | The failed create's machine reads `missing`. Look for `landed`, then deletion of the same instance in `runtime-calls.txt`. |
+| Late make | On fixed, `"$S/fault.sh" "$RUN" land-late fixed-1`, then `create --json`. Take the machine ID from `error.made`. Check `cb get "$id" --json` is failed and missing and the runtime logged `find <id>` without a landing. Only then run `"$S/fault.sh" "$RUN" release-late fixed-1`. | In `runtime-calls.txt` match `landed <id> <instance>` to `delete <instance>`. Require `sweep: deleted machine <instance>` in `host-fixed-1.log`. Missing alone also passes on ordinary undo. |
+| Lost delete reply | On boat, `id=$(create)`, `"$S/fault.sh" "$RUN" drop-answer boat-1 delete`, then `cb delete "$id"`. | Delete succeeds, `cb get "$id" --json` returns `NotFound`. Require `DELETE /sandboxes/<handle> 202 dropped` followed by `GET /sandboxes/<handle> 404` in `boat-calls.txt`. A lost request is not a lost reply. |
 | Restart mid-create | See the skill's Faults section | See its table. |
 | Exec | `printf 'a\0b' > "$RUN/input"`, then `cb exec "$id" --stdin --cwd /tmp --env TOKEN=t -- sh -c 'cat; echo "$TOKEN" >&2; exit 3' < "$RUN/input" > "$RUN/output"`. Repeat with `--json`. Then `cb stop "$id"` and `cb exec "$id" --json -- true`. | Exit 3, `cmp "$RUN/input" "$RUN/output"` succeeds and stderr prints `t`. JSON lines carry base64 stdout and stderr, then `Exited` with code 3. On a stopped machine, `WrongState`. |
 | Shared terminals | `term=$(cb terminal run "$id" -- sh -c 'read line; echo "$line"; exit 17')`, `cb terminal inspect "$id" "$term"`, `cb terminal send "$id" "$term" "$(printf 'done\r')"`, then `cb terminal follow "$id" "$term" --timeout-ms 5000`. | Follow exits 0. Its JSON has `exit.code` 17 and a base64 PTY tail. Repeat with `--max-bytes 1`: the gap counts skipped bytes. |
@@ -65,13 +66,34 @@ Use the commands above up to the point each check needs. For a fresh run, build
 | Files | `remote=$(cb exec "$id" -- sh -ec 'echo "$CLANKERBOX_ROOT/report"')`, `printf 'a\0b' > "$RUN/input"`, `cb file upload "$id" "$RUN/input" "$remote"`, then `cb file download "$id" "$remote" "$RUN/output"`. Try `cb file download "$id" "$remote.missing" "$RUN/output"` too. | The missing source fails. `cmp "$RUN/input" "$RUN/output"` still succeeds. |
 | Machine labels | `cb machines --label app=web`, then `--label app=api` | The first list includes the tagged machine. The second omits it. |
 
-## Forward a guest port
+## Renewable hold and idle-stop
 
-`cb.sh` buffers output until the command exits. In another shell, use the
-run's HOME and the built CLI directly so you can see which port it chose.
+Launch a fresh run with `RUN=$(CLANKERBOX_FAKE_SHORT_IDLE=1 "$S/launch.sh" fixed)`.
+Run Doctor, build web and make one machine as above. Write the marker and stop it.
+Use the built CLI directly for long-running commands: `cb.sh` buffers their
+output until exit. Keep their output with the evidence.
 
 ```sh
 cli() { HOME=$(cat "$RUN/home") env -u XDG_CONFIG_HOME node apps/cli/dist/clankerbox.mjs "$@"; }
+cli hold "$id" --json --request-id wake
+```
+
+Wait for running and settled. In another shell with the same run and ID,
+`cb stop "$id" --json` must return `Held`. Repeat with a fresh request after
+the initial 180-second lease: another `Held` proves renewal. Press Ctrl-C in
+the first shell (exit 130). Don't issue another stop.
+
+Poll `cb get "$id" --json` for stopped and settled within 35 seconds, well
+before the renewed lease expires. Match `stopping idle machine <id>: operation <op>`
+in `server.log` to `cb operation get "$op" --json`. Restart and read the marker.
+See `apps/cli/tests/stack.test.ts` for Ctrl-C and the separate terminal
+command hold in `.github/smolvm-stop-start.sh` for idle-stop under KVM.
+
+## Forward a guest port
+
+Use the foreground `cli` helper above to see the chosen port.
+
+```sh
 cli exec "$id" -- "$(command -v node)" -e 'const server = require("node:http").createServer((_, res) => res.end("ok")); server.listen(0, "127.0.0.1", () => console.log(server.address().port))' &
 ```
 

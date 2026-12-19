@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-import { HostSession } from "@clankerbox/host-contract";
+import { HostHttp, HostSession, memberPath } from "@clankerbox/host-contract";
 import type {
   MachineRef,
   Operation,
@@ -15,7 +15,7 @@ import { exec, http } from "@gjermundgaraba/clankerbox-sdk/node";
 import { sessionClient } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import { exists, scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { session } from "@gjermundgaraba/clankerbox-sdk/testing/session";
-import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import { Cause, Context, Deferred, Effect, Fiber, Layer, Logger } from "effect";
 
 import * as Operations from "../src/operations.ts";
@@ -76,18 +76,24 @@ export const ref = (
   ...fields,
 });
 
+export const hostClient = Effect.fnUntraced(function* (
+  connection: Client.Connection,
+  id: string
+) {
+  const withHttp = Effect.provideContext(yield* Layer.build(http));
+  const transport = yield* withHttp(Client.transport(connection, "host"));
+  const options = { ...transport, baseUrl: transport.baseUrl + memberPath(id) };
+  const { readHost } = yield* withHttp(ActionHttp.client(HostHttp, options));
+  const open = yield* withHttp(sessionClient(options, HostSession));
+
+  return { readHost, open };
+});
+
 export const runningCommand = Effect.fnUntraced(function* (
-  url: string,
+  { open }: Effect.Success<ReturnType<typeof hostClient>>,
   machine: MachineRef,
   trap: string
 ) {
-  const options = yield* Client.transport({ url, token: hostToken }, "host");
-
-  const open = yield* Effect.provideContext(
-    sessionClient(options, HostSession),
-    yield* Layer.build(http)
-  );
-
   const connected = yield* session(open({ machine }));
   const ready = yield* Deferred.make<undefined>();
 

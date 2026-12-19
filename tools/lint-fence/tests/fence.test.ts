@@ -23,14 +23,7 @@ const tester = new RuleTester({
   languageOptions: { sourceType: "module", parserOptions: { lang: "ts" } },
 });
 
-type Options =
-  NonNullable<
-    Parameters<typeof tester.run>[2]["valid"][number]
-  > extends infer Case
-    ? Case extends { readonly options?: infer O }
-      ? NonNullable<O>
-      : never
-    : never;
+type Options = NonNullable<RuleTester.ValidTestCase["options"]>;
 
 const isJson = (value: unknown): value is Options[number] => {
   if (Array.isArray(value)) {
@@ -42,9 +35,21 @@ const isJson = (value: unknown): value is Options[number] => {
     : ["string", "number", "boolean"].includes(typeof value) || value === null;
 };
 
+const fences = (repository.overrides ?? []).filter(
+  ({ rules }) => rules?.["fence/allowed-imports"] !== undefined
+);
+
+const fencesOf = (file: string) =>
+  fences.filter(
+    ({ files, excludeFiles = [] }) =>
+      files.some((glob) => path.matchesGlob(file, glob)) &&
+      !excludeFiles.some((glob) => path.matchesGlob(file, glob))
+  ).length;
+
 const fencedInRepository = (glob: string): Options => {
-  const rule = repository.overrides?.find(({ files }) => files.includes(glob))
-    ?.rules?.["fence/allowed-imports"];
+  const rule = fences.find(({ files }) => files.includes(glob))?.rules?.[
+    "fence/allowed-imports"
+  ];
 
   if (!Array.isArray(rule)) {
     throw new TypeError(`oxlint.config.ts fences no imports of ${glob}`);
@@ -89,6 +94,17 @@ tester.run("allowed-imports", allowedImportsRule, {
     { code: 'import { Runtime } from "../../runtime.ts";', options: adapter },
   ].flatMap(onBothDomains),
   invalid: [
+    ...[
+      "apps/host/src/main.ts",
+      "apps/server/src/main.ts",
+      "apps/cli/src/main.ts",
+      "apps/cli/src/**/*.ts",
+    ].map((glob) => ({
+      name: `${glob} cannot import from tests`,
+      code: 'import "../tests/support.ts";',
+      options: fencedInRepository(glob),
+      errors: [{ messageId: "notAllowed" }],
+    })),
     {
       code: 'import { make } from "../tart/tart.ts";',
       options: adapter,
@@ -149,17 +165,6 @@ tester.run("allowed-imports", allowedImportsRule, {
 
 describe("oxlint.config.ts", () => {
   it("fences each source file of every app and package under one rule", () => {
-    const fences = (repository.overrides ?? []).filter(
-      ({ rules }) => rules?.["fence/allowed-imports"] !== undefined
-    );
-
-    const fencesOf = (file: string) =>
-      fences.filter(
-        ({ files, excludeFiles = [] }) =>
-          files.some((glob) => path.matchesGlob(file, glob)) &&
-          !excludeFiles.some((glob) => path.matchesGlob(file, glob))
-      ).length;
-
     const files = globSync("{apps,packages}/*/src/**/*.ts", {
       cwd: `${import.meta.dirname}/../../..`,
     });
@@ -173,6 +178,7 @@ tester.run("no-impure", noImpureRule, {
   valid: [
     "const when = context.Date;",
     "const dice = Math.floor(2.5);",
+    "const dice = globalThis.Math.floor(2.5);",
     "const crypted = { crypto: 1 };",
   ],
   invalid: [
@@ -180,6 +186,10 @@ tester.run("no-impure", noImpureRule, {
     { code: "const now = new Date();", errors: [{ messageId: "impure" }] },
     { code: "const now = Date();", errors: [{ messageId: "impure" }] },
     { code: "const dice = Math.random();", errors: [{ messageId: "impure" }] },
+    {
+      code: "const dice = globalThis.Math.random();",
+      errors: [{ messageId: "impure" }],
+    },
     {
       code: "const id = globalThis.crypto.randomUUID();",
       errors: [{ messageId: "impure" }],

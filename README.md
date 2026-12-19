@@ -19,7 +19,7 @@ clankerbox gives people and coding agents persistent development machines. Build
 | A host restarts | Its VMs stay up. A step it held ends, and the control plane decides afresh from the VM's state. A restart cuts open sessions. An interrupted command may have run. A host that is shutting down refuses new requests before they reach its runtime. A create it held is undone. If a crash leaves an image seed VM behind, smolvm checks for abandoned seeds at its next seed build. Their memory still counts against the host’s budget. |
 | A guest cannot be verified | `GuestUnavailable` does not mean the disk is missing. Check the VM assignment (`identity`), [guest and host versions](#updating-existing-machines) (`version`), runtime access (`transport`) or guest startup and space for the update (`not-ready`). A failed start leaves the disk in place. Stop and delete still work without the guest, skipping any hook they cannot verify. |
 | A snapshot build fails | The last successful snapshot stays available. Follow the build by operation ID to distinguish its result from the current name. |
-| The host fails to make a VM | The control plane removes the VM, retrying on each recheck. A failed machine record remains for a day after removal unless you delete it sooner. |
+| The host fails to make a VM | The control plane removes the VM, retrying on each recheck. The failed machine record expires a day after removal unless you delete it sooner. Use `operation get` with the operation ID for up to seven days after completion. |
 | A create fails after the control plane records a successful make | ClankerBox does not automatically remove the VM. Inspect the machine in the operation. A machine in a failed phase can still run and cost money. Stop or delete it explicitly. |
 | A host has no room | The control plane looks for a host with access to the source and room for the requested size. It never queues a create. Only a definite capacity refusal before work begins permits another placement. After a terminal capacity failure, free resources and use a fresh request ID. |
 
@@ -33,9 +33,9 @@ The npm packages are `@gjermundgaraba/clankerbox` (the CLI), `@gjermundgaraba/cl
 
 ## Install
 
-The host package includes the guest program for Linux x86-64 and arm64 and macOS arm64. Neither the operator nor the guest needs Rust.
+The host package includes the guest program for Linux x86-64 and arm64 and macOS arm64. You need Rust to [build the host from source](#build-and-release), not to install the npm packages or run the guest.
 
-Each package needs the Node release in `.node-version` or later. The CLI bundles everything it runs. The control plane and the host bundle the SDK, the host contract and the serving package, and install `effect`, `@effect/platform-node` and `@gjermundgaraba/effect-actions` from npm, plus `xstate` on the control plane and `@aws-sdk/client-s3` on the host. The SDK takes `effect`, `@effect/platform-node` and `@gjermundgaraba/effect-actions` as peers, from the program that uses it.
+Each package needs the Node release in `.node-version` or later. The CLI bundles everything it runs. The [control plane](apps/server/package.json) and [host](apps/host/package.json) bundle the SDK, the host contract and the serving package. npm installs the dependencies listed in each manifest. For the [SDK](#sdk), check the peer dependencies.
 
 ```sh
 npm install --global @gjermundgaraba/clankerbox          # where you run commands
@@ -53,13 +53,7 @@ Each host needs its runtime, installed by the operator:
 | boxd | A host that can reach the Boxd gRPC service over TLS | [A dedicated organization, a member key and a private base](#boxd) |
 | boat | Any host that reaches `boat.dev` and its sandboxes' SSH | A boat account's API key, in a file only the host's user reads, and OpenSSH's `ssh` and `ssh-keygen` |
 
-smolvm:
-
-```sh
-version=1.37.7
-prefix=/opt/smolvm/$version
-HOME=$prefix install.sh --version $version --prefix $prefix --no-modify-path
-```
+For smolvm, follow the **Install smolvm** step in [CI](.github/workflows/ci.yml). Use its `SMOLVM_VERSION` and matching SHA-256. Set `RUNNER_TEMP` to a private temporary directory and `SMOLVM_PREFIX` to your versioned prefix. Verify the downloaded installer before running it as root.
 
 smolvm expands each disk template beside its `.zst` file on first use. A host refuses to start on a prefix that holds a template in neither form.
 
@@ -441,7 +435,7 @@ clankerbox capacity
 - `exec` runs a program directly, as root unless you name a guest account with `--user`. Use `--cwd` to choose a directory and `-- sh -c '…'` for shell syntax. Pass secrets on stdin with `--stdin` or use `--env NAME` to read a local variable. A value in `--env NAME=VALUE` is visible on your command line.
   - Without `--stdin`, the command sees EOF. stdout and stderr carry the original bytes separately. The CLI exits with the command's code, 128 plus its signal, or 124 on timeout. To distinguish a timeout from a program that exits 124, use `--json`. Expect one line per `Stdout` or `Stderr` event with base64 `data`, then a final status or error. If stdout stays blocked through the timeout and the 30 s cleanup and reply allowance, the CLI exits 1 without waiting for that last line.
   - A timeout, cancellation or lost session tells the guest to end unfinished work. A silent connection loss can take over a minute to detect and clean up. A disconnect isn't confirmation. On `TimedOut` with `confirmed: false`, the guest couldn't confirm cleanup either.
-  - The guest tracks the direct child, its descendants and processes carrying a random `CLANKERBOX_EXEC` mark. It sends TERM and gives them five seconds before forcing an end. A descendant that strips the mark and loses its parent can escape discovery. A command that exits normally can leave a service running if the service closes the command's pipes.
+  - The guest tracks the direct child, its descendants and processes carrying a random `CLANKERBOX_EXEC` mark. After TERM it allows about five seconds before forcing an end. It cuts the grace period short if the process count grows by more than 32. A descendant that strips the mark and loses its parent can escape discovery. A command that exits normally can leave a service running if the service closes the command's pipes.
   - Cleanup needs `/bin/sh`, `awk` and `date`, plus `grep` and `xargs` on Linux or `ps` on macOS.
 - `--label` tags a machine on `create`. A machine takes at most 16 labels; a key is a name like a resource's, and a value up to 63 characters. A key that isn't a name is refused `Invalid`, naming it, before anything is sent.
 
@@ -508,7 +502,7 @@ Each command hold uses a separate guest connection and a guest worker. Allow up 
 
 Each script runs as `admin` in that account’s home on a private builder. Setting `HOME` changes the variable, not the working directory. Use a shebang to choose an interpreter, otherwise the guest uses `/bin/sh`. On macOS the interpreter must accept a non-seekable pipe.
 
-ClankerBox keeps scripts and supplied values in memory, not in logs or the snapshot. It keeps keyed fingerprints for matching requests. It discards script output, even on failure. A script can still write credentials to disk or send them elsewhere. Use only trusted commands and images.
+ClankerBox keeps scripts and supplied values in memory, not in logs or the snapshot. It keeps keyed fingerprints for matching requests. It discards script output even on failure because it can contain secrets. A script can still write credentials to disk or send them elsewhere. Use only trusted commands and images.
 
 Keep `/var/lib/clankerbox` for the host. Only a new disk gets a new identity. The host can [update the guest, terminal launcher and Clankermux executables](#updating-existing-machines) in place. Each connection uses the runtime’s private VM agent or Boat’s pinned SSH session. The host checks the disk’s machine ID, instance and guest version on that connection before sending work. This catches misdirected commands, not a malicious guest administrator. The guest program listens on no port. A new disk gets fresh entropy. If the image contains SSH host keys, preparation replaces them with a new Ed25519 key so clones don’t share a private key.
 
@@ -602,7 +596,9 @@ If an update blocks a session, correct the problem and open a new session explic
 
 ## SDK
 
-`@gjermundgaraba/clankerbox-sdk` holds the API's schemas, errors and the client. Use `{ url, token }` for HTTPS, where `token` is a `Redacted` client credential. The Node transport also accepts `{ socket }` with an absolute path. SDK 1.2.3 talks to a control plane of release 1.2.x, which refuses other releases. It runs in Node, through `./node`, not in a browser page: the browser blocks its calls to another origin, as the control plane serves no CORS, and the control plane refuses the rest, which carry `Origin`. The SDK takes Effect and `@effect/platform-node` `~4.2.0` and `@gjermundgaraba/effect-actions` `>=0.40.0 <0.41.0` as peer dependencies: upgrade them together.
+`@gjermundgaraba/clankerbox-sdk` holds the API's schemas, errors and the client. Use `{ url, token }` for HTTPS, where `token` is a `Redacted` client credential. The Node transport also accepts `{ socket }` with an absolute path. SDK 1.2.3 talks to a control plane of release 1.2.x, which refuses other releases. It runs in Node, through `./node`, not in a browser page: the browser blocks its calls to another origin, as the control plane serves no CORS, and the control plane refuses the rest, which carry `Origin`.
+
+Install `effect` and `@gjermundgaraba/effect-actions` in the [SDK’s peer ranges](packages/sdk/package.json). The root import works without `@effect/platform-node`. Install that peer too for `@gjermundgaraba/clankerbox-sdk/node`.
 
 `NodeClient.session(connection, id)` opens a verified connection for one Effect scope. Share it across commands, file transfers, forwarded connections and terminal viewers within that scope. A session does not keep a machine awake. Stopping, deleting or resizing a running machine cuts the connection. After a disconnect, open a fresh session explicitly: unfinished work may have run and is never replayed.
 

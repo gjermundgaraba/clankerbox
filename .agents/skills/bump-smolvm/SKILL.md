@@ -401,8 +401,9 @@ as it is.
   command with it; a `machine stop` while an exec ran
   returned at once and ended the exec with exit 1, "io operation failed:
   connection closed"; an exec of a stopped
-  machine exits 1, "is not running". Ours: a guest script ended that way is
-  `ScriptFailed`, with smolvm's message in its last output.
+  machine exits 1, "is not running". Ours: a builder script that exits
+  nonzero reports `ScriptFailed` with its exit status. Don't expect the
+  command output in the report or logs: it can contain secrets.
 - A `machine exec` sent while `machine start` is still making the guest's
   container waits for that start, through the fork-source lock (above), read
   from source; on 1.34.1 it made the start fail ("smolvm-fork-ready: No such

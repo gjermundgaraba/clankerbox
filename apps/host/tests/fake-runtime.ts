@@ -61,7 +61,7 @@ import type {
 import { allotted, inUse } from "../src/usage.ts";
 import { guestRoots } from "./guest-roots.ts";
 import { lateLandings } from "./late-landing.ts";
-import type { Dropped, Faults } from "./runtime-contract.ts";
+import type { Faults } from "./runtime-contract.ts";
 
 export type Operation =
   | "admit"
@@ -452,7 +452,6 @@ export const fakeRuntime = (options: FakeOptions) => {
   const traits = options.traits ?? preset.traits;
   const owned = options.owned ?? preset.owned;
   const lateMakes = lateLandings();
-  const dropped = new Set<Dropped>();
   let quotaOn = false;
   const { admit } = preset;
 
@@ -611,29 +610,8 @@ export const fakeRuntime = (options: FakeOptions) => {
     mkdirSync(path.join(root, "etc"), { recursive: true });
     madeOf(machine, root);
     images.set(machine.name, image);
-    record(`landed ${machine.name}`);
+    record(`landed ${machine.name} ${machine.instance}`);
   };
-
-  const lost = <A, E, E2>(
-    dropping: Dropped,
-    work: Effect.Effect<A, E>,
-    reread: Effect.Effect<A, E2>
-  ): Effect.Effect<A, E | E2> =>
-    Effect.suspend(() => {
-      if (!dropped.delete(dropping)) {
-        return work;
-      }
-
-      return Effect.andThen(
-        work,
-        Effect.andThen(
-          Effect.sync(() => {
-            record(`lost the answer of ${dropping}`);
-          }),
-          reread
-        )
-      );
-    });
 
   const states = (refs: readonly Target[]): Effect.Effect<Observed> =>
     Effect.sync(() => {
@@ -739,27 +717,6 @@ export const fakeRuntime = (options: FakeOptions) => {
         discard: true,
       }
     );
-
-  const madeAgain = (machine: Identity & Sizes) =>
-    Effect.suspend(() => {
-      const handle = kept(machine);
-      const held = handle === undefined ? undefined : machines.get(handle);
-
-      return held === undefined
-        ? Effect.fail(
-            new Internal({
-              message: `the provider's answer to create ${machine.name} was lost, and nothing it holds tells the outcome`,
-            })
-          )
-        : Effect.succeed<Made>({
-            handle: held.handle,
-            sizes: {
-              cpu: held.sizes.cpu ?? machine.cpu,
-              memoryMiB: held.sizes.memoryMiB ?? machine.memoryMiB,
-              diskGiB: held.sizes.diskGiB ?? machine.diskGiB,
-            },
-          });
-    });
 
   const layer = Layer.effect(
     Runtime,
@@ -900,9 +857,9 @@ export const fakeRuntime = (options: FakeOptions) => {
 
           if (held !== undefined) {
             return Effect.andThen(
-              Effect.promise(async () => {
+              Effect.sync(() => {
                 record(`make ${machine.name}`);
-                await held(() => {
+                held(() => {
                   landed(machine, origin._tag === "image" ? origin.image : "");
                 });
               }),
@@ -926,7 +883,7 @@ export const fakeRuntime = (options: FakeOptions) => {
           return call(
             "create",
             machine,
-            Effect.andThen(room, lost("make", work, madeAgain(machine))),
+            Effect.andThen(room, work),
             leftOf(machine)
           );
         },
@@ -1025,22 +982,18 @@ export const fakeRuntime = (options: FakeOptions) => {
             call(
               "delete",
               machine,
-              lost(
-                "delete",
-                Effect.andThen(
-                  endCommands(machine),
-                  uninterruptibleWrite(async () => {
-                    const found = machineOf(machine);
+              Effect.andThen(
+                endCommands(machine),
+                uninterruptibleWrite(async () => {
+                  const found = machineOf(machine);
 
-                    if (found === undefined) {
-                      return;
-                    }
+                  if (found === undefined) {
+                    return;
+                  }
 
-                    roots.stop(found.root);
-                    machines.delete(found.handle);
-                  })
-                ),
-                Effect.void
+                  roots.stop(found.root);
+                  machines.delete(found.handle);
+                })
               )
             )
           );
@@ -1162,7 +1115,7 @@ export const fakeRuntime = (options: FakeOptions) => {
 
   const byName = new ByName(machines);
 
-  const faults: Faults = {
+  const faults: Omit<Faults, "dropAnswer"> = {
     drift: (instance) =>
       Effect.sync(() => {
         const found = [...machines.values()].find(
@@ -1178,10 +1131,6 @@ export const fakeRuntime = (options: FakeOptions) => {
     quota: (on) =>
       Effect.sync(() => {
         quotaOn = on;
-      }),
-    dropAnswer: (dropping) =>
-      Effect.sync(() => {
-        dropped.add(dropping);
       }),
   };
 

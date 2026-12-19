@@ -28,7 +28,10 @@ use_run() {
 serving() {
   [ -r "$1" ] || return 1
   pid=$(cat "$1")
-  ps -o command= -p "$pid" 2>/dev/null | grep -q "serve.ts $run" || return 1
+  case "$(ps -ww -o command= -p "$pid" 2>/dev/null) " in
+    *"serve.ts $run "*) ;;
+    *) return 1 ;;
+  esac
   echo "$pid"
 }
 
@@ -37,49 +40,52 @@ server_pid() {
 }
 
 host_pid() {
-  serving "$run/hosts/${1:?host id}.pid"
+  [ -e "$run/hosts/${1:?host id}.runtime" ] || return 1
+  serving "$run/hosts/$1.pid"
+}
+
+stop() {
+  kill -TERM "$1" 2>/dev/null || return 0
+  tries=0
+  while kill -0 "$1" 2>/dev/null; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 40 ]; then
+      kill -KILL "$1" 2>/dev/null || return 0
+      echo "cleanup: process $1 ignored TERM" >&2
+      break
+    fi
+    sleep 0.25
+  done
+}
+
+start() {
+  ready=$1
+  log=$2
+  shift 2
+  rm -f "$ready"
+  (cd "$repo" && exec nohup vpx "$@") >>"$log" 2>&1 </dev/null &
+  starting=$!
+  until [ -s "$ready" ]; do
+    kill -0 "$starting" 2>/dev/null || {
+      unset starting
+      echo "launch: exited before writing $ready; its log:" >&2
+      cat "$log" >&2
+      return 1
+    }
+    sleep 0.25
+  done
+  unset starting
 }
 
 start_host() {
   id=${1:?host id}
-  rm -f "$run/hosts/$id.pid"
   host_runtime=$(cat "$run/hosts/$id.runtime")
   program=apps/host/tests/$host_runtime/serve.ts
   [ -e "$repo/$program" ] || program=apps/host/tests/serve.ts
-  (
-    cd "$repo" &&
-      nohup vpx "$program" "$run" "$id" "$host_runtime" $(cat "$run/budget") \
-        >>"$evidence/host-$id.log" 2>&1 </dev/null &
-    echo $! >"$run/hosts/$id.starting"
-  )
-  starting=$(cat "$run/hosts/$id.starting")
-  rm "$run/hosts/$id.starting"
-  until [ -e "$run/hosts/$id.pid" ]; do
-    kill -0 "$starting" 2>/dev/null || {
-      echo "host $id exited before it served; its log:" >&2
-      cat "$evidence/host-$id.log" >&2
-      return 1
-    }
-    sleep 0.25
-  done
+  start "$run/hosts/$id.pid" "$evidence/host-$id.log" \
+    "$program" "$run" "$id" "$host_runtime" $(cat "$run/budget")
 }
 
 start_server() {
-  rm -f "$run/server.ready"
-  (
-    cd "$repo" &&
-      nohup vpx apps/server/tests/serve.ts "$run" \
-        >>"$evidence/server.log" 2>&1 </dev/null &
-    echo $! >"$run/server.starting"
-  )
-  starting=$(cat "$run/server.starting")
-  until [ -e "$run/server.ready" ]; do
-    kill -0 "$starting" 2>/dev/null || {
-      echo "the control plane exited before it served; its log:" >&2
-      cat "$evidence/server.log" >&2
-      return 1
-    }
-    sleep 0.25
-  done
-  rm "$run/server.starting"
+  start "$run/server.ready" "$evidence/server.log" apps/server/tests/serve.ts "$run"
 }

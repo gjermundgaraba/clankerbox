@@ -86,22 +86,24 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* addCaller(file, "laptop", "caller");
 
         const before = yield* read(file);
-        const twice = yield* Effect.flip(addCaller(file, "laptop", "caller"));
 
-        const spaced = yield* Effect.flip(
-          addCaller(file, "my laptop", "caller")
+        const refusal = (name: string) =>
+          Effect.match(addCaller(file, name, "caller"), {
+            onFailure: ({ message }) => message,
+            onSuccess: () => expect.fail("accepted an invalid caller name"),
+          });
+
+        expect(yield* refusal("laptop")).toContain("already names laptop");
+        expect(yield* refusal("my laptop")).toContain(
+          "the name my laptop isn't"
         );
 
         const hash = "ab".repeat(32);
-        const minted = `cbx_${hash}`;
 
-        expect(twice.message).toContain("already names laptop");
-        expect(spaced.message).toContain("the name my laptop isn't");
-
-        for (const secret of [hash, minted]) {
-          const refused = yield* Effect.flip(addCaller(file, secret, "caller"));
-          expect(refused.message).toContain("not a name");
-          expect(refused.message).not.toContain(secret);
+        for (const secret of [hash, `cbx_${hash}`]) {
+          const message = yield* refusal(secret);
+          expect(message).toContain("not a name");
+          expect(message).not.toContain(secret);
         }
 
         expect(yield* read(file)).toBe(before);

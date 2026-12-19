@@ -20,9 +20,9 @@ export type Dropped = "make" | "delete";
 
 export interface Faults {
   readonly drift: (instance: string) => Effect.Effect<void>;
-  readonly landLate: Effect.Effect<Effect.Effect<void>>;
+  readonly landLate: Effect.Effect<Effect.Effect<boolean>>;
   readonly quota: (on: boolean) => Effect.Effect<void>;
-  readonly dropAnswer: (dropping: Dropped) => Effect.Effect<void>;
+  readonly dropAnswer: (dropping: Dropped) => Effect.Effect<() => boolean>;
   readonly stall?: (after: number, at: StallAt) => Effect.Effect<Stalled>;
 }
 
@@ -441,7 +441,7 @@ export const runtimeContract = (subject: Subject): void => {
 
             const running = (pids: readonly string[]) =>
               inGuest(
-                `for pid in ${pids.join(" ")}; do state=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | cut -c1); [ -z "$state" ] || [ "$state" = Z ] || echo "$pid"; done`
+                `for pid in ${pids.join(" ")}; do ps -o state= -p "$pid" | awk -v pid="$pid" 'NF && $1 !~ /^[ZX]/ {print pid}'; done`
               );
 
             const cut = yield* started("cut", 2);
@@ -513,7 +513,7 @@ export const runtimeContract = (subject: Subject): void => {
               ...late,
               handle: yield* runtime.find(late),
             });
-            yield* land;
+            expect(yield* land).toBe(true);
 
             const swept = yield* runtime.find(late).pipe(
               Effect.repeat({
@@ -539,11 +539,20 @@ export const runtimeContract = (subject: Subject): void => {
         "answers a make whose answer was lost with the machine its instance finds, and makes no second one"
       ),
       () =>
-        withFixture(({ runtime, faults }) =>
+        withFixture(({ runtime, faults, inventory }) =>
           Effect.gen(function* () {
-            yield* (yield* given(faults.dropAnswer))("make");
+            const dropped = yield* (yield* given(faults.dropAnswer))("make");
 
             const machine = yield* made(runtime, "dev");
+
+            expect(dropped()).toBe(true);
+
+            if (inventory !== undefined) {
+              expect(inventory(machine.instance)).toStrictEqual({
+                dispatches: 1,
+                disks: 1,
+              });
+            }
 
             expect(yield* runtime.find(machine)).toBe(machine.handle);
             yield* runtime.delete(machine);
@@ -602,6 +611,7 @@ export const runtimeContract = (subject: Subject): void => {
         withFixture(({ runtime, faults }) =>
           Effect.gen(function* () {
             const land = yield* yield* given(faults.landLate);
+            expect(yield* land).toBe(false);
 
             expect(yield* Effect.flip(made(runtime, "late"))).toMatchObject({
               _tag: "Internal",
@@ -609,7 +619,7 @@ export const runtimeContract = (subject: Subject): void => {
 
             const before = yield* runtime.find(sized("late"));
 
-            yield* land;
+            expect(yield* land).toBe(true);
 
             expect(before).toBeUndefined();
             expect(yield* runtime.find(sized("late"))).toBeDefined();
@@ -624,10 +634,11 @@ export const runtimeContract = (subject: Subject): void => {
           Effect.gen(function* () {
             const machine = yield* made(runtime, "dev");
 
-            yield* (yield* given(faults.dropAnswer))("delete");
+            const dropped = yield* (yield* given(faults.dropAnswer))("delete");
             yield* runtime.stop(machine);
             yield* runtime.delete(machine);
 
+            expect(dropped()).toBe(true);
             expect(yield* runtime.find(machine)).toBeUndefined();
           })
         )
