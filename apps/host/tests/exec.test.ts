@@ -8,14 +8,15 @@ import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import {
   chmod,
   mkdir,
+  read,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Duration, Effect, Stream } from "effect";
 import { assert, describe, expect } from "vite-plus/test";
 
-import { markName, ran } from "../src/exec.ts";
+import { markName, runInGuest, runPrivate } from "../src/exec.ts";
 import type { GuestRuntime } from "../src/exec.ts";
-import { leave, newIdentity } from "../src/guest.ts";
+import { newIdentity } from "../src/guest.ts";
 import {
   endScript,
   guestShells,
@@ -62,9 +63,12 @@ exec env -i /bin/sh -c 'trap ": >termed; exit 0" TERM; echo ready; sleep 30 & wa
         );
         yield* chmod(hook, 0o755);
 
-        const failed = yield* Effect.flip(leave(dropping, machine, "stop", 30));
+        const failed = yield* Effect.flip(
+          runPrivate(dropping, machine, "beforeStop", { argv: [hook] }, 30)
+        );
 
-        expect(failed).toStrictEqual(dropped);
+        expect(failed).toMatchObject({ reason: { _tag: "unconfirmed" } });
+        expect(JSON.stringify(failed)).not.toContain(dropped.message);
         expect(existsSync(path.join(root, "termed"))).toBe(true);
       }),
     30_000
@@ -73,24 +77,25 @@ exec env -i /bin/sh -c 'trap ": >termed; exit 0" TERM; echo ready; sleep 30 & wa
   describe.runIf(procfs)("with /proc", () => {
     it.effect("a completed preparation leaves its daemon running", () =>
       Effect.gen(function* () {
-        const { guest, machine } = yield* madeOn("tart");
+        const { guest, machine, fake } = yield* madeOn("tart");
 
-        const { ending, output } = yield* ran(
+        yield* runInGuest(
           guest,
           machine,
           {
             argv: [
               "/bin/sh",
               "-c",
-              "sleep 30 </dev/null >/dev/null 2>&1 & echo $!",
+              'sleep 30 </dev/null >/dev/null 2>&1 & echo $! >"$CLANKERBOX_ROOT/daemon"',
             ],
           },
-          Duration.seconds(10),
-          "preparation"
+          Duration.seconds(10)
         );
 
-        expect(ending).toStrictEqual({ _tag: "exited", code: 0 });
-        const pid = Number(output);
+        const pid = Number(
+          yield* read(path.join(fake.root(machine.name) ?? "", "daemon"))
+        );
+
         expect(statOf(pid)?.state ?? "gone").not.toMatch(/^(?:gone|Z)$/u);
         process.kill(pid, "SIGKILL");
       })

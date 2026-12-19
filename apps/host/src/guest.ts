@@ -1,10 +1,15 @@
-import { defaultSetupTimeoutSeconds } from "@clankerbox/host-contract";
-import type { Setup, ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
-import { Duration, Effect } from "effect";
+import { defaultBuildTimeoutSeconds } from "@clankerbox/host-contract";
+import type {
+  BuildScript,
+  OperationEnv,
+  ScriptFailed,
+} from "@gjermundgaraba/clankerbox-sdk";
+import type { Effect } from "effect";
+import { Duration } from "effect";
 import { Hex } from "effect/encoding";
 
-import { markName, ran, runInGuest } from "./exec.ts";
-import type { GuestError, GuestRuntime, Leaving } from "./exec.ts";
+import { runInGuest, runPrivate } from "./exec.ts";
+import type { GuestError, GuestRuntime } from "./exec.ts";
 import type { Target } from "./runtime.ts";
 
 const preparationTimeout = Duration.seconds(60);
@@ -14,7 +19,7 @@ const guestPath =
 
 const stateDir = "$root/var/lib/clankerbox";
 
-const setupUser = "admin";
+const admin = "admin";
 
 const baseScript = [
   "set -eu",
@@ -29,11 +34,11 @@ const baseScript = [
   `rm -rf "$root/var/lib/apt/lists/"*`,
   "apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update",
   "apt-get -o Acquire::Retries=5 install -y --no-install-recommends sudo perl libnss-myhostname",
-  `if ! grep -q "^${setupUser}:" "$root/etc/passwd"; then`,
-  `  useradd -m -s /bin/bash -U "${setupUser}"`,
+  `if ! grep -q "^${admin}:" "$root/etc/passwd"; then`,
+  `  useradd -m -s /bin/bash -U "${admin}"`,
   "fi",
   `mkdir -p "$root/etc/sudoers.d"`,
-  `printf '%s ALL=(ALL) NOPASSWD: ALL\\n' "${setupUser}" >"$root/etc/sudoers.d/clankerbox.new"`,
+  `printf '%s ALL=(ALL) NOPASSWD: ALL\\n' "${admin}" >"$root/etc/sudoers.d/clankerbox.new"`,
   `chmod 440 "$root/etc/sudoers.d/clankerbox.new"`,
   `mv -f "$root/etc/sudoers.d/clankerbox.new" "$root/etc/sudoers.d/clankerbox"`,
   "if command -v sshd >/dev/null 2>&1; then",
@@ -51,7 +56,6 @@ export const prepareBase = (
 ): Effect.Effect<void, GuestError | ScriptFailed> =>
   runInGuest(
     runtime,
-    "preparation",
     machine,
     {
       argv: ["/bin/sh", "-c", baseScript, "clankerbox-base"],
@@ -59,101 +63,20 @@ export const prepareBase = (
     baseTimeout
   );
 
-// A guest's /dev/shm may be mounted noexec. Linux passes the rest of a `#!` line as one
-// argument; macOS splits it on blanks:
-// https://man7.org/linux/man-pages/man2/execve.2.html#DESCRIPTION
-// https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.61.12/bsd/kern/kern_exec.c#L6594-L6622
-const setupHeld = [
-  "set -eu",
-  "kernel=$2",
-  `cd "$HOME"`,
-  `if [ "$kernel" = Linux ]; then`,
-  `  script=$(mktemp "$1/clankerbox-setup.XXXXXX")`,
-  `  trap "rm -f \\"$script\\"" EXIT`,
-  `  cat >"$script"`,
-  `  IFS= read -r first <"$script" || true`,
-  "else",
-  "  IFS= read -r first || true",
-  "fi",
-  `case "$first" in`,
-  `  "#!"*)`,
-  "    shebang=${first#??}",
-  `    shebang=\${shebang#"\${shebang%%[![:blank:]]*}"}`,
-  "    interpreter=${shebang%%[[:blank:]]*}",
-  `    argument=\${shebang#"$interpreter"}`,
-  `    argument=\${argument#"\${argument%%[![:blank:]]*}"}`,
-  `    argument=\${argument%"\${argument##*[![:blank:]]}"}`,
-  `    if [ -z "$argument" ]; then set --; elif [ "$kernel" = Linux ]; then set -- "$argument"; else set -f; set -- $argument; set +f; fi`,
-  "    ;;",
-  `  *) interpreter=/bin/sh; set -- ;;`,
-  "esac",
-  `if [ "$kernel" = Linux ]; then`,
-  `  "$interpreter" "$@" "$script" </dev/null`,
-  "else",
-  `  { printf "%s\\n" "$first"; cat; } | "$interpreter" "$@" /dev/fd/3 3<&0 </dev/null`,
-  "fi",
-].join("\n");
-
-const heldDir = [
-  // Linux uses tmpfs for /dev/shm:
-  // https://www.kernel.org/doc/html/latest/filesystems/tmpfs.html
-  "kernel=$(uname -s)",
-  `held="$root/dev/shm"`,
-];
-
-const setupRunner = [
-  "set -eu",
-  "root=${CLANKERBOX_ROOT-}",
-  ...heldDir,
-  `sudo -n -u "${setupUser}" -H env "${markName}=$${markName}" /bin/sh -c '${setupHeld}' clankerbox-setup "$held" "$kernel"`,
-].join("\n");
-
-const unholdScript = [
-  "set -eu",
-  "root=${CLANKERBOX_ROOT-}",
-  ...heldDir,
-  `[ "$kernel" = Linux ] || exit 0`,
-  `rm -f "$held"/clankerbox-setup.*`,
-].join("\n");
-
-const unholdTimeout = Duration.seconds(10);
-
-const unhold = (runtime: GuestRuntime, machine: Target) =>
-  runInGuest(
-    runtime,
-    "setup",
-    machine,
-    { argv: ["/bin/sh", "-c", unholdScript, "clankerbox-unhold"] },
-    unholdTimeout
-  ).pipe(
-    Effect.catch(() =>
-      Effect.logWarning(
-        `couldn't remove ${machine.name}'s setup script after its setup ended early`
-      )
-    )
-  );
-
-export const runSetup = (
+export const runBuild = (
   runtime: GuestRuntime,
   machine: Target,
-  setup: Setup
-): Effect.Effect<void, GuestError | ScriptFailed> => {
-  const timeout = Duration.seconds(
-    setup.timeoutSeconds ?? defaultSetupTimeoutSeconds
-  );
-
-  return runInGuest(
+  step: "build" | "beforeSnapshot",
+  command: BuildScript,
+  env?: OperationEnv
+) =>
+  runPrivate(
     runtime,
-    "setup",
     machine,
-    {
-      argv: ["/bin/sh", "-c", setupRunner, "clankerbox-setup"],
-      stdin: setup.script,
-    },
-    timeout,
-    unhold(runtime, machine)
+    step,
+    { script: command.script, user: admin, env },
+    command.timeoutSeconds ?? defaultBuildTimeoutSeconds
   );
-};
 
 export const identityScript = [
   "set -eu",
@@ -198,7 +121,6 @@ const newIdentityScript = [
   `if [ -e "$root/etc/clankerbox/new-identity" ]; then`,
   `  "$root/etc/clankerbox/new-identity" </dev/null`,
   "fi",
-  `printf '%s\\n' "$1" >"${stateDir}/initialized"`,
 ].join("\n");
 
 export const startScript = [
@@ -218,7 +140,6 @@ export const rotate = (
 ): Effect.Effect<void, GuestError | ScriptFailed> =>
   runInGuest(
     runtime,
-    "preparation",
     machine,
     {
       argv: ["/bin/sh", "-c", rotateScript, "clankerbox-rotate"],
@@ -235,16 +156,9 @@ export const newIdentity = (
 ): Effect.Effect<void, GuestError | ScriptFailed> =>
   runInGuest(
     runtime,
-    "preparation",
     machine,
     {
-      argv: [
-        "/bin/sh",
-        "-c",
-        newIdentityScript,
-        "clankerbox-new-identity",
-        machine.instance,
-      ],
+      argv: ["/bin/sh", "-c", newIdentityScript, "clankerbox-new-identity"],
     },
     preparationTimeout
   );
@@ -255,41 +169,7 @@ export const prepare = (
 ): Effect.Effect<void, GuestError | ScriptFailed> =>
   runInGuest(
     runtime,
-    "preparation",
     machine,
     { argv: ["/bin/sh", "-c", startScript, "clankerbox-start"] },
     preparationTimeout
-  );
-
-const leaveScript = [
-  "root=${CLANKERBOX_ROOT-}",
-  guestPath,
-  "hook=$root/etc/clankerbox/$1",
-  `if [ -e "$hook" ] && [ "$(cat "${stateDir}/initialized" 2>/dev/null || true)" = "$2" ]; then`,
-  `  "$hook" </dev/null || exit`,
-  "fi",
-  "",
-].join("\n");
-
-export const leave = (
-  runtime: GuestRuntime,
-  machine: Target,
-  leaving: Leaving,
-  timeoutSeconds: number
-) =>
-  ran(
-    runtime,
-    machine,
-    {
-      argv: [
-        "/bin/sh",
-        "-c",
-        leaveScript,
-        "clankerbox-leave",
-        leaving,
-        machine.instance,
-      ],
-    },
-    Duration.seconds(timeoutSeconds),
-    "leave"
   );

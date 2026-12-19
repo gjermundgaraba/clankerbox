@@ -2,7 +2,7 @@ import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { maxExecOptionsBytes } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import {
   chmod,
   mkdir,
@@ -21,16 +21,16 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
 import { connected } from "../src/connection.ts";
+import { runPrivate } from "../src/exec.ts";
 import {
   identityScript,
-  leave,
   newIdentity,
   prepare as prepareGuest,
   prepareBase,
   rotate,
   rotateScript,
   startScript,
-  runSetup,
+  runBuild,
 } from "../src/guest.ts";
 import { furnish, writeStubs } from "./fake-runtime.ts";
 import { based, enrolled, freshOn, waitFor } from "./support.ts";
@@ -151,132 +151,107 @@ const listener = (root: string, comm: string) =>
     };
   });
 
-const preparedForSetup = Effect.tap(based, ({ guest, machine }) =>
+const builder = Effect.tap(based, ({ guest, machine }) =>
   prepareBase(guest, machine)
 );
 
-const numbered = (count: number) =>
-  Array.from({ length: count }, (_, line) => `echo line ${line}`).join("\n");
-
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "a setup that exits non-zero reports just its exit code, and leaves no copy of it",
+    "build and shutdown inputs stay off the runtime command line and disk while running",
     () =>
       Effect.gen(function* () {
-        const { guest, machine, fake } = yield* preparedForSetup;
-        const secret = "token-4f1e9a";
+        const { runtime, machine, fake } = yield* based;
+        const root = fake.root(machine.name) ?? "";
+        const argvs: Array<readonly string[]> = [];
+        const env = { TOKEN: "private-value-91c3" };
 
         const script = [
           "#!/bin/sh",
-          `export TOKEN=${secret}`,
-          numbered(30),
-          'echo "$0" > "$CLANKERBOX_ROOT/held-at"',
-          'echo "$TOKEN"',
-          "echo broke >&2",
-          "exit 3",
+          ": private-script-b62e",
+          'grep -rlF -e private-script-b62e -e "$TOKEN" "$CLANKERBOX_ROOT" >"$CLANKERBOX_ROOT/holding" || true',
         ].join("\n");
 
+        const recording = yield* connected({
+          ...runtime,
+          exec: (target, command) => {
+            argvs.push(command.argv);
+
+            return runtime.exec(target, command);
+          },
+        });
+
+        yield* prepareBase(recording, machine);
+        yield* runBuild(recording, machine, "build", { script }, env);
+        yield* rotate(recording, machine);
+        yield* newIdentity(recording, machine);
+        yield* prepareGuest(recording, machine);
+        yield* runPrivate(
+          recording,
+          machine,
+          "beforeStop",
+          {
+            argv: ["/bin/sh", "-c", 'test -n "$TOKEN"', "private-argv"],
+            env,
+          },
+          10
+        );
+
+        expect(argvs).not.toHaveLength(0);
+        expect(JSON.stringify(argvs)).not.toContain("private-");
+        expect(JSON.stringify(argvs)).not.toContain("admin");
+        expect(yield* read(root, "holding")).toBe("");
+      })
+  );
+
+  it.effect(
+    "the complete encoded options must fit before any part is dispatched",
+    () =>
+      Effect.gen(function* () {
+        const { runtime, machine } = yield* based;
+        let sent = false;
+
+        const recording = yield* connected({
+          ...runtime,
+          exec: (target, command) =>
+            runtime.exec(target, {
+              ...command,
+              input: Stream.tap(command.input, (bytes) =>
+                Effect.sync(() => {
+                  sent ||= bytes.length === 1 && bytes[0] === 43;
+                })
+              ),
+            }),
+        });
+
         const error = yield* Effect.flip(
-          runSetup(guest, machine, { script, timeoutSeconds: 30 })
+          runPrivate(
+            recording,
+            machine,
+            "beforeStop",
+            {
+              argv: ["/bin/true"],
+              env: { TOKEN: "é".repeat(maxExecOptionsBytes / 2 - 1) },
+            },
+            10
+          )
         );
 
-        const copy = (yield* readFile(
-          path.join(fake.root(machine.name) ?? "", "held-at")
-        )).trim();
-
-        expect(error).toMatchObject({
-          _tag: "ScriptFailed",
-          script: "setup",
-          message: "setup exited 3",
-        });
-        expect(JSON.stringify(error)).not.toContain(secret);
-        expect(copy).toContain("clankerbox-setup");
-        expect(yield* isMissing(copy)).toBe(true);
-
-        const ok = yield* Effect.exit(
-          runSetup(guest, machine, { script: "#!/bin/sh\ntrue\n" })
-        );
-
-        expect(Exit.isSuccess(ok)).toBe(true);
-      })
-  );
-
-  it.effect(
-    "on linux a setup script is held only under /dev/shm while it runs, and nowhere once it ends",
-    () =>
-      Effect.gen(function* () {
-        const { guest, fake, machine } = yield* preparedForSetup;
-        const root = fake.root(machine.name) ?? "";
-        const secret = "token-7c2d5b";
-
-        yield* runSetup(guest, machine, {
-          script: [
-            "#!/bin/sh",
-            `: ${secret}`,
-            `grep -rlF "${secret.slice(0, 6)}""${secret.slice(6)}" "$CLANKERBOX_ROOT" >"$CLANKERBOX_ROOT/holding" || true`,
-            'echo "$0" >"$CLANKERBOX_ROOT/held-at"',
-          ].join("\n"),
-        });
-
-        const heldAt = (yield* readFile(path.join(root, "held-at"))).trim();
-
-        expect(path.dirname(heldAt)).toBe(path.join(root, "dev", "shm"));
-        expect(yield* readFile(path.join(root, "holding"))).toBe(`${heldAt}\n`);
-        expect((yield* outputOf("grep", ["-rlF", secret, root])).stdout).toBe(
-          ""
-        );
-        expect(yield* isMissing(heldAt)).toBe(true);
-      })
-  );
-
-  it.effect(
-    "a setup needs no exec bit: its #! interpreter runs it with the rest of that line as one argument, and sh runs one without",
-    () =>
-      Effect.gen(function* () {
-        const { guest, fake, machine } = yield* preparedForSetup;
-        const root = fake.root(machine.name) ?? "";
-        const interpreter = path.join(root, "interpret");
-
-        yield* write(
-          interpreter,
-          '#!/bin/sh\nprintf "%s|" "$@" >"$CLANKERBOX_ROOT/interpreted"\nexec /bin/sh "$2"\n'
-        );
-        yield* chmod(interpreter, 0o755);
-        yield* runSetup(guest, machine, {
-          script: `#!${interpreter}  -e  two words \nif [ -x "$0" ]; then echo executable; else echo plain; fi >"$CLANKERBOX_ROOT/mode"\n`,
-        });
-
-        const [argument, script, rest] = (yield* readFile(
-          path.join(root, "interpreted")
-        )).split("|");
-
-        expect(argument).toBe("-e  two words");
-        expect(path.dirname(script ?? "")).toBe(path.join(root, "dev", "shm"));
-        expect(rest).toBe("");
-        expect(yield* readFile(path.join(root, "mode"))).toBe("plain\n");
-
-        yield* runSetup(guest, machine, {
-          script: 'echo "$0" >"$CLANKERBOX_ROOT/unshebanged"\n',
-        });
-
-        expect(
-          path.dirname((yield* readFile(path.join(root, "unshebanged"))).trim())
-        ).toBe(path.join(root, "dev", "shm"));
+        expect(error).toMatchObject({ reason: { _tag: "refused" } });
+        expect(sent).toBe(false);
       })
   );
 
   for (const dispatched of [false, true]) {
     it.effect(
       dispatched
-        ? "cancelling a setup as its payload leaves ends the command and removes its script"
-        : "a setup deadline during verification leaves the guest untouched and reports it not ready",
+        ? "cancelling a build as its payload leaves ends the command"
+        : "a build deadline during verification leaves the guest untouched and reports its deadline",
       () =>
         Effect.gen(function* () {
           const { runtime, fake, machine } = yield* based;
           const root = fake.root(machine.name) ?? "";
-          const held = path.join(root, "dev/shm/clankerbox-setup.test");
           const blocked = yield* Deferred.make<undefined>();
-          const script = "echo setup-payload";
+          const script = "echo build-payload";
 
           const stalled = yield* connected({
             ...runtime,
@@ -295,26 +270,25 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               }),
           });
 
-          yield* write(held, "held");
-
-          const setup = yield* Effect.forkChild(
-            runSetup(stalled, machine, { script, timeoutSeconds: 1 }).pipe(
-              Effect.flip
-            )
+          const build = yield* Effect.forkChild(
+            runBuild(stalled, machine, "build", {
+              script,
+              timeoutSeconds: 1,
+            }).pipe(Effect.flip)
           );
 
           yield* Deferred.await(blocked);
 
           if (dispatched) {
-            yield* Fiber.interrupt(setup);
+            yield* Fiber.interrupt(build);
           } else {
-            expect(yield* Fiber.join(setup)).toMatchObject({
-              _tag: "GuestUnavailable",
-              reason: "not-ready",
+            expect(yield* Fiber.join(build)).toMatchObject({
+              _tag: "ScriptFailed",
+              script: "build",
+              reason: { _tag: "deadline", timeoutSeconds: 1 },
             });
           }
 
-          expect(yield* isMissing(held)).toBe(dispatched);
           expect(
             yield* isMissing(path.join(root, "var/run/clankerbox-ended"))
           ).toBe(!dispatched);
@@ -322,164 +296,43 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     );
   }
 
-  for (const kernel of ["Linux", "Darwin"]) {
-    it.effect(
-      `on a ${kernel} guest a setup cut short, or past its timeout, leaves no copy of its script`,
-      () =>
-        Effect.gen(function* () {
-          const { guest, fake, machine, bin } = yield* preparedForSetup;
-          const root = fake.root(machine.name) ?? "";
-          const heldAt = path.join(root, "held-at");
-
-          yield* write(path.join(bin, "uname"), `#!/bin/sh\necho ${kernel}\n`);
-          yield* chmod(path.join(bin, "uname"), 0o755);
-
-          const shebang =
-            kernel === "Linux" ? "#!/bin/sh -e" : "#!/bin/sh -e -u";
-
-          const script = `${shebang}\necho "$0" >"$CLANKERBOX_ROOT/held-at"\nsleep 30\n`;
-
-          const cut = yield* Effect.forkChild(
-            runSetup(guest, machine, { script, timeoutSeconds: 60 })
-          );
-
-          const cutAt = (yield* waitFor(heldAt, "\n")).trim();
-
-          expect(cutAt.startsWith(root)).toBe(kernel === "Linux");
-
-          yield* Fiber.interrupt(cut);
-
-          const cutLeft =
-            kernel === "Linux"
-              ? yield* isMissing(cutAt)
-              : cutAt === "/dev/fd/3";
-
-          yield* remove(heldAt).pipe(Effect.ignore);
-
-          const late = yield* Effect.flip(
-            runSetup(guest, machine, { script, timeoutSeconds: 1 })
-          );
-
-          const lateAt = (yield* readFile(heldAt)).trim();
-
-          expect(cutLeft).toBe(true);
-          expect(late.message).toContain("ran past its 1s timeout");
-          expect(
-            kernel === "Linux"
-              ? yield* isMissing(lateAt)
-              : lateAt === "/dev/fd/3"
-          ).toBe(true);
-        })
-    );
-  }
-
   it.effect(
-    "a setup past its timeout that can't then be ended or its script removed answers that it may still run, and logs both failures",
+    "a deadline survives a cleanup defect without disclosing the command or its output",
     () => {
       const logged: unknown[] = [];
 
       return Effect.gen(function* () {
-        const { guest, fake, machine } = yield* preparedForSetup;
+        const { guest, fake, machine } = yield* builder;
         const root = fake.root(machine.name) ?? "";
-        const heldAt = path.join(root, "held-at");
 
         const late = yield* Effect.forkChild(
           Effect.flip(
-            runSetup(guest, machine, {
-              script: `#!/bin/sh\necho "$0" >"$CLANKERBOX_ROOT/held-at"\nsleep 30\n`,
+            runBuild(guest, machine, "beforeSnapshot", {
+              script:
+                'echo private-output >&2; echo ready >"$CLANKERBOX_ROOT/running"; sleep 30\n',
               timeoutSeconds: 1,
             })
           )
         );
 
-        yield* waitFor(heldAt, "\n");
-        fake.failNext("exec", new Internal({ message: "the guest went away" }));
-        fake.failNext("exec", new Internal({ message: "the guest went away" }));
+        yield* waitFor(path.join(root, "running"), "ready");
+        fake.dieNext("exec", "private-defect");
 
         const error = yield* Fiber.join(late);
 
-        expect(error._tag).toBe("ScriptFailed");
-        expect(error.message).toContain(
-          "setup ran past its 1s timeout and couldn't then be ended, so it may still run in the guest"
-        );
-        expect(logged.flat()).toStrictEqual([
-          "couldn't end in dev the command of an exec past its 1s limit, which may still run there",
-          "couldn't remove dev's setup script after its setup ended early",
-        ]);
+        expect(error).toMatchObject({
+          _tag: "ScriptFailed",
+          script: "beforeSnapshot",
+          reason: { _tag: "deadline", timeoutSeconds: 1 },
+        });
+        expect(JSON.stringify(logged)).toContain("may still run");
+        expect(JSON.stringify([logged, error])).not.toContain("private-");
       }).pipe(
         Effect.provide(
           Logger.layer([Logger.make(({ message }) => logged.push(message))])
         )
       );
     }
-  );
-
-  it.effect(
-    "on a macOS guest a setup's #! line gives its interpreter each word after it, as that kernel does",
-    () =>
-      Effect.gen(function* () {
-        const { guest, fake, machine, bin } = yield* preparedForSetup;
-        const root = fake.root(machine.name) ?? "";
-        const interpreter = path.join(root, "interpret");
-
-        yield* write(path.join(bin, "uname"), "#!/bin/sh\necho Darwin\n");
-        yield* chmod(path.join(bin, "uname"), 0o755);
-        yield* write(
-          interpreter,
-          '#!/bin/sh\nprintf "%s|" "$@" >"$CLANKERBOX_ROOT/interpreted"\n'
-        );
-        yield* chmod(interpreter, 0o755);
-        yield* runSetup(guest, machine, {
-          script: `#!${interpreter}  -e  -u * \ntrue\n`,
-        });
-
-        const [first, second, third, script] = (yield* readFile(
-          path.join(root, "interpreted")
-        )).split("|");
-
-        yield* runSetup(guest, machine, {
-          script: '#!/bin/sh -e -u\necho "$0" >"$CLANKERBOX_ROOT/ran"\n',
-        });
-
-        expect([first, second, third]).toStrictEqual(["-e", "-u", "*"]);
-        expect(path.dirname(script ?? "")).toBe("/dev/fd");
-        expect(
-          path.dirname((yield* readFile(path.join(root, "ran"))).trim())
-        ).toBe("/dev/fd");
-      })
-  );
-
-  it.effect(
-    "setup and hooks keep their inputs off the runtime command line",
-    () =>
-      Effect.gen(function* () {
-        const { runtime, machine } = yield* based;
-        const argvs: Array<readonly string[]> = [];
-        const script = "#!/bin/sh\ntrue setup-value-91c3\n";
-
-        const recording = yield* connected({
-          ...runtime,
-          exec: (target, command) => {
-            argvs.push(command.argv);
-
-            return runtime.exec(target, command);
-          },
-        });
-
-        yield* prepareBase(recording, machine);
-        yield* runSetup(recording, machine, { script });
-        yield* rotate(recording, machine);
-        yield* newIdentity(recording, machine);
-        yield* prepareGuest(recording, machine);
-        yield* leave(recording, machine, "stop", 10);
-        expect(argvs).not.toHaveLength(0);
-
-        for (const argv of argvs) {
-          const command = argv.join(" ");
-          expect(command).not.toContain("setup-value-91c3");
-          expect(command).not.toContain("admin");
-        }
-      })
   );
 
   it.effect(
@@ -535,24 +388,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           script: "preparation",
         });
         expect(error.message).toContain("Debian or Ubuntu");
-      })
-  );
-
-  it.effect(
-    "a setup that runs past its timeout is cut off, without returning any output",
-    () =>
-      Effect.gen(function* () {
-        const { guest, machine } = yield* preparedForSetup;
-
-        const error = yield* Effect.flip(
-          runSetup(guest, machine, {
-            script: "#!/bin/sh\necho started\nsleep 30\n",
-            timeoutSeconds: 1,
-          })
-        );
-
-        expect(error).toMatchObject({ _tag: "ScriptFailed", script: "setup" });
-        expect(error.message).toBe("setup ran past its 1s timeout");
       })
   );
 

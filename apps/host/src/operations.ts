@@ -19,6 +19,7 @@ import {
   TransferFailed,
   Unsizable,
   ScriptFailed,
+  scriptFailed,
   Internal,
   NotOffered,
   WrongState,
@@ -47,18 +48,16 @@ import { Hex } from "effect/encoding";
 import type { Socket } from "effect/socket";
 
 import { connected } from "./connection.ts";
-import { leavingPhase, runInGuest } from "./exec.ts";
+import { leavingPhase, runInGuest, runPrivate } from "./exec.ts";
 import type { Leaving } from "./exec.ts";
 import {
   rotate,
   newIdentity,
-  leave,
   prepareBase,
   prepare,
-  runSetup,
+  runBuild,
 } from "./guest.ts";
 import {
-  lastLines,
   inTime,
   missing,
   Runtime,
@@ -222,6 +221,10 @@ const privateStep = (
       const script = progress.outcome.buildStep;
 
       if (script !== undefined && error._tag === "ScriptFailed") {
+        if (error.reason !== undefined) {
+          return scriptFailed(script, error.reason);
+        }
+
         return new ScriptFailed({
           script,
           message: `Builder ${script} failed`,
@@ -279,13 +282,7 @@ export const make = (
       runtime.settle === undefined
         ? Effect.void
         : Effect.flatMap(runtime.settle, (command) =>
-            runInGuest(
-              guest,
-              "preparation",
-              machine,
-              command,
-              Duration.seconds(30)
-            )
+            runInGuest(guest, machine, command, Duration.seconds(30))
           );
 
     const baseSources = Object.fromEntries(
@@ -583,64 +580,39 @@ export const make = (
       );
     });
 
-    const beforeLeaving = (
+    const beforeLeaving = Effect.fnUntraced(function* (
       machine: Target,
       leaving: Leaving,
-      hook: { readonly timeoutSeconds: number } | undefined,
+      hook: Resize["hook"],
       seen: Effect.Effect<MachineState, HostError>
-    ) =>
-      hook === undefined
-        ? Effect.void
-        : surviving(
-            `the ${leaving} hook of ${machine.name}`,
-            Effect.gen(function* () {
-              if ((yield* seen) !== "running") {
-                return;
-              }
+    ) {
+      if (hook === undefined) {
+        return;
+      }
 
-              yield* Effect.logInfo(
-                `${leaving} ${machine.name}: running its ${leaving} hook, if its guest has one and has taken its identity, for at most ${hook.timeoutSeconds}s`
-              );
+      const script = leaving === "stop" ? "beforeStop" : "beforeDelete";
 
-              const { ending, output } = yield* leave(
-                guest,
-                machine,
-                leaving,
-                hook.timeoutSeconds
-              );
+      const warn = (reason: string) =>
+        Effect.logWarning(`${leaving} ${machine.name} goes on: ${reason}`);
 
-              const warn = (reason: string) =>
-                Effect.logWarning(
-                  `${leaving} ${machine.name} goes on: its ${leaving} hook ${reason}; its last output:\n${lastLines(output)}`
-                );
+      const read = yield* Effect.exit(seen);
 
-              switch (ending._tag) {
-                case "exited": {
-                  if (ending.code !== 0) {
-                    yield* warn(`exited ${ending.code}`);
-                  }
+      if (Exit.isFailure(read)) {
+        return yield* warn(`${script} skipped: could not read the VM`);
+      }
 
-                  return;
-                }
+      if (read.value !== "running") {
+        return yield* warn(`${script} skipped: VM is ${read.value}`);
+      }
 
-                case "cut": {
-                  return yield* warn(`timed out after ${hook.timeoutSeconds}s`);
-                }
-
-                case "unended": {
-                  return yield* warn(
-                    `timed out after ${hook.timeoutSeconds}s and may still run in the guest: ${ending.why}`
-                  );
-                }
-              }
-            })
-          ).pipe(
-            Effect.catch((error) =>
-              Effect.logWarning(
-                `${leaving} ${machine.name} goes on: ${error.message}`
-              )
-            )
-          );
+      yield* runPrivate(
+        guest,
+        machine,
+        script,
+        { argv: hook.argv, env: hook.env },
+        hook.timeoutSeconds
+      ).pipe(Effect.catch((error) => warn(error.message)));
+    });
 
     const allocation = (machine: Sized, known: Sizes = machine) =>
       runtime.sizes(machine).pipe(
@@ -771,23 +743,31 @@ export const make = (
 
         yield* rotate(guest, ref);
 
-        if (step.builder?.setup !== undefined) {
-          progress.outcome = { ...progress.outcome, buildStep: "setup" };
-          yield* runSetup(guest, ref, step.builder.setup);
-        }
-
         if (step.builder === undefined) {
           yield* newIdentity(guest, ref);
           yield* prepare(guest, ref);
-        } else if (runtime.sealBuilder !== undefined) {
-          progress.outcome = { ...progress.outcome, buildStep: "preparation" };
-          yield* runInGuest(
-            guest,
-            "preparation",
-            ref,
-            runtime.sealBuilder,
-            Duration.seconds(30)
-          );
+        } else {
+          for (const buildStep of ["build", "beforeSnapshot"] as const) {
+            const command = step.builder[buildStep];
+
+            if (command !== undefined) {
+              progress.outcome = { ...progress.outcome, buildStep };
+              yield* runBuild(guest, ref, buildStep, command, step.builder.env);
+            }
+          }
+
+          if (runtime.sealBuilder !== undefined) {
+            progress.outcome = {
+              ...progress.outcome,
+              buildStep: "preparation",
+            };
+            yield* runInGuest(
+              guest,
+              ref,
+              runtime.sealBuilder,
+              Duration.seconds(30)
+            );
+          }
         }
 
         progress.outcome = { ...progress.outcome, prepared: true };
@@ -863,6 +843,10 @@ export const make = (
                 "delete",
                 hook,
                 stateNow(machine, "given its delete hook")
+              );
+            } else if (hook !== undefined) {
+              yield* Effect.logWarning(
+                `delete ${name} goes on: beforeDelete skipped: VM is missing`
               );
             }
 

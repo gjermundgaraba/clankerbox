@@ -32,7 +32,7 @@ import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
 import { connected } from "../../src/connection.ts";
-import { prepareBase, rotate, runSetup } from "../../src/guest.ts";
+import { prepareBase, rotate, runBuild } from "../../src/guest.ts";
 import * as BoatApi from "../../src/platform/boat/api.ts";
 import {
   BoatSettings,
@@ -142,34 +142,36 @@ const posts = (boat: FakeBoat, route: string) =>
 
 describe("the boat runtime over fake boat", () => {
   it.live(
-    "sends no byte of a setup script to boat's API",
+    "sends no byte of a build script or its environment to boat's API",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
           const machine = yield* made(runtime, "dev");
-          const token = "cbx-setup-5b1d07e3";
-          const script = `#!/bin/sh\necho ${token} >"$HOME/setup-ran"\n`;
+          const token = "cbx-build-5b1d07e3";
+          const script = `#!/bin/sh\n: private-body\necho "$TOKEN" >"$HOME/build-ran"\n`;
 
           const guest = yield* enrolled(runtime, machine);
+
           yield* prepareBase(guest, machine);
           yield* rotate(guest, machine);
-          yield* runSetup(guest, machine, { script });
+          yield* runBuild(
+            guest,
+            machine,
+            "build",
+            { script },
+            { TOKEN: token }
+          );
 
           expect(
             readFileSync(
-              path.join(rootOf(boat, machine.handle), "home/admin/setup-ran"),
+              path.join(rootOf(boat, machine.handle), "home/admin/build-ran"),
               "utf8"
             )
           ).toBe(`${token}\n`);
-          expect(
-            boat.requests.filter(
-              (request) =>
-                request.body.includes(token) || request.path.includes(token)
-            )
-          ).toStrictEqual([]);
-          expect(
-            boat.calls.filter((line) => line.includes(token))
-          ).toStrictEqual([]);
+          const observed = JSON.stringify([boat.requests, boat.calls]);
+
+          expect(observed).not.toContain(token);
+          expect(observed).not.toContain("private-body");
         })
       ),
     30_000

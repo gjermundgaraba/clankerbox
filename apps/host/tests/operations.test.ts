@@ -17,7 +17,7 @@ import {
   version,
   WrongState,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Setup, Sizes } from "@gjermundgaraba/clankerbox-sdk";
+import type { Sizes } from "@gjermundgaraba/clankerbox-sdk";
 import {
   chmod,
   exists,
@@ -67,6 +67,9 @@ import {
 import type { Runner } from "./operations-kit.ts";
 import { initialSizes, grownSizes } from "./sizes.ts";
 import { pause } from "./support.ts";
+
+const rootOf = (host: Runner, file: string) =>
+  path.join(host.fake.machines.get("dev")?.root ?? "", file);
 
 const refusedUpgrade = new Internal({ message: "client declined upgrade" });
 
@@ -478,19 +481,24 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("a setup never outlives the step that runs it", () =>
+  it.effect("private inputs never outlive the host step that uses them", () =>
     Effect.gen(function* () {
       setFlagsFromString("--expose-gc");
 
       const host = yield* runner();
 
-      const { id, setup } = yield* Effect.suspend(() => {
-        const held: Setup = { script: "true\n" };
-        const operation = delivery(makes("dev", { setup: held }));
+      const { id, builder, env } = yield* Effect.suspend(() => {
+        const held = {
+          build: { script: "true\n" },
+          env: { TOKEN: "private" },
+        };
+
+        const operation = delivery(makes("dev", { builder: held }));
 
         return Effect.as(deliver(host, operation), {
           id: operation.id,
-          setup: new WeakRef(held),
+          builder: new WeakRef(held),
+          env: new WeakRef(held.env),
         });
       });
 
@@ -500,7 +508,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       runInNewContext("gc()");
       yield* pause;
 
-      expect(setup.deref()).toBeUndefined();
+      expect(builder.deref()).toBeUndefined();
+      expect(env.deref()).toBeUndefined();
     })
   );
 
@@ -1034,24 +1043,41 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a failed setup leaves the VM and reports its handle for undo",
-    () =>
-      Effect.gen(function* () {
+    "a failed build reports its launcher status and handle for undo, without trying beforeSnapshot",
+    () => {
+      const logged: string[] = [];
+
+      return Effect.gen(function* () {
         const host = yield* runner();
 
         const report = yield* finished(
           host,
-          makes("dev", { setup: { script: "exit 3" } })
+          makes("dev", {
+            builder: {
+              build: { script: 'echo "$TOKEN"; echo body-marker >&2; exit 3' },
+              beforeSnapshot: { script: 'touch "$CLANKERBOX_ROOT/too-late"' },
+              env: { TOKEN: "input-marker" },
+            },
+          })
         );
 
         expect(report.status).toBe("failed");
-        expect(report.error?._tag).toBe("ScriptFailed");
+        expect(report.error).toMatchObject({
+          _tag: "ScriptFailed",
+          script: "build",
+          reason: { _tag: "exit", status: 3 },
+        });
+        expect(report.outcome.buildStep).toBe("build");
+        expect(report.outcome.prepared).toBeUndefined();
+        expect(JSON.stringify([report, logged])).not.toContain("-marker");
+        expect(yield* exists(rootOf(host, "too-late"))).toBe(false);
         expect(host.fake.machines.has("dev")).toBe(true);
         expect(report.outcome.handle).toBe(
           host.fake.machines.get("dev")?.handle
         );
         expect(host.fake.calls).not.toContain("delete dev");
-      })
+      }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
+    }
   );
 
   it.effect(
@@ -1119,9 +1145,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 });
 
-const rootOf = (host: Runner, file: string) =>
-  path.join(host.fake.machines.get("dev")?.root ?? "", file);
-
 const starting: Step = {
   _tag: "start",
   machine: ref("dev"),
@@ -1152,10 +1175,6 @@ const identified = (host: Runner, instance = "dev-instance") =>
 
     yield* mkdir(path.dirname(file));
     yield* write(file, `${instance}\n`);
-    yield* write(
-      rootOf(host, "var/lib/clankerbox/initialized"),
-      `${instance}\n`
-    );
   });
 
 const hooksRun = (host: Runner) =>
@@ -1242,9 +1261,22 @@ const notRunning = [
   { step: "stop", before: stopping, sent: stopping, ends: "stopped" },
 ] as const;
 
-const hooked = (step: LeavingStep, timeoutSeconds = 30): Step => ({
+const hooked = (
+  host: Runner,
+  step: LeavingStep | Extract<Step, { _tag: "resize" }>,
+  timeoutSeconds = 30
+): Step => ({
   ...step,
-  hook: { timeoutSeconds },
+  hook: {
+    argv: [
+      rootOf(
+        host,
+        step._tag === "remove" ? "etc/clankerbox/delete" : "etc/clankerbox/stop"
+      ),
+    ],
+    env: { TOKEN: "shutdown-value" },
+    timeoutSeconds,
+  },
 });
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
@@ -1316,7 +1348,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           reason: "transport",
         });
         expect(yield* exists(state("guest"))).toBe(false);
-        expect((yield* finished(host, hooked(removing), 7)).status).toBe(
+        expect((yield* finished(host, hooked(host, removing), 7)).status).toBe(
           "done"
         );
       })
@@ -1495,11 +1527,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* Deferred.await(blocked);
           yield* fs.rename(`${guest}.real`, guest);
 
-          const report = yield* finished(
-            host,
-            { ...step, hook: { timeoutSeconds: 30 } },
-            2
-          );
+          const report = yield* finished(host, hooked(host, step), 2);
 
           expect(report.status).toBe("done");
           const deleting = step._tag === "remove";
@@ -1528,7 +1556,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* leaveHooks(host);
           host.fake.observed.length = 0;
 
-          const report = yield* finished(host, hooked(sent), 2);
+          const report = yield* finished(host, hooked(host, sent), 2);
 
           expect(report.status).toBe("done");
           expect(yield* hooksRun(host)).toStrictEqual([hook]);
@@ -1570,12 +1598,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* identified(host);
           yield* leaveHooks(host);
 
-          const report = yield* finished(host, hooked(sent), 3);
+          const report = yield* finished(host, hooked(host, sent), 3);
 
           expect(report.status).toBe("done");
           expect(yield* hooksRun(host)).toStrictEqual([]);
           expect(stateOf(host)).toBe(ends);
-          expect(logged.join("\n")).not.toContain("hook");
+          expect(logged.join("\n")).toContain("skipped");
         }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
       }
     );
@@ -1597,7 +1625,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ].join("\n")
         );
 
-        const operation = delivery(hooked(stopping), 2);
+        const operation = delivery(hooked(host, stopping), 2);
 
         yield* deliver(host, operation);
         yield* Effect.eventually(read(leftIn(host)));
@@ -1640,7 +1668,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* leaveHooks(host);
           unread(host);
 
-          const report = yield* finished(host, hooked(removing), 2);
+          const report = yield* finished(host, hooked(host, removing), 2);
 
           expect(report.status).toBe("done");
           expect(yield* hooksRun(host)).toStrictEqual([]);
@@ -1661,15 +1689,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* finished(host, makes("dev"));
         yield* identified(host);
-        yield* guestHook(host, "stop", "echo the shipper is down\nexit 124");
+        yield* guestHook(
+          host,
+          "stop",
+          'test "$TOKEN" = shutdown-value\necho "$TOKEN"\necho the-shipper-is-down >&2\nexit 124'
+        );
 
-        const report = yield* finished(host, hooked(stopping), 2);
+        const report = yield* finished(host, hooked(host, stopping), 2);
 
         expect(report.status).toBe("done");
         expect(stateOf(host)).toBe("stopped");
         expect(logged.join("\n")).toContain(
-          "stop dev goes on: its stop hook exited 124; its last output:\nthe shipper is down"
+          "beforeStop: launcher exited with status 124"
         );
+        expect(logged.join("\n")).not.toContain("shutdown-value");
+        expect(logged.join("\n")).not.toContain("the-shipper-is-down");
       }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
     }
   );
@@ -1690,23 +1724,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           `echo delete >>"${leftIn(host)}"\nexec sleep 30`
         );
 
-        const report = yield* finished(host, hooked(removing, 1), 2);
+        const report = yield* finished(host, hooked(host, removing, 1), 2);
 
         expect(report.status).toBe("done");
         expect(yield* hooksRun(host)).toStrictEqual(["delete"]);
         expect(stateOf(host)).toBe("missing");
-        expect(logged).toContain(
-          "delete dev: running its delete hook, if its guest has one and has taken its identity, for at most 1s"
-        );
         expect(logged.join("\n")).toContain(
-          "delete dev goes on: its delete hook timed out after 1s;"
+          "beforeDelete: deadline of 1s exceeded"
         );
       }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
     }
   );
 
   it.effect(
-    "a hook past its time limit whose end isn't confirmed logs that it may still run in the guest, and why, and the delete goes on",
+    "a hook past its time limit whose end isn't confirmed logs that it may still run in the guest, and the delete goes on",
     () => {
       const logged: string[] = [];
 
@@ -1721,7 +1752,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           `echo delete >>"${leftIn(host)}"\nexec sleep 30`
         );
 
-        const operation = delivery(hooked(removing, 1), 2);
+        const operation = delivery(hooked(host, removing, 1), 2);
 
         yield* deliver(host, operation);
         yield* Effect.eventually(read(leftIn(host)));
@@ -1735,7 +1766,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(report.status).toBe("done");
         expect(stateOf(host)).toBe("missing");
         expect(logged.join("\n")).toContain(
-          "delete dev goes on: its delete hook timed out after 1s and may still run in the guest: cannot reach the guest"
+          "could not confirm cleanup of beforeDelete"
         );
       }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
     }
@@ -1743,7 +1774,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
   for (const { guest, hooks, instance } of [
     {
-      guest: "has no hook for its step",
+      guest: "lacks the selected executable",
       hooks: false,
       instance: "dev-instance",
     },
@@ -1772,13 +1803,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             yield* leaveHooks(host);
           }
 
-          const report = yield* finished(host, hooked(stopping), 2);
+          const report = yield* finished(host, hooked(host, stopping), 2);
 
           expect(report.status).toBe("done");
           expect(yield* hooksRun(host)).toStrictEqual([]);
           expect(stateOf(host)).toBe("stopped");
-          expect(logged.join("\n").includes("guest identity mismatch")).toBe(
-            hooks
+          expect(logged.join("\n")).toContain(
+            hooks ? "refused" : "launcher exited"
           );
         }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
       }
@@ -1798,12 +1829,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* leaveHooks(host);
         host.fake.failNext("exec", new Internal({ message: "agent gone" }));
 
-        const report = yield* finished(host, hooked(stopping), 2);
+        const report = yield* finished(host, hooked(host, stopping), 2);
 
         expect(report.status).toBe("done");
         expect(yield* hooksRun(host)).toStrictEqual([]);
         expect(stateOf(host)).toBe("stopped");
-        expect(logged.join("\n")).toContain("cannot reach the guest");
+        expect(logged.join("\n")).toContain("beforeStop: the guest refused");
         expect(logged.join("\n")).not.toContain("agent gone");
       }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
     }
@@ -1841,7 +1872,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host,
           makes("derived", {
             source: { _tag: "copy", copy: copyRef("built") },
-            setup: { script: "#!/bin/sh\nexit 0\n" },
+            builder: { beforeSnapshot: { script: "#!/bin/sh\nexit 0\n" } },
           })
         );
 
@@ -1880,7 +1911,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a builder prepares a base without SSH and runs setup as admin in its home",
+    "a builder prepares without SSH and runs both scripts afresh in the admin home",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
@@ -1888,14 +1919,27 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const report = yield* finished(
           host,
           makes("dev", {
-            setup: {
-              script: 'pwd >"$CLANKERBOX_ROOT/setup-cwd"\n',
+            builder: {
+              build: {
+                script:
+                  'test "$TOKEN" = "fresh" && test "$USER" = admin && echo ✓ >built || exit 3\nexport TOKEN=changed\ncd /\n',
+              },
+              beforeSnapshot: {
+                script:
+                  'test "$TOKEN" = "fresh" && test -s built && test "$HOME" = /not-home && test "$script" = value && pwd >"$CLANKERBOX_ROOT/build-cwd"\n',
+              },
+              env: {
+                HOME: "/not-home",
+                PATH: "/no-tools",
+                TOKEN: "fresh",
+                script: "value",
+              },
             },
           })
         );
 
         const root = host.fake.root("dev") ?? "";
-        expect(yield* read(path.join(root, "setup-cwd"))).toBe(
+        expect(yield* read(path.join(root, "build-cwd"))).toBe(
           `${path.join(root, "home/admin")}\n`
         );
         expect(yield* exists(path.join(root, "etc/ssh"))).toBe(false);

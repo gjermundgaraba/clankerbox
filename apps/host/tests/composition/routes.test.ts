@@ -329,7 +329,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         fake.failNext(
           "create",
           new Internal({
-            message: "setup exited 1; its last output:\nTOKEN=one\ntwo",
+            message: "builder exited 1; its last output:\nTOKEN=one\ntwo",
           })
         );
 
