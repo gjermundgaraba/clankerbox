@@ -291,16 +291,14 @@ export const make = (
 
     const readings = new Map<string, Swept & { readonly sweepId: number }>();
 
-    const row = (name: string) =>
-      Effect.flatMap(store.findMachine(name), (found) =>
-        Effect.fromOption(found, () => notFound("machine", name))
+    const visible = (name: string) =>
+      Effect.map(store.findMachine(name), (found) =>
+        Option.filter(found, ({ owner }) => owner === undefined)
       );
 
-    const visible = (id: string) =>
-      Effect.flatMap(row(id), (found) =>
-        found.owner === undefined
-          ? Effect.void
-          : Effect.fail(notFound("machine", id))
+    const row = (name: string) =>
+      Effect.flatMap(visible(name), (found) =>
+        Effect.fromOption(found, () => notFound("machine", name))
       );
 
     const applying = advancing(store, machineChart);
@@ -1095,16 +1093,13 @@ export const make = (
       ),
       get: Effect.fn("Machines.get")((id, holdSeconds) =>
         Effect.andThen(
-          Effect.andThen(
+          hold(
+            store,
+            "machine",
+            id,
             visible(id),
-            hold(
-              store,
-              "machine",
-              id,
-              store.findMachine(id),
-              (found) => isResting(machineChart.phaseOf(found.state)),
-              holdSeconds
-            )
+            (found) => isResting(machineChart.phaseOf(found.state)),
+            holdSeconds
           ),
           read(id)
         )
