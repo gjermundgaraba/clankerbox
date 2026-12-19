@@ -29,6 +29,7 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
+  Clock,
   Deferred,
   Duration,
   Effect,
@@ -2121,7 +2122,7 @@ layer(NodeServices.layer)((it) => {
       Effect.gen(function* () {
         const scope = yield* Scope.make();
         const dispatched = yield* Queue.unbounded<string>();
-        const cleaning = new Set<string>();
+        const cleanups = new Map<string, number[]>();
 
         const host = yield* runner({
           runtime: (runtime) => ({
@@ -2129,9 +2130,12 @@ layer(NodeServices.layer)((it) => {
             exec: ({ name, instance }, { argv, input }) => {
               if (argv.at(-1) === "--end") {
                 return Effect.acquireUseRelease(
-                  Effect.sync(() => cleaning.add(name)),
+                  Clock.currentTimeMillis,
                   () => Effect.never,
-                  () => Effect.sync(() => cleaning.delete(name))
+                  (start) =>
+                    Effect.map(Clock.currentTimeMillis, (end) =>
+                      cleanups.set(name, [start, end])
+                    )
                 );
               }
 
@@ -2168,15 +2172,18 @@ layer(NodeServices.layer)((it) => {
           yield* Queue.take(dispatched);
         }
 
+        const now = yield* Clock.currentTimeMillis;
+        const budget = Duration.toMillis(endTimeout);
         const shutdown = yield* Effect.forkChild(Scope.close(scope, Exit.void));
-        yield* TestClock.adjust(Duration.toMillis(endTimeout) - 1);
-        const active = new Set(cleaning);
+        yield* TestClock.adjust(budget - 1);
         const available = yield* exists(host.dir);
-        yield* TestClock.adjust(Duration.toMillis(endTimeout) + 1);
+        yield* TestClock.adjust(budget + 1);
         yield* Fiber.join(shutdown);
-        expect(active).toStrictEqual(new Set(names));
         expect(available).toBe(true);
-        expect(cleaning.size).toBe(0);
+
+        for (const name of names) {
+          expect(cleanups.get(name)).toStrictEqual([now, now + budget]);
+        }
       })
   );
 

@@ -210,7 +210,7 @@ export const eventually = <A, E>(
       schedule: Schedule.spaced(interval),
     });
 
-    expect(done(last), `never got there: ${JSON.stringify(last)}`).toBe(true);
+    expect(last).toSatisfy(done, "never got there");
 
     return last;
   });
