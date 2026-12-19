@@ -185,6 +185,13 @@ export const stubServer = (options: StubServerOptions = {}) => {
     operations.set(held.id, held);
   }
 
+  const consume = (holdId: string) =>
+    Effect.sync(() => {
+      reservations.delete(holdId);
+
+      return null;
+    });
+
   const recording = <N extends Client.ServerAction, A, E>(
     action: N,
     call: string,
@@ -552,8 +559,8 @@ export const stubServer = (options: StubServerOptions = {}) => {
           return { holdId, lifetimeSeconds: 180 };
         })
       ),
-    promoteTerminalHold: () =>
-      recording("promoteTerminalHold", "hold.promote", Effect.succeed(null)),
+    promoteTerminalHold: ({ holdId }) =>
+      recording("promoteTerminalHold", "hold.promote", consume(holdId)),
     renewHold: () =>
       recording(
         "renewHold",
@@ -561,15 +568,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
         Effect.succeed({ lifetimeSeconds: 180 })
       ),
     releaseHold: ({ holdId }) =>
-      recording(
-        "releaseHold",
-        "hold.release",
-        Effect.sync(() => {
-          reservations.delete(holdId);
-
-          return null;
-        })
-      ),
+      recording("releaseHold", "hold.release", consume(holdId)),
     startMachine: ({ id, requestId }) =>
       recording(
         "startMachine",

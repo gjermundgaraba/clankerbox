@@ -18,24 +18,30 @@ export const elapsedSinceNow = (clock: Clock.Clock) => {
     );
 };
 
-const reservation = (client: Holds, id: string, viewer: boolean) =>
-  Effect.acquireRelease(client.holdMachine({ id, viewer }), (hold) =>
-    Effect.ignore(client.releaseHold({ id, holdId: hold.holdId }))
-  );
+const release = (client: Holds, id: string, holdId: string) =>
+  Effect.ignore(client.releaseHold({ id, holdId }));
 
 export const reserveCommand = Effect.fnUntraced(function* (
   client: Holds & Pick<Interface, "promoteTerminalHold">,
   id: string
 ) {
-  const { holdId } = yield* reservation(client, id, false);
+  let promoted = false;
 
-  return (target: { readonly uid: number; readonly session: string }) =>
-    client.promoteTerminalHold({
-      id,
-      holdId,
-      uid: target.uid,
-      session: target.session,
-    });
+  const { holdId } = yield* Effect.acquireRelease(
+    client.holdMachine({ id }),
+    (hold) => (promoted ? Effect.void : release(client, id, hold.holdId))
+  );
+
+  return Effect.fnUntraced(function* ({
+    uid,
+    session,
+  }: {
+    readonly uid: number;
+    readonly session: string;
+  }) {
+    yield* client.promoteTerminalHold({ id, holdId, uid, session });
+    promoted = true;
+  });
 });
 
 export const reserve = Effect.fnUntraced(function* (
@@ -46,10 +52,9 @@ export const reserve = Effect.fnUntraced(function* (
   const clock = yield* Clock.Clock;
   let elapsed = elapsedSinceNow(clock);
 
-  const { holdId, lifetimeSeconds } = yield* reservation(
-    client,
-    id,
-    viewer ?? false
+  const { holdId, lifetimeSeconds } = yield* Effect.acquireRelease(
+    client.holdMachine({ id, viewer: viewer ?? false }),
+    (hold) => release(client, id, hold.holdId)
   );
 
   let lifetime = lifetimeSeconds * 1000;
