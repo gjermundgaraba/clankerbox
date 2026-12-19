@@ -4,7 +4,7 @@ use crate::{
     process::{Identity, Watch},
     worker::{Failure, INVALID, UNAVAILABLE, UNKNOWN, USER},
 };
-use proto::{Reply, Session, Started, Status, Welcome, decode_object};
+use proto::{ErrorCode, ErrorMessage, Reply, Session, Started, Status, Welcome, decode_object};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -89,10 +89,18 @@ impl Supervisor {
         params: Value,
     ) -> Result<T, Failure> {
         let reply = super::control(&mut self.socket, &self.welcome, method.into(), params).await?;
-        let Reply { id: 1, result } = decode_object(&reply).map_err(|_| UNAVAILABLE)? else {
-            return Err(UNKNOWN);
-        };
-        Ok(result)
+        match decode_object(&reply) {
+            Ok(Reply { id: 1, result }) => Ok(result),
+            Ok(_) => Err(UNKNOWN),
+            Err(_) => match decode_object(&reply) {
+                Ok(ErrorMessage {
+                    id: Some(1),
+                    code: ErrorCode::InvalidRequest,
+                    ..
+                }) => Err(INVALID),
+                _ => Err(UNAVAILABLE),
+            },
+        }
     }
 
     async fn leader(&mut self, session: &str) -> Result<u32, Failure> {

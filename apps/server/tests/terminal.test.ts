@@ -185,6 +185,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const account =
           process.env["CLANKERBOX_LIVE"] === "1" ? { user: "admin" } : {};
 
+        expect(
+          yield* Effect.flip(
+            runTerminal(link, {
+              ...account,
+              argv: ["true"],
+              cwd: "/dev/null/non-directory",
+              keepAwake: true,
+            })
+          )
+        ).toMatchObject({ _tag: "TerminalFailure", reason: "invalid" });
+
         const cut = yield* Effect.scoped(
           prepareTerminal(link, {
             ...account,
