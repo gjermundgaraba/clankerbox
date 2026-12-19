@@ -86,7 +86,7 @@ const unsent = (
 
     id: `unsent-${name}`,
     at: DateTime.makeUnsafe(0),
-    stoppedUnasked: new Internal({ message: "stopped unasked" }),
+    unexpectedState: new Internal({ message: "unexpected state" }),
   });
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {

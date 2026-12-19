@@ -38,7 +38,7 @@ const seens = MachineState.literals;
 
 const earlier = new Internal({ message: "an earlier failure" });
 
-const stoppedUnasked = new Internal({ message: "stopped unasked" });
+const unexpectedState = new Internal({ message: "unexpected state" });
 
 const cut = new Internal({ message: "the make of dev ended on its host" });
 
@@ -104,7 +104,7 @@ const read = (seen: MachineState): Extract<MachineEvent, { type: "read" }> => ({
   boot: freshBoot("fresh"),
   id: "new",
   at,
-  stoppedUnasked,
+  unexpectedState,
 });
 
 const reported = (
@@ -290,6 +290,14 @@ const decidedBy = (from: Leaf, input: Input): Leaf => {
 
   if (owing) {
     return "made.stepping.resizing";
+  }
+
+  if (
+    input.desired === "running" &&
+    !prepared &&
+    (from === "made.lost" || from === "made.settled")
+  ) {
+    return "made.failed";
   }
 
   const wish = input.desired === "deleted" ? "running" : input.desired;
@@ -833,7 +841,7 @@ const factsWritten: readonly Write[] = [
     read("stopped"),
     {
       state: "made.failed",
-      error: stoppedUnasked,
+      error: unexpectedState,
       unasked: { what: "stopped", at },
     },
   ],
@@ -843,7 +851,7 @@ const factsWritten: readonly Write[] = [
     read("stopped"),
     {
       state: "made.failed",
-      error: stoppedUnasked,
+      error: unexpectedState,
       unasked: { what: "stopped", at },
     },
   ],
@@ -857,7 +865,7 @@ const factsWritten: readonly Write[] = [
     read("stopped"),
     {
       state: "made.failed",
-      error: stoppedUnasked,
+      error: unexpectedState,
       unasked: { what: "stopped", at },
     },
   ],
@@ -926,7 +934,7 @@ const factsWritten: readonly Write[] = [
     read("stopped"),
     {
       state: "made.failed",
-      error: stoppedUnasked,
+      error: unexpectedState,
       unasked: { what: "stopped", at },
     },
   ],

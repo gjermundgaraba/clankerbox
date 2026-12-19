@@ -461,7 +461,7 @@ layer(NodeServices.layer)((it) => {
           boot: freshBoot("boot"),
           id: "start",
           at: when,
-          stoppedUnasked: failure,
+          unexpectedState: failure,
         } as const;
 
         const held = yield* withStore(stateDir, (store) =>
@@ -1040,7 +1040,7 @@ layer(NodeServices.layer)((it) => {
           seen: "running",
           boot: freshBoot("boot"),
           at: when,
-          stoppedUnasked: failure,
+          unexpectedState: failure,
         } as const;
 
         yield* withStore(stateDir, (store) =>

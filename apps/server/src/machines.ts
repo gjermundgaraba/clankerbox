@@ -134,12 +134,25 @@ export class Machines extends Context.Service<Machines, Interface>()(
   "@clankerbox/server/Machines"
 ) {}
 
-export const stoppedUnasked = (machine: string) =>
-  new WrongState({
-    message: `${machine} was stopped by its runtime, not by a request. It won't restart automatically. Start it to use the same disk, then check which processes survived`,
-    machine,
-    state: "stopped",
+const unexpectedState = ({ name, owner }: MachineRow, state: MachineState) => {
+  if (owner !== undefined) {
+    return new Internal({
+      message:
+        state === "running"
+          ? "the builder's guest preparation could not be confirmed; build again"
+          : "the builder stopped unexpectedly before saving; build again",
+    });
+  }
+
+  return new WrongState({
+    message:
+      state === "running"
+        ? `${name} is running, but guest preparation could not be confirmed. Start it to verify the guest`
+        : `${name} was stopped by its runtime, not by a request. It won't restart automatically. Start it to use the same disk, then check which processes survived`,
+    machine: name,
+    state,
   });
+};
 
 const absent = ({ name, state, error }: MachineRow): NotFound => {
   switch (machineChart.stageOf(state)) {
@@ -677,13 +690,7 @@ export const make = (
             boot: info.boot,
             id: newId(),
             at: yield* DateTime.now,
-            stoppedUnasked:
-              found.owner === undefined
-                ? stoppedUnasked(name)
-                : new Internal({
-                    message:
-                      "the builder stopped unexpectedly before saving; build again",
-                  }),
+            unexpectedState: unexpectedState(found, seen),
           },
           found.state
         );
@@ -795,7 +802,7 @@ export const make = (
         boot: info.boot,
         seen: "unknown",
         at: created.createdAt,
-        stoppedUnasked: stoppedUnasked(name),
+        unexpectedState: unexpectedState(created, "unknown"),
       } as const;
 
       return { created, first, untried };

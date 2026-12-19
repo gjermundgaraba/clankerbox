@@ -66,7 +66,7 @@ const events: ReadonlyArray<readonly [string, MachineEvent]> = [
           boot: freshBoot(""),
           id: "",
           at: when,
-          stoppedUnasked: error,
+          unexpectedState: error,
         },
       ] as const
   ),

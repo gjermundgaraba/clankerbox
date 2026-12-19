@@ -43,7 +43,7 @@ export type Fallback =
 export interface Read extends Begins {
   readonly seen: MachineState;
   readonly at: Unasked["at"];
-  readonly stoppedUnasked: HostError;
+  readonly unexpectedState: HostError;
 }
 
 export interface Done {
@@ -245,7 +245,7 @@ const readFrom =
         target: "#machine.made.failed",
         context: {
           unasked: { what: "stopped", at },
-          error: event.stoppedUnasked,
+          error: event.unexpectedState,
         },
       } as const;
     }
@@ -281,6 +281,13 @@ const readFrom =
     }
 
     if (!prepared) {
+      if (atRest) {
+        return {
+          target: "#machine.made.failed",
+          context: { error: event.unexpectedState },
+        } as const;
+      }
+
       return { target: "#machine.made.stepping.starting" } as const;
     }
 
