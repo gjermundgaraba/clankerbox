@@ -20,7 +20,7 @@ JSON
 echo "{\"socket\":\"$sockets/server\"}" > "$dir/home/.config/clankerbox/config.json"
 
 start_server() {
-  sudo "$node" apps/server/dist/clankerbox-server.mjs --config "$dir/server.json" >> "$dir/server.log" 2>&1 &
+  sudo "$node" apps/server/dist/clankerbox-server.mjs --config "${1:-$dir/server.json}" >> "$dir/server.log" 2>&1 &
   server=$!
 }
 
@@ -188,23 +188,35 @@ expect_held() {
   jq -e '.error.tag == "Held"' "$dir/refusal.json"
 }
 
+wait_for_idle_stop() {
+  local machine
+  for _ in $(seq 120); do
+    machine=$(cb get "$first" --json)
+    if jq -e '.phase == "settled" and .desired == "stopped" and .state == "stopped"' <<< "$machine" >/dev/null; then
+      return
+    fi
+    sleep 3
+  done
+  echo "Machine did not idle-stop: $machine" >&2
+  return 1
+}
+
 watcher=$(wait_for_observer)
 expect_held
 stop "$server"
-start_server
+jq '.idleStopSeconds = 15' "$dir/server.json" > "$dir/idle.json"
+start_server "$dir/idle.json"
 wait_until_host_listed_up
 wait_for_observer "$watcher"
 expect_held
 cb terminal send "$first" "$held" $'done\n'
 cb terminal follow "$first" "$held" --timeout-ms 10000 | jq -er 'select(.exit.code == 17) | .data' | base64 -d | tr -d '\r' | grep -Fx "done-$leader-admin"
-for _ in $(seq 30); do
-  if cb stop "$first" --json > "$dir/refusal.json"; then break; fi
-  jq -e '.error.tag == "Held"' "$dir/refusal.json"
-  sleep 1
-done
-cb get "$first" --json | jq -e '.state == "stopped"'
-echo "Terminal PID $leader kept its hold across exec, a switch to admin and server restart, then released it on exit"
+wait_for_idle_stop
+echo "Terminal PID $leader kept its hold across exec, a switch to admin and server restart. The idle timeout stopped the machine after the command exited."
 
+stop "$server"
+start_server
+wait_until_host_listed_up
 second=$(create)
 test "$first" != "$second"
 cb exec "$second" -- sh -c 'test ! -e /root/marker && test ! -e /workspace/marker && echo private > /root/marker && chmod 600 /root/marker && sync'
