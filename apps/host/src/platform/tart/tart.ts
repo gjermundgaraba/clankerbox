@@ -219,6 +219,8 @@ const decodeInfo = Schema.decodeUnknownEffect(
       CPU: Schema.Int,
       Memory: Schema.Int,
       Disk: Schema.NullOr(Schema.Int),
+      DiskFormat: Schema.String,
+      State: Schema.String,
     })
   )
 );
@@ -938,18 +940,25 @@ export const make = (
       resize: Effect.fn("Tart.resize")((machine, to) =>
         set(machine, to, sizeFlags(to))
       ),
-      sizes: Effect.fn("Tart.sizes")((machine) => {
+      sizes: Effect.fn("Tart.sizes")((machine, knownDisk) => {
         const vm = machine.handle;
 
         return Effect.flatMap(
           call(["get", vm, "--format", "json"], `get ${vm}`),
           (ran) =>
             decodeInfo(ran.stdout).pipe(
-              Effect.map(({ CPU, Memory, Disk }) => ({
-                cpu: CPU,
-                memoryMiB: Memory,
-                diskGiB: Disk === null ? undefined : diskGiBOf(Disk),
-              })),
+              Effect.map(({ CPU, Memory, Disk, DiskFormat, State }) => {
+                const held =
+                  DiskFormat === "asif" && State === "running"
+                    ? knownDisk
+                    : undefined;
+
+                return {
+                  cpu: CPU,
+                  memoryMiB: Memory,
+                  diskGiB: Disk === null ? held : diskGiBOf(Disk),
+                };
+              }),
               Effect.mapError(
                 (error) =>
                   new Internal({

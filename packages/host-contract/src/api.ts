@@ -255,8 +255,12 @@ export const HostHttp = ActionHttp.make(
     Action.make("readSizes", {
       ...read,
       error: [Invalid, Missing, Internal] as const,
-      description: "Read back the sizes the runtime holds for a machine.",
-      input: Schema.Struct({ machine: MachineRef }),
+      description:
+        "Measure the allocation. Omit knownDisk when the disk must be measured too.",
+      input: Schema.Struct({
+        target: Ref,
+        knownDisk: Schema.optionalKey(Size),
+      }),
       success: Sizes,
     }),
     Action.make("readCapacity", {

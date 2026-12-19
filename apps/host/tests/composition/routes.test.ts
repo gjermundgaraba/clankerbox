@@ -81,11 +81,9 @@ const deliver = (
     post(url, "runOperation", { ...operation, boot }, headers)
   );
 
-const dev = {
-  name: "dev",
-  instance: "0123456789abcdef0123456789abcdef",
-  ...initialSizes,
-};
+const target = { name: "dev", instance: "0123456789abcdef0123456789abcdef" };
+
+const dev = { ...target, ...initialSizes };
 
 const made = (
   id: string,
@@ -116,9 +114,9 @@ const bodiesFor = (boot: string) => {
     readHost: {},
     checkClone: { machine: dev, copy: dev, machines: [] },
     readMachines: {
-      machines: [{ name: dev.name, instance: dev.instance }],
+      machines: [target],
     },
-    readSizes: { machine: dev },
+    readSizes: { target },
     readCapacity: { machines: [dev] },
     runOperation: { ...made("op-1"), boot },
     waitOperation: { id: "op-1" },
@@ -230,13 +228,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         };
 
         const states = yield* post(url, "readMachines", {
-          machines: [
-            { name: "dev", instance: dev.instance },
-            { name: "gone", instance: dev.instance },
-          ],
+          machines: [target, { name: "gone", instance: dev.instance }],
         });
 
-        const sizes = yield* post(url, "readSizes", { machine: ref });
+        const sizes = yield* post(url, "readSizes", {
+          target: { ...target, handle: outcome.handle },
+        });
+
         const capacity = yield* post(url, "readCapacity", { machines: [ref] });
 
         expect(JSON.parse(states.body)).toStrictEqual([

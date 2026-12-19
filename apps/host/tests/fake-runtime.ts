@@ -40,13 +40,7 @@ import type { MarkedMachine } from "../src/platform/boat/tombstones.ts";
 import { budgeted, checkRamBudget } from "../src/platform/smolvm/admission.ts";
 import { traits as smolvm } from "../src/platform/smolvm/traits.ts";
 import { traits as tart } from "../src/platform/tart/traits.ts";
-import {
-  Handle,
-  missing,
-  missingCopy,
-  Runtime,
-  sizedBy,
-} from "../src/runtime.ts";
+import { Handle, missing, missingCopy, Runtime } from "../src/runtime.ts";
 import type {
   Activation,
   Admission,
@@ -758,7 +752,11 @@ export const fakeRuntime = (options: FakeOptions) => {
           )
         : Effect.succeed<Made>({
             handle: held.handle,
-            sizes: sizedBy(machine, held.sizes),
+            sizes: {
+              cpu: held.sizes.cpu ?? machine.cpu,
+              memoryMiB: held.sizes.memoryMiB ?? machine.memoryMiB,
+              diskGiB: held.sizes.diskGiB ?? machine.diskGiB,
+            },
           });
     });
 
@@ -991,18 +989,27 @@ export const fakeRuntime = (options: FakeOptions) => {
               return Effect.void;
             })
           ),
-        sizes: (machine) =>
+        sizes: (machine, knownDisk) =>
           call(
             "sizes",
             machine,
             Effect.suspend(() => {
               const found = machineOf(machine);
 
-              return found === undefined
-                ? Effect.fail(
-                    new Internal({ message: `no machine ${machine.name}` })
-                  )
-                : Effect.succeed(found.sizes);
+              if (found === undefined) {
+                return Effect.fail(
+                  new Internal({ message: `no machine ${machine.name}` })
+                );
+              }
+
+              return Effect.succeed(
+                traits.runtime === "tart" && found.state === "running"
+                  ? {
+                      ...found.sizes,
+                      diskGiB: found.sizes.diskGiB ?? knownDisk,
+                    }
+                  : found.sizes
+              );
             })
           ),
         delete: ({ handle, ...identity }) => {
