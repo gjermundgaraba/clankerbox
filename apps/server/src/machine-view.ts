@@ -1,4 +1,5 @@
 import type { MachineState } from "@clankerbox/host-contract";
+import { WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import type { Machine } from "@gjermundgaraba/clankerbox-sdk";
 import { Array as Arr, Effect, Result } from "effect";
 
@@ -52,13 +53,34 @@ export const stateOf = (
 ): Effect.Effect<MachineState> =>
   Effect.map(readStates(hosts, [found]), (states) => stateIn(found, states));
 
-export const phaseShown = (
+const condition = (
   found: MachineRow,
   seen: MachineState | undefined
-): Machine["phase"] => {
+): Pick<Machine, "phase" | "error"> => {
   const phase = machineChart.phaseOf(found.state);
 
-  return seen === "unknown" && phase !== "failed" ? "waiting" : phase;
+  if (
+    phase === "settled" &&
+    (seen === "running" || seen === "stopped") &&
+    found.desired !== seen
+  ) {
+    return {
+      phase: "failed",
+      error: new WrongState({
+        machine: found.name,
+        state: seen,
+        message:
+          seen === "running"
+            ? `${found.name} is running unexpectedly. Start it to keep it running or release holds to let it stop`
+            : `${found.name} stopped unexpectedly. Start it to use the same disk, then check which processes survived`,
+      }),
+    };
+  }
+
+  return {
+    phase: seen === "unknown" && phase !== "failed" ? "waiting" : phase,
+    ...(found.error === undefined ? {} : { error: found.error }),
+  };
 };
 
 const startupOf = (
@@ -104,26 +126,22 @@ export const machineOf = (found: MachineRow, seen?: MachineState): Machine => ({
   diskGiB: found.diskGiB,
   state: seen ?? "unknown",
   desired: desiredOf(found),
-  phase: phaseShown(found, seen),
+  ...condition(found, seen),
   ...startupOf(found, seen),
   ...(found.hooks === undefined ? {} : { hooks: found.hooks }),
   ...(found.labels === undefined ? {} : { labels: found.labels }),
-  ...(found.error === undefined ? {} : { error: found.error }),
   boots: found.boots,
   ...(found.unasked === undefined ? {} : { unasked: found.unasked }),
 });
+
+export const sameRevision = (
+  before: Pick<MachineRow, "revision" | "instance">,
+  current: MachineRow
+) =>
+  before.instance === current.instance && before.revision === current.revision;
 
 export const observedMachine = (
   before: MachineRow,
   seen: MachineState,
   current: MachineRow
-) =>
-  machineOf(
-    current,
-    before.instance === current.instance &&
-      before.state === current.state &&
-      before.boots === current.boots &&
-      before.desired === current.desired
-      ? seen
-      : "unknown"
-  );
+) => machineOf(current, sameRevision(before, current) ? seen : "unknown");

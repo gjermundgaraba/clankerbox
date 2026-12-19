@@ -41,11 +41,19 @@ export class NotFound extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("NotFound", { message: Schema.String, ...where }, { httpApiStatus: 404 }) {}
 
-/** The name is taken. */
+/** The name is taken, the request ID is bound to different input, or the machine changed during a check. */
 export class Conflict extends Schema.TaggedError<
   Conflict,
   { readonly brand: unique symbol }
->()("Conflict", { message: Schema.String, ...where }, { httpApiStatus: 409 }) {}
+>()(
+  "Conflict",
+  {
+    message: Schema.String,
+    recorded: Schema.optionalKey(Schema.Literal(true)),
+    ...where,
+  },
+  { httpApiStatus: 409 }
+) {}
 
 /** The SDK can no longer confirm uninterrupted ownership of a machine hold. */
 export class HoldLost extends Schema.TaggedError<
@@ -58,7 +66,7 @@ export const Desired = Schema.Literals(["running", "stopped", "deleted"]);
 
 export type Desired = typeof Desired.Type;
 
-/** Another lifecycle change is in progress. Follow operationId before trying again. */
+/** Nothing queued. Follow the blocking `operationId` or inspect the machine before trying a fresh request ID. */
 export class Busy extends Schema.TaggedError<
   Busy,
   { readonly brand: unique symbol }
@@ -67,7 +75,32 @@ export class Busy extends Schema.TaggedError<
   {
     message: Schema.String,
     ...where,
+    next: Schema.optionalKey(Schema.Literals(["follow", "inspect"])),
   },
+  { httpApiStatus: 409 }
+) {}
+
+/** Nothing queued. Wait for release or explicitly force the change with a fresh request ID. */
+export class Held extends Schema.TaggedError<
+  Held,
+  { readonly brand: unique symbol }
+>()(
+  "Held",
+  {
+    message: Schema.String,
+    ...where,
+    next: Schema.Literal("releaseOrForce"),
+  },
+  { httpApiStatus: 409 }
+) {}
+
+/** The control plane couldn't verify the machine. Nothing queued, even with force. */
+export class CheckFailed extends Schema.TaggedError<
+  CheckFailed,
+  { readonly brand: unique symbol }
+>()(
+  "CheckFailed",
+  { message: Schema.String, ...where },
   { httpApiStatus: 409 }
 ) {}
 
@@ -260,7 +293,8 @@ export class Capacity extends Schema.TaggedError<
  * No usable reply, or a wait that ended with the request saved. Retry only if
  * `readOnly`: the control plane may have recorded a mutation or the host may have
  * updated a guest. A refusal before sending or recording anything (`Action.Unavailable`)
- * is safe to retry.
+ * is safe to retry. After a mutation, follow `operationId` if present. Otherwise
+ * look up `requestId`: a missing receipt doesn't rule out later delivery.
  */
 export class Unavailable extends Schema.TaggedError<
   Unavailable,
@@ -311,7 +345,26 @@ export const HostError = Schema.Union(hostErrors);
 
 export type HostError = typeof HostError.Type;
 
-export const clankerboxErrors = [...hostErrors, Busy, HoldLost] as const;
+/** A recorded refusal. Only Busy can name an operation, and it belongs to the blocker. */
+export const MachineRefusal = Schema.Union([
+  Busy,
+  Held,
+  CheckFailed,
+  HoldLost,
+  Conflict,
+  NotFound,
+  Unsizable,
+]);
+
+export type MachineRefusal = typeof MachineRefusal.Type;
+
+export const clankerboxErrors = [
+  ...hostErrors,
+  Busy,
+  Held,
+  CheckFailed,
+  HoldLost,
+] as const;
 
 /**
  * What a client's call fails with: what the control plane answers or the client discovers waiting. Each carries, where known: `action`, which the client sets; `id`, the resource the
@@ -326,12 +379,15 @@ const encodeError = Schema.encodeSync(ClankerboxError);
 
 const decodeError = Schema.decodeSync(ClankerboxError);
 
-/** `error` with what `at` names that it doesn't name itself. */
+/** Apply the caller's context, preserving the resource ID the error is about. */
 export function located<E extends ClankerboxError>(error: E, at: Where): E;
 export function located(error: ClankerboxError, at: Where): ClankerboxError {
   return decodeError({
-    ...Record.filter<string, string | undefined>(at, Predicate.isNotUndefined),
     ...encodeError(error),
+    ...Record.filter<string, string | undefined>(
+      { ...at, id: error.id ?? at.id },
+      Predicate.isNotUndefined
+    ),
   });
 }
 
@@ -346,6 +402,8 @@ export const retryable = (error: ClankerboxError): boolean =>
       NotFound: () => false,
       Conflict: () => false,
       Busy: () => false,
+      Held: () => false,
+      CheckFailed: () => false,
       HoldLost: () => false,
       NotOffered: () => false,
       NotBuilt: () => false,

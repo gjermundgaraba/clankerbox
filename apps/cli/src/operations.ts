@@ -6,7 +6,13 @@ import {
 import { Schema } from "effect";
 import { Argument, Command } from "effect/cli";
 
-import { clientFlags, mutationFlags, printResource, table } from "./command.ts";
+import {
+  clientFlags,
+  mutationFlags,
+  printResource,
+  refusalText,
+  table,
+} from "./command.ts";
 import { startupText } from "./machines/view.ts";
 
 const operationView = {
@@ -78,10 +84,15 @@ export const lookupRequest = Command.make(
     printResource(flags, {
       call: (client) => client.lookupRequest({ requestId: flags.requestId }),
       encode: Schema.encodeSync(actionsByName.lookupRequest.success),
-      text: (answer) =>
-        "savedHooks" in answer
+      text: (answer) => {
+        if ("refused" in answer) {
+          return refusalText(answer.refused);
+        }
+
+        return "savedHooks" in answer
           ? table([["SAVED HOOKS", answer.savedHooks]])
-          : operationView.text(answer),
+          : operationView.text(answer);
+      },
     })
 ).pipe(Command.withDescription(actionsByName.lookupRequest.description));
 

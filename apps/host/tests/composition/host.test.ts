@@ -140,7 +140,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           [
             answered("readHost", {}),
             answered("readMachines", { machines: [other] }),
-            answered("readSizes", { machine: other }),
+            answered("readSizes", {
+              target: { name: other.name, instance: other.instance },
+            }),
             answered("session", { machine: other }),
             answered("runOperation", {
               id: "op-during-stop",
@@ -184,7 +186,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const unsent = yield* connection(host.url);
         const partial = yield* connection(host.url);
         const held = host.fake.holdNext("sizes");
-        const input = JSON.stringify({ machine: dev });
+
+        const input = JSON.stringify({
+          target: { name: dev.name, instance: dev.instance },
+        });
 
         reading.socket.write(
           requestHead("readSizes", Buffer.byteLength(input)) + input

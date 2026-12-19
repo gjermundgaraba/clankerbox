@@ -232,7 +232,7 @@ describe("machines", () => {
     );
 
     it.effect(
-      "create refuses a versioned name, a host override, a machine name or missing sizes",
+      "invalid create options and --force on create, start or retry fail before sending",
       () =>
         Effect.gen(function* () {
           const config = yield* writeConfig(yield* scratch);
@@ -243,6 +243,9 @@ describe("machines", () => {
             [...create, "--host", "linux"],
             [...create, "box"],
             ["create", "--snapshot", "web"],
+            [...create, "--force"],
+            ["start", "dev", "--force"],
+            ["retry", "dev", "--force"],
           ]) {
             const result = yield* cli([...args, "--config", config], {
               server: stub,
@@ -301,29 +304,36 @@ describe("machines", () => {
         })
     );
 
-    it.effect("deleting a machine that is already gone counts as done", () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const config = yield* writeConfig(dir);
+    it.effect(
+      "delete warns about --force on stderr even when the machine is already gone",
+      () =>
+        Effect.gen(function* () {
+          const dir = yield* scratch;
+          const config = yield* writeConfig(dir);
 
-        const stub = server();
+          const stub = server();
 
-        const text = yield* cli(["delete", "gone", "--config", config], {
-          server: stub,
-        });
+          const help = yield* cli(["delete", "--help"]);
+          expect(help.stdout).toContain("--force");
+          expect(help.stdout).toContain("destroys the working disk");
 
-        const json = yield* cli(
-          ["delete", "gone", "--json", "--config", config],
-          { server: stub }
-        );
+          const text = yield* cli(["delete", "gone", "--config", config], {
+            server: stub,
+          });
 
-        expect(text).toMatchObject({ code: 0, stdout: "" });
-        expect(text.stderr).toContain("already gone");
-        expect(json).toMatchObject({
-          code: 0,
-          stdout: JSON.stringify({ deleted: "gone" }),
-        });
-      })
+          const json = yield* cli(
+            ["delete", "gone", "--force", "--json", "--config", config],
+            { server: stub }
+          );
+
+          expect(text).toMatchObject({ code: 0, stdout: "" });
+          expect(text.stderr).toContain("already gone");
+          expect(json.stderr).toContain("destroys the working disk");
+          expect(json).toMatchObject({
+            code: 0,
+            stdout: JSON.stringify({ deleted: "gone" }),
+          });
+        })
     );
 
     it.effect(

@@ -2,7 +2,11 @@ import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, layer } from "@effect/vitest";
-import { Capacity, ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  Capacity,
+  ScriptFailed,
+  Unsizable,
+} from "@gjermundgaraba/clankerbox-sdk";
 import { ticking } from "@gjermundgaraba/clankerbox-sdk/testing/clock";
 import {
   scratch,
@@ -252,6 +256,28 @@ describe("commands", () => {
     );
 
     it.effect(
+      "resize distinguishes refusal from a failure after acceptance even with the same error",
+      () =>
+        Effect.gen(function* () {
+          const config = yield* writeConfig(yield* scratch);
+          const args = ["resize", "dev", ...sizes, "--config", config];
+          const error = new Unsizable({ message: "disk cannot shrink" });
+
+          const refused = yield* cli(args, {
+            server: server({ refuse: { resizeMachine: error } }),
+          });
+
+          const stub = server({ machines: [machine("dev")] });
+          stub.script("dev", [{ phase: "failed", error }]);
+          const failed = yield* cli(args, { server: stub });
+
+          expect(refused.stderr).toContain("resize dev refused");
+          expect(failed.stderr).toContain("resize dev accepted");
+          expect(failed.stderr).toContain("operation command-1 failed");
+        })
+    );
+
+    it.effect(
       "a machine whose host stays unreachable ends the command as a long outage does, saying the request is saved",
       () =>
         Effect.gen(function* () {
@@ -290,12 +316,14 @@ describe("commands", () => {
           const config = yield* writeConfig(dir);
           const stub = server({ snapshots: [snapshot("web")] });
 
-          const { code, stderr } = yield* cli([...create, "--config", config], {
-            server: { lost: stub },
-          });
+          const { code, stderr } = yield* cli(
+            [...create, "--request-id", "build-dev", "--config", config],
+            { server: { lost: stub } }
+          );
 
           expect(code).toBe(1);
           expect(stderr).toContain("may have run");
+          expect(stderr).toContain("look up request build-dev");
           expect(stub.held()).toStrictEqual(["m-1"]);
         })
     );
@@ -411,14 +439,14 @@ describe("commands", () => {
           );
 
           expect(text.code).toBe(1);
-          expect(text.stderr).toContain(
-            "m-1 didn't rest within 1s; the request is saved"
-          );
+          expect(text.stderr).toContain("accepted");
+          expect(text.stderr).toContain("follow operation command-1");
           expect(json.code).toBe(1);
           expect(decodeJsonError(json.stdout).error).toMatchObject({
             tag: "Unavailable",
             retryable: false,
             readOnly: false,
+            operationId: "command-1",
             id: "m-1",
             made: "m-1",
           });

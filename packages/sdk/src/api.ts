@@ -5,10 +5,13 @@ import { Duration, Schema } from "effect";
 import {
   Busy,
   Capacity,
+  CheckFailed,
   Conflict,
+  Held,
   HoldLost,
   Internal,
   Invalid,
+  MachineRefusal,
   NotBuilt,
   NotFound,
   NotOffered,
@@ -82,7 +85,10 @@ const holdId = Schema.String.check(Schema.isUUID());
 const heldMachine = Schema.Struct({ id: Name, holdId });
 const lifetimeSeconds = Schema.Int.check(Schema.isGreaterThan(0));
 
+const checked = [...changing, Held, CheckFailed] as const;
+
 const leaving = Schema.Struct({
+  force: ResizeRequest.fields.force,
   ...machineId,
   env: Schema.optionalKey(OperationEnv),
 });
@@ -169,25 +175,25 @@ export const Http = ActionHttp.make(
     }),
     Action.make("stopMachine", {
       ...write,
-      error: changing,
+      error: checked,
       description:
-        "Stop the machine and keep its disk. If running, try this boot’s beforeStop command first. Processes may or may not survive a stop and start. Competing lifecycle changes are refused as Busy.",
+        "Stop the machine and keep its disk. If running, try this boot’s beforeStop command first. Processes may or may not survive a stop and start. Force overrides holds, never a competing change.",
       input: leaving,
       success: MachineOperation,
     }),
     Action.make("resizeMachine", {
       ...write,
-      error: changing,
+      error: checked,
       description:
-        "Grow a machine without shrinking CPU, memory or disk. A running machine tries beforeStop, stops, then starts again. Processes may be lost. A stopped machine stays stopped.",
+        "Grow a machine without shrinking CPU, memory or disk. Equal sizes leave the machine untouched. Force overrides holds only. To grow, a running machine tries beforeStop, stops, then starts again. Processes may be lost. A stopped machine stays stopped.",
       input: Schema.Struct({ ...ResizeRequest.fields, requestId: RequestId }),
       success: MachineOperation,
     }),
     Action.make("deleteMachine", {
       ...write,
-      error: changing,
+      error: [...changing, Held] as const,
       description:
-        "Delete the machine and its disk. If running, try this boot’s beforeDelete command first. A competing lifecycle change returns Busy.",
+        "Delete the machine and its disk. If running, try this boot’s beforeDelete command first. Forced deletion destroys the working disk even if someone is using it.",
       input: leaving,
       success: MachineOperation,
     }),
@@ -218,9 +224,13 @@ export const Http = ActionHttp.make(
       ...read,
       error: reading,
       description:
-        "Read the accepted operation or hook save without repeating the request. A missing receipt does not prove nothing ran.",
+        "Read an operation, hook save or lifecycle refusal without repeating the request. A missing receipt does not prove nothing ran.",
       input: Schema.Struct({ requestId: RequestId }),
-      success: Schema.Union([OperationResult, SavedHooks]),
+      success: Schema.Union([
+        OperationResult,
+        SavedHooks,
+        Schema.Struct({ refused: MachineRefusal }),
+      ]),
     }),
     Action.make("getOperation", {
       ...read,

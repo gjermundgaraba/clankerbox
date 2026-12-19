@@ -191,19 +191,47 @@ export const hold = Command.make(
   )
 );
 
+const changeFlags = {
+  ...mutationFlags,
+  env: envFlag,
+  machine: machineArgument,
+};
+
+const disruptiveFlags = {
+  ...changeFlags,
+  force: Flag.Boolean("force").pipe(
+    Flag.withDescription(
+      "Revoke all holds if a change is accepted, even if it later fails. A no-op keeps holds. Never overrides an operation in progress."
+    ),
+    Flag.withDefault(false)
+  ),
+};
+
+const changeRequest = Effect.fnUntraced(function* (
+  flags: Command.Command.Config.Infer<typeof changeFlags> & {
+    readonly force?: boolean;
+  },
+  requestId: string
+) {
+  return {
+    id: flags.machine,
+    requestId,
+    ...(flags.force === true ? { force: true } : {}),
+    ...(yield* operationEnv(flags.env)),
+  };
+});
+
 const changeState = (verb: "start" | "retry" | "stop") => {
   const action = `${verb}Machine` as const;
 
   return Command.make(
     verb,
-    { ...mutationFlags, env: envFlag, machine: machineArgument },
+    verb === "stop" ? disruptiveFlags : changeFlags,
     (flags) =>
       changing(
         flags,
         (client, requestId) =>
-          Effect.flatMap(operationEnv(flags.env), (env) =>
-            client[action]({ requestId, id: flags.machine, ...env })
-          ),
+          Effect.flatMap(changeRequest(flags, requestId), client[action]),
         (machine) => `${machine.id} ${machine.state}`
       )
   ).pipe(Command.withDescription(actionsByName[action].description));
@@ -218,23 +246,13 @@ const sized = (machine: Machine) =>
 
 export const resize = Command.make(
   "resize",
-  {
-    ...mutationFlags,
-    env: envFlag,
-    resources,
-    machine: machineArgument,
-  },
+  { ...disruptiveFlags, resources },
   (flags) =>
     changing(
       flags,
       (client, requestId) =>
-        Effect.flatMap(operationEnv(flags.env), (env) =>
-          client.resizeMachine({
-            requestId,
-            id: flags.machine,
-            ...flags.resources,
-            ...env,
-          })
+        Effect.flatMap(changeRequest(flags, requestId), (request) =>
+          client.resizeMachine({ ...request, ...flags.resources })
         ),
       sized
     )
@@ -244,33 +262,32 @@ export const resize = Command.make(
   )
 );
 
-export const deleteMachine = Command.make(
-  "delete",
-  { ...mutationFlags, env: envFlag, machine: machineArgument },
-  (flags) =>
-    withClient(flags, (client) =>
-      Effect.gen(function* () {
-        const requestId = yield* requestFor(flags);
+export const deleteMachine = Command.make("delete", disruptiveFlags, (flags) =>
+  withClient(flags, (client) =>
+    Effect.gen(function* () {
+      const request = yield* changeRequest(flags, yield* requestFor(flags));
 
-        const answer = yield* client.deleteMachine({
-          ...(yield* operationEnv(flags.env)),
-          id: flags.machine,
-          requestId,
-        });
-
-        if (flags.noWait && answer !== "absent") {
-          return yield* Console.log(
-            flags.json ? JSON.stringify(encodeOperation(answer)) : answer.id
-          );
-        }
-
-        yield* deleted(
-          flags.json,
-          flags.machine,
-          Effect.succeed(answer === "absent" ? "absent" : "deleted")
+      if (flags.force) {
+        yield* Console.error(
+          "clankerbox: forced deletion destroys the working disk even if someone is using it."
         );
-      })
-    )
+      }
+
+      const answer = yield* client.deleteMachine(request);
+
+      if (flags.noWait && answer !== "absent") {
+        return yield* Console.log(
+          flags.json ? JSON.stringify(encodeOperation(answer)) : answer.id
+        );
+      }
+
+      yield* deleted(
+        flags.json,
+        flags.machine,
+        Effect.succeed(answer === "absent" ? "absent" : "deleted")
+      );
+    })
+  )
 ).pipe(
   Command.withDescription(
     `${actionsByName.deleteMachine.description} A machine that is already gone counts as deleted.`

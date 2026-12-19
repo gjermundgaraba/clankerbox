@@ -1,3 +1,4 @@
+import { Measured } from "@clankerbox/host-contract";
 import type {
   HostSession,
   Clone,
@@ -20,6 +21,7 @@ import {
   TransferFailed,
   Unsizable,
   ScriptFailed,
+  Sizes,
   scriptFailed,
   Internal,
   NotOffered,
@@ -29,7 +31,6 @@ import type {
   Capacity,
   HostError,
   Missing,
-  Sizes,
 } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Cause,
@@ -43,6 +44,7 @@ import {
   Option,
   References,
   Semaphore,
+  Schema,
 } from "effect";
 import type { FileSystem, Path, Scope } from "effect";
 import { Hex } from "effect/encoding";
@@ -57,7 +59,6 @@ import {
   missing,
   notRunning,
   Runtime,
-  sizedBy,
   stateIn,
   targetOf,
 } from "./runtime.ts";
@@ -89,7 +90,8 @@ export interface Interface {
     machines: readonly Ref[]
   ) => Effect.Effect<Observed, Internal>;
   readonly sizes: (
-    machine: MachineRef
+    machine: Ref,
+    knownDisk?: number
   ) => Effect.Effect<Sizes, Missing | Internal>;
   readonly capacity: (
     machines: readonly MachineRef[]
@@ -339,11 +341,11 @@ export const make = (
           );
     };
 
-    const machineTarget = (machine: MachineRef) =>
+    const machineTarget = <M extends Ref>(machine: M) =>
       Effect.flatMap(found(machine), (handle) =>
         handle === undefined
           ? Effect.fail(missing(traits.runtime, machine))
-          : Effect.succeed(sizedOf(machine, handle))
+          : Effect.succeed({ ...machine, handle })
       );
 
     const shared = (copy: CopyDestination) => {
@@ -606,12 +608,26 @@ export const make = (
       ).pipe(Effect.catch((error) => warn(error.message)));
     });
 
-    const allocation = (machine: Sized, known: Sizes = machine) =>
-      runtime.sizes(machine).pipe(
+    const unmeasured = (machine: Target) =>
+      new Internal({
+        message: `the ${traits.runtime} runtime couldn't confirm ${machine.name}'s CPU, memory and disk`,
+      });
+
+    const measurement = (machine: Target, knownDisk?: number) =>
+      runtime.sizes(machine, knownDisk).pipe(
         inTime(
           `the ${traits.runtime} runtime's read of ${machine.name}'s sizes`
         ),
-        Effect.map((read) => sizedBy(known, read))
+        Effect.map(({ cpu, memoryMiB, diskGiB }) => ({
+          cpu,
+          memoryMiB,
+          ...(diskGiB === undefined ? {} : { diskGiB }),
+        }))
+      );
+
+    const allocation = (machine: Target, knownDisk?: number) =>
+      measurement(machine, knownDisk).pipe(
+        Effect.filterOrFail(Schema.is(Sizes), () => unmeasured(machine))
       );
 
     const resized = (progress: Progress, step: Resize) =>
@@ -633,7 +649,7 @@ export const make = (
           return yield* missing(traits.runtime, machine);
         }
 
-        const before = yield* allocation(machine);
+        const before = yield* allocation(machine, machine.diskGiB);
         const shrinking = sizeRefusal(traits, name, before, to);
 
         if (shrinking !== undefined) {
@@ -657,9 +673,8 @@ export const make = (
         const result = yield* Effect.exit(runtime.resize(machine, to));
 
         const given = Exit.isSuccess(result);
-        const known = given ? to : before;
 
-        const outcome = yield* allocation(machine, known).pipe(
+        const outcome = yield* allocation(machine).pipe(
           Effect.map((sizes) => ({ sizes })),
           Effect.catch((error) =>
             Effect.as(
@@ -802,7 +817,12 @@ export const make = (
               return yield* notRunning(machine, seen);
             }
 
-            const sizes = yield* allocation(machine);
+            const sizes = yield* measurement(machine).pipe(
+              Effect.filterOrFail(Schema.is(Measured), () =>
+                unmeasured(machine)
+              )
+            );
+
             progress.outcome = { ...progress.outcome, sizes };
 
             const sized = { ...machine, ...sizes };
@@ -1196,8 +1216,10 @@ export const make = (
       cancel,
       collect,
       read: reading,
-      sizes: (machine) =>
-        Effect.flatMap(machineTarget(machine), (target) => allocation(target)),
+      sizes: (machine, knownDisk) =>
+        Effect.flatMap(machineTarget(machine), (target) =>
+          allocation(target, knownDisk)
+        ),
       capacity: (machines) =>
         Effect.flatMap(heldBy(machines), runtime.capacity).pipe(
           inTime(`the ${traits.runtime} runtime`)

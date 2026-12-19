@@ -16,10 +16,8 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Conflict,
-  Declared,
-  HoldLost,
-  Busy,
   Unsizable,
+  Declared,
   Transfer,
   actionsByName,
   MachineOperation,
@@ -36,7 +34,7 @@ import { Context, Effect, Schema, SchemaGetter } from "effect";
 import type { DateTime, Latch, Scope, Option } from "effect";
 
 import type { CopyRow } from "./copy-chart.ts";
-import type { Read, MachineRow, MachineEvent } from "./machine-chart.ts";
+import type { Read, MachineRow } from "./machine-chart.ts";
 
 export type { MachineState } from "@clankerbox/host-contract";
 
@@ -151,6 +149,7 @@ const StartupCursor = Schema.Struct({
 
 export const Facts = Schema.Struct({
   ...made,
+  revision: Schema.Int,
   handle: UndefinedFromNull(Handle),
   runtime: RuntimeName,
   labels: UndefinedFromNull(Schema.fromJsonString(Labels)),
@@ -217,24 +216,33 @@ export interface Placement {
   readonly builder?: Builder;
 }
 
-export type Submission<E extends HoldLost = HoldLost> =
+export interface ProbeResult {
+  readonly read?: Read;
+  readonly sizes?: Sizes;
+  readonly unsizable?: Unsizable;
+}
+
+export type Submission<
+  C extends MachineOperation["command"] = MachineOperation["command"],
+> = {
+  readonly command: C;
+  readonly env?: OperationEnv;
+} & (
   | {
       readonly command: "create";
-      readonly env?: OperationEnv;
       readonly row: MachineRow;
       readonly read: Read;
       readonly untried?: readonly string[];
     }
-  | {
-      readonly command: Exclude<MachineOperation["command"], "create">;
+  | ({
       readonly name: string;
-      readonly hold?: HoldCheck<E>;
-      readonly env?: OperationEnv;
-      readonly event: Extract<
-        MachineEvent,
-        { readonly type: "ask" | "resize" | "delete" | "retry" }
-      >;
-    };
+      readonly holdId?: string;
+      readonly force?: boolean;
+    } & (
+      | { readonly command: "start" | "stop" | "delete" | "retry" }
+      | { readonly command: "resize"; readonly sizes: Sizes }
+    ))
+);
 
 export interface BuildIdentity {
   readonly requestId: string;
@@ -288,11 +296,6 @@ export type AdvanceOf<R, K extends Lease["resource"]> = (
   decide: Decide<R, K>
 ) => Effect.Effect<Advanced<R>, Internal>;
 
-export interface HoldCheck<E extends HoldLost> {
-  readonly holdId: string;
-  readonly lost: () => E;
-}
-
 type HoldAction<N extends "holdMachine" | "renewHold" | "releaseHold"> = (
   input: (typeof actionsByName)[N]["input"]["Type"]
 ) => Effect.Effect<(typeof actionsByName)[N]["success"]["Type"], Declared<N>>;
@@ -332,13 +335,11 @@ export interface Interface {
   readonly holdMachine: HoldAction<"holdMachine">;
   readonly renewHold: HoldAction<"renewHold">;
   readonly releaseHold: HoldAction<"releaseHold">;
-  readonly submit: <E extends HoldLost = never>(
+  readonly submit: <C extends MachineOperation["command"]>(
     identity: CommandIdentity,
-    submission: Submission<E>
-  ) => Effect.Effect<
-    MachineOperation,
-    Conflict | Busy | NotFound | Unsizable | Internal | NoInfer<E>
-  >;
+    submission: Submission<C>,
+    probe: (row: MachineRow) => Effect.Effect<ProbeResult>
+  ) => Effect.Effect<MachineOperation, Declared<`${C}Machine`>>;
   readonly findCommand: (
     id: string
   ) => Effect.Effect<Option.Option<MachineOperation>, Internal>;

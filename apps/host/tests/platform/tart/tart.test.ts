@@ -110,6 +110,11 @@ const runtimeOn = (options?: {
     return { mac, runtime };
   });
 
+const operationsOn = (runtime: Interface) =>
+  Operations.make({ id: "mac", bases: new Map([["macos", "base"]]) }).pipe(
+    Effect.provideService(Runtime, runtime)
+  );
+
 const calls = (mac: ScriptedMac) =>
   mac.spawner.calls
     .slice(1)
@@ -971,37 +976,57 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "sizes reads tart get, its disk in GiB, leaving the disk out where Tart can't tell it",
+    "only a running ASIF disk can use a confirmed capacity when tart get returns null",
     () =>
       Effect.gen(function* () {
         const { mac, runtime } = yield* runtimeOn();
+        const operations = yield* operationsOn(runtime);
         const machine = machineOn("dev");
-        let disk: number | null = diskGb(100);
 
-        mac.hooks.get = () => ({
-          stdout: JSON.stringify({ CPU: 2, Memory: 4096, Disk: disk }),
+        const answer = (
+          Disk: number | null,
+          State = "running",
+          DiskFormat = "asif"
+        ) => {
+          mac.hooks.get = () => ({
+            stdout: JSON.stringify({
+              CPU: 2,
+              Memory: 4096,
+              Disk,
+              DiskFormat,
+              State,
+            }),
+          });
+        };
+
+        const withDisk = operations.sizes(machine, machine.diskGiB);
+
+        answer(diskGb(100));
+
+        expect(yield* withDisk).toStrictEqual({
+          cpu: 2,
+          memoryMiB: 4096,
+          diskGiB: 100,
         });
-
-        const known = yield* runtime.sizes(machine);
-
-        disk = null;
-
-        const unread = yield* runtime.sizes(machine);
+        answer(null);
+        expect(yield* withDisk).toStrictEqual({
+          cpu: 2,
+          memoryMiB: 4096,
+          diskGiB: machine.diskGiB,
+        });
+        expect((yield* Effect.flip(operations.sizes(machine)))._tag).toBe(
+          "Internal"
+        );
+        answer(null, "stopped");
+        expect((yield* Effect.flip(withDisk))._tag).toBe("Internal");
+        answer(null, "running", "raw");
+        expect((yield* Effect.flip(withDisk))._tag).toBe("Internal");
 
         mac.hooks.get = () => ({
           exitCode: 1,
           stderr: "Error: VM not found\n",
         });
-
-        const failed = yield* Effect.flip(runtime.sizes(machine));
-
-        expect(known).toStrictEqual({ cpu: 2, memoryMiB: 4096, diskGiB: 100 });
-        expect(unread).toStrictEqual({
-          cpu: 2,
-          memoryMiB: 4096,
-          diskGiB: undefined,
-        });
-        expect(failed._tag).toBe("Internal");
+        expect((yield* Effect.flip(withDisk))._tag).toBe("Internal");
         expect(calls(mac)[0]).toBe(`tart get ${vmOf(machine)} --format json`);
       })
   );
@@ -1934,11 +1959,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 });
-
-const operationsOn = (runtime: Interface) =>
-  Operations.make({ id: "mac", bases: new Map([["macos", "base"]]) }).pipe(
-    Effect.provideService(Runtime, runtime)
-  );
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(

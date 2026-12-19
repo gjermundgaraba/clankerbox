@@ -224,17 +224,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "create, stop, start and delete reach the VM, and the CLI prints each outcome",
     () =>
       Effect.gen(function* () {
-        const { hosts, run, makeMachine } = yield* setUp();
+        const { client, hosts, run, makeMachine } = yield* setUp();
 
         const id = yield* makeMachine;
-        const stopped = yield* run(["stop", id]);
+        yield* client.holdMachine({ id });
+        const stopped = yield* run(["stop", id, "--force"]);
         const started = yield* run(["start", id]);
         const listed = yield* run(["machines"]);
         const got = yield* run(["get", id]);
 
+        yield* client.holdMachine({ id });
+
         const removed = yield* run([
           "delete",
           id,
+          "--force",
           "--request-id",
           "retire",
           "--no-wait",
@@ -281,12 +285,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "hold prints the running machine and waits for Ctrl-C, leaving the start available for lookup",
+    "hold prints the machine and waits for Ctrl-C, leaving the start and refused delete available for lookup",
     () =>
       Effect.gen(function* () {
         const { id, run, spawn } = yield* machineCli;
         const stopped = yield* run(["stop", id]);
         expect(stopped.code, stopped.stderr).toBe(0);
+
+        const retry = yield* run(["retry", id, "--request-id", "early"]);
+        expect(retry.stderr).toContain(`retry ${id} refused`);
+        expect(retry.stderr).toContain("fresh request ID");
 
         const child = yield* spawn([
           "hold",
@@ -304,10 +312,32 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           phase: "settled",
         });
 
+        const refused = yield* run(["delete", id, "--request-id", "drop"]);
+        expect(refused.code).toBe(1);
+        expect(refused.stderr).toContain(`delete ${id} refused`);
+        expect(refused.stderr).toContain("destroys the working disk");
+
         yield* child.kill({ killSignal: "SIGINT" });
         expect(yield* child.exitCode).toBe(130);
 
+        const lookup = yield* run(["operation", "lookup", "drop"]);
+        expect(lookup.code).toBe(0);
+        expect(lookup.stdout).toContain(`delete ${id} refused`);
+        const recorded = yield* run(["operation", "lookup", "drop", "--json"]);
+        expect(JSON.parse(recorded.stdout)).toMatchObject({
+          refused: {
+            _tag: "Held",
+            action: "deleteMachine",
+            id,
+            requestId: "drop",
+            next: "releaseOrForce",
+          },
+        });
+
         const receipt = yield* run(["operation", "lookup", "wake", "--json"]);
+        const reuse = yield* run(["retry", id, "--request-id", "wake"]);
+        expect(reuse.stderr).toContain("already bound");
+        expect(reuse.stderr).not.toContain("Nothing queued");
         expect(JSON.parse(receipt.stdout)).toMatchObject({
           command: "start",
           status: "succeeded",
@@ -684,11 +714,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "resize grows a running machine by a restart and a stopped one in place, refuses shrinkage, and capacity counts only running machines",
     () =>
       Effect.gen(function* () {
-        const { run, makeMachine } = yield* setUp();
+        const { client, run, makeMachine } = yield* setUp();
 
         const id = yield* makeMachine;
+        yield* client.holdMachine({ id });
 
-        const hot = yield* run(["resize", id, ...larger]);
+        const hot = yield* run(["resize", id, ...larger, "--force"]);
 
         const held = yield* run(["capacity", "--json"]);
 
@@ -1013,6 +1044,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           readOnly: false,
         });
         expect(error.message).toContain("the request is saved");
+        const blocked = yield* run(["stop", id, "--force"]);
+        expect(blocked.code).toBe(1);
+        expect(blocked.stderr).toContain(`stop ${id} refused`);
+        expect(blocked.stderr).toContain(
+          `follow operation ${error.operationId}`
+        );
         expect(held.code).toBe(0);
         expect(yield* decodeJson(MachineJson, held.stdout)).toMatchObject({
           id,

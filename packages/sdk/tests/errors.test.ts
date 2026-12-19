@@ -4,6 +4,8 @@ import { describe, expect } from "vite-plus/test";
 
 import {
   Capacity,
+  CheckFailed,
+  Held,
   Conflict,
   HostError,
   Internal,
@@ -32,6 +34,10 @@ describe("errors", () => {
   });
 
   it("a taken name and a competing request are not retryable", () => {
+    expect(retryable(new Held({ message: "m", next: "releaseOrForce" }))).toBe(
+      false
+    );
+    expect(retryable(new CheckFailed({ message: "m" }))).toBe(false);
     expect(retryable(new Conflict({ message: "m" }))).toBe(false);
     expect(retryable(new Busy({ message: "m", operationId: "op" }))).toBe(
       false

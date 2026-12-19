@@ -30,7 +30,9 @@ type Unasked = NonNullable<Facts["unasked"]>;
 
 export interface Outcome {
   readonly handle?: Handle;
-  readonly sizes?: Pick<Facts, "cpu" | "memoryMiB" | "diskGiB">;
+  readonly sizes?: Pick<Facts, "cpu" | "memoryMiB"> & {
+    readonly diskGiB?: number;
+  };
   readonly prepared?: true;
   readonly stoppedForResize?: true;
   readonly reservedMiB?: number;
@@ -132,7 +134,14 @@ const reservation = (context: Facts, outcome: Outcome) => {
     );
   }
 
-  return outcome.sizes === undefined ? context.reservedMiB : undefined;
+  if (outcome.sizes === undefined) {
+    return context.reservedMiB;
+  }
+
+  return outcome.sizes.diskGiB === undefined &&
+    context.reservedMiB !== undefined
+    ? outcome.sizes.memoryMiB
+    : undefined;
 };
 
 const told = (context: Facts, { outcome }: On<"reported">["event"]) => ({
@@ -259,7 +268,9 @@ const readFrom =
 
     if (desired === "stopped") {
       if (seen === "stopped") {
-        return { target: "#machine.made.settled" } as const;
+        return from === "settled"
+          ? undefined
+          : ({ target: "#machine.made.settled" } as const);
       }
 
       return {
@@ -302,7 +313,9 @@ const readFrom =
       } as const;
     }
 
-    return { target: "#machine.made.settled" } as const;
+    return from === "settled"
+      ? undefined
+      : ({ target: "#machine.made.settled" } as const);
   };
 
 export const machine = setup({

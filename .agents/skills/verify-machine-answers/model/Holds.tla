@@ -1,0 +1,167 @@
+------------------------------- MODULE Holds -------------------------------
+EXTENDS MachineAnswers
+
+VARIABLES holds, revision, readAt, probe
+all == <<vars, holds, revision, readAt, probe>>
+
+Empty == Idle @@ [force |-> FALSE]
+NoProbe == [at |-> 0, seen |-> None, force |-> FALSE]
+Tokens == 1..2
+Live == {i \in Tokens : holds[i] \in {"live", "renewed"}}
+Busy == Pending # {} \/ Phase(row) \notin Resting
+AtRest == Phase(row) = "settled" /\ Pending = {}
+
+HeldInit ==
+  /\ \E power \in {"running", "stopped"} :
+       Initial([Absent EXCEPT !.state = "made.settled", !.desired = power,
+                !.confirmed = TRUE, !.prepared = power = "running"], power, Empty)
+  /\ holds = [i \in Tokens |-> "new"]
+  /\ revision = 1
+  /\ readAt = 0
+  /\ probe = NoProbe
+
+Hold(i) ==
+  /\ UNCHANGED <<vars, probe>>
+  /\ \/ /\ planeUp /\ ~Busy /\ row.desired # "deleted"
+        /\ holds[i] = "new" /\ (i = 1 \/ holds[1] # "new")
+        /\ holds' = [holds EXCEPT ![i] = "live"]
+     \/ /\ planeUp /\ i \in Live
+        /\ holds' = [holds EXCEPT ![i] = "renewed"]
+     \/ /\ i \in Live
+        /\ holds' = [holds EXCEPT ![i] = "ended"]
+
+Refuse(k, q, reason) ==
+  /\ requests' = [requests EXCEPT ![k] = [q EXCEPT !.pc = "done", !.res = reason]]
+  /\ UNCHANGED <<row, holds>>
+
+Accept(k, q, noop) ==
+  LET event == IF q.d = "deleted" THEN "delete" ELSE "ask:" \o q.d
+      asked == Row(row, event, NoOp)
+  IN /\ row' = IF noop THEN Row(asked, "read:stopped", NoOp) ELSE asked
+     /\ requests' = [requests EXCEPT ![k] = Outcome(q, row')]
+     /\ holds' = IF q.force /\ ~noop
+                 THEN [i \in Tokens |-> IF i \in Live THEN "ended" ELSE holds[i]]
+                 ELSE holds
+
+Submit(k, d, force, sample) ==
+  /\ planeUp
+  /\ UNCHANGED <<planeUp, inputsAvailable, read, knownHostBoot, hostReachable,
+                 deliveries, cancelsInFlight, nextOp, hostVars, worldVars>>
+  /\ LET q == [Empty EXCEPT !.d = d, !.pc = "wait", !.pre = drift, !.force = force]
+         checking == sample.at # 0
+         needsProbe == d = "stopped" /\ Live # {} /\ ~checking
+     IN IF requests[k].pc # "idle"
+        THEN UNCHANGED <<requests, row, holds>>
+        ELSE IF d = "running" /\ 1 \notin Live THEN Refuse(k, q, "holdLost")
+        ELSE IF row.state = "absent" THEN Refuse(k, q, "notFound")
+        ELSE IF Busy \/ (row.desired = "deleted" /\ d # "deleted")
+             THEN Refuse(k, q, "busy")
+        ELSE IF needsProbe THEN probe = NoProbe /\ UNCHANGED <<requests, row, holds>>
+        ELSE IF checking /\ sample.at # revision THEN Refuse(k, q, "conflict")
+        ELSE IF sample.seen = "unknown" THEN Refuse(k, q, "checkFailed")
+        ELSE IF sample.seen = "stopped" THEN Accept(k, q, TRUE)
+        ELSE IF d # "running" /\ ~force /\ (Live # {} \/ checking)
+             THEN Refuse(k, q, "held")
+        ELSE Accept(k, q, FALSE)
+  /\ IF sample.at # 0 THEN probe' = NoProbe
+     ELSE IF requests[k].pc = "idle" /\ requests'[k].pc = "idle"
+     THEN \E seen \in {vm, "unknown"} :
+            probe' = [at |-> revision, seen |-> seen, force |-> force]
+     ELSE UNCHANGED probe
+
+Arrive ==
+  \/ \E d \in Desires, f \in BOOLEAN : Submit(Creator, d, f, NoProbe)
+  \/ /\ holds[1] # "new"
+     /\ \E k \in Clients : Submit(k, "running", FALSE, NoProbe)
+  \/ /\ probe # NoProbe
+     /\ Submit(Creator, "stopped", probe.force, probe)
+
+Reverse ==
+  /\ AtRest /\ revision = 1 /\ drift = None /\ vm = "stopped"
+  /\ read = NoRead /\ probe = NoProbe
+  /\ vm' = "running" /\ drift' = "reversed"
+  /\ UNCHANGED <<row, planeUp, inputsAvailable, read, knownHostBoot, hostReachable,
+                 hostBoot, highestSeqThisBoot, hostOperation, deliveries, cancelsInFlight,
+                 vmChangesPerOp, requests, nextOp, faults, crashes, partitions, restarts,
+                 drops, late, hostKeepsTombstone, holds, probe>>
+
+Apply ==
+  /\ planeUp /\ read # NoRead
+  /\ IF readAt # revision
+        \/ (AtRest /\ row.desired = "stopped" /\ read.seen = "running" /\ Live # {})
+     THEN /\ read' = NoRead
+          /\ UNCHANGED <<row, planeUp, inputsAvailable, knownHostBoot, hostReachable,
+                         deliveries, cancelsInFlight, requests, nextOp, hostVars, worldVars>>
+     ELSE Decide
+
+HeldNext ==
+  /\ \/ \E i \in Tokens : Hold(i)
+     \/ Arrive
+     \/ Reverse
+     \/ /\ Crash /\ probe' = NoProbe /\ UNCHANGED holds
+     \/ /\ UNCHANGED <<holds, probe>>
+        /\ \/ AtRest /\ probe = NoProbe /\ Drift
+           \/ Read /\ Phase(row) # "failed" /\ faults' = faults
+           \/ Apply \/ Revive
+           \/ Send \/ Deliver \/ HostStep \/ Collect
+           \/ HostFail /\ Pending # {}
+           \/ \E k \in Everyone : Answer(k)
+  /\ revision' = IF row' = row THEN revision ELSE revision + 1
+  /\ readAt' = IF read' = NoRead THEN 0 ELSE IF read = NoRead THEN revision ELSE readAt
+
+HeldSpec ==
+  /\ HeldInit /\ [][HeldNext]_all
+  /\ WF_vars(Apply) /\ WF_vars(Revive)
+  /\ WF_vars(Read /\ Phase(row) # "failed" /\ faults' = faults)
+  /\ WF_vars(Send) /\ WF_vars(Deliver) /\ WF_vars(HostStep) /\ WF_vars(Collect)
+
+Reversed == drift = "reversed" /\ revision = 1 /\ row.desired = "stopped" /\ vm = "running"
+
+HeldRestTrue == RestTrue \/ Reversed
+
+Shown == IF AtRest /\ vm \in {"stopped", "running"} /\ vm # row.desired
+         THEN "failed" ELSE Phase(row)
+ViewTrue == Shown = "settled" /\ vm \in {"stopped", "running"} => row.desired = vm
+
+StrictSuccess ==
+  \A k \in Everyone : requests[k].res = "ok" => Matches(requests[k].d, requests[k].vmAt)
+
+NoHeldLease == row.op.kind \in {"stop", "remove"} => Live = {}
+
+ConditionalWake ==
+  [][ \A k \in Clients : k \in Pending' \ Pending => 1 \in Live ]_all
+
+ForceOnly ==
+  [][ /\ Pending' \ Pending # {} => ~Busy
+      /\ Creator \in Pending' \ Pending =>
+           /\ Live = {} \/ (requests'[Creator].force /\ Live' = {})
+           /\ probe # NoProbe /\ probe' = NoProbe => requests'[Creator].force /\ probe.seen = "running"
+      /\ requests' # requests /\ Creator \notin Pending' \ Pending => holds' = holds
+    ]_all
+
+NoResurrection ==
+  [][ \A i \in Tokens : holds[i] = "ended" => holds'[i] = "ended" ]_all
+
+Frozen ==
+  [][ \A k \in Everyone :
+       /\ requests[k].pc \in {"ready", "done"} =>
+            requests'[k] = requests[k] \/ requests'[k] = [requests[k] EXCEPT !.pc = "done"]
+       /\ requests[k].pc = "wait" =>
+            /\ requests'[k].pc \in {"wait", "ready"}
+            /\ requests'[k].d = requests[k].d /\ requests'[k].force = requests[k].force
+    ]_all
+
+Fresh ==
+  [][ /\ read # NoRead /\ read' = NoRead /\ row' # row => readAt = revision
+      /\ probe # NoProbe /\ probe' = NoProbe /\ probe.at # revision =>
+           /\ row' = row
+           /\ requests'[Creator] # requests[Creator] =>
+                requests'[Creator].res \in {"conflict", "notFound", "busy"}
+    ]_all
+
+HeldWake == [][WakeAllowed \/ Reverse]_all
+
+Corrected ==
+  (Reversed /\ Live = {})
+    ~> Live # {} \/ vm = "stopped" \/ row.desired # "stopped" \/ Phase(row) = "failed"
+=============================================================================

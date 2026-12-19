@@ -16,7 +16,8 @@ interface Break {
     | "TwoClients.cfg"
     | "MachineAnswers.cfg"
     | "Drifting.cfg"
-    | "Startup.cfg";
+    | "Startup.cfg"
+    | "Holds.cfg";
   readonly file: string;
   readonly edits: ReadonlyArray<readonly [find: string, put: string]>;
   readonly violated: string;
@@ -30,12 +31,16 @@ const chart = "apps/server/src/machine-chart.ts";
 
 const answers = `${skill}/model/MachineAnswers.tla`;
 
+const holds = `${skill}/model/Holds.tla`;
+
 const copied = [
   "apps/server/src/chart.ts",
   chart,
   "apps/server/tests/chart-rows.ts",
   "apps/server/tests/resources.ts",
   answers,
+  holds,
+  `${skill}/model/Holds.cfg`,
   `${skill}/model/MachineAnswers.cfg`,
   `${skill}/model/TwoClients.cfg`,
   `${skill}/model/Drifting.cfg`,
@@ -43,7 +48,116 @@ const copied = [
   `${skill}/scripts/export-chart.ts`,
 ];
 
+const holdBreak = (
+  name: string,
+  find: string,
+  put: string,
+  violated: string
+): Break => ({
+  name,
+  config: "Holds.cfg",
+  file: holds,
+  edits: [[find, put]],
+  violated,
+});
+
 const breaks: readonly Break[] = [
+  holdBreak(
+    "unguarded-delete",
+    `~force /\\ (Live # {} \\/ checking)`,
+    `~force /\\ checking`,
+    "ForceOnly"
+  ),
+  holdBreak(
+    "held-stop-waits",
+    `(Live # {} \\/ checking)`,
+    `Live # {}`,
+    "ForceOnly"
+  ),
+  holdBreak(
+    "force-keeps-token",
+    `IF i \\in Live THEN "ended"`,
+    `IF i = 1 /\\ i \\in Live THEN "ended"`,
+    "ForceOnly"
+  ),
+  holdBreak(
+    "noop-revokes",
+    `q.force /\\ ~noop`,
+    `q.force`,
+    "ForceOnly"
+  ),
+  holdBreak(
+    "force-overlap",
+    `ELSE IF Busy \\/`,
+    `ELSE IF (Busy /\\ (~force \\/ Pending = {})) \\/`,
+    "OneCommand"
+  ),
+  holdBreak(
+    "renew-after-revoke",
+    `planeUp /\\ i \\in Live`,
+    `planeUp /\\ (i \\in Live \\/ (holds[i] = "ended" /\\ requests[Creator].force /\\ requests[Creator].res = "error"))`,
+    "NoResurrection"
+  ),
+  holdBreak(
+    "revoked-wake",
+    `1 \\notin Live`,
+    `Live = {}`,
+    "ConditionalWake"
+  ),
+  holdBreak(
+    "replay-refusal",
+    `IF requests[k].pc # "idle"`,
+    `IF requests[k].pc # "idle" /\\ ~(requests[k].res = "held" /\\ Live = {} /\\ ~Busy)`,
+    "Frozen"
+  ),
+  holdBreak(
+    "overwrite-winner",
+    `IF requests[k].pc # "idle"`,
+    `IF requests[k].pc # "idle" /\\ ~checking`,
+    "Frozen"
+  ),
+  holdBreak(
+    "passive-stop-held",
+    `read.seen = "running" /\\ Live # {}`,
+    `read.seen = "running" /\\ FALSE`,
+    "NoHeldLease"
+  ),
+  holdBreak(
+    "stale-passive",
+    `IF readAt # revision`,
+    `IF read.state # row.state`,
+    "Fresh"
+  ),
+  holdBreak(
+    "stale-probe",
+    `sample.at # revision`,
+    `sample.at # revision /\\ sample.seen # "running"`,
+    "Fresh"
+  ),
+  holdBreak(
+    "reverse-settled",
+    `THEN "failed" ELSE Phase(row)`,
+    `THEN "settled" ELSE Phase(row)`,
+    "ViewTrue"
+  ),
+  holdBreak(
+    "ignore-reverse",
+    `read.seen = "running" /\\ Live # {}`,
+    `read.seen = "running"`,
+    "Corrected"
+  ),
+  holdBreak(
+    "guess-stopped",
+    `sample.seen = "unknown" THEN Refuse(k, q, "checkFailed")`,
+    `sample.seen = "unknown" THEN Accept(k, q, TRUE)`,
+    "StrictSuccess"
+  ),
+  holdBreak(
+    "force-through-unknown",
+    `sample.seen = "unknown" THEN Refuse(k, q, "checkFailed")`,
+    `sample.seen = "unknown" /\\ ~force THEN Refuse(k, q, "checkFailed")`,
+    "ForceOnly"
+  ),
   {
     name: "ask-keeps-rest",
     config: "TwoClients.cfg",

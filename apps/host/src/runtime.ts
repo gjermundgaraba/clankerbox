@@ -70,12 +70,6 @@ export const changes = (from: Sizes, to: Sizes): Sizing => ({
   diskGiB: to.diskGiB === from.diskGiB ? undefined : to.diskGiB,
 });
 
-export const sizedBy = (from: Sizes, sizing: Sizing): Sizes => ({
-  cpu: sizing.cpu ?? from.cpu,
-  memoryMiB: sizing.memoryMiB ?? from.memoryMiB,
-  diskGiB: sizing.diskGiB ?? from.diskGiB,
-});
-
 export const stateReadWait = Duration.subtract(
   readTimeout,
   Duration.seconds(1)
@@ -252,7 +246,10 @@ export interface Interface {
     machine: Sized,
     to: Sizes
   ) => Effect.Effect<void, RuntimeError | Unsizable>;
-  readonly sizes: (machine: Target) => Effect.Effect<Sizing, RuntimeError>;
+  readonly sizes: (
+    machine: Target,
+    knownDisk?: number
+  ) => Effect.Effect<Sizing, RuntimeError>;
   readonly deleteCopy: (
     copy: Target & { readonly unconfirmed?: true }
   ) => Effect.Effect<void, RuntimeError | Conflict>;

@@ -175,13 +175,19 @@ export type Operation = typeof Operation.Type;
 
 export const defaultBuildTimeoutSeconds = 600;
 
+export const Measured = Schema.Struct({
+  cpu: Size,
+  memoryMiB: Size,
+  diskGiB: Schema.optionalKey(Size),
+});
+
 export const Outcome = Schema.Struct({
   storage: Schema.optionalKey(Verified),
   buildStep: Schema.optionalKey(
     Schema.Literals(["preparation", ...buildSteps])
   ),
   handle: Schema.optionalKey(Handle),
-  sizes: Schema.optionalKey(Sizes),
+  sizes: Schema.optionalKey(Measured),
   prepared: Schema.optionalKey(Schema.Literal(true)),
   stoppedForResize: Schema.optionalKey(Schema.Literal(true)),
   reservedMiB: Schema.optionalKey(Size),
@@ -255,8 +261,12 @@ export const HostHttp = ActionHttp.make(
     Action.make("readSizes", {
       ...read,
       error: [Invalid, Missing, Internal] as const,
-      description: "Read back the sizes the runtime holds for a machine.",
-      input: Schema.Struct({ machine: MachineRef }),
+      description:
+        "Measure the allocation. Omit knownDisk when the disk must be measured too.",
+      input: Schema.Struct({
+        target: Ref,
+        knownDisk: Schema.optionalKey(Size),
+      }),
       success: Sizes,
     }),
     Action.make("readCapacity", {

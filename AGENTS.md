@@ -193,7 +193,7 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
 - **A machine's row is intent and progress; the VM is always read.** The row
   keeps what was asked (`desired`), its chart's leaf (`state`), and progress
   such as `prepared` and the `handle`. What the VM is doing is read from its host, never stored. A
-  request takes the row out of rest in the write that records it, and a client
+  pending command takes the row out of rest in the write that records it, and a client
   waits by reading.
 - **The wire says whether a 503 may have run.** A server site that refuses
   before it records or sends anything fails with effect-actions' built-in

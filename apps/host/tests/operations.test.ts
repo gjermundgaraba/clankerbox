@@ -736,6 +736,20 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ),
         ]);
 
+        host.fake.resizedTo("dev", { cpu: dev.cpu, diskGiB: dev.diskGiB });
+
+        const unread = yield* finished(
+          host,
+          {
+            _tag: "start",
+            wake: true,
+            machine: dev,
+            machines: [other],
+          },
+          4
+        );
+
+        expect(errorOf(unread)).toStrictEqual(["failed", "Internal"]);
         expect(errorOf(refused)).toStrictEqual(["failed", "Capacity"]);
         expect(host.fake.machines.get("dev")?.state).toBe("stopped");
         expect(started.status).toBe("done");
@@ -946,38 +960,40 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a resize whose read-back leaves a size out keeps the one it asked",
+    "a partial read after a failed resize cannot confirm the disk or release the RAM reservation",
     () =>
       Effect.gen(function* () {
-        const host = yield* runner();
-
+        const host = yield* runner({ as: "tart" });
+        const machine = ref("dev");
         yield* finished(host, makes("dev"));
-        yield* finished(host, { _tag: "stop", machine: ref("dev") }, 2);
-
-        const resizingNative = host.fake.holdNext("resize");
-
-        const resizing = yield* Effect.forkChild(
-          finished(
-            host,
-            {
-              _tag: "resize",
-              machine: ref("dev"),
-              to: initialSizes,
-            },
-            3
-          )
+        host.fake.resizedTo("dev", {
+          cpu: machine.cpu,
+          memoryMiB: machine.memoryMiB,
+        });
+        host.fake.giveOnlyRamThenFailNextResize(
+          new Internal({ message: "only RAM grew" })
         );
 
-        yield* resizingNative.entered;
-        const reading = host.fake.holdNext("sizes");
-        yield* resizingNative.release;
-        yield* reading.entered;
-        host.fake.resizedTo("dev", { cpu: 2, memoryMiB: 4096 });
-        yield* reading.release;
-
-        expect((yield* Fiber.join(resizing)).outcome.sizes).toStrictEqual(
-          initialSizes
+        const report = yield* finished(
+          host,
+          {
+            _tag: "resize",
+            machine,
+            to: initialSizes,
+          },
+          2
         );
+
+        expect(report.status).toBe("failed");
+        expect(report.outcome).toMatchObject({
+          stoppedForResize: true,
+          sizes: {
+            cpu: machine.cpu,
+            memoryMiB: machine.memoryMiB,
+            diskGiB: machine.diskGiB,
+          },
+          reservedMiB: initialSizes.memoryMiB,
+        });
       })
   );
 
@@ -1079,6 +1095,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           3,
           ref("dev", initialSizes)
         );
+
+        host.fake.resizedTo("dev", {
+          cpu: grownSizes.cpu,
+          memoryMiB: grownSizes.memoryMiB,
+        });
+        const incomplete = yield* resizing(grownSizes, 4);
+        expect(incomplete.error?._tag).toBe("Internal");
 
         yield* held.release;
         expect(yield* Fiber.join(opening)).toBe(refusedUpgrade);

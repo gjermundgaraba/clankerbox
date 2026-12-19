@@ -6,8 +6,9 @@ import {
   Conflict,
   MachineOperation,
   Busy,
-  HoldLost,
-  Unsizable,
+  MachineRefusal,
+  actionsByName,
+  located,
   Internal,
   HostError,
   HookCommands,
@@ -16,6 +17,7 @@ import {
   Transfer,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
+  Declared,
   Snapshot,
   SavedHooks,
   OperationEnv,
@@ -46,7 +48,7 @@ import {
   outcomeOf,
   startupFor,
 } from "../commands.ts";
-import type { Intent } from "../commands.ts";
+import type { Checked, Intent } from "../commands.ts";
 import { copyChart } from "../copy-chart.ts";
 import type { MachineRow, Read } from "../machine-chart.ts";
 import { machineChart } from "../machine-chart.ts";
@@ -65,6 +67,8 @@ import type {
   Advanced,
   Begin,
   BuildIdentity,
+  CommandIdentity,
+  Submission,
   Decision,
   Interface,
   OperationOn,
@@ -77,7 +81,7 @@ import type {
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_80;
+export const applicationId = 0x63_62_78_81;
 
 const lifetimeSeconds = 180;
 const holdLifetime = Duration.toMillis(Duration.seconds(lifetimeSeconds));
@@ -104,6 +108,7 @@ const schema = `CREATE TABLE hook_sets (
   ) STRICT;
   CREATE TABLE machines (
     name TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
     instance TEXT NOT NULL,
     created_at TEXT NOT NULL,
     platform TEXT NOT NULL,
@@ -187,12 +192,13 @@ const schema = `CREATE TABLE hook_sets (
     build TEXT REFERENCES snapshot_operations(id),
     command TEXT UNIQUE REFERENCES machine_commands(id) ON DELETE CASCADE,
     saved_hooks TEXT,
-    hook_expires_at INTEGER,
-    CHECK ((build IS NOT NULL) + (command IS NOT NULL) + (saved_hooks IS NOT NULL) = 1),
-    CHECK ((saved_hooks IS NULL) = (hook_expires_at IS NULL))
+    refused TEXT,
+    expires_at INTEGER,
+    CHECK ((build IS NOT NULL) + (command IS NOT NULL) + (saved_hooks IS NOT NULL) + (refused IS NOT NULL) = 1),
+    CHECK ((saved_hooks IS NULL AND refused IS NULL) = (expires_at IS NULL))
   ) STRICT;
   CREATE INDEX receipts_for_build ON receipts(build);
-  CREATE INDEX hook_expiry ON receipts(hook_expires_at) WHERE hook_expires_at IS NOT NULL;
+  CREATE INDEX receipt_expiry ON receipts(expires_at) WHERE expires_at IS NOT NULL;
   CREATE INDEX expiring ON snapshot_operations(expires_at) WHERE expires_at IS NOT NULL;
   ${prune("receipts", "build")}
   ${prune("machines", "owner")}
@@ -408,12 +414,24 @@ const decodeSnapshotOperation = Schema.decodeUnknownSync(
   })
 );
 
+const refusalFor = <C extends MachineOperation["command"]>(
+  command: C,
+  error: MachineRefusal
+): Declared<`${C}Machine`> =>
+  Schema.decodeSync(Schema.Union(actionsByName[`${command}Machine`].error))(
+    error
+  );
+
+const refusalColumn = Schema.fromJsonString(MachineRefusal);
+const encodeRefusal = Schema.encodeSync(refusalColumn);
+
 const decodeReceipt = Schema.decodeUnknownSync(
   snakeColumns({
     original: Schema.String,
     command: Schema.NullOr(Schema.String),
     build: Schema.NullOr(Schema.String),
     savedHooks: Schema.NullOr(Schema.String),
+    refused: Schema.NullOr(refusalColumn),
   })
 );
 
@@ -592,6 +610,13 @@ export const open = (
       "SELECT 1 FROM holds WHERE id=? AND machine=? AND expires_at>?"
     );
 
+    const heldMachine = yield* prepare(
+      "SELECT 1 FROM holds WHERE machine=? AND expires_at>? LIMIT 1"
+    );
+
+    const inUse = (name: string) =>
+      heldMachine.get(name, clock.currentTimeMillisUnsafe()) !== undefined;
+
     const releaseHold = yield* prepare(
       "DELETE FROM holds WHERE id=? AND machine=?"
     );
@@ -689,8 +714,8 @@ export const open = (
     );
 
     const selectReceipt = yield* prepare(
-      `SELECT original,build,command,saved_hooks FROM receipts WHERE request_id=?
-       AND (hook_expires_at IS NULL OR hook_expires_at>?)`
+      `SELECT original,build,command,saved_hooks,refused FROM receipts WHERE request_id=?
+       AND (expires_at IS NULL OR expires_at>?)`
     );
 
     const selectHooks = yield* prepare(
@@ -738,12 +763,16 @@ export const open = (
     );
 
     const hookReceipt = yield* prepare(
-      "INSERT INTO receipts(request_id,original,saved_hooks,hook_expires_at) VALUES(?,?,?,?)"
+      "INSERT INTO receipts(request_id,original,saved_hooks,expires_at) VALUES(?,?,?,?)"
     );
 
-    const forgetHooks = yield* prepare(
+    const refusalReceipt = yield* prepare(
+      "INSERT INTO receipts(request_id,original,refused,expires_at) VALUES(?,?,?,?)"
+    );
+
+    const forgetReceipts = yield* prepare(
       `DELETE FROM receipts WHERE request_id IN (
-         SELECT request_id FROM receipts WHERE hook_expires_at<=? ORDER BY hook_expires_at LIMIT ?
+         SELECT request_id FROM receipts WHERE expires_at<=? ORDER BY expires_at LIMIT ?
        )`
     );
 
@@ -756,7 +785,7 @@ export const open = (
     );
 
     const startCommand = yield* prepare(
-      "INSERT INTO machine_commands(id,machine,command,expects_env) VALUES(?,?,?,?)"
+      "INSERT INTO machine_commands(id,machine,command,expects_env,outcome,expires_at) VALUES(?,?,?,?,?,?)"
     );
 
     const finishCommand = yield* prepare(
@@ -790,7 +819,7 @@ export const open = (
     const forget = yield* prepare(
       `DELETE FROM receipts WHERE request_id IN (
          SELECT request_id FROM snapshot_operations o CROSS JOIN receipts r ON r.build=o.id
-         WHERE expires_at<=? ORDER BY expires_at LIMIT ?
+         WHERE o.expires_at<=? ORDER BY o.expires_at LIMIT ?
        )`
     );
 
@@ -843,10 +872,6 @@ export const open = (
       )(raiseSequence.get());
 
       insertOperation.run(operationColumns({ ...operation, sequence: last }));
-
-      if (operation.kind === "stop") {
-        revokeHolds.run(operation.name);
-      }
     };
 
     const environments = new Map<string, OperationEnv>();
@@ -896,10 +921,13 @@ export const open = (
     ) => {
       const write = prior === undefined ? insertMachine : updateMachine;
 
-      const row =
-        definition === undefined
-          ? next
-          : { ...next, startup: startupFor(decodeHooks(definition), prior) };
+      const row = {
+        ...next,
+        revision: prior === undefined ? next.revision : prior.revision + 1,
+        ...(definition === undefined
+          ? {}
+          : { startup: startupFor(decodeHooks(definition), prior) }),
+      };
 
       write.run(machineColumns(row));
 
@@ -1026,6 +1054,17 @@ export const open = (
         );
 
         if (begin !== undefined) {
+          if (
+            begin.kind === "stop" &&
+            inUse(name) &&
+            currentCommand.get(name) === undefined
+          ) {
+            return {
+              answer: { at: "written", next: row, moved: false },
+              wrote: false,
+            };
+          }
+
           const by = holderOf(begin.leases);
 
           if (by !== undefined) {
@@ -1169,7 +1208,12 @@ export const open = (
         return;
       }
 
-      const { original, command, build, savedHooks } = decodeReceipt(found);
+      const { original, command, build, savedHooks, refused } =
+        decodeReceipt(found);
+
+      if (refused !== null) {
+        return { original, operation: { refused } };
+      }
 
       if (savedHooks !== null) {
         return { original, operation: { savedHooks } };
@@ -1287,6 +1331,171 @@ export const open = (
       );
     };
 
+    const submit = (
+      identity: CommandIdentity,
+      submission: Submission,
+      checked?: Checked
+    ) =>
+      transaction(db, "record command", (commit) => {
+        const { requestId, original, id } = identity;
+        const { command, env } = submission;
+
+        const prior = previous(
+          receipt(requestId),
+          identity,
+          (op): op is MachineOperation | { readonly refused: MachineRefusal } =>
+            "command" in op || "refused" in op
+        );
+
+        if (prior !== undefined) {
+          return "refused" in prior ? prior.refused : prior;
+        }
+
+        const name =
+          submission.command === "create"
+            ? submission.row.name
+            : submission.name;
+
+        const record = (outcome?: MachineOperation) => {
+          const expectsEnv =
+            outcome === undefined &&
+            env !== undefined &&
+            Object.keys(env).length > 0;
+
+          if (expectsEnv) {
+            commit.push(() => environments.set(id, env));
+          }
+
+          removeReceipt.run(requestId);
+          startCommand.run(
+            id,
+            name,
+            command,
+            expectsEnv ? 1 : 0,
+            outcome === undefined ? null : encodeOutcome(outcome),
+            outcome === undefined
+              ? null
+              : clock.currentTimeMillisUnsafe() + receiptLifetime
+          );
+          commandReceipt.run(requestId, original, id);
+        };
+
+        let next: MachineRow | "removed";
+
+        if (submission.command === "create") {
+          const changedSource = sourceChanged(submission.row.source);
+
+          if (changedSource !== undefined) {
+            return changedSource;
+          }
+
+          const { hooks } = submission.row;
+          const definition = hookDefinition(hooks);
+
+          if (hooks !== undefined && definition === undefined) {
+            return notFound("hooks", hooks);
+          }
+
+          next = insert(submission.row, submission.read, definition);
+          const { untried } = submission;
+
+          if (untried !== undefined && untried.length > 0) {
+            commit.push(() => placements.set(name, { untried }));
+          }
+        } else {
+          const refuse = (error: MachineRefusal) => {
+            const refusal = located(error, {
+              id: name,
+              action: `${command}Machine`,
+              requestId,
+            });
+
+            removeReceipt.run(requestId);
+            refusalReceipt.run(
+              requestId,
+              original,
+              encodeRefusal(refusal),
+              clock.currentTimeMillisUnsafe() + receiptLifetime
+            );
+
+            return refusal;
+          };
+
+          const { holdId } = submission;
+
+          if (
+            holdId !== undefined &&
+            liveHold.get(holdId, name, clock.currentTimeMillisUnsafe()) ===
+              undefined
+          ) {
+            return refuse(holdLost(name));
+          }
+
+          const row = admit(name, command);
+
+          if (row instanceof NotFound || row instanceof Busy) {
+            return refuse(row);
+          }
+
+          const decision = commandOn(
+            submission,
+            row,
+            (hook) =>
+              decodeHooks(selectedDefinition.get(name)?.["definition"])[
+                hook
+              ] !== undefined,
+            () => inUse(name),
+            checked
+          );
+
+          if ("probe" in decision) {
+            return decision;
+          }
+
+          if ("row" in decision && decision.row !== row) {
+            writeMachine(decision.row, undefined, row);
+          }
+
+          if ("refused" in decision) {
+            return refuse(decision.refused);
+          }
+
+          if ("satisfied" in decision) {
+            const result: MachineOperation = {
+              id,
+              command,
+              status: "succeeded",
+              machine: decision.satisfied,
+            };
+
+            record(result);
+
+            return result;
+          }
+
+          ({ next } = decision);
+
+          if (decision.revoke) {
+            revokeHolds.run(name);
+          }
+
+          if (command === "stop" || command === "resize") {
+            clearStop.run(name);
+          }
+        }
+
+        record();
+
+        if (next === "removed") {
+          complete(name, next, commit);
+          deleteMachine.run(name);
+        } else if (command !== "create") {
+          tables.machine.update(next, commit);
+        }
+
+        return commandById(id);
+      });
+
     const store: Interface = {
       watch: (resource, name) =>
         Effect.map(PubSub.subscribe(written), (writes) =>
@@ -1354,139 +1563,35 @@ export const open = (
 
           return null;
         }),
-      submit: Effect.fn("Store.submit")(function* (identity, submission) {
-        const { requestId, original, id } = identity;
-        const { command } = submission;
+      submit: Effect.fn("Store.submit")(
+        function* (identity, submission, probe) {
+          const first = yield* submit(identity, submission);
 
-        const name =
-          submission.command === "create"
-            ? submission.row.name
-            : submission.name;
+          const result =
+            first !== undefined && "probe" in first
+              ? yield* submit(identity, submission, {
+                  ...first,
+                  ...(yield* probe(first.probe)),
+                })
+              : first;
 
-        const result = yield* transaction(db, "record command", (commit) => {
-          const prior = previous(
-            receipt(requestId),
-            identity,
-            (op): op is MachineOperation => "command" in op
-          );
-
-          if (prior !== undefined) {
-            return prior;
+          if (result === undefined || "probe" in result) {
+            return yield* new Internal({
+              message: "Missing decision after submission",
+            });
           }
 
-          let next: MachineRow | "removed";
-
-          if (submission.command === "create") {
-            const changedSource = sourceChanged(submission.row.source);
-
-            if (changedSource !== undefined) {
-              return changedSource;
-            }
-
-            const { hooks } = submission.row;
-            const definition = hookDefinition(hooks);
-
-            if (hooks !== undefined && definition === undefined) {
-              return notFound("hooks", hooks);
-            }
-
-            next = insert(submission.row, submission.read, definition);
-            const { untried } = submission;
-
-            if (untried !== undefined && untried.length > 0) {
-              commit.push(() => placements.set(name, { untried }));
-            }
-          } else {
-            const { hold } = submission;
-
-            if (
-              hold !== undefined &&
-              liveHold.get(
-                hold.holdId,
-                name,
-                clock.currentTimeMillisUnsafe()
-              ) === undefined
-            ) {
-              return hold.lost();
-            }
-
-            const row = admit(name, command);
-
-            if (row instanceof NotFound || row instanceof Busy) {
-              return row;
-            }
-
-            const decision = commandOn(
-              submission,
-              row,
-              (hook) =>
-                decodeHooks(selectedDefinition.get(name)?.["definition"])[
-                  hook
-                ] !== undefined
-            );
-
-            if (decision instanceof Conflict || decision instanceof Unsizable) {
-              return decision;
-            }
-
-            next = decision;
-
-            if (
-              command === "stop" ||
-              command === "resize" ||
-              command === "delete"
-            ) {
-              revokeHolds.run(name);
-            }
-
-            if (command === "stop" || command === "resize") {
-              clearStop.run(name);
-            }
+          if ("_tag" in result) {
+            return yield* refusalFor(submission.command, result);
           }
 
-          const { env } = submission;
-          const expectsEnv = env !== undefined && Object.keys(env).length > 0;
-
-          if (expectsEnv) {
-            commit.push(() => environments.set(id, env));
+          if (result.id === identity.id) {
+            yield* told("machine", result.machine.id);
           }
 
-          removeReceipt.run(requestId);
-          startCommand.run(id, name, command, expectsEnv ? 1 : 0);
-          commandReceipt.run(requestId, original, id);
-
-          if (next === "removed") {
-            complete(name, next, commit);
-            deleteMachine.run(name);
-          } else if (command !== "create") {
-            tables.machine.update(next, commit);
-          }
-
-          return commandById(id);
-        });
-
-        if (result === undefined) {
-          return yield* new Internal({
-            message: "Missing command after acceptance",
-          });
+          return result;
         }
-
-        if (
-          result instanceof Conflict ||
-          result instanceof NotFound ||
-          result instanceof Busy ||
-          result instanceof HoldLost ||
-          result instanceof Unsizable
-        ) {
-          return yield* result;
-        }
-
-        if (result.id === id) {
-          yield* told("machine", name);
-        }
-
-        return result;
-      }),
+      ),
       saveHooks: Effect.fn("Store.saveHooks")(function* ({
         requestId,
         name,
@@ -1646,13 +1751,13 @@ export const open = (
           const holds = forgetHolds.run(now, expiryBatch);
           const builds = forget.run(now, expiryBatch);
           const commands = forgetCommands.run(now, expiryBatch);
-          const hooks = forgetHooks.run(now, expiryBatch);
+          const receipts = forgetReceipts.run(now, expiryBatch);
 
           return (
             holds.changes === expiryBatch ||
             builds.changes === expiryBatch ||
             commands.changes === expiryBatch ||
-            hooks.changes === expiryBatch
+            receipts.changes === expiryBatch
           );
         });
 

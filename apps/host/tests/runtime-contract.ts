@@ -391,13 +391,7 @@ export const runtimeContract = (subject: Subject): void => {
           yield* runtime.stop(machine);
           yield* runtime.resize(machine, to);
 
-          const read = yield* runtime.sizes(machine);
-
-          expect({
-            cpu: read.cpu ?? from.cpu,
-            memoryMiB: read.memoryMiB ?? from.memoryMiB,
-            diskGiB: read.diskGiB ?? from.diskGiB,
-          }).toStrictEqual(to);
+          expect(yield* runtime.sizes(machine)).toStrictEqual(to);
         })
       )
     );
