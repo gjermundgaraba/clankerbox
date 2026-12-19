@@ -428,21 +428,21 @@ AdapterTombstoneSweep ==
                  hostKeepsTombstone, requests, nextOp>>
   /\ UNCHANGED <<faults, crashes, partitions, restarts, drops, drift>>
 
-Init ==
-  /\ row = Absent
+Initial(machine, power, empty) ==
+  /\ row = machine
   /\ planeUp = TRUE
   /\ inputsAvailable = FALSE
   /\ read = NoRead
   /\ knownHostBoot = 1
   /\ hostReachable = TRUE
-  /\ vm = "missing"
+  /\ vm = power
   /\ hostBoot = 1
   /\ highestSeqThisBoot = 0
   /\ hostOperation = NoRun
   /\ deliveries = {}
   /\ cancelsInFlight = {}
   /\ vmChangesPerOp = [i \in 1..MaxOps |-> 0]
-  /\ requests = [k \in Everyone |-> Idle]
+  /\ requests = [k \in Everyone |-> empty]
   /\ nextOp = 1
   /\ faults = 0
   /\ crashes = 0
@@ -452,6 +452,8 @@ Init ==
   /\ drift = None
   /\ late = None
   /\ hostKeepsTombstone = FALSE
+
+Init == Initial(Absent, "missing", Idle)
 
 Terminated ==
   /\ row.state = "absent" /\ deliveries = {}
@@ -513,14 +515,15 @@ FailedSays ==
 
 OpIsState == row.state # "absent" => (row.op.id # 0 <=> IsStep(row.state))
 
-AuthorizedWake ==
-  [][ /\ ~row.booting /\ row'.booting =>
-           read.state = row.state /\ read.seen = "stopped" /\ row'.op.kind = "start"
-      /\ row.op.kind = "start" /\ row'.op.id = 0 =>
-           row'.booting = (row.booting /\ hostOperation.id # row.op.id)
-      /\ vm = "stopped" /\ vm' = "running" =>
-           row.booting /\ row.op.kind = "start" /\ row.op.id = hostOperation.id
-    ]_vars
+WakeAllowed ==
+  /\ ~row.booting /\ row'.booting =>
+       read.state = row.state /\ read.seen = "stopped" /\ row'.op.kind = "start"
+  /\ row.op.kind = "start" /\ row'.op.id = 0 =>
+       row'.booting = (row.booting /\ hostOperation.id # row.op.id)
+  /\ vm = "stopped" /\ vm' = "running" =>
+       row.booting /\ row.op.kind = "start" /\ row.op.id = hostOperation.id
+
+AuthorizedWake == [][WakeAllowed]_vars
 
 OnePass ==
   /\ ~row.booting

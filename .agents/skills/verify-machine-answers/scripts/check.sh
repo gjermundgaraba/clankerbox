@@ -25,7 +25,7 @@ check() {
 
 check TwoClients.cfg
 if [ "${1:-}" != --quick ]; then
-  for config in Startup.cfg RetryDrift.cfg MachineAnswers.cfg ThreeClients.cfg Drifting.cfg; do
+  for config in Holds.cfg Startup.cfg RetryDrift.cfg MachineAnswers.cfg ThreeClients.cfg Drifting.cfg; do
     [ "$status" -eq 0 ] || break
     check "$config"
   done

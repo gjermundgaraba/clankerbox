@@ -17,7 +17,9 @@ if [ ! -r "$jar" ]; then
   mv "$part" "$jar"
 fi
 
+module=MachineAnswers
+if [ "$2" = Holds.cfg ]; then module=Holds; fi
 cd "$dir"
 exec java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -noGenerateSpecTE \
   -metadir "$dir/states" -cleanup -dumpTrace json "$dir/trace.json" \
-  -config "$2" MachineAnswers.tla >"$dir/tlc.out" 2>&1
+  -config "$2" "$module.tla" >"$dir/tlc.out" 2>&1
