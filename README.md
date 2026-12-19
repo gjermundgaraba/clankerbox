@@ -5,7 +5,7 @@ clankerbox gives people and coding agents persistent development machines. Build
 - Lifecycle: create, start, stop, resize and delete. Stop and start keep the same machine and its disk. Processes may survive or be lost.
 - A host runs one runtime: `smolvm` for Linux guests on Linux, `tart` for macOS guests on a Mac, [`boxd`](#boxd) for private Linux machines, or `boat` for Linux sandboxes in a [boat](https://boat.dev/) account.
 - Clients talk to one control plane, `clankerbox-server`. Ask for a snapshot by name and keep the machine ID it returns. You don't choose a host or track versions.
-- A [snapshot](#named-snapshots) starts from an operator base or another snapshot. A private builder runs any setup, then stops. Only a successful save changes what new machines get. Rebuilding or deleting a snapshot never changes existing machines or child snapshots.
+- A [snapshot](#named-snapshots) starts from an operator base or another snapshot. A private builder runs the requested scripts, then stops. Only a successful save changes what new machines get. Rebuilding or deleting a snapshot never changes existing machines or child snapshots.
 - Use the same verified machine session to run commands, transfer files, share terminals and [reach a guest service](#reach-a-service-on-the-machine). No machine needs a published port.
 - Management connections use HTTPS with an operator-issued token or a private local Unix socket. See [Management access](#management-access).
 
@@ -14,7 +14,7 @@ clankerbox gives people and coding agents persistent development machines. Build
 | What fails | What you see |
 | --- | --- |
 | The control plane is down | Running machines keep running. Machine sessions and forwards disconnect. New requests fail `Unavailable`. A step a host already has runs to its end. |
-| The control plane comes back | It checks outstanding work by ID. If the builder still needed a setup script that was lost in the restart, the build fails rather than guessing or running setup twice. |
+| The control plane comes back | It checks outstanding work by ID. If the builder still needed a script or environment lost in the restart, the build fails rather than guessing or repeating a script. |
 | A host is unreachable | Its machines read `unknown`, phase `waiting`. A request on one stays saved, and its wait reads on as through an outage of the control plane, ending `Unavailable` once the host has been unreachable for two minutes; it acts when the host is back. |
 | A host restarts | Its VMs stay up. A step it held ends, and the control plane decides afresh from the VM's state. A restart cuts open sessions. An interrupted command may have run. A host that is shutting down refuses new requests before they reach its runtime. A create it held is undone. A smolvm host that starts, or whose create's boot is cut short or fails, removes the VM smolvm runs to seed an image for a machine's first boot when the smolvm call that ran it has ended. |
 | A guest cannot be verified | `GuestUnavailable` does not mean the disk is missing. Check the VM assignment (`identity`), [guest and host versions](#updating-existing-machines) (`version`), runtime access (`transport`) or guest startup and space for the update (`not-ready`). A failed start leaves the disk in place. Stop and delete still work without the guest, skipping any hook they cannot verify. |
@@ -136,9 +136,9 @@ A boat host drives one boat account:
 - The host maps a request to an exact machine type available on the plan. For example, 2 CPUs, 4096 MiB and 80 GiB correspond to boat's `small`. Restart the host to refresh the types reported by `GET /limits`.
 - A stopped machine changes type on boat's next start of it, which the resize spends and stops again; one boat starts at its old type is stopped again, and the resize fails `Internal`. boat counts every start, and a start within minutes of a stop gives back the same machine and counts none. A start whose answer was lost reads the sandbox until it rests and sends its resume again only while boat holds it stopped, three sends in all; a resume of a sandbox that already runs counts no start.
 - A make, and a start that boat gives a new machine, wait for boat to copy every file of its snapshot onto the disk (`hydrated`) before the host prepares the guest. boat runs a sandbox before then, and programs started meanwhile have been seen to lose the sockets they made. A clone of a large build, or a start of a machine with a large home, waits for all of it, inside the step's 10 minutes (see below): a make that runs past them fails and its machine is deleted, and a start that does fails with the sandbox left running at boat until the next `start`, which finds it restored, or a `delete`, which waits for the restore to end.
-- A build saves the stopped builder's disk as a boat snapshot, `cbx-<instance>`. Check [what boat saves](https://docs.boat.dev/snapshots/whats-saved) before choosing where setup writes files. The host waits up to two hours for `ready` before using the snapshot. A save can continue at boat after that timeout and cost money until deleted. boat keeps snapshots after their sandbox is gone and won't delete one still saving. Reserve the `cbx-` prefix for the host. If a save goes unanswered, the host keeps its reservation even when boat reports no such snapshot: the save may still arrive. Keep the host's state directory. Cleanup targets only that reservation.
+- A build saves the stopped builder's disk as a boat snapshot, `cbx-<instance>`. Check [what boat saves](https://docs.boat.dev/snapshots/whats-saved) before choosing where a build writes files. The host waits up to two hours for `ready` before using the snapshot. A save can continue at boat after that timeout and cost money until deleted. boat keeps snapshots after their sandbox is gone and won't delete one still saving. Reserve the `cbx-` prefix for the host. If a save goes unanswered, the host keeps its reservation even when boat reports no such snapshot: the save may still arrive. Keep the host's state directory. Cleanup targets only that reservation.
 - Every sandbox is made with no account secrets, no command history, no idle stop and no expiry, though boat may still stop a sandbox that fails, which then reads stopped. Setups and commands reach the guest over SSH from the host, never through boat's API. The host keeps its own SSH key in `stateDir`, in a folder and a file its user alone can read, and refuses to start, saying how to mend it, when it finds either open to its group or others, as OpenSSH refuses such a key at every command.
-- Boat also exposes the guest’s SSH server on a public address with key-only login. The host needs it for transport. Restrict login keys in images and setups. Boat resets firewall rules on each start.
+- Boat also exposes the guest’s SSH server on a public address with key-only login. The host needs it for transport. Restrict login keys in images and builds. Boat resets firewall rules on each start.
 
 boat bills each provider call a step makes there, a make, start, stop, delete, resize or publication, so each provider call runs whole, its requests and its polls together. A host stop (see Deploy) cuts the step short as on any runtime, but only once the provider call in flight has ended. The time limit is 10 minutes except for the two-hour save.
 
@@ -182,7 +182,7 @@ Pin the stopped base by UUID in the host config. A UUID identifies the VM, not a
 }
 ```
 
-Set `organization` to the key’s exact organization ID, not its display name. Use `fra` or `nyc`. The key path is relative to the config. Choose 1, 2, 4 or 8 CPUs with 4096 MiB per CPU and exactly 100 GiB of disk. A larger machine first boots at the source size, stops, grows and boots again. Services in the image may therefore start twice, once undersized. ClankerBox runs setup only at the requested size. The disk cannot grow.
+Set `organization` to the key’s exact organization ID, not its display name. Use `fra` or `nyc`. The key path is relative to the config. Choose 1, 2, 4 or 8 CPUs with 4096 MiB per CPU and exactly 100 GiB of disk. A larger machine first boots at the source size, stops, grows and boots again. Services in the image may therefore start twice, once undersized. ClankerBox runs build scripts only at the requested size. The disk cannot grow.
 
 A published snapshot retains the stopped builder instead of taking a Boxd memory snapshot. It occupies a machine slot and incurs storage charges until the name is removed or replaced and its last dependent create finishes. New machines keep independent disks. The host that holds the source must be available to create another machine from it.
 
@@ -248,7 +248,6 @@ One process runs from one JSON config file:
 - `hosts` is in placement order. A base build needs a host offering that base and platform. A local snapshot needs its original host. A shared snapshot can supply a machine or child build on any compatible host with access to the same store.
 - `draining: true` excludes the host from new base builds. It still runs existing machines and accepts clones and child builds from its snapshots.
 - `stateDir`, relative to the config, holds `server.db` and the private `server.db.key` used to compare build inputs without storing scripts. Back them up and restore them together. The server refuses an incompatible database rather than migrating or resetting it. Use a fresh directory for a new installation and reuse it on restart. One process holds it at a time.
-- `hookTimeout`, a whole number of seconds above 0, is how long a machine's guest hook may run before its stop or delete (see Writing a setup), 120 unless set.
 - To add a host, add its line and restart the control plane. Machines keep running through the restart, and clients need nothing.
 
 ```sh
@@ -281,7 +280,18 @@ memoryMiB: 4096
 diskGiB: 80
 ```
 
-To customize either build, add `setup: ./setup.sh` or point `setup` at a directory containing `setup.sh`. Paths are relative to the YAML file. Set `setupTimeout: 15m` to override the host's default. The client reads the script and sends it with each build. The control plane doesn't keep a recipe.
+To customize either build, add one or both steps to the YAML:
+
+```yaml
+build: { script: ./install.sh, timeoutSeconds: 900 }
+beforeSnapshot: { script: ./finish.sh, timeoutSeconds: 30 }
+```
+
+The client reads each regular file relative to the YAML file. The builder runs `build` first, then `beforeSnapshot` in a fresh process on the same disk. Each has its own deadline, ten minutes by default. Only after both succeed does the host stop the builder for capture. See [writing a build script](#writing-a-build-script).
+
+**Moving from `setup`:** replace `setup` and `setupTimeout` with `build` as above. Neither the CLI nor the SDK’s `readSetup` packs directories anymore. Supply helpers and assets in the base or fetch them in the build. Even if your directory contained only one script, check its relative paths before naming that file: there’s no disposable recipe directory or local copy of the script in the guest. Files left in the account’s home can reach every clone.
+
+To pass values, use `clankerbox snapshot build web.yaml --env TOKEN`. Repeat `--env NAME` to read more variables from your environment. Both scripts get the same values. Don’t put values in the YAML or command line.
 
 ```sh
 clankerbox snapshot build web.yaml
@@ -294,13 +304,13 @@ clankerbox operation follow "$op"
 clankerbox snapshot delete web
 ```
 
-Concurrent builds of one name share an operation when they resolve to the same source and request the same resources, setup and effective timeout (10 minutes by default). Different inputs conflict. After publication or failure a fresh request starts a new build. If a build fails with `Capacity`, free up room and use a new request ID. The original ID still identifies the failed build.
+Concurrent builds of one name share an operation when they resolve to the same source and request the same resources, scripts, environment and effective deadlines. Different inputs conflict. After publication or failure a fresh request starts a new build. If a build fails with `Capacity`, free up room and use a new request ID. The original ID still identifies the failed build.
 
 **If you lose the reply**, use `clankerbox operation lookup REQUEST_ID --json`. Before sending, `snapshot build`, `create`, `start`, `stop`, `resize` and `delete` print a fresh request ID to stderr unless you supply one with `--request-id`. Use a unique, non-secret ID. Each request gets its own receipt even when builds share an operation. The receipt identifies the original operation for seven days after it finishes. A missing receipt is not proof that nothing ran. Don't resubmit to find out.
 
-For a build, `operation get` and `operation lookup` show the latest known step, the failed step and reason on failure, and outstanding cleanup separately. A timeout or disconnect ends only your wait. If the host loses the report of a setup that may have run, check its effects before starting another build.
+For a build, `operation get` and `operation lookup` show the latest known step, the failed step and reason on failure, and outstanding cleanup separately. A timeout or disconnect ends only your wait. If the host loses the report of a script that may have run, check its effects before starting another build.
 
-For a shared snapshot, `clankerbox operation get "$op" --json` and the SDK's `getOperation` can show `transfer` with the phase, bytes done and total. Short transfers may finish between reports. If you see `TransferFailed`, check storage access, compatibility, free space and integrity before trying again. A transfer error never selects a different snapshot or reruns setup.
+For a shared snapshot, `clankerbox operation get "$op" --json` and the SDK's `getOperation` can show `transfer` with the phase, bytes done and total. Short transfers may finish between reports. If you see `TransferFailed`, check storage access, compatibility, free space and integrity before trying again. A transfer error never selects a different snapshot or reruns build scripts.
 
 A create copies the snapshot current when accepted, even if a replacement finishes before the machine boots. Ask for at least the memory and disk shown by `snapshot get` for that snapshot. A first build has no usable snapshot until it publishes. A failed replacement leaves the name unchanged. Deleting the name prevents an outstanding build from publishing and frees the name for reuse. A copy already in progress can finish.
 
@@ -308,13 +318,13 @@ Publication is success. Cleanup can take longer and a builder can still cost mon
 
 ### Named machine hooks
 
-**This release saves and selects commands. It does not run them yet.** The [scripts on the disk](#writing-a-setup) still work as before.
+Only `beforeStop` and `beforeDelete` run from named sets. The other commands are saved for now. [Startup on the disk](#writing-a-build-script) still works.
 
 Choose hooks independently of the snapshot. For example, two machines cloned from `web` can use different services. Save the following as `api.yaml`:
 
 ```yaml
-start: { argv: [service-up], timeoutSeconds: 30 }
-ready: { argv: [check-api], timeoutSeconds: 60 }
+beforeStop: { argv: [/usr/local/bin/flush], timeoutSeconds: 30 }
+beforeDelete: { argv: [/usr/local/bin/unregister], timeoutSeconds: 15 }
 ```
 
 ```sh
@@ -323,9 +333,19 @@ clankerbox hooks get api --json
 clankerbox create --snapshot web --cpu 2 --memory-mib 4096 --disk-gib 80 --hooks api
 ```
 
-The file name without `.yaml` or `.yml` names the set. Each save replaces it. Omit any of `initialize`, `start`, `ready`, `beforeStop` and `beforeDelete`, or save `{}` to clear them all. Give each command an argument vector and a positive whole number of seconds. **Use only non-secret arguments.** Anyone with management access can read them. No setup scripts or environment fields belong here.
+The file name without `.yaml` or `.yml` names the set. Each save replaces it. Omit any of `initialize`, `start`, `ready`, `beforeStop` and `beforeDelete`, or save `{}` to clear them all. Give each command an argument vector and a positive whole number of seconds. **Use only non-secret arguments.** Anyone with management access can read them. No build scripts or environment fields belong here.
 
 Omit `--hooks` for a machine without a set. Otherwise the name stays with the machine, even if you replace or delete the snapshot. The control plane selects the whole set when it commits the first make or a start from stopped. A later edit changes neither that boot’s startup and shutdown commands nor its disk. Starting an already running machine doesn't pick up edits. The next resume does.
+
+For a running machine, the host closes sessions and tries the selected command as root in the verified guest:
+
+- A stop, including the stop for a running resize, uses `beforeStop`.
+- Deleting a running machine uses only `beforeDelete`. Deleting a stopped machine runs nothing. Put work needed in both cases in both commands.
+- Builders and failed creates being undone run neither. The host no longer looks for stop or delete scripts on the disk. Remove the old `hookTimeout` from server config.
+
+For example, `clankerbox stop "$id" --env TOKEN` passes the value from this caller only. The same flag works with `resize` and `delete`. No values carry over from a build or a previous request. If the control plane restarts before the host accepts the step, the command can run without those values. A command that needs them should check first.
+
+**Success describes the machine, not delivery of the command.** The host never wakes a guest to run cleanup. A missing guest, failure or timeout doesn’t veto the VM action. The host asks the guest to end a cut command and its descendants over a separate verified connection. It warns about known failures without logging command output. A lost report can mean the command ran. Recovery can retry the VM action, not the ambiguous command. Allow for a skipped or interrupted command and for a new request to run it again.
 
 A save prints a request ID to stderr unless you give one with `--request-id`. If the reply is lost, use `clankerbox operation lookup REQUEST_ID --json`. For seven days, the receipt tells you which name you saved, not what's current. Repeating an accepted save with that ID and input returns the receipt without overwriting later edits. A delayed first delivery can still win: the last write to commit takes effect. A missing receipt doesn't rule out a pending or expired write.
 
@@ -396,23 +416,24 @@ clankerbox terminal follow "$id" "$term" --user admin --timeout-ms 5000
 - The live screen expires shortly after exit. Even if `inspect` can no longer find it, `follow` can still read a saved result. A missing result is unknown. Don't automatically repeat a launch or input after losing the reply: it may have run, even if you never received an ID.
 - **Output can include secrets.** Clankermux keeps the full raw log and exit record on the machine, with no automatic expiration. Monitor disk usage. Once a terminal is finished, the account can remove its `<id>.log` in `/var/lib/clankerbox/terminals-<uid>/log` to free space while keeping the saved exit. Removing `<id>.exit` too loses that result once the session is gone.
 
-### Writing a setup
+### Writing a build script
 
-Setup runs once as `admin` in its home on a private builder. Linux holds the script in memory in `/dev/shm`. On macOS the interpreter reads a pipe at `/dev/fd/3`, so it must accept a non-seekable script. Neither platform saves the script in the snapshot. Anything the script writes to disk can reach every clone.
+Each script runs as `admin` in that account’s home on a private builder. Setting `HOME` changes the variable, not the working directory. Use a shebang to choose an interpreter, otherwise the guest uses `/bin/sh`. On macOS the interpreter must accept a non-seekable pipe.
+
+ClankerBox keeps scripts and supplied values in memory, not in logs or the snapshot. It keeps keyed fingerprints for matching requests. It discards script output, even on failure. A script can still write credentials to disk or send them elsewhere. Use only trusted commands and images.
 
 Keep `/var/lib/clankerbox` for the host. Only a new disk gets a new identity. The host can [update the guest and Clankermux executables](#updating-existing-machines) in place. Each connection uses the runtime’s private VM agent or Boat’s pinned SSH session. The host checks the disk’s machine ID, instance and guest version on that connection before sending work. This catches misdirected commands, not a malicious guest administrator. The guest program listens on no port. A new disk gets fresh entropy. If the image contains SSH host keys, preparation replaces them with a new Ed25519 key so clones don’t share a private key.
 
-Before setup, clankerbox prepares the guest as root:
+Before running build scripts, clankerbox prepares the guest as root:
 
 - on smolvm, Boxd and boat, it installs `sudo`, `perl` and `libnss-myhostname` with `apt-get`, creates `admin` where the image lacks it, and disables SSH root login where sshd is present. An image without `apt-get` is refused: build on a Debian or Ubuntu image;
 - on Tart, whose bases ship `admin`, it sets the clock and resolvers after verification on each boot (see Run a host);
 - it gives `admin` passwordless `sudo`.
 
-A setup that needs root uses `sudo`. It may:
+A script that needs root uses `sudo`. It may:
 
 - write `/etc/clankerbox/start`, run as root on creation and start, even if the machine already runs. Make it idempotent, daemonize what it launches and exit 0 once it's up;
-- write `/etc/clankerbox/new-identity`, run when a clone gets its new identity, to reset per-machine state of its own;
-- write `/etc/clankerbox/stop` and `/etc/clankerbox/delete`, each run as root before its step and only while the machine runs, to finish the guest's work, such as flushing what it ships. Each runs under the control plane's `hookTimeout`, 120 seconds unless the server config sets it, so a hook bounds its own work below that. Save important state to disk. A stop can lose memory, but it need not kill a process. A hook runs only in a guest that has taken its own identity, so a clone whose make ends before then runs none, while one whose `start` hook fails, later in the make, runs its `delete` as it is undone. A stop or delete of a machine that isn't running runs none, so work needed before every delete belongs in `stop` too. A hook may run more than once, and a host stop may cut it short, so it must be idempotent. If a hook times out or the host cuts it short, the host asks the guest to end it and its descendants over a separate verified connection. One that fails or runs past its time is logged on the host, and the step goes on. Builders skip working-machine hooks, so a parent snapshot's startup and shutdown scripts don't change the disk of a child snapshot.
+- write `/etc/clankerbox/new-identity`, run when a clone gets its new identity, to reset per-machine state of its own.
 
 Keep credentials out of the disk: every machine and child snapshot gets a copy.
 
@@ -445,7 +466,7 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-VMs run in their own scopes, so restarting the unit leaves them running. `KillMode=mixed` sends a stop's SIGTERM to the host alone. The host cuts each step in flight, but lets a smolvm stop it has begun finish, as a SIGTERM to that smolvm call would leave it half done. The host closes each session and waits up to 15 s for the guest to confirm cleanup. It logs a warning if it cannot confirm, then goes on. Ending the runtime connection can take extra time. For a setup, ending the script and removing its temporary file can take up to 50 s. A request that reaches the host while it stops answers 503 at once, and its connection closes, so it holds the stop no time. Once what was in flight has ended, the host closes every connection it still holds, one whose request never finishes arriving included, and exits. `TimeoutStopSec=300` bounds that wait, with room for smolvm's longest stop; systemd then kills what is left.
+VMs run in their own scopes, so restarting the unit leaves them running. `KillMode=mixed` sends a stop's SIGTERM to the host alone. The host cuts each step in flight, but lets a smolvm stop it has begun finish, as a SIGTERM to that smolvm call would leave it half done. The host closes each session and waits up to 15 s for the guest to confirm cleanup. It logs a warning if it cannot confirm, then goes on. Ending the runtime connection can take extra time. A request that reaches the host while it stops answers 503 at once, and its connection closes, so it holds the stop no time. Once what was in flight has ended, the host closes every connection it still holds, one whose request never finishes arriving included, and exits. `TimeoutStopSec=300` bounds that wait, with room for smolvm's longest stop; systemd then kills what is left.
 
 **boat** runs in the same kind of unit, `KillMode=mixed` included, as any user that owns its `stateDir` and reads its key file, with `TimeoutStopSec=660`. A stop closes sessions as on smolvm, but waits for each provider call in flight, a sweep's deletes included, which runs whole for up to 10 minutes (see Run a host), so `TimeoutStopSec` must be above that. A host systemd kills mid-step leaves the step's calls to the provider part done, and once the host is back the control plane decides that step afresh, as after any host restart.
 
@@ -463,7 +484,7 @@ sqlite3 -readonly <stateDir>/server.db 'SELECT instance FROM machines UNION SELE
 
 Start the control plane again, and delete each leftover in the provider's console or API. Don't delete a marked resource the query lists.
 
-**tart**, as the operator's user, in a LaunchAgent in its GUI session, with `KeepAlive` set to `{SuccessfulExit: false}` and `ExitTimeOut` to `60`; stop it with `launchctl bootout gui/<uid>/<label>`. A stop's SIGTERM ends the host once each `tart stop` it has begun has finished, a guest's shutdown taking about 6 s on a Mac, which the host bounds at 70 s. `ExitTimeOut` gives it that time, up to 60 s, the most launchd gives a LaunchAgent on macOS 27.2, which shows a larger value as 60: past it, or past launchd's default of 5 s, launchd kills the host mid-step, so the step's report is lost and the control plane decides it afresh once the host is back. A stop closes sessions as on smolvm, alongside the `tart` commands it waits for. launchd's SIGTERM reaches the host alone, and once it exits, what is left of its process group, its `tart exec`s among them, measured on macOS 27.2 with a job of that shape. Each boot of a machine, as the host makes or starts it, ends with the host setting the guest's clock to its own with `sudo date`, and naming the public resolvers `1.1.1.1` and `9.9.9.9` on each of the guest's network services that names none, as Softnet blocks the gateway's resolver the guest gets by DHCP; a start of a machine that runs does both again, so a start retried after that step failed does them. A machine from the base boots about two weeks behind. A service whose resolvers a setup or a user set keeps them; machines from a snapshot keep the guest's. The clock keeps macOS's own time server, `time.apple.com`. Pull each base with `tart pull` as that user before its first build. Apple allows two running macOS VMs on a Mac, whoever runs them, so a Tart host counts toward them each of its machines that runs and every other `tart run` process `ps` shows on the Mac, in any Tart home: one of the host's own `tart`, whatever its file is named, or of an executable named `tart`, run through a link of any name too. `capacity` and each boot count the operator's own VMs too, and a Linux VM a Tart runs as well. `ps` shows the arguments of every user's processes, root's and the system's among them on macOS 27.2. A run it can't tell from `ps` isn't counted: one of another Tart home through a copy of Tart's executable under another name, or through some paths that hold a space, as `ps` joins a process's arguments with spaces. Nor is a macOS VM another program runs. A limit caught before cloning returns `Capacity`. If the Mac refuses a boot after cloning a shared snapshot, the create fails `Internal` instead of starting again elsewhere. Free a slot and retry with a fresh request ID. Other boots refused at the limit return `Capacity`. The host reads each machine as Tart does, from its VM's directory in the Tart home and the lock a `tart run` holds on the VM's `config.json`, which it reads with macOS's `/usr/bin/perl`, so a host refuses to start, naming it, where that Perl doesn't run, and from the VM's launchd job, never with `tart list`, so a read takes as long however many VMs and snapshots the home holds. A machine runs while its job starts or runs it or any process holds that lock, so one you stop and then `tart run` yourself, under any name, say to see its screen, reads running: the control plane's next check, which finds a machine asked to be stopped running, shuts it down, as a stop does.
+**tart**, as the operator's user, in a LaunchAgent in its GUI session, with `KeepAlive` set to `{SuccessfulExit: false}` and `ExitTimeOut` to `60`; stop it with `launchctl bootout gui/<uid>/<label>`. A stop's SIGTERM ends the host once each `tart stop` it has begun has finished, a guest's shutdown taking about 6 s on a Mac, which the host bounds at 70 s. `ExitTimeOut` gives it that time, up to 60 s, the most launchd gives a LaunchAgent on macOS 27.2, which shows a larger value as 60: past it, or past launchd's default of 5 s, launchd kills the host mid-step, so the step's report is lost and the control plane decides it afresh once the host is back. A stop closes sessions as on smolvm, alongside the `tart` commands it waits for. launchd's SIGTERM reaches the host alone, and once it exits, what is left of its process group, its `tart exec`s among them, measured on macOS 27.2 with a job of that shape. Each boot of a machine, as the host makes or starts it, ends with the host setting the guest's clock to its own with `sudo date`, and naming the public resolvers `1.1.1.1` and `9.9.9.9` on each of the guest's network services that names none, as Softnet blocks the gateway's resolver the guest gets by DHCP; a start of a machine that runs does both again, so a start retried after that step failed does them. A machine from the base boots about two weeks behind. A service whose resolvers a build or a user set keeps them; machines from a snapshot keep the guest's. The clock keeps macOS's own time server, `time.apple.com`. Pull each base with `tart pull` as that user before its first build. Apple allows two running macOS VMs on a Mac, whoever runs them, so a Tart host counts toward them each of its machines that runs and every other `tart run` process `ps` shows on the Mac, in any Tart home: one of the host's own `tart`, whatever its file is named, or of an executable named `tart`, run through a link of any name too. `capacity` and each boot count the operator's own VMs too, and a Linux VM a Tart runs as well. `ps` shows the arguments of every user's processes, root's and the system's among them on macOS 27.2. A run it can't tell from `ps` isn't counted: one of another Tart home through a copy of Tart's executable under another name, or through some paths that hold a space, as `ps` joins a process's arguments with spaces. Nor is a macOS VM another program runs. A limit caught before cloning returns `Capacity`. If the Mac refuses a boot after cloning a shared snapshot, the create fails `Internal` instead of starting again elsewhere. Free a slot and retry with a fresh request ID. Other boots refused at the limit return `Capacity`. The host reads each machine as Tart does, from its VM's directory in the Tart home and the lock a `tart run` holds on the VM's `config.json`, which it reads with macOS's `/usr/bin/perl`, so a host refuses to start, naming it, where that Perl doesn't run, and from the VM's launchd job, never with `tart list`, so a read takes as long however many VMs and snapshots the home holds. A machine runs while its job starts or runs it or any process holds that lock, so one you stop and then `tart run` yourself, under any name, say to see its screen, reads running: the control plane's next check, which finds a machine asked to be stopped running, shuts it down, as a stop does.
 
 **Network:** For [management access](#management-access) over HTTPS, allow the following connections. A local socket needs no network port.
 
@@ -484,7 +505,7 @@ A host can update a supported CBX1 guest from 0.48.0 or later to a newer release
 2. Deploy matching versions of the control plane, hosts and clients together. Let the old host finish shutting down before starting its replacement. A deployment disconnects sessions, so finish ordinary commands first. You don't need to stop the VMs.
 3. Check that `clankerbox hosts` shows the new version. On a running machine, reconnect with a new session. For a live terminal, use `clankerbox terminal inspect` with the same machine ID, terminal ID and account. Leave stopped machines stopped until you need them. Older saved `WrongState` messages can say processes are gone. Check after starting: the runtime may have preserved them.
 
-The updater doesn't scan the fleet or start stopped machines. At the next start the host updates the guest before startup hooks. On a running machine it updates the guest before admitting a new session, without running hooks. The update keeps the disk, identity and keys and never reruns setup. Stop and delete hooks, including a stop for resize, can run on a verified older guest without an update.
+The updater doesn't scan the fleet or start stopped machines. At the next start the host updates the guest before startup hooks. On a running machine it updates the guest before admitting a new session, without running hooks. The update keeps the disk, identity and keys and never reruns build scripts. Stop and delete hooks, including a stop for resize, can run on a verified older guest without an update.
 
 Replacing the Clankermux executable leaves a running supervisor alone, even with no viewers. Only its next launch uses the replacement. The guest requires a Clankermux 0.11.0 supervisor. Matching protocol v2 alone isn't enough.
 
@@ -519,7 +540,8 @@ const program = Effect.gen(function* () {
     name: "dev",
     source: { type: "base", platform: "linux", name: "ubuntu" },
     ...resources,
-    setup: { script: yield* readSetup("recipes/dev"), timeoutSeconds: 900 },
+    build: { script: yield* readSetup("recipes/dev.sh"), timeoutSeconds: 900 },
+    beforeSnapshot: { script: "sync" },
   });
 
   const { machine } = yield* client.createMachine({
@@ -567,7 +589,8 @@ program.pipe(
 - `readFile` and `writeFile` take whole files in memory. For larger files, pass a byte stream to `NodeClient.upload(session, { path, user, source })` or consume the stream from `NodeClient.download(session, { path, user })`. A failed source never replaces the destination. Consume a download to the end to confirm success. Stopping early cancels that transfer, not the session.
 - `NodeClient.exec(session, options)` accepts an optional byte stream as `stdin`. It waits for each output callback to finish before consuming more. Keep the callbacks interruptible. `timeoutSeconds` includes output draining. The SDK allows another 30 s for cleanup and the reply, then interrupts the operation even if an output callback is stalled.
 - The result is `Exited` with `code`, `Signaled` with `signal`, `TimedOut` with `confirmed`, or `NotStarted` with `reason`. If you get `OperationInterrupted` instead, the outcome is unknown. Do not retry blindly.
-- To [configure hooks](#named-machine-hooks), use `client.saveHooks({ name: "api", start: { argv: ["service-up"], timeoutSeconds: 30 } })` and `client.getHooks({ id: "api" })`. Pass `hooks: "api"` to `client.createMachine`. The SDK rejects unknown create fields, including `hook` and unrelated metadata, before sending the request. Machine reads show the name, not the commands.
+- Pass `env: { TOKEN: token }` to `createSnapshot`, `stopMachine`, `resizeMachine` or `deleteMachine`. It belongs to that operation alone.
+- To [configure hooks](#named-machine-hooks), use `client.saveHooks({ name: "api", beforeStop: { argv: ["flush"], timeoutSeconds: 30 } })` and `client.getHooks({ id: "api" })`. Pass `hooks: "api"` to `client.createMachine`. The SDK rejects unknown create fields, including `hook` and unrelated metadata, before sending the request. Machine reads show the name, not the commands.
 - `client.listMachines()` lists every machine and takes `{ labels }` to filter by labels.
 
 ### Connect to a guest port

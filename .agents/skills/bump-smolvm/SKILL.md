@@ -245,7 +245,7 @@ as it is.
   crates/smolvm-agent/src/main.rs; `DEFAULT_STOP_TIMEOUT_SECS`,
   crates/smolvm-protocol/src/lib.rs); `machine exec` sessions are never
   registered as workloads. Ours: stop returns that error rather than force
-  it; delete's path; setup and `start` scripts' daemons are not signalled.
+  it; delete's path; build and `start` scripts' daemons are not signalled.
 - After the guest's ack, or with no handshake for a paused guest, `stop`'s
   kill gives the VMM 15 s after SIGTERM to flush its disk images and 3 s
   after SIGKILL (`VM_EXIT_FLUSH_TIMEOUT`, `stop_vm_process`,
@@ -381,7 +381,7 @@ as it is.
   user, taken from the image at first start (`ExecCmd`'s run,
   src/cli/machine.rs). An explicit `--user` is refused on a machine with no
   image ("needs an image machine"). Ours: every machine runs an image and
-  every exec passes `--user root`, for setup and preparation too.
+  every exec passes `--user root`, for build scripts and preparation too.
 - When a `machine exec` client is signalled, smolvm SIGKILLs the guest command
   and every descendant (`kill_child_on_disconnect`,
   crates/smolvm-agent/src/main.rs; `kill_child_tree`,
@@ -391,9 +391,7 @@ as it is.
   unless it kept that output. A command that exits normally kills nothing.
   The container's PID 1 is smolvm's keep-alive
   `container-init`, which the image's command is exec'd under and which reaps
-  such a child. Ours: a setup killed by its timeout or a host crash runs no
-  exit trap and may leave its file in `/dev/shm` (`setupRunner` in
-  `apps/host/src/guest.ts`); `start` scripts must redirect output when they daemonize with `setsid -f`. A
+  such a child. Ours: `start` scripts must redirect output when they daemonize with `setsid -f`. A
   guest script that passes its timeout, or a step cut short, has `exec.ts`
   end its command in the guest, over a second connection and then ends
   the client, so smolvm kills what is left: measured with 1.34.1, a client
@@ -416,7 +414,7 @@ as it is.
 - The per-VM `agent-console.log` records each guest command's arguments, not its
   stdin; each boot keeps the last one as `agent-console.prev.log`. The image's
   own workload writes its output to the VM's `workload.log`
-  (src/workload_log.rs), which exec output never reaches. Ours: setup scripts
+  (src/workload_log.rs), which exec output never reaches. Ours: build scripts
   and the preparation seed go on stdin; preparation's text in that log
   carries no secret.
 - Every record change appends a line to a usage

@@ -100,11 +100,11 @@ every other runtime. The recheck runs every 2 seconds. The optional budget is
 the RAM in MiB that a smolvm host refuses to pass.
 
 The server writes two snapshot recipes for the first runtime's base.
-`cb snapshot build "$RUN/recipes/web.yaml"` runs the setup in
-`$RUN/recipes/web`, which writes `$RUN/recipe-ran`.
-`$RUN/recipes/slow` touches `$RUN/setup-began` and waits for
-`fault.sh <run> setup-go`, so a build can be caught mid-setup. Creating a
-machine from either snapshot runs no setup.
+`cb snapshot build "$RUN/recipes/web.yaml"` runs
+`$RUN/recipes/web/setup.sh`, which writes `$RUN/recipe-ran`.
+`$RUN/recipes/slow/setup.sh` touches `$RUN/setup-began` and waits for
+`fault.sh <run> setup-go`, so a build can be caught mid-script. Creating a
+machine from either snapshot runs neither build script.
 
 ## Doctor
 
@@ -129,13 +129,11 @@ launch a new run. A control plane that is down answers `Unavailable`, exit 1.
   `operation get "$op" --json` to read `machine.id` and `machine.phase`.
   If you lost the reply, use `operation lookup "$request" --json` with the
   request ID from stderr or supplied with `--request-id`.
-- Under the fake, setup scripts run **on this machine**, as you, with
-  `CLANKERBOX_ROOT` as the guest's root and your own `HOME`. Only touch paths
-  under `$CLANKERBOX_ROOT`.
-- The host prepares the base before a setup, as on a real host (README's setup
-  section), and runs the setup through the fake's `sudo` as `admin`, with
-  `HOME` at `$CLANKERBOX_ROOT/home/admin`. Start one from
-  `$RUN/recipes/web/setup.sh`.
+- Under the fake, scripts and named hooks run **on this machine**, as you.
+  Write only under `$CLANKERBOX_ROOT`, the fake guest's root. The fake
+  simulates the admin account for builds. Don't use it to prove privileges.
+  Start with `$RUN/recipes/web/setup.sh`. Use synthetic values only: the
+  transcript records CLI arguments and anything you print through exec.
 
 ## Faults
 
@@ -164,7 +162,7 @@ the machine at the first recheck after it lands, logging `sweep: deleted machine
 want of room until it is off, which a create reads as `Capacity`.
 `fault.sh <run> drop-answer <id> make|delete` has the host's fake do its next
 make or delete and lose the answer, so the host finds or retries it.
-`fault.sh <run> setup-go` lets the `slow` recipe's setup finish. Each is written
+`fault.sh <run> setup-go` lets the `slow` recipe's build script finish. Each is written
 to the transcript.
 
 `drift`, `land-late`, `quota` and `drop-answer` ask the host itself: `fault.sh` writes
@@ -183,19 +181,19 @@ What a kill catches decides the outcome:
 | When the control plane dies                 | Where it must end                                       |
 | ------------------------------------------- | ------------------------------------------------------- |
 | A create's make, before or after it reached the host | The restart sends it, or finds it by ID, and the machine is `settled` |
-| A snapshot build, during setup | The host can finish a step it accepted. Never run setup twice. A failed replacement leaves the previous snapshot usable. |
+| A snapshot build, during build | The host can finish a step it accepted. Never run a script twice. A failed replacement leaves the previous snapshot usable. |
 
 For the second, launch with `launch.sh smolvm 4096`. Run Doctor first. Then:
 
 ```sh
 op=$(cb snapshot build "$RUN/recipes/slow.yaml" --request-id first --no-wait)
 for try in $(seq 20); do
-  if [ -e "$RUN/setup-began" ] && cb operation get "$op" --json | grep -q '"step":"setup"'; then
+  if [ -e "$RUN/setup-began" ] && cb operation get "$op" --json | grep -q '"step":"build"'; then
     break
   fi
   sleep 0.5
 done
-cb operation get "$op" --json | grep '"step":"setup"' || exit 1
+cb operation get "$op" --json | grep '"step":"build"' || exit 1
 [ "$(cb snapshot build "$RUN/recipes/slow.yaml" --request-id second --no-wait)" = "$op" ] || exit 1
 "$S/fault.sh" "$RUN" kill-server
 "$S/fault.sh" "$RUN" setup-go
@@ -206,10 +204,10 @@ cb operation follow "$op" --json
 ```
 
 Both requests must identify one operation, even with no room for another builder.
-The host reports setup progress on its next poll. Check for one make, save and
+The host reports build progress on its next poll. Check for one make, save and
 builder deletion in the runtime calls. Check `operation get` again for
 `cleanupPending: false`. The served tests in `apps/server/tests/snapshots.test.ts`
-count setup executions and cut an acceptance reply. `apps/server/tests/crash.test.ts`
+count script executions and cut an acceptance reply. `apps/server/tests/crash.test.ts`
 also interrupts publication and cleanup.
 
 ## Evidence
@@ -243,7 +241,7 @@ The fake stands in for the VM, so this proves none of:
 - what boat's real API answers, which only its live suite under
   `apps/host/tests/live/` shows, on the operator's account;
 - what a real host copies from a stopped builder;
-- setup and preparation in a real guest;
+- build scripts and preparation in a real guest;
 - guest loopback isolation: fake guests share the host's network;
 - what a restarted host keeps of its VMs: on `smolvm`, `tart` and `fixed`,
   `start-host` starts a new fake with no machines, so each of its machines reads

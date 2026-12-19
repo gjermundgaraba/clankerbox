@@ -69,7 +69,22 @@ source: {type: base, platform: linux, name: ubuntu}
 cpu: 3
 memoryMiB: 2048
 diskGiB: 20
+build: {script: ./build.sh}
+beforeSnapshot: {script: ./finish.sh}
 YAML
+cat > "$dir/build.sh" <<'SCRIPT'
+#!/bin/sh -e
+test "$(id -un)" = admin
+test "$PWD" = "$HOME"
+echo built > stage
+SCRIPT
+cat > "$dir/finish.sh" <<'SCRIPT'
+test "$(cat stage)" = built && echo finished > stage
+SCRIPT
+cat > "$dir/flush.yaml" <<'YAML'
+beforeStop: {argv: [/bin/sh, -c, 'echo stopped >> /home/admin/stage; sync'], timeoutSeconds: 30}
+YAML
+cb hooks save "$dir/flush.yaml"
 
 native_copy() {
   local copy
@@ -89,7 +104,7 @@ wait_until_reclaimed() {
 
 cb snapshot build "$dir/web.yaml"
 original=$(native_copy)
-create() { cb create --snapshot web --cpu 2 --memory-mib 2048 --disk-gib 20 --json | jq -er .id; }
+create() { cb create --snapshot web --hooks flush --cpu 2 --memory-mib 2048 --disk-gib 20 --json | jq -er .id; }
 first=$(create)
 cb exec "$first" -- sh -c 'echo root-marker > /root/marker && mkdir -p /workspace && echo workspace-marker > /workspace/marker && sync'
 cb stop "$first"
@@ -110,6 +125,7 @@ start_server
 wait_until_host_listed_up
 
 cb start "$first"
+test "$(cb exec "$first" -- cat /home/admin/stage)" = "$(printf 'finished\nstopped')"
 test "$(cb exec "$first" -- cat /root/marker /workspace/marker)" = "$(printf 'root-marker\nworkspace-marker')"
 stop "$host"
 start_host
