@@ -214,6 +214,7 @@ it.effect(
 
       for (const options of [
         { argv: ["echo", "a\0b"] },
+        { argv: ["echo", "\uD800"] },
         { argv: ["true"], user: "ad\0min" },
         { argv: ["true"], cwd: "/tmp/\0" },
         { argv: ["true"], env: { TOKEN: "secret\0" } },

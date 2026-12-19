@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { clankerboxErrors } from "@gjermundgaraba/clankerbox-sdk";
 import { write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   stubServer,
@@ -25,7 +26,7 @@ import type { HttpClient } from "effect/http";
 import { TestConsole } from "effect/testing";
 
 import { dispatch } from "../src/clankerbox.ts";
-import { ErrorDocument, LocalProcess } from "../src/command.ts";
+import { LocalProcess } from "../src/command.ts";
 import { Forward } from "../src/forward.ts";
 
 export const serverUrl = "https://cbx.test";
@@ -65,9 +66,7 @@ export const cli = (
   args: readonly string[],
   options?: CliOptions
 ): Effect.Effect<CliRun> => {
-  const network = new Map([
-    [new URL(serverUrl).origin, options?.server ?? "down"],
-  ]);
+  const network = new Map([[serverUrl, options?.server ?? "down"]]);
 
   const program = Effect.gen(function* () {
     const exit = yield* Effect.exit(dispatch(args));
@@ -116,14 +115,25 @@ export const serverIn =
     return stub;
   };
 
+const ErrorDocument = Schema.Union(
+  clankerboxErrors.map(({ fields: { _tag, ...fields } }) =>
+    Schema.Struct({ ...fields, tag: _tag, retryable: Schema.Boolean })
+  )
+);
+
 const JsonError = Schema.fromJsonString(
   Schema.Struct({ error: ErrorDocument })
 );
 
-const decodeJson = Schema.decodeUnknownSync(JsonError);
+export const decodeJson = <S extends Schema.Top>(schema: S, text: string) =>
+  Schema.decodeEffect(Schema.fromJsonString(schema))(text, {
+    onExcessProperty: "ignore",
+  });
+
+const decodeError = Schema.decodeUnknownSync(JsonError);
 
 export const decodeJsonError = (text: string) =>
-  decodeJson(text, { onExcessProperty: "error" });
+  decodeError(text, { onExcessProperty: "error" });
 
 export const sizes = ["--cpu", "3", "--memory-mib", "6144", "--disk-gib", "90"];
 

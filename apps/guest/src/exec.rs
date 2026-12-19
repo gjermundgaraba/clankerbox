@@ -103,16 +103,17 @@ async fn drain(
 
 async fn exchange(
     input: Input,
-    metadata: &[u8],
+    metadata: Vec<u8>,
     worker: &mut Child,
     mut control: UnixStream,
     output: &mut SendStream<Bytes>,
 ) -> Result<Vec<u8>, h2::Error> {
     let mut pipe = worker.stdin.take().unwrap();
     let feed = async move {
-        pipe.write_all(metadata)
+        pipe.write_all(&metadata)
             .await
             .map_err(|_| Reason::INTERNAL_ERROR)?;
+        drop(metadata);
         feed(input.stream, pipe, input.chunk).await
     };
     let drain = drain(
@@ -160,7 +161,7 @@ pub async fn handle(request: Request<RecvStream>, reply: SendResponse<Bytes>) ->
     };
     let result = timeout(
         limit,
-        exchange(input, &metadata, &mut worker, control, &mut output),
+        exchange(input, metadata, &mut worker, control, &mut output),
     )
     .await;
     let confirmed = worker.wait().await.is_ok_and(|s| s.success());

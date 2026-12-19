@@ -3,7 +3,6 @@ import {
   RequestId,
   newRequestId,
   ClankerboxError,
-  clankerboxErrors,
   Invalid,
   MachineRefusal,
   retryable,
@@ -50,20 +49,16 @@ export class Exited extends Data.TaggedError("Exited")<{
 
 const encodeFailure = Schema.encodeSync(ClankerboxError);
 
-export const ErrorDocument = Schema.Union(
-  clankerboxErrors.map(({ fields: { _tag, ...fields } }) =>
-    Schema.Struct({ ...fields, tag: _tag, retryable: Schema.Boolean })
-  )
-);
-
-const errorDocument = (error: ClankerboxError) => {
+export const jsonError = (error: ClankerboxError) => {
   const { _tag, ...fields } = encodeFailure(error);
 
-  return {
-    ...fields,
-    tag: _tag,
-    retryable: retryable(error),
-  };
+  return JSON.stringify({
+    error: {
+      ...fields,
+      tag: _tag,
+      retryable: retryable(error),
+    },
+  });
 };
 
 export const errorText = (error: {
@@ -112,7 +107,7 @@ export const fail =
   (error: ClankerboxError) =>
     json
       ? Effect.andThen(
-          writeJson(JSON.stringify({ error: errorDocument(error) })),
+          writeJson(jsonError(error)),
           Effect.fail(new Exited({ code: 1 }))
         )
       : failText(error);

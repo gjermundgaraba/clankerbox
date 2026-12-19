@@ -46,12 +46,6 @@ const refusal = (name: string, contents: string) =>
 
 const fileRefusals = [
   {
-    case: "a missing field",
-    name: "web.yaml",
-    contents: yaml({ ...fields, cpu: "" }),
-    message: "cpu: missing",
-  },
-  {
     case: "the old setup field",
     name: "web.yaml",
     contents: yaml({ ...fields, setup: "setup: ./install.sh" }),

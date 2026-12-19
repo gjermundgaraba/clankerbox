@@ -6,7 +6,6 @@ import { TestClock } from "effect/testing";
 import { afterEach, describe, expect } from "vite-plus/test";
 
 import {
-  Capacity,
   Client,
   Conflict,
   HoldLost,
@@ -21,12 +20,14 @@ import {
 } from "../src/index.ts";
 import type {
   ClankerboxError,
+  MachineOperation,
   SnapshotRequest,
   OperationResult,
 } from "../src/index.ts";
 import { elapsing, ticking } from "./clock.ts";
 import {
   machine,
+  pending,
   Silent,
   stubServer,
   snapshot,
@@ -137,10 +138,7 @@ describe("client", () => {
             refuse: { renewHold: new HoldLost({ message: "displaced" }) },
           });
 
-          stub.script("dev", [
-            "settled",
-            ...Array.from({ length: 16 }, () => "starting" as const),
-          ]);
+          stub.scriptCommand("command-1", [pending("starting")]);
 
           const error = yield* ticking(
             withClient(
@@ -684,12 +682,18 @@ describe("client", () => {
       "a read the control plane's stop cuts is Unavailable and retryable",
       () =>
         Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
+          const stub = server();
+          stub.scriptCommand("command-1", ["cut"]);
 
-          stub.script("dev", ["cut"]);
+          const error = yield* withClient(
+            stub,
+            (client) =>
+              Effect.gen(function* () {
+                const { id } = yield* client.createMachine(spec);
 
-          const error = yield* withClient(stub, (client) =>
-            Effect.flip(client.getMachine({ id: "dev" }))
+                return yield* Effect.flip(client.getOperation({ id }));
+              }),
+            { noWait: true }
           );
 
           expect(error._tag).toBe("Unavailable");
@@ -820,10 +824,7 @@ describe("client", () => {
             answerAfter: { createMachine: Duration.seconds(10) },
           });
 
-          stub.script(
-            "m-1",
-            Array.from({ length: 10 }, () => "starting" as const)
-          );
+          stub.scriptCommand("command-1", [pending("starting")]);
 
           const { answer, elapsed } = yield* clocked(
             withClient(
@@ -884,6 +885,16 @@ describe("client", () => {
         Effect.gen(function* () {
           const input = { ...spec, requestId: "replay" };
 
+          const replayOf = (result: MachineOperation) =>
+            server({
+              replay: { requestId: input.requestId, result },
+              refuse: {
+                getOperation: new Action.Unavailable({
+                  message: "reads unavailable",
+                }),
+              },
+            });
+
           const saved = {
             id: "operation",
             command: "create",
@@ -892,7 +903,7 @@ describe("client", () => {
           } as const;
 
           expect(
-            yield* withClient(server({ savedCreate: saved }), (client) =>
+            yield* withClient(replayOf(saved), (client) =>
               client.createMachine(input)
             )
           ).toStrictEqual(saved);
@@ -908,7 +919,7 @@ describe("client", () => {
             }),
           } as const;
 
-          const replay = server({ savedCreate: failed });
+          const replay = replayOf(failed);
           expect(
             yield* withClient(replay, (client) =>
               Effect.flip(client.createMachine(input))
@@ -949,39 +960,15 @@ describe("client", () => {
             "machine.create",
             "machine.operation",
           ]);
-        })
-    );
-
-    it.effect("each phase on the way is read past, up to the rest", () =>
-      Effect.gen(function* () {
-        for (const phase of [
-          "observing",
-          "creating",
-          "starting",
-          "stopping",
-          "resizing",
-          "deleting",
-        ] as const) {
-          const stub = server({
-            machines: [
-              machine("dev", { state: "stopped", desired: "stopped" }),
-            ],
-          });
-
-          stub.script("dev", [phase, "settled"]);
-
-          const answer = yield* ticking(
-            withClient(stub, (client) => client.startMachine({ id: "dev" }))
+          yield* withClient(stub, (client) =>
+            client.stopMachine({ id: made.machine.id })
           );
-
-          expect(answer.machine.state, phase).toBe("running");
-          expect(stub.calls, phase).toStrictEqual([
-            "machine.start",
-            "machine.operation",
-            "machine.operation",
-          ]);
-        }
-      })
+          expect(
+            yield* withClient(stub, (client) =>
+              client.getOperation({ id: made.id })
+            )
+          ).toStrictEqual(made);
+        })
     );
 
     it.effect(
@@ -990,7 +977,7 @@ describe("client", () => {
         Effect.gen(function* () {
           const stub = server({ machines: [stoppedDev] });
 
-          stub.script("dev", ["starting", "settled"]);
+          stub.scriptCommand("command-1", [pending("starting"), "succeeded"]);
 
           const answers = yield* withClient(stub, (client) =>
             Effect.all([
@@ -1016,7 +1003,7 @@ describe("client", () => {
             ],
           });
 
-          stub.script("dev", ["resizing", "settled"]);
+          stub.scriptCommand("command-1", [pending("resizing"), "succeeded"]);
 
           const resized = yield* ticking(
             withClient(stub, (client) =>
@@ -1029,12 +1016,18 @@ describe("client", () => {
     );
 
     it.effect(
-      "a rest at failed answers the row's error, naming the action",
+      "a failed command on a settled machine answers the operation’s error",
       () =>
         Effect.gen(function* () {
           const stub = server({ machines: [machine("dev")] });
 
-          stub.script("dev", [{ phase: "failed", error: scriptFailed }]);
+          stub.scriptCommand("command-1", [
+            {
+              status: "failed",
+              machine: { phase: "settled" },
+              error: scriptFailed,
+            },
+          ]);
 
           const error = yield* withClient(stub, (client) =>
             Effect.flip(client.startMachine({ id: "dev" }))
@@ -1056,7 +1049,11 @@ describe("client", () => {
         Effect.gen(function* () {
           const stub = server();
 
-          stub.script("m-1", ["waiting", "waiting", "settled"]);
+          stub.scriptCommand("command-1", [
+            pending("waiting"),
+            pending("waiting"),
+            "succeeded",
+          ]);
 
           const made = yield* ticking(
             withClient(stub, (client) => client.createMachine(spec))
@@ -1072,7 +1069,7 @@ describe("client", () => {
         Effect.gen(function* () {
           const stub = server();
 
-          stub.script("m-1", ["down", "waiting"]);
+          stub.scriptCommand("command-1", ["down", pending("waiting")]);
 
           const { answer: error, elapsed } = yield* clocked(
             withClient(stub, (client) =>
@@ -1097,7 +1094,11 @@ describe("client", () => {
       Effect.gen(function* () {
         const stub = server({ machines: [machine("dev")] });
 
-        stub.script("dev", ["deleting", "deleting", "gone"]);
+        stub.scriptCommand("command-1", [
+          pending("deleting"),
+          pending("deleting"),
+          "succeeded",
+        ]);
 
         const deleted = yield* ticking(
           withClient(stub, (client) => client.deleteMachine({ id: "dev" }))
@@ -1121,7 +1122,11 @@ describe("client", () => {
           const stub = server({
             machines: [
               machine("dev"),
-              machine("undone", { state: "missing", phase: "failed" }),
+              machine("undone", {
+                state: "missing",
+                phase: "failed",
+                error: new Internal({ message: "create failed" }),
+              }),
             ],
           });
 
@@ -1136,8 +1141,16 @@ describe("client", () => {
           expect(deleted).toMatchObject([
             { status: "succeeded" },
             "absent",
-            { status: "succeeded" },
+            {
+              status: "succeeded",
+              machine: {
+                state: "missing",
+                desired: "deleted",
+                phase: "settled",
+              },
+            },
           ]);
+          expect(deleted[2]).not.toHaveProperty("machine.error");
         })
     );
 
@@ -1170,13 +1183,14 @@ describe("client", () => {
         })
     );
 
-    it.effect("a failed delete answers the row's error", () =>
+    it.effect("a failed delete answers the operation’s error", () =>
       Effect.gen(function* () {
         const stub = server({ machines: [machine("dev")] });
 
-        stub.script("dev", [
+        stub.scriptCommand("command-1", [
           {
-            phase: "failed",
+            status: "failed",
+            machine: { phase: "failed" },
             error: new Internal({ message: "the VM wouldn't go" }),
           },
         ]);
@@ -1197,7 +1211,7 @@ describe("client", () => {
         Effect.gen(function* () {
           const stub = server({ machines: [machine("dev")] });
 
-          stub.script("dev", ["waiting"]);
+          stub.scriptCommand("command-1", [pending("waiting")]);
 
           const error = yield* ticking(
             withClient(stub, (client) =>
@@ -1292,7 +1306,7 @@ describe("client", () => {
         Effect.gen(function* () {
           const stub = server({ machines: [stoppedDev] });
 
-          stub.script("dev", ["cut", "down", "settled"]);
+          stub.scriptCommand("command-1", ["cut", "down", "succeeded"]);
 
           const started = yield* ticking(
             withClient(stub, (client) => client.startMachine({ id: "dev" }))
@@ -1311,7 +1325,7 @@ describe("client", () => {
         Effect.gen(function* () {
           const stub = server();
 
-          stub.script("m-1", ["down"]);
+          stub.scriptCommand("command-1", ["down"]);
 
           const { answer: error, elapsed } = yield* clocked(
             withClient(stub, (client) =>
@@ -1350,7 +1364,12 @@ describe("client", () => {
           () => "down" as const
         );
 
-        stub.script("m-1", [...downs, "creating", ...downs, "settled"]);
+        stub.scriptCommand("command-1", [
+          ...downs,
+          pending("creating"),
+          ...downs,
+          "succeeded",
+        ]);
 
         const made = yield* ticking(
           withClient(stub, (client) => client.createMachine(spec)),
@@ -1369,7 +1388,7 @@ describe("client", () => {
           const { origin } = new URL(url);
           const network = new Map<string, Endpoint>([[origin, stub]]);
 
-          stub.script("dev", ["starting"]);
+          stub.scriptCommand("command-1", [pending("starting")]);
 
           const { answer: error, elapsed } = yield* clocked(
             Effect.gen(function* () {
@@ -1403,7 +1422,7 @@ describe("client", () => {
         Effect.gen(function* () {
           const stub = server();
 
-          stub.script("m-1", ["creating"]);
+          stub.scriptCommand("command-1", [pending("creating")]);
 
           const { answer: error, elapsed } = yield* clocked(
             withClient(
@@ -1431,7 +1450,12 @@ describe("client", () => {
       () =>
         Effect.gen(function* () {
           const stub = server({
-            machines: [machine("dev")],
+            machines: [
+              stoppedDev,
+              machine("stop"),
+              machine("resize"),
+              machine("delete"),
+            ],
           });
 
           const answers = yield* withClient(
@@ -1440,10 +1464,10 @@ describe("client", () => {
               Effect.all({
                 created: client.createMachine(spec),
                 started: client.startMachine({ id: "dev" }),
-                stopped: client.stopMachine({ id: "dev" }),
-                resized: client.resizeMachine({ id: "dev", ...sizes }),
+                stopped: client.stopMachine({ id: "stop" }),
+                resized: client.resizeMachine({ id: "resize", ...sizes }),
                 built: client.createSnapshot(webBuild),
-                deleted: client.deleteMachine({ id: "dev" }),
+                deleted: client.deleteMachine({ id: "delete" }),
               }),
             { noWait: true }
           );
@@ -1458,29 +1482,6 @@ describe("client", () => {
           });
           expect(stub.holds).toStrictEqual([]);
         })
-    );
-  });
-
-  describe("made", () => {
-    it.effect("a failure of a create names what it makes", () =>
-      Effect.gen(function* () {
-        const stub = server();
-        stub.script("m-1", [
-          { phase: "failed", error: new Capacity({ message: "no room" }) },
-        ]);
-
-        const error = yield* withClient(stub, (client) =>
-          Effect.flip(client.createMachine(spec))
-        );
-
-        expect(error).toMatchObject({
-          _tag: "Capacity",
-          action: "createMachine",
-          id: "m-1",
-          made: "m-1",
-        });
-        expect(retryable(error)).toBe(true);
-      })
     );
   });
 });

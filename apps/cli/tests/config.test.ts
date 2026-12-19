@@ -9,7 +9,6 @@ import {
   write,
   scratch,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { transport } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import { Effect } from "effect";
 import { afterEach, expect } from "vite-plus/test";
@@ -26,8 +25,6 @@ import {
 const stubs: StubServer[] = [];
 
 const server = serverIn(stubs);
-
-const secureUrl = "https://cbx.test";
 
 const hostsStderr = (config: string) =>
   Effect.map(cli(["hosts", "--config", config]), ({ stderr }) => stderr);
@@ -136,11 +133,11 @@ layer(NodeServices.layer)((it) => {
         yield* write(path.join(dir, "laptop.token"), `${token}\n`);
         yield* write(
           config,
-          JSON.stringify({ url: secureUrl, token: "laptop.token" })
+          JSON.stringify({ url: serverUrl, token: "laptop.token" })
         );
 
         const { code } = yield* cli(["hosts", "--config", config], {
-          http: transport(new Map([[secureUrl, stub]])),
+          server: stub,
         });
 
         expect(code).toBe(0);
@@ -167,7 +164,7 @@ layer(NodeServices.layer)((it) => {
           ],
         ] as const) {
           yield* write(path.join(dir, file), text);
-          yield* write(config, JSON.stringify({ url: secureUrl, token: file }));
+          yield* write(config, JSON.stringify({ url: serverUrl, token: file }));
 
           expect(yield* hostsStderr(config)).toBe(
             `clankerbox: Invalid: token ${path.join(dir, file)} holds ${holds}, ${needs}`

@@ -1,14 +1,10 @@
 import { Duration, Effect, Schema, Stream } from "effect";
 
 import { endTimeout, replyTimeout } from "./api.ts";
-import { maxExecOptionsBytes, variable } from "./guest-options.ts";
+import { argument, maxExecOptionsBytes, variable } from "./guest-options.ts";
 import { frameMetadata } from "./session-http.ts";
 import { OperationInterrupted } from "./session.ts";
 import type { Operation, Session } from "./session.ts";
-
-const argument = Schema.String.check(
-  Schema.makeFilter((text: string) => !text.includes("\0"))
-);
 
 const metadata = Schema.Struct({
   argv: Schema.NonEmptyArray(argument),
