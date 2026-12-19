@@ -17,15 +17,17 @@ import type { MutationFlags } from "../command.ts";
 import {
   clientFlags,
   deleted,
-  requestFor,
   labelFilterFlag,
   labelFlag,
   labelled,
   machineArgument,
   mutationFlags,
   newId,
+  print,
   printList,
   printResource,
+  requestFlags,
+  requestFor,
   table,
   withClient,
 } from "../command.ts";
@@ -85,6 +87,11 @@ const resources = {
 
 const encodeOperation = Schema.encodeSync(MachineOperation);
 
+const warnNotReady = (json: boolean, machine: Machine) =>
+  !json && machine.state === "running" && machine.startup?._tag === "notReady"
+    ? Console.error(startupText(machine))
+    : Effect.void;
+
 const changing = <R>(
   flags: MutationFlags,
   call: (
@@ -98,13 +105,8 @@ const changing = <R>(
       Effect.gen(function* () {
         const op = yield* call(client, yield* requestFor(flags));
 
-        if (
-          !flags.json &&
-          op.status === "succeeded" &&
-          op.machine.state === "running" &&
-          op.machine.startup?._tag === "notReady"
-        ) {
-          yield* Console.error(startupText(op.machine));
+        if (op.status === "succeeded") {
+          yield* warnNotReady(flags.json, op.machine);
         }
 
         return op;
@@ -155,6 +157,37 @@ export const create = Command.make(
 ).pipe(
   Command.withDescription(
     `${actionsByName.createMachine.description} Prints the new ID.`
+  )
+);
+
+export const hold = Command.make(
+  "hold",
+  { ...requestFlags, env: envFlag, machine: machineArgument },
+  (flags) =>
+    withClient(flags, (client) =>
+      Effect.gen(function* () {
+        const env = yield* operationEnv(flags.env);
+        const requestId = yield* requestFor(flags);
+
+        return yield* client.withMachine(
+          { id: flags.machine, requestId, ...env },
+          (machine) =>
+            Effect.gen(function* () {
+              yield* warnNotReady(flags.json, machine);
+              yield* print(
+                flags.json,
+                () => encodeMachine(machine),
+                () => machine.id
+              );
+
+              return yield* Effect.never;
+            })
+        );
+      })
+    )
+).pipe(
+  Command.withDescription(
+    "Start the machine if needed, print its ID and hold it until Ctrl-C. Only a start has a request to look up."
   )
 );
 
