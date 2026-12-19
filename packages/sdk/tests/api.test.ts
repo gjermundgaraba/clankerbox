@@ -6,6 +6,7 @@ import {
   Http,
   Invalid,
   IpAddress,
+  OperationEnv,
   version,
   versionHeader,
 } from "../src/index.ts";
@@ -166,20 +167,49 @@ describe("api", () => {
     }
   });
 
-  it("a snapshot build refused for its setup doesn't carry the script in its message", async () => {
-    const marker = "setup-text-marker";
+  it("bad script and environment inputs are refused without their values on the wire", async () => {
+    const marker = "private-input";
+    expect(Schema.is(OperationEnv)(new Map([["TOKEN", marker]]))).toBe(false);
 
-    const answer = await post("createSnapshot", {
+    const stub = stubServer();
+
+    const request = {
+      requestId: "build",
       name: "web",
       source: { type: "snapshot", name: "parent" },
       cpu: 2,
       memoryMiB: 1024,
       diskGiB: 20,
-      setup: { timeoutSeconds: 0, script: `#!/bin/sh\necho ${marker}\n` },
-    });
+    };
 
-    expect(answer.status).toBe(400);
-    expect(answer.body).not.toContain(marker);
+    for (const input of [
+      { setup: { script: marker } },
+      { build: { script: marker, timeoutSeconds: 0 } },
+      { beforeSnapshot: { script: marker, timeoutSeconds: 0.5 } },
+      {
+        build: { script: marker, timeoutSeconds: Number.MAX_SAFE_INTEGER + 1 },
+      },
+      { build: { script: { "file.sh": marker } } },
+      { beforeSnapshot: { script: `${marker}\uD800` } },
+      { env: { CLANKERBOX_EXEC: marker } },
+      { env: { CLANKERBOX_ROOT: marker } },
+      { env: { "9BAD": marker } },
+      { env: { [`TOKEN=${marker}`]: null } },
+      { env: { TOKEN: `${marker}\0` } },
+      { env: { TOKEN: `${marker}\uD800` } },
+      { env: { TOKEN: [marker] } },
+    ] as const) {
+      const answer = await post(
+        "createSnapshot",
+        { ...request, ...input },
+        stub
+      );
+
+      expect(answer.status).toBe(400);
+      expect(answer.body).not.toContain(marker);
+    }
+
+    expect(stub.calls).toStrictEqual([]);
   });
 
   it("an IP address accepts bare IPv4 and IPv6 literals, not hostnames", () => {

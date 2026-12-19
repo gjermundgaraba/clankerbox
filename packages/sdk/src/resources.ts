@@ -387,16 +387,24 @@ export const SavedHooks = Schema.Struct({ savedHooks: Name });
 
 export type SavedHooks = typeof SavedHooks.Type;
 
+const isEnvironment = Schema.is(Schema.Record(Schema.String, argument));
+
 /** Passed only to the scripts or shutdown command for this operation. */
-export const OperationEnv = Schema.Record(Schema.String, argument).check(
-  Schema.makeFilter((env) =>
+export const OperationEnv = Schema.declare(
+  (env): env is Readonly<Record<string, string>> =>
+    isEnvironment(env) &&
+    (Object.getPrototypeOf(env) === null ||
+      Object.getPrototypeOf(env) === Object.prototype) &&
     Object.keys(env).every(
       (name) =>
         name !== "CLANKERBOX_ROOT" &&
         name !== "CLANKERBOX_EXEC" &&
         variable.test(name)
-    )
-  )
+    ),
+  {
+    message:
+      "expected environment names and Unicode string values without NUL; CLANKERBOX_EXEC and CLANKERBOX_ROOT are reserved",
+  }
 );
 
 export type OperationEnv = typeof OperationEnv.Type;

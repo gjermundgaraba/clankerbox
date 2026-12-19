@@ -85,7 +85,7 @@ export class NotBuilt extends Schema.TaggedError<
   { httpApiStatus: 412 }
 ) {}
 
-/** The create or setup of `machine` is still running. */
+/** The create or preparation of `machine` is still running. */
 export class NotMade extends Schema.TaggedError<
   NotMade,
   { readonly brand: unique symbol }

@@ -23,7 +23,7 @@ export const saveHooks = Command.make(
     ...requestFlags,
     file: Argument.String("file").pipe(
       Argument.withDescription(
-        `A YAML file named for the set, such as api.yaml. Set any of ${Object.keys(HookCommands.fields).join(", ")}, for example start: {argv: [service-up], timeoutSeconds: 30}. Use {} to clear the set.`
+        `A YAML file named for the set, such as api.yaml. Set any of ${Object.keys(HookCommands.fields).join(", ")}, for example beforeStop: {argv: [service-down], timeoutSeconds: 30}. Use {} to clear the set.`
       )
     ),
   },
@@ -54,7 +54,7 @@ export const getHooks = Command.make(
 
 export const hooks = Command.make("hooks").pipe(
   Command.withDescription(
-    "Save and inspect named hook sets. Machines select commands at boot but do not run them yet."
+    "Save and inspect named hook sets. Machines select shutdown commands at boot."
   ),
   Command.withSubcommands([saveHooks, getHooks])
 );

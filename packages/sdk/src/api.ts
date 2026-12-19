@@ -124,7 +124,7 @@ export const Http = ActionHttp.make(
       ...write,
       error: changing,
       description:
-        "Stop the machine and keep its disk. Processes may or may not survive a stop and start. Competing lifecycle changes are refused as Busy.",
+        "Stop the machine and keep its disk. If running, try this boot’s beforeStop command first. Processes may or may not survive a stop and start. Competing lifecycle changes are refused as Busy.",
       input: leaving,
       success: MachineOperation,
     }),
@@ -132,7 +132,7 @@ export const Http = ActionHttp.make(
       ...write,
       error: changing,
       description:
-        "Grow a machine without shrinking CPU, memory or disk. A running machine stops first, then starts again. Processes may be lost. A stopped machine stays stopped.",
+        "Grow a machine without shrinking CPU, memory or disk. A running machine tries beforeStop, stops, then starts again. Processes may be lost. A stopped machine stays stopped.",
       input: Schema.Struct({ ...ResizeRequest.fields, requestId: RequestId }),
       success: MachineOperation,
     }),
@@ -140,7 +140,7 @@ export const Http = ActionHttp.make(
       ...write,
       error: changing,
       description:
-        "Delete the machine and its disk. A competing lifecycle change returns Busy.",
+        "Delete the machine and its disk. If running, try this boot’s beforeDelete command first. A competing lifecycle change returns Busy.",
       input: leaving,
       success: MachineOperation,
     }),
@@ -148,7 +148,7 @@ export const Http = ActionHttp.make(
       ...write,
       error: creating,
       description:
-        "Build from an operator base or a named snapshot. Run build and beforeSnapshot if supplied on a private machine, then publish its stopped disk under the name only on success.",
+        "Build from an operator base or a named snapshot. On a private machine, run build then beforeSnapshot, skipping omitted steps. Publish its stopped disk under the name only on success.",
       input: Schema.Struct({ ...SnapshotRequest.fields, requestId: RequestId }),
       success: SnapshotOperation,
     }),

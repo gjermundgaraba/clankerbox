@@ -17,7 +17,11 @@ import {
   Unavailable,
   version,
 } from "../src/index.ts";
-import type { SnapshotRequest } from "../src/index.ts";
+import type {
+  ClankerboxError,
+  SnapshotRequest,
+  OperationResult,
+} from "../src/index.ts";
 import { elapsing, ticking } from "./clock.ts";
 import {
   machine,
@@ -67,13 +71,13 @@ const spec = { snapshot: "web", ...sizes };
 const webBuild: SnapshotRequest = {
   name: "web",
   source: { type: "base", name: "ubuntu", platform: "linux" },
-  setup: { script: "#!/bin/sh\n" },
+  build: { script: "#!/bin/sh\n" },
   ...sizes,
 };
 
 const scriptFailed = new ScriptFailed({
-  message: "setup exited 1",
-  script: "setup",
+  message: "preparation exited 1",
+  script: "preparation",
 });
 
 describe("client", () => {
@@ -277,6 +281,46 @@ describe("client", () => {
 
               expect(label._tag).toBe("Invalid");
               expect(label.message).toContain('"Bad Key"');
+            })
+          );
+
+          expect(stub.calls).toStrictEqual([]);
+        })
+    );
+
+    it.effect(
+      "no submission silently loses a build step or a private variable during encoding",
+      () =>
+        Effect.gen(function* () {
+          const stub = server();
+
+          yield* withClient(stub, (client) =>
+            Effect.gen(function* () {
+              const marker = "private-input";
+              const old = { ...webBuild, setup: { script: marker } };
+              const typo = { ...webBuild, beforeSnapShot: { script: marker } };
+              const extra = { script: marker, timeout: 30 };
+              const unexpected = { id: "dev", env: { TOKEN: marker } };
+              const misspelled = { id: "dev", evn: unexpected.env };
+
+              const calls: Array<
+                Effect.Effect<OperationResult | "absent", ClankerboxError>
+              > = [
+                client.createSnapshot(old),
+                client.createSnapshot(typo),
+                client.createSnapshot({ ...webBuild, build: extra }),
+                client.createSnapshot({ ...webBuild, beforeSnapshot: extra }),
+                client.startMachine(unexpected),
+                client.stopMachine(misspelled),
+                client.deleteMachine(misspelled),
+                client.resizeMachine({ ...misspelled, ...sizes }),
+              ];
+
+              for (const call of calls) {
+                const error = yield* Effect.flip(call);
+                expect(error._tag).toBe("Invalid");
+                expect(JSON.stringify(error)).not.toContain(marker);
+              }
             })
           );
 
@@ -832,11 +876,11 @@ describe("client", () => {
           );
 
           expect(error._tag).toBe("ScriptFailed");
-          expect(error.message).toBe("setup exited 1");
+          expect(error.message).toBe("preparation exited 1");
           expect(error).toMatchObject({
             action: "startMachine",
             id: "dev",
-            script: "setup",
+            script: "preparation",
           });
         })
     );

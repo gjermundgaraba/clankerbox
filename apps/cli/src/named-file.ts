@@ -44,21 +44,18 @@ export const namedFile = <A>(
       .pipe(Effect.mapError((error) => invalid(describeFileError(error))));
 
     const text = yield* Effect.try({
-      try: () =>
-        new TextDecoder("utf-8", { fatal: kind === "hook set" }).decode(bytes),
+      try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
       catch: () => invalid("invalid UTF-8"),
     });
 
     const parsed = yield* Effect.fromResult(Yaml.parse(text)).pipe(
-      Effect.mapError(({ message }) =>
-        invalid(kind === "snapshot" ? message : "invalid YAML")
-      )
+      Effect.mapError(() => invalid("invalid YAML"))
     );
 
     const fields = yield* decode(parsed).pipe(
       Effect.mapError((error) => invalid(describeIssues(error)))
     );
 
-    return { name, fields, invalid };
+    return { name, fields };
   });
 };

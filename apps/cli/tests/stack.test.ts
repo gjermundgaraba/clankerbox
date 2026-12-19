@@ -114,14 +114,14 @@ const machineCli = Effect.gen(function* () {
 
 const twoHosts = { hosts: [{ id: "alpha" }, { id: "beta" }] };
 
-const setupScript = `#!/bin/sh
+const buildScript = `#!/bin/sh
 set -eu
-echo set-up >"$CLANKERBOX_ROOT/setup-ran"
+echo set-up >"$CLANKERBOX_ROOT/build-ran"
 `;
 
-const setupRuns = (dir: string) =>
+const buildRuns = (dir: string) =>
   Effect.map(
-    read(path.join(dir, "setup-runs")),
+    read(path.join(dir, "build-runs")),
     (text) => text.trim().split("\n").length
   );
 
@@ -130,13 +130,13 @@ const countedSnapshot = (dir: string) =>
     const file = path.join(dir, "web.yaml");
 
     yield* write(
-      path.join(dir, "web-setup.sh"),
+      path.join(dir, "web-build.sh"),
       `#!/bin/sh
 set -eu
-echo ran >>"${path.join(dir, "setup-runs")}"
+echo ran >>"${path.join(dir, "build-runs")}"
 `
     );
-    yield* write(file, `${base}setup: web-setup.sh\n`);
+    yield* write(file, `${base}build: {script: web-build.sh}\n`);
 
     return file;
   });
@@ -509,31 +509,29 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect(
-    "a clone of a build whose setup succeeded holds what the setup did",
-    () =>
-      Effect.gen(function* () {
-        const { dir, hosts, run } = yield* setUp();
-        const script = path.join(dir, "setup.sh");
+  it.effect("a clone keeps the files written by the build", () =>
+    Effect.gen(function* () {
+      const { dir, hosts, run } = yield* setUp();
+      const script = path.join(dir, "build.sh");
 
-        const file = path.join(dir, "web.yaml");
+      const file = path.join(dir, "web.yaml");
 
-        yield* write(script, setupScript);
-        yield* write(file, `${base}setup: setup.sh\n`);
-        yield* run(["snapshot", "build", file]);
+      yield* write(script, buildScript);
+      yield* write(file, `${base}build: {script: build.sh}\n`);
+      yield* run(["snapshot", "build", file]);
 
-        const { stdout: id } = yield* run(create);
+      const { stdout: id } = yield* run(create);
 
-        const ran = yield* read(
-          path.join(hosts[0]?.fake.root(id) ?? "", "setup-ran")
-        );
+      const ran = yield* read(
+        path.join(hosts[0]?.fake.root(id) ?? "", "build-ran")
+      );
 
-        expect(ran).toBe("set-up\n");
-      })
+      expect(ran).toBe("set-up\n");
+    })
   );
 
   it.effect(
-    "a create from a snapshot, also at larger sizes, runs no setup",
+    "a create from a snapshot, also at larger sizes, does not repeat the build",
     () =>
       Effect.gen(function* () {
         const { dir, run } = yield* setUp();
@@ -552,7 +550,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           origin: { type: "snapshot", name: "web" },
           memoryMiB: 8192,
         });
-        expect(yield* setupRuns(dir)).toBe(1);
+        expect(yield* buildRuns(dir)).toBe(1);
       })
   );
 
@@ -583,7 +581,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             fake.calls.filter((call) => call.startsWith("create "))
           )
         ).toStrictEqual([]);
-        expect(yield* setupRuns(dir)).toBe(1);
+        expect(yield* buildRuns(dir)).toBe(1);
       })
   );
 

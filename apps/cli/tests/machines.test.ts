@@ -92,8 +92,8 @@ describe("machines", () => {
             state: "missing",
             phase: "failed",
             error: new ScriptFailed({
-              message: "setup exited 7",
-              script: "setup",
+              message: "preparation exited 7",
+              script: "preparation",
             }),
           });
 

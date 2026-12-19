@@ -6,6 +6,7 @@ import { Capacity, ScriptFailed } from "@gjermundgaraba/clankerbox-sdk";
 import { ticking } from "@gjermundgaraba/clankerbox-sdk/testing/clock";
 import {
   scratch,
+  write,
   writeBytes,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
@@ -22,6 +23,7 @@ import {
   decodeJsonError,
   serverIn,
   serverUrl,
+  sizes,
   create,
   writeConfig,
 } from "./support.ts";
@@ -69,6 +71,70 @@ describe("commands", () => {
               tag: "Invalid",
               file,
             });
+          }
+        })
+    );
+
+    it.effect(
+      "build and shutdown --env send only named local variables, never inline values",
+      () =>
+        Effect.gen(function* () {
+          const dir = yield* scratch;
+          const config = yield* writeConfig(dir);
+          const file = path.join(dir, "web.yaml");
+          yield* write(
+            file,
+            "source: {type: base, platform: linux, name: ubuntu}\ncpu: 2\nmemoryMiB: 2048\ndiskGiB: 10\n"
+          );
+          const stub = server({ machines: [machine("dev")] });
+          const sent: unknown[] = [];
+
+          const endpoint: StubServer = {
+            ...stub,
+            handler: async (request, context) => {
+              sent.push(await request.clone().json());
+
+              return await stub.handler(request, context);
+            },
+          };
+
+          const selected = { TOKEN: "private-marker=1", EMPTY: "" };
+
+          const run = (...args: string[]) =>
+            cli([...args, "--config", config, "--json", "--no-wait"], {
+              server: endpoint,
+              env: { ...selected, OTHER: "unselected" },
+            });
+
+          for (const command of [
+            ["snapshot", "build", file],
+            ["resize", "dev", ...sizes],
+            ["stop", "dev"],
+            ["delete", "dev"],
+          ]) {
+            for (const name of ["TOKEN=private-marker", "MISSING"]) {
+              const invalid = yield* run(...command, "--env", name);
+              expect(decodeJsonError(invalid.stdout).error.tag).toBe("Invalid");
+              expect(invalid.stdout + invalid.stderr).not.toContain(
+                "private-marker"
+              );
+            }
+
+            const accepted = yield* run(
+              ...command,
+              "--env",
+              "TOKEN",
+              "--env",
+              "EMPTY"
+            );
+
+            expect(accepted.code, accepted.stderr).toBe(0);
+            expect(accepted.stdout + accepted.stderr).not.toContain(
+              "private-marker"
+            );
+            expect(sent.splice(0)).toStrictEqual([
+              expect.objectContaining({ env: selected }),
+            ]);
           }
         })
     );
@@ -155,8 +221,8 @@ describe("commands", () => {
               phase: "failed",
               state: "missing",
               error: new ScriptFailed({
-                message: "setup exited 7",
-                script: "setup",
+                message: "preparation exited 7",
+                script: "preparation",
               }),
             },
           ]);
@@ -169,7 +235,7 @@ describe("commands", () => {
           expect(code).toBe(1);
           expect(decodeJsonError(stdout).error).toMatchObject({
             tag: "ScriptFailed",
-            message: "setup exited 7",
+            message: "preparation exited 7",
             action: "createMachine",
             id: "m-1",
             made: "m-1",

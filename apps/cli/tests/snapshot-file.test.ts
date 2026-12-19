@@ -2,13 +2,14 @@ import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { Invalid, readSetup } from "@gjermundgaraba/clankerbox-sdk";
+import { Invalid } from "@gjermundgaraba/clankerbox-sdk";
 import {
   mkdir,
   scratch,
   write,
+  writeBytes,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Effect } from "effect";
+import { Effect, FileSystem } from "effect";
 import { expect } from "vite-plus/test";
 
 import { readSnapshotFile } from "../src/snapshot-file.ts";
@@ -20,7 +21,6 @@ const fields = {
   cpu: "cpu: 3",
   memory: "memoryMiB: 3072",
   disk: "diskGiB: 30",
-  setup: "setup: gg-linux-dev",
 };
 
 const yaml = (lines: Record<string, string>) =>
@@ -29,12 +29,6 @@ const yaml = (lines: Record<string, string>) =>
 const written = (name: string, contents: string) =>
   Effect.gen(function* () {
     const dir = yield* scratch;
-    const recipe = path.join(dir, "gg-linux-dev");
-
-    yield* mkdir(recipe);
-    yield* write(path.join(recipe, "setup.sh"), script);
-    yield* mkdir(path.join(dir, "empty"));
-
     const file = path.join(dir, name);
 
     yield* write(file, contents);
@@ -44,10 +38,10 @@ const written = (name: string, contents: string) =>
 
 const refusal = (name: string, contents: string) =>
   Effect.gen(function* () {
-    const { dir, file } = yield* written(name, contents);
+    const { file } = yield* written(name, contents);
     const error = yield* Effect.flip(readSnapshotFile(file));
 
-    return { dir, file, error };
+    return { file, error };
   });
 
 const fileRefusals = [
@@ -58,23 +52,31 @@ const fileRefusals = [
     message: "cpu: missing",
   },
   {
-    case: "an unknown key",
+    case: "the old setup field",
     name: "web.yaml",
-    contents: yaml({ ...fields, typo: "setup_timeout: 15m" }),
-    message: "setup_timeout: not a known field",
+    contents: yaml({ ...fields, setup: "setup: ./install.sh" }),
+    message: "setup: not a known field",
   },
   {
-    case: "a timeout without setup",
+    case: "the old timeout",
     name: "web.yaml",
-    contents: yaml({ ...fields, setup: "setupTimeout: 15m" }),
-    message: "setupTimeout requires setup",
+    contents: yaml({ ...fields, setupTimeout: "setupTimeout: 15m" }),
+    message: "setupTimeout: not a known field",
   },
   {
-    case: "a duration it can't read",
+    case: "a typo in a build step",
     name: "web.yaml",
-    contents: yaml({ ...fields, setupTimeout: "setupTimeout: soon" }),
-    message:
-      'setupTimeout "soon" isn\'t a duration: write it in d, h, m and s, such as 90s or 1h30m',
+    contents: yaml({
+      ...fields,
+      build: "build: {script: build.sh, timeout: 60}",
+    }),
+    message: "build.timeout: not a known field",
+  },
+  {
+    case: "environment values in YAML",
+    name: "web.yaml",
+    contents: yaml({ ...fields, env: "env: {TOKEN: private-marker}" }),
+    message: "env: not a known field",
   },
   {
     case: "a stem that isn't a name",
@@ -92,8 +94,8 @@ const fileRefusals = [
   {
     case: "broken YAML",
     name: "web.yaml",
-    contents: "base: ubuntu\n\tcpu: 8\n",
-    message: "Tabs cannot be used for YAML indentation at line 2",
+    contents: "env: !private-marker\n",
+    message: "invalid YAML",
   },
   {
     case: "YAML that isn't a mapping",
@@ -103,55 +105,23 @@ const fileRefusals = [
   },
 ];
 
-const setupRefusals = [
-  {
-    case: "a setup path that isn't there",
-    setup: "missing",
-    message: (setup: string) =>
-      `couldn't read setup ${setup}: no such file or directory`,
-  },
-  {
-    case: "a recipe directory without setup.sh",
-    setup: "empty",
-    message: (setup: string) => `recipe ${setup} has no setup.sh`,
-  },
-];
-
 layer(NodeServices.layer)((it) => {
   it.effect(
-    "a file builds the snapshot its stem names, from its base and sizes, with its setup read against its directory",
-    () =>
-      Effect.gen(function* () {
-        const { dir, file } = yield* written(
-          "gg-linux-dev.yaml",
-          yaml({ ...fields, setupTimeout: "setupTimeout: 15m" })
-        );
-
-        expect(yield* readSnapshotFile(file)).toStrictEqual({
-          name: "gg-linux-dev",
-          source: { type: "base", platform: "linux", name: "ubuntu" },
-          cpu: 3,
-          memoryMiB: 3072,
-          diskGiB: 30,
-          setup: {
-            script: yield* readSetup(path.join(dir, "gg-linux-dev")),
-            timeoutSeconds: 900,
-          },
-        });
-      })
-  );
-
-  it.effect(
-    "a .yml file naming a script, with no setupTimeout, sends no timeout",
+    "a named snapshot reads both scripts relative to its file and sends only the supplied timeout",
     () =>
       Effect.gen(function* () {
         const { dir, file } = yield* written(
           "web.yml",
-          yaml({ ...fields, setup: "setup: scripts/web.sh" })
+          yaml({
+            ...fields,
+            build: "build: {script: scripts/build.sh, timeoutSeconds: 900}",
+            beforeSnapshot: "beforeSnapshot: {script: ./finish.sh}",
+          })
         );
 
         yield* mkdir(path.join(dir, "scripts"));
-        yield* write(path.join(dir, "scripts", "web.sh"), script);
+        yield* write(path.join(dir, "scripts", "build.sh"), script);
+        yield* write(path.join(dir, "finish.sh"), "sync");
 
         expect(yield* readSnapshotFile(file)).toStrictEqual({
           name: "web",
@@ -159,7 +129,8 @@ layer(NodeServices.layer)((it) => {
           cpu: 3,
           memoryMiB: 3072,
           diskGiB: 30,
-          setup: { script },
+          build: { script, timeoutSeconds: 900 },
+          beforeSnapshot: { script: "sync" },
         });
       })
   );
@@ -189,20 +160,26 @@ layer(NodeServices.layer)((it) => {
     })
   );
 
-  for (const { case: what, setup, message } of setupRefusals) {
-    it.effect(`${what} is Invalid with the setup's path`, () =>
+  it.effect(
+    "only a UTF-8 script file is accepted, not a directory with setup.sh",
+    () =>
       Effect.gen(function* () {
-        const { dir, error } = yield* refusal(
+        const { dir, file } = yield* written(
           "web.yaml",
-          yaml({ ...fields, setup: `setup: ${setup}` })
+          yaml({ ...fields, build: "build: {script: install}" })
         );
 
-        const resolved = path.join(dir, setup);
+        const target = path.join(dir, "install");
+        const refused = Effect.flip(readSnapshotFile(file));
 
-        expect(error).toStrictEqual(
-          new Invalid({ message: message(resolved), file: resolved })
-        );
+        expect(yield* refused).toMatchObject({ file: target, _tag: "Invalid" });
+        yield* writeBytes(target, new Uint8Array([255]));
+        expect(yield* refused).toMatchObject({ file: target, _tag: "Invalid" });
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.remove(target);
+        yield* mkdir(target);
+        yield* write(path.join(target, "setup.sh"), script);
+        expect(yield* refused).toMatchObject({ file: target, _tag: "Invalid" });
       })
-    );
-  }
+  );
 });

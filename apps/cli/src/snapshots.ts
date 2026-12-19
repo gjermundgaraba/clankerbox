@@ -18,6 +18,7 @@ import {
   table,
   withClient,
 } from "./command.ts";
+import { envFlag, operationEnv } from "./environment.ts";
 import { resourceColumns } from "./resources.ts";
 import { readSnapshotFile } from "./snapshot-file.ts";
 
@@ -43,9 +44,10 @@ export const createSnapshot = Command.make(
   "build",
   {
     ...mutationFlags,
+    env: envFlag,
     file: Argument.String("file").pipe(
       Argument.withDescription(
-        "A YAML file named for the snapshot, such as web.yaml. Set source (for example, {type: base, platform: linux, name: ubuntu} or {type: snapshot, name: web}), cpu, memoryMiB and diskGiB. Optional setup names a script or recipe directory relative to the file. Limit it with setupTimeout, such as 5m."
+        "A YAML file named for the snapshot, such as web.yaml. Set source (for example, {type: base, platform: linux, name: ubuntu} or {type: snapshot, name: web}), cpu, memoryMiB and diskGiB. Optional build and beforeSnapshot each name one script relative to the file, e.g. build: {script: ./install.sh, timeoutSeconds: 900}. Each timeout defaults to 600 seconds."
       )
     ),
   },
@@ -55,9 +57,14 @@ export const createSnapshot = Command.make(
         Effect.gen(function* () {
           const request = yield* readSnapshotFile(flags.file);
 
+          const env = yield* operationEnv(flags.env);
           const requestId = yield* requestFor(flags);
 
-          return yield* client.createSnapshot({ ...request, requestId });
+          return yield* client.createSnapshot({
+            ...request,
+            ...env,
+            requestId,
+          });
         }),
       encode: encodeOperation,
       text: newId,

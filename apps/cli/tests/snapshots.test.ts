@@ -27,16 +27,14 @@ const home = (dir: string, name: string, url: string) =>
   });
 
 const webFile = (cpu: number) =>
-  `source: {type: base, name: ubuntu, platform: linux}\ncpu: ${cpu}\nmemoryMiB: 4096\ndiskGiB: 80\nsetupTimeout: 90s\nsetup: ../recipes/web\n`;
+  `source: {type: base, name: ubuntu, platform: linux}\ncpu: ${cpu}\nmemoryMiB: 4096\ndiskGiB: 80\nbeforeSnapshot: {script: ../finish.sh, timeoutSeconds: 90}\n`;
 
 const writeSnapshot = (dir: string, contents: string) =>
   Effect.gen(function* () {
-    const recipe = path.join(dir, "recipes", "web");
     const file = path.join(dir, "snapshots", "web.yaml");
 
-    yield* mkdir(recipe);
     yield* mkdir(path.dirname(file));
-    yield* write(path.join(recipe, "setup.sh"), "#!/bin/sh\nexit 0\n");
+    yield* write(path.join(dir, "finish.sh"), "#!/bin/sh\nexit 0\n");
     yield* write(file, contents);
 
     return file;
@@ -74,7 +72,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         yield* write(
-          path.join(dir, "recipes", "web", "setup.sh"),
+          path.join(dir, "finish.sh"),
           "#!/bin/sh\necho secret-marker >&2\nexit 7\n"
         );
 
@@ -83,7 +81,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "build",
           file,
           "--request-id",
-          "bad-setup",
+          "bad-finish",
           "--json",
         ]);
 
@@ -91,13 +89,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(failed.stdout + failed.stderr).not.toContain("secret-marker");
         expect(decodeJsonError(failed.stdout).error).toMatchObject({
           action: "createSnapshot",
-          requestId: "bad-setup",
+          requestId: "bad-finish",
+          tag: "ScriptFailed",
+          script: "beforeSnapshot",
+          reason: { _tag: "exit", status: 7 },
         });
 
         const failedOp = yield* run([
           "operation",
           "lookup",
-          "bad-setup",
+          "bad-finish",
           "--json",
         ]);
 
@@ -108,7 +109,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const detail = yield* run(["operation", "get", known.id, "--json"]);
         expect(JSON.parse(detail.stdout)).toMatchObject({
           status: "failed",
-          step: "setup",
+          step: "beforeSnapshot",
         });
 
         const original = yield* run([

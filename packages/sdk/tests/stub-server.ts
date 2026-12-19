@@ -548,7 +548,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
         "machine.stop",
         accepted("stop", requestId, asked(id, "stopped"))
       ),
-    resizeMachine: ({ id, requestId, ...sizes }) =>
+    resizeMachine: ({ id, requestId, env: _env, ...sizes }) =>
       recording(
         "resizeMachine",
         "machine.resize",
