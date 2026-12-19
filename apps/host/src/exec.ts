@@ -1,29 +1,36 @@
 import {
   endTimeout,
   GuestUnavailable,
-  Internal,
+  scriptFailed,
   ScriptFailed,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { Duration, Effect, Exit, Option, Stream } from "effect";
+import type { BuildStep, OperationEnv } from "@gjermundgaraba/clankerbox-sdk";
+import { Duration, Effect, Exit, Option, References, Stream } from "effect";
 import type { Scope } from "effect";
 import { Hex } from "effect/encoding";
 
-import { lastLines, timeoutFail } from "./runtime.ts";
+import { lastLines } from "./runtime.ts";
 import type { Execution, Target, RuntimeError } from "./runtime.ts";
 
 export type GuestError = RuntimeError | GuestUnavailable;
 
-export interface Invocation {
+interface Invocation {
   readonly argv: readonly [string, ...string[]];
-  readonly stdin?: string | undefined;
+  readonly stdin?: string;
 }
 
+type Command = { readonly env?: OperationEnv | undefined } & (
+  | { readonly script: string; readonly user: string }
+  | Invocation
+);
+
 export type Launcher =
-  | (Invocation & {
+  | {
+      readonly input: Command;
       readonly mark: string;
       readonly leaving: boolean;
       readonly beforeDispatch: Effect.Effect<void>;
-    })
+    }
   | { readonly end: string };
 
 export interface GuestRuntime {
@@ -59,178 +66,148 @@ const tail = () => {
   };
 };
 
-const drain = Effect.fnUntraced(function* (
-  runtime: GuestRuntime,
-  machine: Target,
-  command: Launcher,
-  output: ReturnType<typeof tail>
-) {
-  const execution = yield* runtime.exec(machine, command);
+const drain = Effect.fnUntraced(
+  function* (
+    runtime: GuestRuntime,
+    machine: Target,
+    command: Launcher,
+    output?: ReturnType<typeof tail>
+  ) {
+    const execution = yield* runtime.exec(machine, command);
 
-  return yield* Effect.zipWith(
-    execution.exitCode,
-    Stream.runForEach(execution.output, output.push),
-    (code) => code,
-    { concurrent: true }
-  );
-});
+    return yield* Effect.zipWith(
+      execution.exitCode,
+      output === undefined
+        ? Stream.runDrain(execution.output)
+        : Stream.runForEach(execution.output, output.push),
+      (code) => code,
+      { concurrent: true }
+    );
+  },
+  Effect.withTracerEnabled(false),
+  Effect.provideService(References.CurrentLoggers, new Set())
+);
 
 const end = Effect.fnUntraced(function* (
   runtime: GuestRuntime,
   machine: Target,
-  mark: string
+  mark: string,
+  script: string
 ) {
-  const output = tail();
-
-  const code = yield* drain(runtime, machine, { end: mark }, output).pipe(
+  const ended = yield* drain(runtime, machine, { end: mark }).pipe(
     Effect.scoped,
-    timeoutFail(
-      endTimeout,
-      () =>
-        new Internal({
-          message: `the end didn't finish within ${Duration.format(endTimeout)}`,
-        })
-    )
+    Effect.timeout(endTimeout),
+    Effect.exit
   );
 
-  if (code !== 0) {
-    const text = lastLines(output.text());
-
-    return yield* new Internal({
-      message:
-        text === ""
-          ? `the end exited ${code} and printed nothing`
-          : `the end exited ${code}: ${text}`,
-    });
+  if (Exit.isFailure(ended) || ended.value !== 0) {
+    yield* Effect.logWarning(
+      `${machine.name}: could not confirm cleanup of ${script}; it may still run in the guest`
+    );
   }
 });
 
-const endedBy = (
-  exit: Exit.Exit<unknown, unknown>,
-  timeout: Duration.Duration
-) => {
-  if (Exit.isSuccess(exit)) {
-    return `past its ${Duration.format(timeout)} limit`;
-  }
+type Script = BuildStep | "beforeStop" | "beforeDelete";
 
-  return Exit.hasInterrupts(exit)
-    ? "whose request ended before its exit code"
-    : "whose runtime failed before its exit code";
-};
-
-type Ending =
-  | { readonly _tag: "exited"; readonly code: number }
-  | { readonly _tag: "cut" }
-  | { readonly _tag: "unended"; readonly why: string };
-
-export const ran = Effect.fnUntraced(function* (
+const launch = (
   runtime: GuestRuntime,
   machine: Target,
-  invocation: Invocation,
+  input: Command,
   timeout: Duration.Duration,
-  script: "setup" | "preparation" | "leave",
-  onFailure: Effect.Effect<unknown> = Effect.void
-) {
-  const output = tail();
-
+  script: Script | "preparation",
+  output?: ReturnType<typeof tail>
+) => {
   const mark = Hex.encode(
     globalThis.crypto.getRandomValues(new Uint8Array(16))
   );
 
   let dispatched = false;
-  let unended: string | undefined;
 
   const command = {
-    ...invocation,
+    input,
     mark,
-    leaving: script === "leave",
+    leaving: script === "beforeStop" || script === "beforeDelete",
     beforeDispatch: Effect.sync(() => {
       dispatched = true;
     }),
   };
 
-  const code = yield* drain(runtime, machine, command, output).pipe(
+  const work = drain(runtime, machine, command, output).pipe(
     Effect.timeoutOption(timeout),
     Effect.onExit((exit) =>
-      !dispatched || (Exit.isSuccess(exit) && Option.isSome(exit.value))
-        ? Effect.void
-        : end(runtime, machine, mark).pipe(
-            Effect.catch((error) => {
-              unended = error.message;
-
-              return Effect.logWarning(
-                `couldn't end in ${machine.name} the command of an exec ${endedBy(exit, timeout)}, which may still run there${script === "setup" ? "" : `: ${error.message}`}`
-              );
-            })
-          )
-    ),
-    Effect.scoped,
-    Effect.onExit((exit) =>
-      dispatched && !(Exit.isSuccess(exit) && Option.contains(exit.value, 0))
-        ? Effect.asVoid(onFailure)
+      dispatched && (Exit.isFailure(exit) || Option.isNone(exit.value))
+        ? end(runtime, machine, mark, script)
         : Effect.void
+    ),
+    Effect.scoped
+  );
+
+  return { work, dispatched: () => dispatched };
+};
+
+export const runPrivate = Effect.fnUntraced(function* (
+  runtime: GuestRuntime,
+  machine: Target,
+  script: Script,
+  input: Command,
+  timeoutSeconds: number
+): Effect.fn.Return<void, ScriptFailed> {
+  const { work, dispatched } = launch(
+    runtime,
+    machine,
+    input,
+    Duration.seconds(timeoutSeconds),
+    script
+  );
+
+  const code = yield* work.pipe(
+    Effect.catchCause(() =>
+      Effect.fail(
+        scriptFailed(script, { _tag: dispatched() ? "unconfirmed" : "refused" })
+      )
     )
   );
 
-  if (!dispatched && script !== "leave" && Option.isNone(code)) {
-    return yield* new GuestUnavailable({ reason: "not-ready" });
+  if (Option.isNone(code)) {
+    return yield* scriptFailed(script, { _tag: "deadline", timeoutSeconds });
   }
 
-  const ending = Option.match(code, {
-    onSome: (value): Ending => ({ _tag: "exited", code: value }),
-    onNone: (): Ending =>
-      unended === undefined
-        ? { _tag: "cut" }
-        : { _tag: "unended", why: unended },
-  });
-
-  return { ending, output: output.text() };
+  if (code.value !== 0) {
+    return yield* scriptFailed(script, { _tag: "exit", status: code.value });
+  }
 });
 
 export const runInGuest = Effect.fnUntraced(function* (
   runtime: GuestRuntime,
-  script: "setup" | "preparation",
   machine: Target,
   invocation: Invocation,
-  timeout: Duration.Duration,
-  onFailure?: Effect.Effect<unknown>
+  timeout: Duration.Duration
 ) {
-  const { ending, output } = yield* ran(
+  const output = tail();
+
+  const { work, dispatched } = launch(
     runtime,
     machine,
     invocation,
     timeout,
-    script,
-    onFailure
-  ).pipe(
-    Effect.mapError((error) =>
-      script === "setup" && error._tag !== "GuestUnavailable"
-        ? new Internal({ message: "setup could not finish in the guest" })
-        : error
-    )
+    "preparation",
+    output
   );
 
-  const details =
-    script === "setup" ? "" : `; its last output:\n${lastLines(output)}`;
+  const code = yield* work;
 
-  if (ending._tag === "exited") {
-    if (ending.code === 0) {
-      return;
-    }
-
-    return yield* new ScriptFailed({
-      message: `${script} exited ${ending.code}${details}`,
-      script,
-    });
+  if (!dispatched() && Option.isNone(code)) {
+    return yield* new GuestUnavailable({ reason: "not-ready" });
   }
 
-  const warning =
-    ending._tag === "unended"
-      ? ` and couldn't then be ended, so it may still run in the guest${script === "setup" ? "" : `: ${ending.why}`}`
-      : "";
+  if (!Option.contains(code, 0)) {
+    const reason = Option.isNone(code)
+      ? `ran past its ${Duration.format(timeout)} timeout`
+      : `exited ${code.value}`;
 
-  return yield* new ScriptFailed({
-    message: `${script} ran past its ${Duration.format(timeout)} timeout${warning}${details}`,
-    script,
-  });
+    return yield* new ScriptFailed({
+      script: "preparation",
+      message: `preparation ${reason}; its last output:\n${lastLines(output.text())}`,
+    });
+  }
 });

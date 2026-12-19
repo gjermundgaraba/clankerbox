@@ -74,7 +74,7 @@ These are the project's own hard boundaries: reasons to keep handling for a corn
 - **A machine request's answer is true under any interleaving.** A crash, restart, partition or late delivery must never make the control plane report a machine state it doesn't have, so the charts, the store's write and the operations stay as `verify-machine-answers` checks them.
 - **A delete answers for its instance for good.** A deleted instance that comes back keeps billing and holds a user's data, so it is deleted again and never made again.
 - **Nothing ambiguous is run twice.** A make or step whose answer was lost may have run, so it is found by ID, never sent as new, and a create moves to the next host only on an answer that says it didn't run.
-- **Setup scripts are never stored or logged.** They may carry secrets.
+- **Build scripts and caller environment values are never stored or logged.** They may carry secrets.
 
 ## Standing rules
 
@@ -96,6 +96,7 @@ Each rule below came from review findings that repeated across PRs. Add a row wh
 
 | Rule | Enforced by |
 | --- | --- |
+| A loop or host step that outlives a request must not inherit its context. Clearing log fields still retains the request body. | `apps/server/tests/driver.test.ts` and `apps/host/tests/composition/routes.test.ts` check the running fiber. |
 
 ## Boundaries
 
@@ -213,13 +214,13 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   begins the operation, and a lease that refuses leaves that write undone. They
   survive a restart, as the steps they guard do.
 - **A cut command is ended in its guest.** A session can disappear with the
-  host, so the guest supervises ordinary commands. Setup and hooks belong to
+  host, so the guest supervises ordinary commands. Build scripts and hooks belong to
   the host, which can still ask the verified guest to end them over a separate
   connection. Both use the same launcher and cleanup script. Close sessions
   and wait for cleanup before leave hooks; warn if it cannot be confirmed.
-- **Setup scripts stay in memory, on both sides.** They may carry secrets,
-  so never store or log them. A builder make that loses its setup before
-  reaching its host must be undone, not sent without it.
+- **Build scripts and caller environment values stay in memory, on both sides.** They may carry secrets,
+  so never store or log them. A builder make that loses its inputs before
+  reaching its host must be undone, not sent without them.
 - **Nothing ambiguous moves a create.** Only a `Capacity` failure moves a
   create to the next host.
 - **Shell comments.** Lint doesn't read the recipes' shell scripts; a comment

@@ -1,133 +1,13 @@
-import { Effect, FileSystem, Option, Predicate, Redacted } from "effect";
-import type { PlatformError } from "effect";
-import { Base64 } from "effect/encoding";
+import { Effect, FileSystem, Redacted, Schema } from "effect";
 
 import { describeFileError } from "./describe.ts";
 import { Invalid } from "./errors.ts";
-import { secretKind, tokenPrefix } from "./resources.ts";
+import { BuildScript, secretKind, tokenPrefix } from "./resources.ts";
 import type { TokenKind } from "./resources.ts";
 
-const lineLength = 76;
+const validScript = Schema.is(BuildScript.fields.script);
 
-const terminator = "CLANKERBOX_RECIPE";
-
-const wrap = (base64: string): string => {
-  const lines: string[] = [];
-
-  for (let at = 0; at < base64.length; at += lineLength) {
-    lines.push(base64.slice(at, at + lineLength));
-  }
-
-  return lines.join("\n");
-};
-
-const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
-
-const argument = (entry: string): string => quote(`./${entry}`);
-
-const executable = 0o111;
-
-const selfExtracting = (steps: readonly string[]): string =>
-  [
-    "#!/bin/sh",
-    "set -eu",
-    "recipe=$(mktemp -d /var/tmp/clankerbox-recipe.XXXXXX)",
-    `trap 'rm -rf "$recipe"' EXIT`,
-    "trap 'exit 1' HUP INT TERM",
-    'cd "$recipe"',
-    ...steps,
-    "chmod +x setup.sh",
-    "./setup.sh",
-    "",
-  ].join("\n");
-
-/**
- * Packs a recipe directory, a `setup.sh` and the files it needs, into one self-extracting script.
- * Symlinks are recreated as they are and never walked into. The same files always pack into the
- * same script.
- */
-export const packRecipe = (
-  directory: string
-): Effect.Effect<string, Invalid, FileSystem.FileSystem> =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-
-    const noSetup = new Invalid({
-      message: `recipe ${directory} has no setup.sh`,
-      file: directory,
-    });
-
-    const setup = yield* fs
-      .stat(`${directory}/setup.sh`)
-      .pipe(
-        Effect.mapError((error) =>
-          Predicate.isTagged(error.reason, "NotFound") ? noSetup : error
-        )
-      );
-
-    if (setup.type !== "File") {
-      return yield* noSetup;
-    }
-
-    const steps: string[] = [];
-
-    const walk = (
-      under: string
-    ): Effect.Effect<void, Invalid | PlatformError.PlatformError> =>
-      Effect.gen(function* () {
-        const names = yield* fs.readDirectory(
-          under === "" ? directory : `${directory}/${under}`
-        );
-
-        for (const name of names.toSorted()) {
-          const entry = under === "" ? name : `${under}/${name}`;
-          const path = `${directory}/${entry}`;
-          const link = yield* Effect.option(fs.readLink(path));
-
-          if (Option.isSome(link)) {
-            steps.push(`ln -s -- ${quote(link.value)} ${argument(entry)}`);
-            continue;
-          }
-
-          const info = yield* fs.stat(path);
-
-          if (info.type === "Directory") {
-            steps.push(`mkdir ${argument(entry)}`);
-            yield* walk(entry);
-          } else if (info.type === "File") {
-            steps.push(
-              `base64 -d >${argument(entry)} <<'${terminator}'`,
-              wrap(Base64.encode(yield* fs.readFile(path))),
-              terminator
-            );
-
-            if ((info.mode & executable) !== 0) {
-              steps.push(`chmod +x ${argument(entry)}`);
-            }
-          } else {
-            return yield* new Invalid({
-              message: `recipe ${directory} holds ${entry}, a ${info.type}: a recipe packs only files, directories and symlinks`,
-              file: path,
-            });
-          }
-        }
-      });
-
-    yield* walk("");
-
-    return selfExtracting(steps);
-  }).pipe(
-    Effect.catchTag("PlatformError", (error) =>
-      Effect.fail(
-        new Invalid({
-          message: `couldn't pack recipe ${directory}: ${describeFileError(error)}`,
-          file: directory,
-        })
-      )
-    )
-  );
-
-/** A script file's text, or a recipe directory packed into one script. */
+/** Read one UTF-8 script from a regular file. */
 export const readSetup = (
   path: string
 ): Effect.Effect<string, Invalid, FileSystem.FileSystem> =>
@@ -135,16 +15,35 @@ export const readSetup = (
     const fs = yield* FileSystem.FileSystem;
     const info = yield* fs.stat(path);
 
-    if (info.type === "Directory") {
-      return yield* packRecipe(path);
+    if (info.type !== "File") {
+      return yield* new Invalid({
+        file: path,
+        message: `expected a regular script file at ${path}`,
+      });
     }
 
-    return yield* fs.readFileString(path);
+    const bytes = yield* fs.readFile(path);
+
+    const invalid = new Invalid({
+      file: path,
+      message: `script ${path} must be UTF-8 text without NUL`,
+    });
+
+    const script = yield* Effect.try({
+      try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      catch: () => invalid,
+    });
+
+    if (!validScript(script)) {
+      return yield* invalid;
+    }
+
+    return script;
   }).pipe(
     Effect.catchTag("PlatformError", (error) =>
       Effect.fail(
         new Invalid({
-          message: `couldn't read setup ${path}: ${describeFileError(error)}`,
+          message: `couldn't read script ${path}: ${describeFileError(error)}`,
           file: path,
         })
       )

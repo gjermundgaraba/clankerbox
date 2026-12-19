@@ -28,30 +28,8 @@ export const chmod = (path: string, mode: number) =>
 export const symlink = (target: string, path: string) =>
   Effect.flatMap(FileSystem.FileSystem, (fs) => fs.symlink(target, path));
 
-export const utimes = (path: string, time: Date) =>
-  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.utimes(path, time, time));
-
 export const exists = (path: string) =>
   Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(path));
-
-export const exitOf = (
-  command: string,
-  args: readonly string[],
-  options?: ChildProcess.CommandOptions
-) =>
-  Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-
-    const handle = yield* spawner.spawn(
-      ChildProcess.make(command, args, {
-        stdout: "ignore",
-        stderr: "ignore",
-        ...options,
-      })
-    );
-
-    return yield* handle.exitCode;
-  });
 
 export const outputOf = (
   command: string,

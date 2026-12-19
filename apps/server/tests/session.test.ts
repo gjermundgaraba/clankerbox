@@ -102,6 +102,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const link = yield* connect;
 
         for (const forged of [
+          { argv: [], scriptBytes: 0 },
           { argv: ["true"], env: { CLANKERBOX_EXEC: "substitute" } },
           { argv: ["echo", "a\0b"] },
           { argv: ["true"], user: "ad\0min" },

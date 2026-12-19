@@ -1,4 +1,4 @@
-use crate::command::{self, MARK, Options};
+use crate::command::{self, MARK};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -57,7 +57,7 @@ pub fn start() -> io::Result<(Child, UnixStream)> {
 }
 
 pub fn launch(fd: OwnedFd) -> io::Result<()> {
-    let reason = Options::read().map_or("invalid", |options| command::launch(options, None));
+    let reason = command::launch();
     File::from(fd).write_all(reason.as_bytes())
 }
 

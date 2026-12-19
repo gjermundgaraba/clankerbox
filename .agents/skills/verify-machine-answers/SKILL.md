@@ -22,7 +22,7 @@ late VM, by the tombstone its delete left.
 
 **Harm.** A user or agent told that a machine is stopped while it runs (or the
 reverse) acts on a lie. A create that a crash left half done must neither leak
-a VM nor run its setup twice.
+a VM nor run its scripts twice.
 
 **Why tests can't settle it.** The row, the operation and the VM live in three
 places and change at different moments. A control plane can die between
@@ -134,8 +134,8 @@ A pass covers this scope, and only it:
 - **The first make is recorded with the machine.** `Create` takes the chart's
   first read and assigns a step in the same write. A host restart between
   placement and commit is covered by restarting it before delivery.
-- **A crash can lose a make's input.** A builder whose setup was only in the
-  control plane's memory cannot be sent after a crash. A working machine can
+- **A crash can lose a make's input.** A builder that needs scripts or
+  environment values lost in a control plane crash cannot be sent after it. A working machine can
   still use its pinned snapshot. `Crash` checks both, and once the input is
   lost a restart cannot bring it back.
 - **The runtime changes the VM only in steps**, each change atomic. A step cut
@@ -189,8 +189,10 @@ A pass says nothing of these, which rest on tests or on nothing:
   and its fairness answers every request.
 - **Drift and a late make only on `Drifting.cfg`,** without a crash, a
   partition or a lost delivery, and each at most once.
-- **The host's own rules beyond the fence:** the RAM budget, a hook, a
-  guest's preparation, and what a runtime does to a VM inside a step.
+- **The host's own rules beyond the fence:** the RAM budget, guest preparation and
+  what a runtime does to a VM inside a step. `OnceOnly` counts operations,
+  not hooks. Tests cover a fresh VM operation after a lost report: it must
+  not repeat the hook that an earlier operation may have run.
 
 ## Coverage and sync
 
@@ -211,7 +213,7 @@ Each model part stands for this code:
 | `HostStep`, `HostFail`           | `apps/host/src/operations.ts` `perform`, and `made` for a make, which may report it prepared |
 | `HostCancel`                     | `apps/host/src/operations.ts` `cancel`, `ended`                            |
 | `HostRestart`                    | a new process: `Operations.boot`, empty `entries` and `scopes`             |
-| `Crash`, `Revive`                | a new process: the store stays, `creates` goes; `machines.ts` start-up     |
+| `Crash`, `Revive`                | a new process: the database stays, private inputs go; `machines.ts` start-up     |
 | `Drift`                          | a provider stopping a machine unasked; the fake runtime's `drift` hook     |
 | `LandLate`                       | a provider making a machine whose answer was lost; the fake's `landLate` hook |
 | `hostKeepsTombstone`, `AdapterTombstoneSweep` | boat's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/boat/tombstones.ts` `bury`, `refuse` and its sweep |
@@ -232,7 +234,7 @@ doesn't move it.
    replay the order against the real code.
 3. **A real bug** is an order the code allows. Report it in the code's words,
    for example: "the control plane records a make, dies, comes back with no
-   setup; the host never had it; the row must be undone, and the remove's higher
+   script; the host never had it; the row must be undone, and the remove's higher
    sequence must fence a late delivery". Don't weaken the invariant or the model
    to make it pass, and don't change product code unless asked.
 4. **A modeling error** is a step the code can't take. Fix that action and say

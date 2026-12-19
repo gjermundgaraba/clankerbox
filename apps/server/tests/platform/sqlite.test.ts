@@ -689,7 +689,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  for (const id of [0, 0x63_62_78_7c]) {
+  for (const id of [0, 0x63_62_78_7d]) {
     it.effect(
       `a database with application ID ${id} is refused without erasing it`,
       () =>
@@ -1016,16 +1016,51 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a begin writes its row with the lease, and neither when it is refused, and a write that fails takes the lease back",
+    "a refused or rolled-back step takes neither the lease nor the hook attempt",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
+        const hooks = "api";
+        const beforeStop = { argv: ["cleanup"], timeoutSeconds: 5 } as const;
+
+        const running = {
+          type: "read",
+          seen: "running",
+          boot: freshBoot("boot"),
+          at: when,
+          stoppedUnasked: failure,
+        } as const;
+
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* store.saveHooks({
+              name: hooks,
+              requestId: "hooks",
+              beforeStop,
+            });
+            yield* store.insertMachine(
+              row("other", {
+                hooks,
+                state: "made.observing",
+                desired: "stopped",
+              })
+            );
+          })
+        );
+
+        {
+          using db = new DatabaseSync(path.join(stateDir, databaseFile));
+          db.exec(`
+            CREATE TRIGGER fail_claim AFTER UPDATE OF stop_owner ON selected_hooks
+            WHEN NEW.stop_owner='broken'
+            BEGIN SELECT RAISE(FAIL, 'claim failed'); END;
+          `);
+        }
 
         const [taken, refused, after, none, broken, devs, others, thrown] =
           yield* withStore(stateDir, (store) =>
             Effect.gen(function* () {
               yield* store.insertMachine(row("dev"));
-              yield* store.insertMachine(row("other"));
 
               const first = yield* store.advance("machine", "dev", starting(2));
 
@@ -1041,11 +1076,10 @@ layer(NodeServices.layer)((it) => {
                 yield* found(store, "dev"),
                 yield* store.advance("machine", "gone", starting(4)),
                 yield* Effect.flip(
-                  store.advance("machine", "other", (given) => ({
-                    next: { ...given, cpu: 0.5 },
-                    begin: operation("other"),
-                    finish: false,
-                  }))
+                  advancing(store, machineChart)("other", {
+                    ...running,
+                    id: "broken",
+                  })
                 ),
                 yield* store.operationOn("machine", "dev"),
                 yield* store.operationOn("machine", "other"),
@@ -1067,12 +1101,29 @@ layer(NodeServices.layer)((it) => {
           row("dev", { state: "made.stepping.starting", boots: 2 })
         );
         expect(none).toStrictEqual({ at: "absent" });
-        expect(broken._tag).toBe("Internal");
+        expect(broken.message).toContain("claim failed");
         expect(Option.map(devs, ({ name }) => name)).toStrictEqual(
           Option.some("dev")
         );
         expect(others).toStrictEqual(Option.none());
         expect(thrown.message).toContain("a chart threw");
+
+        const hook = yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* advancing(store, machineChart)("other", {
+              ...running,
+              id: "retry",
+            });
+
+            const retry = Option.getOrThrow(
+              yield* store.operationOn("machine", "other")
+            );
+
+            return yield* store.leaveHook(retry);
+          })
+        );
+
+        expect(hook).toStrictEqual(beforeStop);
       })
   );
 

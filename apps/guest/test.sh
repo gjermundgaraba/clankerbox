@@ -25,11 +25,12 @@ node -e '
   process.stdout.write(Buffer.concat([size, options]))
 ' /bin/sh -c 'cat; printf "%s" "$1" >&2; exit 7' sh 'command error' > options
 
+printf '%b' '\0000payload\0377' >> options
+
 exchange() {
   printf '%b' "$1" > request
   if [[ $1 == *+ ]]; then
     cat options >> request
-    printf '%b' '\0000payload\0377' >> request
   fi
   local status=0
   ./guest --run "CLANKERBOX_EXEC=$mark" < request > reply 2> diagnostics || status=$?
@@ -46,6 +47,49 @@ exchange "$nonce\n-" "$hello dev-1 AB\n" 1
 exchange "$nonce\n" "$hello dev-1 AB\n" 1
 exchange "$nonce!\n+" "" 1
 exchange "X${nonce:1}\n+" "" 1
+
+cat > interpret <<'SH'
+#!/bin/sh
+set -eu
+while [ "$#" -gt 1 ]; do
+  printf '%s|' "$1"
+  shift
+done
+case "$1" in
+  /proc/self/fd/*) test -f "$1" && test ! -x "$1" || exit 1 ;;
+  /dev/fd/*) test ! -f "$1" ;;
+  *) exit 1 ;;
+esac
+exec /bin/sh "$1"
+SH
+chmod +x interpret
+node - > options <<'JS'
+const { username, homedir } = require("node:os").userInfo()
+const script = Buffer.from([
+  "#!" + process.cwd() + "/interpret  -e  two words ",
+  "#" + "x".repeat(256 * 1024),
+  'test . -ef "$actual" && test "$HOME:$PATH:$script" = "not-home:/missing:supplied" || exit 1',
+  'printf "done"',
+  'exit 9',
+  ''
+].join("\n"))
+const options = Buffer.from(JSON.stringify({
+  argv: [], user: username, scriptBytes: script.length,
+  env: {HOME: "not-home", PATH: "/missing", script: "supplied", actual: homedir}
+}))
+const size = Buffer.alloc(4)
+size.writeUInt32BE(options.length)
+process.stdout.write(Buffer.concat([size, options, script]))
+JS
+if [[ $native == darwin-* ]]; then
+  args='-e|two|words|'
+else
+  args='-e  two words|'
+fi
+exchange "$nonce\n+" "$hello dev-1 AB\n${args}done" 9
+node -e 'const fs = require("node:fs"); fs.truncateSync("options", fs.statSync("options").size - 1)'
+exchange "$nonce\n+" "$hello dev-1 AB\n" 1
+printf '\n' >> options
 
 printf '%s\n+%s 10\n' "$nonce" "$mark" | ./guest --end > reply
 exchange "$nonce\n+" "$hello dev-1 AB\n" 143

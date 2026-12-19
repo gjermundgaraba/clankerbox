@@ -4,6 +4,7 @@ import {
   ByteSize,
   Duration,
   Effect,
+  Option,
   Schema,
   SchemaAST,
   Stream,
@@ -32,6 +33,29 @@ import {
   WrongState,
 } from "./errors.ts";
 import { Name } from "./ids.ts";
+
+export { maxExecOptionsBytes } from "./guest-options.ts";
+
+export const frameMetadata = (
+  encoded: Option.Option<string>,
+  limit: number
+) => {
+  if (Option.isNone(encoded) || encoded.value.length > limit) {
+    return;
+  }
+
+  const bytes = new TextEncoder().encode(encoded.value);
+
+  if (bytes.length > limit) {
+    return;
+  }
+
+  const frame = new Uint8Array(4 + bytes.length);
+  new DataView(frame.buffer).setUint32(0, bytes.length);
+  frame.set(bytes, 4);
+
+  return frame;
+};
 
 export const session = {
   input: Schema.Struct({ id: Name }),

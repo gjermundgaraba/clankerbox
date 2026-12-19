@@ -13,6 +13,7 @@ mod command;
 mod exec;
 mod file;
 mod mux;
+mod script;
 mod session;
 mod supervisor;
 mod tcp;
@@ -117,14 +118,8 @@ fn one_shot(launcher: &std::ffi::OsStr, arg: Option<std::ffi::OsString>) -> Exit
     else {
         return ExitCode::FAILURE;
     };
-    if launcher == "--run"
-        && let Some(options) = command::Options::read()
-    {
-        let root = env::var("CLANKERBOX_ROOT").unwrap_or_default();
-        if Path::new(&format!("{root}/var/run/clankerbox-ended/{mark}")).exists() {
-            return ExitCode::from(143);
-        }
-        command::launch(options, Some((mark, output)));
+    if launcher == "--run" {
+        return command::run(mark, output).unwrap_or(ExitCode::FAILURE);
     }
     ExitCode::FAILURE
 }

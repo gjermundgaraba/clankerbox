@@ -7,6 +7,8 @@ import {
 import {
   attach,
   boundedWrites,
+  frameMetadata,
+  maxExecOptionsBytes,
 } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import {
   Deferred,
@@ -15,6 +17,7 @@ import {
   Exit,
   Fiber,
   FileSystem,
+  Option,
   Path,
   Pull,
   Scope,
@@ -199,12 +202,23 @@ const acceptedPipe = (accept: Effect.Effect<Socket.Socket, Internal>) =>
 
 const endDeadline = Duration.subtract(endTimeout, Duration.seconds(5));
 
-const request = (argv: readonly string[], stdin: Stream.Stream<Uint8Array>) => {
-  const options = encoder.encode(JSON.stringify({ argv }));
-  const length = new Uint8Array(4);
-  new DataView(length.buffer).setUint32(0, options.length);
+const request = (
+  options: {
+    readonly argv: readonly string[];
+    readonly env?: Readonly<Record<string, string>> | undefined;
+    readonly user?: string;
+    readonly scriptBytes?: number;
+  },
+  stdin: Stream.Stream<Uint8Array>
+) => {
+  const frame = frameMetadata(
+    Option.some(JSON.stringify(options)),
+    maxExecOptionsBytes
+  );
 
-  return Stream.concat(Stream.make(length, options), stdin);
+  return frame === undefined
+    ? Effect.fail(notReady())
+    : Effect.succeed(Stream.concat(Stream.make(frame), stdin));
 };
 
 const maintain = Effect.fnUntraced(function* (
@@ -227,7 +241,7 @@ const maintain = Effect.fnUntraced(function* (
     return yield* incompatible();
   }
 
-  yield* channel.dispatch(request(argv, input));
+  yield* channel.dispatch(yield* request({ argv }, input));
 
   return yield* result(channel.execution);
 }, Effect.scoped);
@@ -353,15 +367,26 @@ export const connected = Effect.fnUntraced(function* (runtime: Runtime) {
           )
         );
       } else {
-        yield* command.beforeDispatch;
-        yield* dispatch(
-          request(
-            command.argv,
-            command.stdin === undefined
-              ? Stream.empty
-              : Stream.make(encoder.encode(command.stdin))
-          )
+        const { input } = command;
+
+        const bytes = encoder.encode(
+          "script" in input ? input.script : input.stdin
         );
+
+        const payload = yield* request(
+          "script" in input
+            ? {
+                argv: [],
+                user: input.user,
+                scriptBytes: bytes.length,
+                env: input.env,
+              }
+            : { argv: input.argv, env: input.env },
+          bytes.length === 0 ? Stream.empty : Stream.make(bytes)
+        );
+
+        yield* command.beforeDispatch;
+        yield* dispatch(payload);
       }
 
       return execution;

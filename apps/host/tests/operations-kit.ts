@@ -10,7 +10,7 @@ import type {
   Step,
 } from "@clankerbox/host-contract";
 import { Client, Internal } from "@gjermundgaraba/clankerbox-sdk";
-import type { Setup } from "@gjermundgaraba/clankerbox-sdk";
+import type { Builder } from "@gjermundgaraba/clankerbox-sdk";
 import { exec, http } from "@gjermundgaraba/clankerbox-sdk/node";
 import { sessionClient } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import { exists, scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
@@ -144,7 +144,7 @@ export const makes = (
   fields?: {
     readonly machine?: Partial<MachineRef>;
     readonly source?: Source;
-    readonly setup?: Setup;
+    readonly builder?: Builder;
     readonly machines?: readonly MachineRef[];
   }
 ): Step => ({
@@ -155,8 +155,8 @@ export const makes = (
     base: "ubuntu",
     binding: createHash("sha256").update(image).digest("hex"),
   },
-  ...(fields?.source === undefined || fields.setup !== undefined
-    ? { builder: fields?.setup === undefined ? {} : { setup: fields.setup } }
+  ...(fields?.source === undefined || fields.builder !== undefined
+    ? { builder: fields?.builder ?? {} }
     : {}),
   machines: fields?.machines ?? [],
 });

@@ -23,6 +23,7 @@ import {
   ListFilter,
   Machine,
   MachineOperation,
+  OperationEnv,
   OperationResult,
   ResizeRequest,
   SavedHooks,
@@ -69,6 +70,11 @@ const reading = [Invalid, NotFound, Internal] as const;
 
 const changing = [...reading, Busy, Conflict, Unsizable] as const;
 const machineId = Schema.Struct({ id: Name, requestId: RequestId });
+
+const leaving = Schema.Struct({
+  ...machineId.fields,
+  env: Schema.optionalKey(OperationEnv),
+});
 
 const creating = [
   Capacity,
@@ -118,15 +124,15 @@ export const Http = ActionHttp.make(
       ...write,
       error: changing,
       description:
-        "Stop the machine and keep its disk. Processes may or may not survive a stop and start. Competing lifecycle changes are refused as Busy.",
-      input: machineId,
+        "Stop the machine and keep its disk. If running, try this boot’s beforeStop command first. Processes may or may not survive a stop and start. Competing lifecycle changes are refused as Busy.",
+      input: leaving,
       success: MachineOperation,
     }),
     Action.make("resizeMachine", {
       ...write,
       error: changing,
       description:
-        "Grow a machine without shrinking CPU, memory or disk. A running machine stops first, then starts again. Processes may be lost. A stopped machine stays stopped.",
+        "Grow a machine without shrinking CPU, memory or disk. A running machine tries beforeStop, stops, then starts again. Processes may be lost. A stopped machine stays stopped.",
       input: Schema.Struct({ ...ResizeRequest.fields, requestId: RequestId }),
       success: MachineOperation,
     }),
@@ -134,15 +140,15 @@ export const Http = ActionHttp.make(
       ...write,
       error: changing,
       description:
-        "Delete the machine and its disk. A competing lifecycle change returns Busy.",
-      input: machineId,
+        "Delete the machine and its disk. If running, try this boot’s beforeDelete command first. A competing lifecycle change returns Busy.",
+      input: leaving,
       success: MachineOperation,
     }),
     Action.make("createSnapshot", {
       ...write,
       error: creating,
       description:
-        "Build from an operator base or a named snapshot. Run optional setup on a private machine, then publish its stopped disk under the name only on success.",
+        "Build from an operator base or a named snapshot. On a private machine, run build then beforeSnapshot, skipping omitted steps. Publish its stopped disk under the name only on success.",
       input: Schema.Struct({ ...SnapshotRequest.fields, requestId: RequestId }),
       success: SnapshotOperation,
     }),
@@ -150,7 +156,7 @@ export const Http = ActionHttp.make(
       ...write,
       error: [Invalid, Conflict, Internal] as const,
       description:
-        "Replace a named set of commands for future boots. Management callers can read them. Never include secrets. Commands do not run yet.",
+        "Replace a named set of commands for future boots. Management callers can read them. Never include secrets. Only beforeStop and beforeDelete run, on a best-effort basis.",
       input: Schema.Struct({ ...Hooks.fields, requestId: RequestId }),
       success: SavedHooks,
     }),

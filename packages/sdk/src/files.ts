@@ -1,7 +1,8 @@
 import { Data, Effect, Schema, Stream } from "effect";
 
 import { argument as guestArgument } from "./guest-options.ts";
-import { exchange, frameMetadata } from "./session.ts";
+import { frameMetadata } from "./session-http.ts";
+import { exchange } from "./session.ts";
 import type { Session } from "./session.ts";
 
 const limit = 16_384;

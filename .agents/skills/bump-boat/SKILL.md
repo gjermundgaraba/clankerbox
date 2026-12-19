@@ -83,7 +83,7 @@ Each line names where the code holds it and how to check it again.
   the SSH client with an ordinary command running. Over a fresh connection
   check that both the parent and a TERM-ignoring child in its own session
   disappear and stop writing. A sibling command must survive. For host-owned
-  setup and hooks, verify the second SSH connection can still reach the
+  build scripts and hooks, verify the second SSH connection can still reach the
   guest to end a cut script.
 - Machine types: `small` 2 vCPUs 4 GiB, `default` 4 and 8, `large` 8 and 16,
   `xlarge` 16 and 32, with the disk the guest's block device reads: 80 GiB

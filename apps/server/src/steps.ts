@@ -4,7 +4,7 @@ import type {
   MachineRef,
   Step,
 } from "@clankerbox/host-contract";
-import type { Internal, Setup } from "@gjermundgaraba/clankerbox-sdk";
+import type { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Option } from "effect";
 
 import { effectiveBuild } from "./builds.ts";
@@ -64,26 +64,8 @@ export const others = (
     rows.filter(mayHoldVm).map(charged)
   );
 
-export interface Build {
-  readonly setup?: Setup;
-}
-
-const fromSource = (
-  store: Store,
-  found: MachineRow,
-  build: Build | undefined
-) =>
+const fromSource = (store: Store, found: MachineRow) =>
   Effect.gen(function* () {
-    if (found.owner !== undefined && build === undefined) {
-      const empty = effectiveBuild(found, undefined, store.fingerprint);
-
-      if (!(yield* store.matchesBuild(found.owner, empty))) {
-        return yield* new Unsendable({
-          why: "its original builder inputs are no longer available",
-        });
-      }
-    }
-
     const { source } = found;
 
     if (source.type === "base") {
@@ -108,18 +90,17 @@ const fromSource = (
 export const machineStep = (
   store: Store,
   found: MachineRow,
-  op: OperationOn<"machine">,
-  build: Build | undefined,
-  hookTimeoutSeconds: number
+  op: OperationOn<"machine">
 ): Effect.Effect<Step, Internal | Unsendable> =>
   Effect.gen(function* () {
     const ref = refOf(found);
 
-    const building = found.owner !== undefined;
+    const selected =
+      found.hooks === undefined || op.kind === "make" || op.kind === "start"
+        ? undefined
+        : yield* store.leaveHook(op);
 
-    const hook = building
-      ? {}
-      : { hook: { timeoutSeconds: hookTimeoutSeconds } };
+    const hook = selected === undefined ? {} : { hook: selected };
 
     switch (op.kind) {
       case "remove": {
@@ -131,12 +112,26 @@ export const machineStep = (
       }
 
       case "make": {
+        const source = yield* fromSource(store, found);
+        const machines = yield* others(store, found);
+        const builder = store.placement(found.name)?.builder;
+
+        if (found.owner !== undefined && builder === undefined) {
+          const empty = effectiveBuild(found, {}, store.fingerprint);
+
+          if (!(yield* store.matchesBuild(found.owner, empty))) {
+            return yield* new Unsendable({
+              why: "its original builder inputs are no longer available",
+            });
+          }
+        }
+
         return {
           _tag: "make",
           machine: ref,
-          source: yield* fromSource(store, found, build),
-          ...(building ? { builder: build ?? {} } : {}),
-          machines: yield* others(store, found),
+          source,
+          ...(found.owner === undefined ? {} : { builder: builder ?? {} }),
+          machines,
         };
       }
 

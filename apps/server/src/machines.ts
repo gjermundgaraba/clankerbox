@@ -10,6 +10,7 @@ import {
   GuestUnavailable,
   TransferFailed,
   ScriptFailed,
+  scriptFailed,
   Unsizable,
   Capacity,
   isResting,
@@ -50,6 +51,7 @@ import type { Socket } from "effect/socket";
 import {
   effectiveBuild,
   originalRequest,
+  sortedPairs,
   previous,
   isBuild,
 } from "./builds.ts";
@@ -68,7 +70,6 @@ import { machineOf, readStates, stateIn, stateOf } from "./machine-view.ts";
 import { collect, cutShort, poll, unreported } from "./operations.ts";
 import { placing } from "./placement.ts";
 import { machineStep, refOf, others, copyRefOf } from "./steps.ts";
-import type { Build } from "./steps.ts";
 import { notFound, readUntil, Store } from "./store.ts";
 import type {
   Interface as StoreInterface,
@@ -79,7 +80,6 @@ import type {
 export interface Settings {
   readonly recheck: Duration.Duration;
   readonly failedRowsLast: Duration.Duration;
-  readonly hookTimeoutSeconds: number;
 }
 
 type Request<N extends keyof typeof actionsByName> =
@@ -130,14 +130,6 @@ export const stoppedUnasked = (machine: string) =>
     state: "stopped",
   });
 
-const movesOn = (error: MachineRow["error"]): boolean =>
-  error?._tag === "Capacity";
-
-interface CreateHeldInMemory {
-  readonly build: Build | undefined;
-  readonly untried: readonly string[];
-}
-
 const absent = ({ name, state, error }: MachineRow): NotFound => {
   switch (machineChart.stageOf(state)) {
     case "undoing": {
@@ -171,7 +163,7 @@ const absent = ({ name, state, error }: MachineRow): NotFound => {
 const unmade = (found: MachineRow): NotMade | NotFound =>
   machineChart.stageOf(found.state) === "making"
     ? new NotMade({
-        message: `machine ${found.name} isn't made yet: its create or setup still runs`,
+        message: `machine ${found.name} isn't made yet: its create or preparation still runs`,
         machine: found.name,
       })
     : absent(found);
@@ -215,7 +207,7 @@ const failure = (
     return new GuestUnavailable({ reason: error.reason });
   }
 
-  if (error?._tag === "Capacity") {
+  if (error?._tag === "Capacity" && step === undefined) {
     return new Capacity({
       message:
         "the builder host has no room; free resources and start a new build with a fresh request ID",
@@ -224,11 +216,8 @@ const failure = (
   }
 
   if (error?._tag === "ScriptFailed") {
-    return error.script === "setup"
-      ? new ScriptFailed({
-          script: "setup",
-          message: "snapshot setup failed; check the script and timeout",
-        })
+    return step === "build" || step === "beforeSnapshot"
+      ? scriptFailed(step, error.reason ?? { _tag: "unconfirmed" })
       : new ScriptFailed({
           script: "preparation",
           message: "builder preparation failed; check the source image",
@@ -238,9 +227,9 @@ const failure = (
   if (step !== undefined) {
     return new Internal({
       message:
-        step === "setup"
-          ? "setup could not be confirmed; it will not be replayed. Check its effects before rebuilding"
-          : "builder preparation could not be confirmed; check guest access on the host",
+        step === "preparation"
+          ? "builder preparation could not be confirmed; check guest access on the host"
+          : `${step} could not be confirmed; it will not be replayed. Check its effects before rebuilding`,
     });
   }
 
@@ -289,7 +278,6 @@ export const make = (
     const hosts = yield* Hosts;
     const scope = yield* Effect.scope;
 
-    const creates = new Map<string, CreateHeldInMemory>();
     const readings = new Map<string, Swept & { readonly sweepId: number }>();
 
     const row = (name: string) =>
@@ -444,11 +432,11 @@ export const make = (
     });
 
     const fallbackFor = Effect.fnUntraced(function* (found: MachineRow) {
-      const untried = creates.get(found.name)?.untried ?? [];
+      const untried = store.placement(found.name)?.untried ?? [];
       const [first] = untried;
 
       if (
-        !movesOn(found.error) ||
+        found.error?._tag !== "Capacity" ||
         found.state !== "undoing.sent" ||
         first === undefined
       ) {
@@ -517,29 +505,7 @@ export const make = (
           }
         );
 
-        if (answer.at !== "written") {
-          return false;
-        }
-
-        const { next } = answer;
-        const held = creates.get(name);
-
-        if (next === "removed") {
-          creates.delete(name);
-        } else if (next.state === "making.due" && held !== undefined) {
-          creates.set(name, {
-            ...held,
-            untried: held.untried.slice(held.untried.indexOf(next.host) + 1),
-          });
-        } else if (
-          next.state === "undoing.held" ||
-          next.state === "undone" ||
-          machineChart.stageOf(next.state) === "made"
-        ) {
-          creates.delete(name);
-        }
-
-        return true;
+        return answer.at === "written";
       });
 
     const recoveredResize = Effect.fnUntraced(function* (
@@ -657,7 +623,7 @@ export const make = (
                   : new Internal({
                       message:
                         op.kind === "make"
-                          ? "builder creation or setup could not be confirmed after interruption; setup will not be replayed. Check its effects before rebuilding"
+                          ? "builder creation or script execution could not be confirmed after interruption; scripts will not be replayed. Check its effects before rebuilding"
                           : `builder ${
                               op.kind
                             } could not be confirmed; check the host`,
@@ -720,13 +686,7 @@ export const make = (
         polling: (found, op) =>
           poll(hosts, op, {
             cut: !wants(op.kind, desiredOf(found)),
-            step: machineStep(
-              store,
-              found,
-              op,
-              creates.get(found.name)?.build,
-              settings.hookTimeoutSeconds
-            ),
+            step: machineStep(store, found, op),
           }),
         following,
       },
@@ -827,30 +787,17 @@ export const make = (
       return { created, first, untried };
     });
 
-    const dispatch = (name: string, held: CreateHeldInMemory) => {
-      creates.set(name, held);
-
-      return drive(name);
-    };
-
     const submit = (
       requestId: string,
       original: string,
-      submission: Submission,
-      untried: readonly string[] = []
+      submission: Submission
     ) => {
       const id = newId();
 
       return store.submit({ id, requestId, original }, submission).pipe(
-        Effect.tap((accepted) => {
-          if (accepted.id !== id) {
-            return Effect.void;
-          }
-
-          return untried.length === 0
-            ? drive(accepted.machine.id)
-            : dispatch(accepted.machine.id, { untried, build: undefined });
-        }),
+        Effect.tap((accepted) =>
+          accepted.id === id ? drive(accepted.machine.id) : Effect.void
+        ),
         Effect.uninterruptible
       );
     };
@@ -870,11 +817,7 @@ export const make = (
           sizes.memoryMiB,
           sizes.diskGiB,
           hooks,
-          labels === undefined
-            ? null
-            : Object.keys(labels)
-                .toSorted()
-                .map((key) => [key, labels[key]]),
+          labels === undefined ? null : sortedPairs(labels),
         ])
       );
 
@@ -907,22 +850,28 @@ export const make = (
 
       const { created, first, untried } = placement.success;
 
-      return yield* submit(
-        requestId,
-        original,
-        {
-          command: "create",
-          row: created,
-          read: first,
-        },
-        untried
-      );
+      return yield* submit(requestId, original, {
+        command: "create",
+        row: created,
+        read: first,
+        untried,
+      });
     });
 
     const makeBuilder = Effect.fn("Machines.makeBuilder")(function* (
       request: BuildRequest
     ) {
-      const { requestId, name: target, source, setup, ...sizes } = request;
+      const {
+        requestId,
+        name: target,
+        source,
+        cpu,
+        memoryMiB,
+        diskGiB,
+        ...builder
+      } = request;
+
+      const sizes = { cpu, memoryMiB, diskGiB };
 
       const original = originalRequest(request, store.fingerprint);
 
@@ -958,7 +907,7 @@ export const make = (
         original,
         effective: effectiveBuild(
           { ...sizes, source: resolved.source, platform: resolved.platform },
-          setup,
+          builder,
           store.fingerprint
         ),
       };
@@ -983,15 +932,13 @@ export const make = (
       const { created, first, untried } = placement.success;
 
       return yield* store
-        .acceptBuild(identity, { ...created, owner }, first)
+        .acceptBuild(identity, { ...created, owner }, first, {
+          untried,
+          builder,
+        })
         .pipe(
           Effect.tap(({ id }) =>
-            id === owner
-              ? dispatch(created.name, {
-                  untried,
-                  build: setup === undefined ? {} : { setup },
-                })
-              : Effect.void
+            id === owner ? drive(created.name) : Effect.void
           ),
           Effect.uninterruptible
         );
@@ -1030,7 +977,7 @@ export const make = (
 
     const change = (
       command: "start" | "stop" | "resize" | "delete",
-      { id: name, requestId }: Request<"startMachine">,
+      { id: name, requestId, env }: Request<"stopMachine">,
       event: Extract<MachineEvent, { type: "ask" | "delete" | "resize" }>
     ) =>
       submit(
@@ -1042,9 +989,10 @@ export const make = (
             event.type === "resize"
               ? [event.sizes.cpu, event.sizes.memoryMiB, event.sizes.diskGiB]
               : null,
+            sortedPairs(env ?? {}),
           ])
         ),
-        { command, name, event }
+        { command, name, event, ...(env === undefined ? {} : { env }) }
       );
 
     const read = (id: string) =>
@@ -1130,8 +1078,11 @@ export const make = (
         change("start", input, { type: "ask", desired: "running" }),
       stop: (input) =>
         change("stop", input, { type: "ask", desired: "stopped" }),
-      resize: ({ id, requestId, ...sizes }) =>
-        change("resize", { id, requestId }, { type: "resize", sizes }),
+      resize: ({ cpu, memoryMiB, diskGiB, ...input }) =>
+        change("resize", input, {
+          type: "resize",
+          sizes: { cpu, memoryMiB, diskGiB },
+        }),
       delete: (input) => change("delete", input, { type: "delete" }),
       session: openSession,
       capacity: capacity(store, hosts).pipe(

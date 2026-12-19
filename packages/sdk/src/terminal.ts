@@ -3,7 +3,8 @@ import type * as Mux from "@gjermundgaraba/clankermux/proto";
 import { Data, Effect, Schema, Stream } from "effect";
 
 import { argument } from "./guest-options.ts";
-import { exchange, frameMetadata } from "./session.ts";
+import { frameMetadata } from "./session-http.ts";
+import { exchange } from "./session.ts";
 import type { Session } from "./session.ts";
 
 const maxFrame = 1_048_576;

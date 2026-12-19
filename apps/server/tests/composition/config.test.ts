@@ -60,17 +60,8 @@ layer(NodeServices.layer)((it) => {
           ],
           recheck: defaultRecheck,
           failedRowsLast: defaultFailedRowsLast,
-          hookTimeoutSeconds: 120,
         });
       })
-  );
-
-  it.effect("a server config's hookTimeout is in seconds", () =>
-    Effect.gen(function* () {
-      const { loaded } = yield* load({ ...config, hookTimeout: 45 });
-
-      expect((yield* loaded).hookTimeoutSeconds).toBe(45);
-    })
   );
 
   it.effect("an absolute state dir stays as it is", () =>
@@ -119,9 +110,7 @@ layer(NodeServices.layer)((it) => {
           { listen: config.listen, hosts: config.hosts },
           { ...config, authorizedKeys: "id.pub" },
           { ...config, recheck: 30 },
-          { ...config, hookTimeout: 0 },
-          { ...config, hookTimeout: 1.5 },
-          { ...config, hookTimeout: "2m" },
+          { ...config, hookTimeout: 45 },
           { ...config, hosts: [{ ...config.hosts[0], kind: "linux" }] },
         ];
 

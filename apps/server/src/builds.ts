@@ -1,10 +1,11 @@
-import { defaultSetupTimeoutSeconds } from "@clankerbox/host-contract";
+import { defaultBuildTimeoutSeconds } from "@clankerbox/host-contract";
 import { Conflict } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   actionsByName,
   SnapshotOperation,
   SnapshotRequest,
-  Setup,
+  Builder,
+  BuildScript,
   Sizes,
 } from "@gjermundgaraba/clankerbox-sdk";
 
@@ -14,8 +15,24 @@ import type { Receipt } from "./store.ts";
 
 export type BuildRequest = typeof actionsByName.createSnapshot.input.Type;
 
+export const sortedPairs = (values: Readonly<Record<string, string>>) =>
+  Object.keys(values)
+    .toSorted()
+    .map((key) => [key, values[key]]);
+
+const scriptSlot = (script: BuildScript | undefined, timeout?: number) =>
+  script === undefined
+    ? null
+    : [script.script, script.timeoutSeconds ?? timeout];
+
+const inputs = ({ build, beforeSnapshot, env }: Builder, timeout?: number) => [
+  scriptSlot(build, timeout),
+  scriptSlot(beforeSnapshot, timeout),
+  sortedPairs(env ?? {}),
+];
+
 export const originalRequest = (
-  { name, source, setup, cpu, memoryMiB, diskGiB }: SnapshotRequest,
+  { name, source, cpu, memoryMiB, diskGiB, ...builder }: SnapshotRequest,
   digest: (input: string) => string
 ) =>
   digest(
@@ -28,8 +45,7 @@ export const originalRequest = (
       cpu,
       memoryMiB,
       diskGiB,
-      setup?.script,
-      setup?.timeoutSeconds,
+      ...inputs(builder),
     ])
   );
 
@@ -41,7 +57,7 @@ export const effectiveBuild = (
     memoryMiB,
     diskGiB,
   }: Sizes & Pick<MachineRow, "source" | "platform">,
-  setup: Setup | undefined,
+  builder: Builder,
   digest: (input: string) => string
 ) =>
   digest(
@@ -53,10 +69,7 @@ export const effectiveBuild = (
       cpu,
       memoryMiB,
       diskGiB,
-      setup?.script,
-      setup === undefined
-        ? null
-        : (setup.timeoutSeconds ?? defaultSetupTimeoutSeconds),
+      ...inputs(builder, defaultBuildTimeoutSeconds),
     ])
   );
 

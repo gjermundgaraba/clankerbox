@@ -46,7 +46,7 @@ impl Input {
         if !(1..=MAX_OPTIONS).contains(&length) || !self.take(4 + length, buf).await? {
             return Ok(None);
         }
-        Ok(Options::decode(&buf[4..]))
+        Ok(Options::session(&buf[4..]))
     }
 }
 

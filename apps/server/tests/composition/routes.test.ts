@@ -27,6 +27,7 @@ import {
   running,
   seed,
   request as spec,
+  web,
 } from "../support.ts";
 
 const authorized = { authorization: `Bearer ${Redacted.value(callerToken)}` };
@@ -245,7 +246,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a raw create whose snapshot name is too long is InvalidInput, and makes nothing",
+    "invalid machine and builder inputs make nothing and never echo private values",
     () =>
       Effect.gen(function* () {
         const { url, hosts, store } = yield* running();
@@ -256,6 +257,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           snapshot: "a".repeat(64),
         });
 
+        const marker = "invalid-env-12ab";
+
+        const invalid = yield* post(url, "createSnapshot", {
+          ...web,
+          requestId: "invalid",
+          env: { CLANKERBOX_ROOT: marker },
+        });
+
+        expect(invalid.status).toBe(400);
+        expect(invalid.body).not.toContain(marker);
         expect(tooLong.status).toBe(400);
         expect(tooLong.body).toContain('"_tag":"InvalidInput"');
         expect(yield* store.machines).toStrictEqual([]);

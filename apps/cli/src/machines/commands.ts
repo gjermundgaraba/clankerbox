@@ -29,6 +29,7 @@ import {
   table,
   withClient,
 } from "../command.ts";
+import { envFlag, operationEnv } from "../environment.ts";
 import { encodeMachine, machineFields, machineRows } from "./view.ts";
 
 export const machines = Command.make(
@@ -79,12 +80,12 @@ const resources = {
 
 const encodeOperation = Schema.encodeSync(MachineOperation);
 
-const changing = (
+const changing = <R>(
   flags: MutationFlags,
   call: (
     client: Client.Interface,
     requestId: string
-  ) => Effect.Effect<MachineOperation, ClankerboxError>,
+  ) => Effect.Effect<MachineOperation, ClankerboxError, R>,
   text: (machine: Machine) => string
 ) =>
   printResource(flags, {
@@ -106,7 +107,7 @@ export const create = Command.make(
     ),
     hooks: Flag.String("hooks").pipe(
       Flag.withDescription(
-        "Keep this hook set name for the life of the machine. Each boot selects its current commands but does not run them yet."
+        "Keep this hook set name for the life of the machine. Each boot selects the current commands for shutdown."
       ),
       Flag.optional
     ),
@@ -153,12 +154,14 @@ export const start = Command.make(
 
 export const stop = Command.make(
   "stop",
-  { ...mutationFlags, machine: machineArgument },
+  { ...mutationFlags, env: envFlag, machine: machineArgument },
   (flags) =>
     changing(
       flags,
       (client, requestId) =>
-        client.stopMachine({ requestId, id: flags.machine }),
+        Effect.flatMap(operationEnv(flags.env), (env) =>
+          client.stopMachine({ requestId, id: flags.machine, ...env })
+        ),
       machineState
     )
 ).pipe(Command.withDescription(actionsByName.stopMachine.description));
@@ -170,6 +173,7 @@ export const resize = Command.make(
   "resize",
   {
     ...mutationFlags,
+    env: envFlag,
     resources,
     machine: machineArgument,
   },
@@ -177,11 +181,14 @@ export const resize = Command.make(
     changing(
       flags,
       (client, requestId) =>
-        client.resizeMachine({
-          requestId,
-          id: flags.machine,
-          ...flags.resources,
-        }),
+        Effect.flatMap(operationEnv(flags.env), (env) =>
+          client.resizeMachine({
+            requestId,
+            id: flags.machine,
+            ...flags.resources,
+            ...env,
+          })
+        ),
       sized
     )
 ).pipe(
@@ -192,13 +199,14 @@ export const resize = Command.make(
 
 export const deleteMachine = Command.make(
   "delete",
-  { ...mutationFlags, machine: machineArgument },
+  { ...mutationFlags, env: envFlag, machine: machineArgument },
   (flags) =>
     withClient(flags, (client) =>
       Effect.gen(function* () {
         const requestId = yield* requestFor(flags);
 
         const answer = yield* client.deleteMachine({
+          ...(yield* operationEnv(flags.env)),
           id: flags.machine,
           requestId,
         });

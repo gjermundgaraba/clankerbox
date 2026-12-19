@@ -19,10 +19,15 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Reading } from "@gjermundgaraba/clankerbox-sdk";
 import {
+  frameMetadata,
+  maxExecOptionsBytes,
+} from "@gjermundgaraba/clankerbox-sdk/session-http";
+import {
   Deferred,
   Duration,
   Effect,
   Layer,
+  Option,
   Schema,
   Scope,
   Stream,
@@ -158,6 +163,46 @@ export interface FakeOptions {
 }
 
 const macLogin = "admin:x:501:20::/Users/admin:/bin/zsh\n";
+
+const adminScript = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      argv: Schema.Tuple([]),
+      scriptBytes: Schema.Int,
+      user: Schema.Literal("admin"),
+      env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    })
+  )
+);
+
+export const withAdmin = (root: string) =>
+  Stream.map((bytes: Uint8Array, index) => {
+    if (index !== 2) {
+      return bytes;
+    }
+
+    const options = adminScript(new TextDecoder().decode(bytes.subarray(4)));
+
+    if (Option.isNone(options)) {
+      return bytes;
+    }
+
+    const { user, env, ...script } = options.value;
+    const home = path.join(root, "home", "admin");
+
+    return (
+      frameMetadata(
+        Option.some(
+          JSON.stringify({
+            ...script,
+            cwd: home,
+            env: { HOME: home, USER: user, LOGNAME: user, ...env },
+          })
+        ),
+        maxExecOptionsBytes
+      ) ?? bytes
+    );
+  });
 
 const guestTools = [
   "awk",
@@ -1056,7 +1101,12 @@ export const fakeRuntime = (options: FakeOptions) => {
                 )
               );
 
-              yield* Effect.forkScoped(Stream.run(command.input, handle.stdin));
+              const input =
+                command.argv.at(-2) === "--run"
+                  ? withAdmin(root)(command.input)
+                  : command.input;
+
+              yield* Effect.forkScoped(Stream.run(input, handle.stdin));
 
               const running = commands.get(machine.name) ?? new Set();
 

@@ -7,12 +7,20 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 
-import { Duration, Effect, Layer, Option, Redacted, Schema } from "effect";
+import {
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Redacted,
+  Schema,
+  Stream,
+} from "effect";
 import type { Scope } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as Boat from "../src/platform/boat/boat.ts";
-import { furnish, writeStubs } from "./fake-runtime.ts";
+import { furnish, withAdmin, writeStubs } from "./fake-runtime.ts";
 import { guestGroups } from "./guest-groups.ts";
 import { lateLandings } from "./late-landing.ts";
 import type { Dropped, Faults } from "./runtime-contract.ts";
@@ -355,7 +363,7 @@ type Asked = typeof Asked.Type;
 const askedBody = Schema.decodeUnknownOption(Schema.fromJsonString(Asked));
 
 const Admission = Schema.Union([
-  Schema.Struct({ session: Schema.String }),
+  Schema.Struct({ session: Schema.String, root: Schema.String }),
   Schema.Struct({ refusal: Schema.String }),
 ]);
 
@@ -441,9 +449,15 @@ const ssh = (
       return exited(255);
     }
 
+    const { stdin } = command.options;
+
     return yield* outer.spawn(
       ChildProcess.make("/bin/sh", ["-c", client, "ssh", admission.session], {
         ...command.options,
+        stdin:
+          Stream.isStream(stdin) && call.remote.includes("'--run'")
+            ? withAdmin(admission.root)(stdin)
+            : stdin,
         extendEnv: true,
       })
     );
@@ -1367,7 +1381,7 @@ export const fakeBoat = (
         session
       );
 
-      return { session };
+      return { session, root: sandbox.root };
     };
 
     const http = createServer((request, response) => {

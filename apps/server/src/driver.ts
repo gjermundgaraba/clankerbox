@@ -1,5 +1,5 @@
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
-import { Cause, Duration, Effect, Latch, Option, References } from "effect";
+import { Cause, Duration, Effect, Latch, Option } from "effect";
 import type { Scope } from "effect";
 
 import type { Activity } from "./chart.ts";
@@ -216,14 +216,6 @@ export const recording =
       yield* drive(name);
     });
 
-const apart =
-  (annotations: Readonly<Record<string, string>>) =>
-  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    effect.pipe(
-      Effect.provideService(References.CurrentLogAnnotations, annotations),
-      Effect.provideService(References.CurrentLogSpans, [])
-    );
-
 export const hold = <A, E>(
   store: Pick<Store, "watch">,
   resource: Watched,
@@ -271,6 +263,7 @@ export const driver = <
 ): Effect.Effect<Driven, never, Scope.Scope> =>
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    const startup = yield* Effect.context();
     const loops = new Map<string, Loop>();
     let latestSweep = 0;
 
@@ -356,11 +349,11 @@ export const driver = <
 
           loops.set(name, loop);
 
-          return Effect.asVoid(
-            Effect.forkIn(
-              apart({ [resource.chart.resource]: name })(looped(name, loop)),
-              scope
-            )
+          return looped(name, loop).pipe(
+            Effect.annotateLogs({ [resource.chart.resource]: name }),
+            Effect.forkIn(scope),
+            Effect.setContext(startup),
+            Effect.asVoid
           );
         }),
       beginSweep: Effect.sync(() => {

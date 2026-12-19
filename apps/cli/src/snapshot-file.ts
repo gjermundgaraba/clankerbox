@@ -1,5 +1,6 @@
 import type { Invalid, SnapshotRequest } from "@gjermundgaraba/clankerbox-sdk";
 import {
+  BuildScript,
   readSetup,
   SnapshotSource,
   Sizes,
@@ -8,13 +9,19 @@ import type { FileSystem } from "effect";
 import { Effect, Path, Schema } from "effect";
 
 import { namedFile } from "./named-file.ts";
-import { parseSeconds } from "./units.ts";
+
+const scriptFile = Schema.optionalKey(
+  Schema.Struct({
+    ...BuildScript.fields,
+    script: BuildScript.fields.script.check(Schema.isNonEmpty()),
+  })
+);
 
 const SnapshotFile = Schema.Struct({
   source: SnapshotSource,
   ...Sizes.fields,
-  setupTimeout: Schema.optionalKey(Schema.String),
-  setup: Schema.optionalKey(Schema.NonEmptyString),
+  build: scriptFile,
+  beforeSnapshot: scriptFile,
 });
 
 const read = namedFile("snapshot", SnapshotFile);
@@ -24,30 +31,19 @@ export const readSnapshotFile = (
 ): Effect.Effect<SnapshotRequest, Invalid, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
     const path = yield* Path.Path;
-    const { name, fields: snapshot, invalid } = yield* read(file);
-    const { setup, setupTimeout, ...fields } = snapshot;
+    const { name, fields } = yield* read(file);
+    const { build, beforeSnapshot, ...disk } = fields;
 
-    if (setup === undefined) {
-      if (setupTimeout !== undefined) {
-        return yield* invalid("setupTimeout requires setup");
-      }
-
-      return { name, ...fields };
-    }
-
-    const timeoutSeconds =
-      setupTimeout === undefined
-        ? undefined
-        : yield* parseSeconds("setupTimeout", setupTimeout).pipe(
-            Effect.mapError(({ message }) => invalid(message))
-          );
-
-    const script = yield* readSetup(path.resolve(path.dirname(file), setup));
+    const load = (step: BuildScript) =>
+      Effect.map(
+        readSetup(path.resolve(path.dirname(file), step.script)),
+        (script) => ({ ...step, script })
+      );
 
     return {
       name,
-      ...fields,
-      setup:
-        timeoutSeconds === undefined ? { script } : { script, timeoutSeconds },
+      ...disk,
+      ...(build && { build: yield* load(build) }),
+      ...(beforeSnapshot && { beforeSnapshot: yield* load(beforeSnapshot) }),
     };
   });

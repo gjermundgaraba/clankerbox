@@ -15,15 +15,18 @@ import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { hostToken, postTo } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import {
+  Context,
   Effect,
   Exit,
   Fiber,
   Logger,
+  Option,
   Redacted,
   References,
   Schedule,
   Schema,
 } from "effect";
+import { HttpServerRequest } from "effect/http";
 import { expect } from "vite-plus/test";
 
 import { image as boatImage } from "../fake-boat.ts";
@@ -312,6 +315,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           readonly line: string;
           readonly annotations: string;
           readonly spans: number;
+          readonly hasRequest: boolean;
         }> = [];
 
         const { url, fake } = yield* serve({
@@ -322,6 +326,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
                 fiber.getRef(References.CurrentLogAnnotations)
               ),
               spans: fiber.getRef(References.CurrentLogSpans).length,
+              hasRequest: Option.isSome(
+                Context.getOption(
+                  fiber.context,
+                  HttpServerRequest.HttpServerRequest
+                )
+              ),
             })
           ),
         });
@@ -329,7 +339,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         fake.failNext(
           "create",
           new Internal({
-            message: "setup exited 1; its last output:\nTOKEN=one\ntwo",
+            message: "builder exited 1; its last output:\nTOKEN=one\ntwo",
           })
         );
 
@@ -349,6 +359,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               machine: "dev",
             }),
             spans: 0,
+            hasRequest: false,
           },
         ]);
       })

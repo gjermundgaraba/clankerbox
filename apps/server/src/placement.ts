@@ -4,6 +4,33 @@ import * as Action from "@gjermundgaraba/effect-actions/Action";
 import { Result } from "effect";
 
 import type { Reached, Fresh } from "./hosts.ts";
+import type { MachineRow } from "./machine-chart.ts";
+import type { Placement } from "./store.ts";
+
+export const stillNeeded = (
+  held: Placement,
+  next: MachineRow | "removed"
+): Placement | undefined => {
+  if (next === "removed") {
+    return;
+  }
+
+  if (next.state === "making.due") {
+    return {
+      ...held,
+      untried: held.untried.slice(held.untried.indexOf(next.host) + 1),
+    };
+  }
+
+  const making = next.state === "making.sent" && next.handle === undefined;
+
+  const mayMove =
+    (next.state === "undoing.due" || next.state === "undoing.sent") &&
+    next.error?._tag === "Capacity" &&
+    held.untried.length > 0;
+
+  return making || mayMove ? held : undefined;
+};
 
 export const placing = (
   reached: readonly Reached[],

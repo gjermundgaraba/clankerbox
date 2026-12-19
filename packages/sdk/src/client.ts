@@ -160,10 +160,10 @@ type Changes =
   | "resizeMachine"
   | "deleteMachine";
 
-const identified = <A>(input: A, requestId: string) => ({
-  ...input,
-  requestId,
-});
+const identified = <A extends { readonly requestId?: string }>(input: A) =>
+  input.requestId === undefined
+    ? { ...input, requestId: newRequestId() }
+    : input;
 
 type Submissions = Changes | "createSnapshot";
 
@@ -561,39 +561,36 @@ export const make = (
       );
     };
 
-    const submission = <N extends Submissions>(
-      action: N,
-      identify: (input: Payload<N>, requestId: string) => Input<N>,
-      validate: (
-        request: Input<N>
-      ) => Effect.Effect<Input<N>, Invalid> = Effect.succeed
-    ) => {
+    const submission = <N extends Submissions>(action: N) => {
+      const validate = strictInput<Input<N>>(actions[action]);
+
       const matches = (op: OperationResult): op is Success<N> =>
         Schema.is(actions[action].success)(op);
 
-      return bounding((deadline) => (input: Payload<N>) => {
-        const requestId = input.requestId ?? newRequestId();
-        const request = identify(input, requestId);
-        const target = "id" in request ? request.id : undefined;
-        const subject = "name" in request ? request.name : target;
+      return bounding(
+        (deadline) => (input: Payload<N>) =>
+          Effect.flatMap(validate(identified(input)), (checked) => {
+            const target = "id" in checked ? checked.id : undefined;
+            const subject = "name" in checked ? checked.name : target;
 
-        return validate(request).pipe(
-          Effect.flatMap((checked) =>
-            send(action, checked, subject, { deadline })
-          ),
-          Effect.filterOrElse(
-            () => noWait,
-            (recorded) =>
-              follow(recorded, action, deadline).pipe(
-                Effect.filterOrFail(
-                  matches,
-                  () => new Internal({ message: "Unexpected operation type" })
-                )
+            return send(action, checked, subject, { deadline }).pipe(
+              Effect.filterOrElse(
+                () => noWait,
+                (recorded) =>
+                  follow(recorded, action, deadline).pipe(
+                    Effect.filterOrFail(
+                      matches,
+                      () =>
+                        new Internal({ message: "Unexpected operation type" })
+                    )
+                  )
+              ),
+              Effect.mapError((error) =>
+                located(error, { requestId: checked.requestId })
               )
-          ),
-          Effect.mapError((error) => located(error, { requestId }))
-        );
-      });
+            );
+          })
+      );
     };
 
     return {
@@ -609,18 +606,12 @@ export const make = (
         ),
       saveHooks: bounding(
         (deadline) => (input: Payload<"saveHooks">) =>
-          Effect.flatMap(
-            decodeSaveHooks(
-              input.requestId === undefined
-                ? identified(input, newRequestId())
-                : input
-            ),
-            (request) =>
-              send("saveHooks", request, request.name, { deadline }).pipe(
-                Effect.mapError((error) =>
-                  located(error, { requestId: request.requestId })
-                )
+          Effect.flatMap(decodeSaveHooks(identified(input)), (request) =>
+            send("saveHooks", request, request.name, { deadline }).pipe(
+              Effect.mapError((error) =>
+                located(error, { requestId: request.requestId })
               )
+            )
           )
       ),
       lookupRequest: (input) => send("lookupRequest", input, input.requestId),
@@ -630,20 +621,13 @@ export const make = (
           ({ id }) =>
             follow({ id }, "getOperation", deadline)
       ),
-      createMachine: submission(
-        "createMachine",
-        identified,
-        strictInput(actions.createMachine)
-      ),
-      startMachine: submission("startMachine", identified),
-      stopMachine: submission("stopMachine", identified),
-      resizeMachine: submission("resizeMachine", identified),
-      createSnapshot: submission("createSnapshot", identified),
+      createMachine: submission("createMachine"),
+      startMachine: submission("startMachine"),
+      stopMachine: submission("stopMachine"),
+      resizeMachine: submission("resizeMachine"),
+      createSnapshot: submission("createSnapshot"),
       deleteMachine: (input) =>
-        submission(
-          "deleteMachine",
-          identified
-        )(input).pipe(
+        submission("deleteMachine")(input).pipe(
           Effect.catchTag("NotFound", (error) =>
             error.operationId === undefined
               ? Effect.succeed("absent" as const)

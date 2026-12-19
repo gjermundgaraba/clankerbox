@@ -353,7 +353,7 @@ Each: what Tart does, where, and what of ours depends on it.
   new-session child were gone and writes had stopped by 67.1 s. That
   includes polling and a second watching for late writes. It doesn't say
   when the guest detected the loss. Repeat that check on an upgrade.
-  For host-owned setup and hooks, check that a second `tart exec` can
+  For host-owned build scripts and hooks, check that a second `tart exec` can
   still reach the guest to end a cut script and that root's `ps -axEww`
   shows every user's environment.
 - From 2.41.1 `tart exec` asks the guest agent for 64 KiB HTTP/2 windows
