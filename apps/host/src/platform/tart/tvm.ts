@@ -10,6 +10,7 @@ import type { SharedCopies } from "../../runtime.ts";
 import { hash, failure, localError } from "../archives/archives.ts";
 import { expect } from "../process.ts";
 import type { cliIn } from "../process.ts";
+import { standaloneFiles } from "./home.ts";
 
 export const format = "tvm:1";
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
@@ -183,8 +184,7 @@ export const compatibility = Effect.fnUntraced(function* (
 });
 
 const configBudget = 64 * 1024;
-const required = ["disk.img", "nvram.bin", "config.json"];
-const files = new Set([...required, "control.sock"]);
+const files = new Set([...standaloneFiles, "control.sock"]);
 
 export const inspect = Effect.fnUntraced(
   function* (
@@ -196,26 +196,10 @@ export const inspect = Effect.fnUntraced(
     const entries = yield* fs.readDirectory(dir);
 
     if (
-      !required.every((name) => entries.includes(name)) ||
+      !standaloneFiles.every((name) => entries.includes(name)) ||
       entries.some((name) => !files.has(name))
     ) {
       return yield* incompatible();
-    }
-
-    const { Disk, DiskFormat, State } = yield* decodeInfo(yield* info).pipe(
-      Effect.mapError(() => failure("access"))
-    );
-
-    if (State !== "stopped") {
-      return yield* failure("interrupted");
-    }
-
-    if (DiskFormat !== "asif") {
-      return yield* incompatible();
-    }
-
-    if (Disk === null) {
-      return yield* failure("access");
     }
 
     const size = Effect.fnUntraced(function* (name: string) {
@@ -236,6 +220,25 @@ export const inspect = Effect.fnUntraced(
       .readFileString(path.join(dir, "config.json"))
       .pipe(Effect.flatMap(configuration));
 
+    const expanded =
+      (yield* size("disk.img")) + (yield* size("nvram.bin")) + configBudget;
+
+    const { Disk, DiskFormat, State } = yield* decodeInfo(yield* info).pipe(
+      Effect.mapError(() => failure("access"))
+    );
+
+    if (State !== "stopped") {
+      return yield* failure("interrupted");
+    }
+
+    if (DiskFormat !== "asif") {
+      return yield* incompatible();
+    }
+
+    if (Disk === null) {
+      return yield* failure("access");
+    }
+
     const digest = Effect.fnUntraced(function* (name: string) {
       const sha = createHash("sha256");
       yield* fs
@@ -253,8 +256,7 @@ export const inspect = Effect.fnUntraced(
       diskFormat: config.diskFormat,
       hardwareModel: config.hardwareModel,
       capacityGB: Disk,
-      expanded:
-        (yield* size("disk.img")) + (yield* size("nvram.bin")) + configBudget,
+      expanded,
       config: hash(JSON.stringify(config)),
       disk: yield* digest("disk.img"),
       nvram: yield* digest("nvram.bin"),

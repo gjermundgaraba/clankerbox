@@ -240,6 +240,11 @@ layer(NodeServices.layer)((it) => {
 
         yield* damaged;
         delete b.hooks.imported;
+        b.vms.delete((yield* use).handle);
+        writeFileSync(path.join(b.dirOf(cached), "config.json"), "{");
+        b.hooks.get = () => ({ exitCode: 1, stderr: "invalid JSON" });
+        yield* damaged;
+        delete b.hooks.get;
         const repaired = yield* use;
         b.vms.delete(repaired.handle);
         rmSync(path.join(b.dirOf(cached), "nvram.bin"));

@@ -11,16 +11,26 @@ export type Home = ReturnType<typeof make>;
 
 // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L93
 // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L141
-const initialized = (entries: ReadonlySet<string>): boolean => {
-  if (!entries.has("config.json") || !entries.has("nvram.bin")) {
-    return false;
+export const standaloneFiles = [
+  "config.json",
+  "nvram.bin",
+  "disk.img",
+] as const;
+
+const stacked = ["config.json", "nvram.bin", "overlay.asif", "manifest.json"];
+
+const initialized = (entries: readonly string[]) => {
+  const overlay = entries.includes("overlay.asif");
+
+  if (overlay === entries.includes("disk.img")) {
+    return;
   }
 
-  const overlaid = entries.has("overlay.asif");
+  const required = overlay ? stacked : standaloneFiles;
 
-  return entries.has("disk.img")
-    ? !overlaid
-    : overlaid && entries.has("manifest.json");
+  return required.every((name) => entries.includes(name))
+    ? required
+    : undefined;
 };
 
 export const make = (
@@ -53,14 +63,12 @@ export const make = (
     }
   });
 
-  const countsAsVm = (vm: string) =>
+  const layout = (vm: string) =>
     files(
       `couldn't read ${directory(vm)}`,
       fs.readDirectory(directory(vm)).pipe(
-        Effect.map((names) => initialized(new Set(names))),
-        Effect.catchReason("PlatformError", "NotFound", () =>
-          Effect.succeed(false)
-        )
+        Effect.map(initialized),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined)
       )
     );
 
@@ -76,10 +84,23 @@ export const make = (
         return false;
       }
 
-      if (info.type !== "Directory" || !(yield* countsAsVm(vm))) {
+      const required =
+        info.type === "Directory" ? yield* layout(vm) : undefined;
+
+      if (required === undefined) {
         return yield* new Internal({
           message: `Cannot verify a Tart VM at ${directory(vm)}. Inspect the directory before retrying deletion.`,
         });
+      }
+
+      for (const name of required) {
+        const file = path.join(directory(vm), name);
+
+        if ((yield* entry(file))?.type !== "File") {
+          return yield* new Internal({
+            message: `Cannot verify Tart file ${file}. Inspect it before retrying deletion.`,
+          });
+        }
       }
 
       return true;
@@ -90,6 +111,7 @@ export const make = (
     // https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/List.swift#L40-L48
     // https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Get.swift#L35-L36
     // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L477-L484
-    countsAsVm,
+    countsAsVm: (vm: string) =>
+      Effect.map(layout(vm), (required) => required !== undefined),
   };
 };

@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -2041,11 +2047,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(disk(machine.handle)).toBe("private");
         expect(disk(copy.handle)).toBe("private");
 
+        symlinkSync(
+          "disk.img",
+          path.join(mac.dirOf(machine.handle), "config.json")
+        );
+        expect((yield* ended("redirected", 3, undo)).status).toBe("failed");
+        expect(disk(machine.handle)).toBe("private");
         mac.vms.delete(machine.handle);
         mac.elsewhere.add({ name: "tart", args: `tart run ${machine.handle}` });
-        expect((yield* ended("busy", 3, undo)).status).toBe("failed");
+        expect((yield* ended("busy", 4, undo)).status).toBe("failed");
         mac.elsewhere.clear();
-        expect((yield* ended("gone", 4, undo)).status).toBe("done");
+        expect((yield* ended("gone", 5, undo)).status).toBe("done");
 
         mac.vms.set(copy.handle, "stopped");
         mac.hooks.delete = () => ({ exitCode: 0 });
