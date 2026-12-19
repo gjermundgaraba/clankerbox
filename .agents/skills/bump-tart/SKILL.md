@@ -161,10 +161,9 @@ Each: what Tart does, where, and what of ours depends on it.
   request names, a create from a base sets all three, and a clone sets only
   those that differ from its build's (`sizeFlags`); `set`
   makes `minimumRefusal` `Unsizable`, for a create too;
-  `sizes` and
-  `decodeInfo` read the VM back after every resize, and after a resize its
-  host lost, leaving out a null `Disk`, which `sizedBy` fills with the disk the
-  row holds; and
+  `sizes` can use the last confirmed capacity for a null `Disk` only when
+  `State` is `running` and `DiskFormat` is `asif`. After an interrupted or
+  failed resize, only a fresh measurement can confirm the new capacity.
   `diskGiBOf` floors the GB to the GiB `diskGb` rounded up from.
 - The base's `tart-guest-agent --run-daemon`, a launch daemon run at load
   (`data/tart-guest-daemon.plist`, installed by `templates/base.pkr.hcl` in
