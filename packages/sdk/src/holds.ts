@@ -1,7 +1,7 @@
 import { Clock, Effect, Fiber } from "effect";
 
 import type { Interface } from "./client.ts";
-import { Busy, HoldLost, Missing, Unavailable } from "./errors.ts";
+import { Busy, HoldLost, located, Missing, Unavailable } from "./errors.ts";
 import { isResting } from "./resources.ts";
 import type { Machine } from "./resources.ts";
 
@@ -148,15 +148,22 @@ export const withMachine =
       const { id } = input;
       const hold = yield* reserve(client, id);
 
+      let wake: string | undefined;
+
       const work = Effect.gen(function* () {
         const current = yield* client.getMachine({ id });
         yield* hold.check;
 
         const machine = yield* readyOrStart(
           current,
-          client.startMachine({ ...input, holdId: hold.holdId })
+          Effect.suspend(() => {
+            wake = input.requestId;
+
+            return client.startMachine({ ...input, holdId: hold.holdId });
+          })
         );
 
+        wake = undefined;
         yield* hold.check;
         const value = yield* Effect.scoped(use(machine));
         yield* hold.check;
@@ -164,5 +171,10 @@ export const withMachine =
         return value;
       });
 
-      return yield* Effect.raceFirst(work, hold.lost);
+      return yield* Effect.raceFirst(
+        work,
+        Effect.mapError(hold.lost, (error) =>
+          located(error, { requestId: wake })
+        )
+      );
     }).pipe(Effect.scoped);

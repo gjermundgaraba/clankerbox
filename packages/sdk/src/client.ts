@@ -11,6 +11,7 @@ import {
   Schedule,
   Redacted,
   Schema,
+  Struct,
 } from "effect";
 import type { Scope } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
@@ -178,7 +179,7 @@ type Payload<N extends ServerAction> = N extends Submissions | "saveHooks"
 /**
  * To recover a lost reply with lookupRequest, pass a saved newRequestId() as requestId
  * on a build, lifecycle change or hook save. Otherwise the SDK generates one and reports
- * it on a lost reply. Mutations are never retried.
+ * it on a lost reply. Only renewal of a live hold retries automatically.
  * Unless noWait, a build or lifecycle change waits on its own operation, not the
  * resource's current state. A failed operation fails the wait with its error.
  * Project startup failure is a successful operation with `machine.startup._tag` of `notReady`.
@@ -235,7 +236,9 @@ const strictInput = <A>(action: {
 
 const decodeAcquisition = strictInput({
   name: "startMachine",
-  input: actions.retryMachine.input,
+  input: Schema.Struct(
+    Struct.omit(actions.startMachine.input.fields, ["holdId"])
+  ),
 });
 
 const decodeSaveHooks = strictInput(actions.saveHooks);
@@ -646,9 +649,11 @@ export const make = (
     return {
       ...usage,
       withMachine: (input, use) =>
-        Effect.flatMap(decodeAcquisition(identified(input)), (request) =>
-          acquire(request, use)
-        ),
+        Effect.gen(function* () {
+          const request = yield* decodeAcquisition(identified(input));
+
+          return yield* acquire(request, use);
+        }),
       listHosts: (input) => send("listHosts", input ?? {}),
       getCapacity: (input) => send("getCapacity", input ?? {}),
       listSnapshots: (input) => send("listSnapshots", input ?? {}),

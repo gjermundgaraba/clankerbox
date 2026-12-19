@@ -9,6 +9,7 @@ import {
   Capacity,
   Client,
   Conflict,
+  HoldLost,
   Internal,
   readTimeout,
   replyTimeout,
@@ -86,6 +87,146 @@ describe("client", () => {
       stubs.splice(0).map(async (stub) => {
         await stub.dispose();
       })
+    );
+  });
+
+  describe("withMachine", () => {
+    it.effect(
+      "a resume past the confirmed lifetime cannot report success before renewal wakes",
+      () =>
+        Effect.gen(function* () {
+          const clock = yield* Clock.Clock;
+          let suspended = 0;
+
+          const stub = server({
+            machines: [machine("dev", { startup: { _tag: "ready" } })],
+          });
+
+          const failure = yield* withClient(stub, (client) =>
+            Effect.flip(
+              client.withMachine({ id: "dev" }, () =>
+                Effect.sync(() => {
+                  suspended = 180_000;
+                })
+              )
+            )
+          ).pipe(
+            Effect.provideService(Clock.Clock, {
+              sleep: (delay) => clock.sleep(delay),
+              currentTimeMillis: clock.currentTimeMillis,
+              monotonicTimeNanos: clock.monotonicTimeNanos,
+              monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+              currentTimeNanos: clock.currentTimeNanos,
+              currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+              currentTimeMillisUnsafe: () =>
+                clock.currentTimeMillisUnsafe() + suspended,
+            })
+          );
+
+          expect(failure._tag).toBe("HoldLost");
+        })
+    );
+
+    it.effect(
+      "loss while waiting on a wake reports the saved request instead of entering the block even with noWait",
+      () =>
+        Effect.gen(function* () {
+          const stub = server({
+            machines: [stoppedDev],
+            refuse: { renewHold: new HoldLost({ message: "displaced" }) },
+          });
+
+          stub.script("dev", [
+            "settled",
+            ...Array.from({ length: 16 }, () => "starting" as const),
+          ]);
+
+          const error = yield* ticking(
+            withClient(
+              stub,
+              (client) =>
+                Effect.flip(
+                  client.withMachine({ id: "dev", requestId: "wake" }, () =>
+                    Effect.die("unexpected work")
+                  )
+                ),
+              { noWait: true }
+            ),
+            "1 second"
+          );
+
+          expect(error).toMatchObject({ _tag: "HoldLost", requestId: "wake" });
+        })
+    );
+
+    it.effect(
+      "a lost reservation never enters work or claims a wake was recorded",
+      () =>
+        Effect.gen(function* () {
+          const silent = new Silent();
+
+          const error = yield* elapsing(
+            replyTimeout,
+            withClient(silent, (client) =>
+              Effect.flip(
+                client.withMachine({ id: "dev" }, () =>
+                  Effect.die("unexpected work")
+                )
+              )
+            ),
+            silent.reached
+          );
+
+          expect(error).toMatchObject({
+            _tag: "Unavailable",
+            action: "holdMachine",
+            id: "dev",
+            readOnly: false,
+          });
+          expect(error.requestId).toBeUndefined();
+        })
+    );
+
+    it.effect(
+      "a short outage is survivable but losing the hold during cleanup defeats success",
+      () =>
+        Effect.gen(function* () {
+          const dev = machine("dev", { startup: { _tag: "ready" } });
+          const stub = server({ machines: [dev] });
+
+          const endpoints = new Map<string, Endpoint>([
+            [new URL(url).origin, stub],
+          ]);
+
+          const connect = (to: Endpoint) =>
+            endpoints.set(new URL(url).origin, to);
+
+          let cleaned = false;
+
+          const run = Effect.gen(function* () {
+            const client = yield* Client.make({ url, token: callerToken });
+
+            return yield* client.withMachine({ id: dev.id }, () =>
+              Effect.gen(function* () {
+                connect("down");
+                yield* Effect.sleep("80 seconds");
+                connect(stub);
+                yield* Effect.sleep("2 minutes");
+                yield* Effect.addFinalizer(() =>
+                  Effect.gen(function* () {
+                    connect("down");
+                    yield* Effect.sleep("4 minutes");
+                    cleaned = true;
+                  })
+                );
+              })
+            );
+          }).pipe(Effect.provide(transport(endpoints)));
+
+          const result = yield* ticking(Effect.flip(run), "5 seconds");
+          expect(result).toMatchObject({ _tag: "HoldLost", id: "dev" });
+          expect(cleaned).toBe(true);
+        })
     );
   });
 
