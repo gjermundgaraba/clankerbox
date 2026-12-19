@@ -30,6 +30,7 @@ import {
 } from "../../src/platform/sqlite.ts";
 import type {
   Begin,
+  CommandHold,
   Interface,
   Lease,
   Operation,
@@ -206,17 +207,38 @@ const holds = (wanted: Lease, held: readonly Lease[]): boolean =>
       (lease.mode === "share" && wanted.mode === "share")
   );
 
+const terminal = (machine: MachineRow, holdId: string): CommandHold => ({
+  id: machine.name,
+  holdId,
+  instance: machine.instance,
+  uid: 501,
+  session: "882f114d-370d-4f88-b4db-3d49de993655",
+  boot: "guest-boot",
+  pid: 123,
+  birth: "18446744073709551615",
+});
+
+const runningRead = {
+  seen: "running",
+  boot: freshBoot("boot"),
+  id: "check",
+  at: when,
+  unexpectedState: failure,
+} as const;
+
 const stop = (
   store: Interface,
   commandId: string,
   receipt: string,
-  probe: Effect.Effect<ProbeResult> = Effect.die("unexpected probe")
+  probe: Effect.Effect<ProbeResult> = Effect.die("unexpected probe"),
+  force = false
 ) =>
   store.submit(
     { id: commandId, requestId: receipt, original: "input" },
     {
       command: "stop",
       name: "dev",
+      force,
     },
     () => probe
   );
@@ -229,7 +251,7 @@ const settle = (store: Interface) =>
 
 layer(NodeServices.layer)((it) => {
   it.effect(
-    "expiry prevents a late renewal or wake before pruning, and a renewed hold survives the sweep",
+    "expiry prevents renewal, wake and promotion even before pruning",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
@@ -240,6 +262,7 @@ layer(NodeServices.layer)((it) => {
             yield* store.insertMachine(row(id, { state: "made.settled" }));
             const reserve = store.holdMachine({ id });
             const { holdId } = yield* reserve;
+            const machine = yield* store.reservation({ id, holdId });
             const renewed = yield* reserve;
 
             for (let n = 0; n < 64; n += 1) {
@@ -252,6 +275,13 @@ layer(NodeServices.layer)((it) => {
             expect(
               yield* Effect.flip(store.renewHold({ id, holdId }))
             ).toMatchObject({ _tag: "HoldLost", id });
+
+            expect(
+              yield* Effect.flip(store.reservation({ id, holdId }))
+            ).toMatchObject({ _tag: "HoldLost" });
+            expect(
+              yield* Effect.flip(store.promoteHold(terminal(machine, holdId)))
+            ).toMatchObject({ _tag: "HoldLost" });
 
             const wake = store.submit(
               { id: "wake", requestId: "wake", original: "wake" },
@@ -289,19 +319,74 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
+    "promotion consumes one live hold; neither replay nor a stale exit can change its successor",
+    () =>
+      Effect.gen(function* () {
+        const id = "dev";
+        const stateDir = yield* stateIn;
+
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            const machine = yield* store.insertMachine(
+              row(id, { state: "made.settled" })
+            );
+
+            const reserve = store.holdMachine({ id });
+            const first = terminal(machine, (yield* reserve).holdId);
+            const second = terminal(machine, (yield* reserve).holdId);
+
+            expect(
+              yield* Effect.flip(
+                store.promoteHold({ ...first, instance: "other" })
+              )
+            ).toMatchObject({ _tag: "HoldLost" });
+            yield* store.promoteHold(first);
+            expect(yield* Effect.flip(store.renewHold(first))).toMatchObject({
+              _tag: "HoldLost",
+            });
+            yield* store.releaseHold(first);
+            expect(yield* Effect.flip(store.promoteHold(second))).toMatchObject(
+              {
+                _tag: "HoldLost",
+              }
+            );
+            yield* store.endCommand(first);
+            expect(yield* Effect.flip(store.promoteHold(first))).toMatchObject({
+              _tag: "HoldLost",
+            });
+            yield* store.promoteHold(second);
+            expect(yield* store.commandMachine(first)).toStrictEqual(
+              Option.none()
+            );
+            yield* store.endCommand(first);
+            const stale = { ...second, instance: "other" };
+            yield* store.endCommand(stale);
+            expect(yield* store.commandMachine(stale)).toStrictEqual(
+              Option.none()
+            );
+
+            yield* TestClock.adjust("8 days");
+            yield* store.expire(yield* DateTime.now);
+            expect(yield* store.commandHolds("", 1)).toStrictEqual([second]);
+            const passive = operation(id, { kind: "stop" });
+            yield* beginning(store, passive);
+            expect(yield* store.operationOn("machine", id)).toStrictEqual(
+              Option.none()
+            );
+
+            yield* store.endCommand(second);
+            yield* begun(store, passive);
+          })
+        );
+      })
+  );
+
+  it.effect(
     "a held stop outliving release can only confirm a no-op, refuse, or replay a delivery that won first",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
         const id = "dev";
-
-        const read = {
-          seen: "running",
-          boot: freshBoot("boot"),
-          id: "check",
-          at: when,
-          unexpectedState: failure,
-        } as const;
 
         yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
@@ -316,7 +401,7 @@ layer(NodeServices.layer)((it) => {
                   store,
                   "one",
                   "pause",
-                  Effect.as(Effect.orDie(release), { read })
+                  Effect.as(Effect.orDie(release), { read: runningRead })
                 )
               )
             ).toMatchObject({
@@ -330,7 +415,7 @@ layer(NodeServices.layer)((it) => {
               yield* store.releaseHold({ id, holdId: second.holdId });
               yield* stop(store, "winner", "later");
 
-              return { read };
+              return { read: runningRead };
             });
 
             expect(
@@ -344,19 +429,75 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
+  it.effect(
+    "only an accepted disruptive stop displaces a command and a pending promotion",
+    () =>
+      Effect.gen(function* () {
+        const id = "dev";
+        yield* withStore(yield* stateIn, (store) =>
+          Effect.gen(function* () {
+            const machine = yield* store.insertMachine(
+              row(id, { state: "made.settled" })
+            );
+
+            const reserve = store.holdMachine({ id });
+            const active = terminal(machine, (yield* reserve).holdId);
+            yield* store.promoteHold(active);
+            const probe = Effect.succeed({ read: runningRead });
+            expect(
+              yield* Effect.flip(stop(store, "stop", "held", probe))
+            ).toMatchObject({ _tag: "Held" });
+
+            const stopped = Effect.succeed({
+              read: { ...runningRead, seen: "stopped" as const },
+            });
+
+            yield* stop(store, "noop", "noop", stopped, true);
+            expect(yield* store.commandMachine(active)).toStrictEqual(
+              Option.some(yield* found(store, id))
+            );
+
+            const pending = {
+              ...terminal(machine, (yield* reserve).holdId),
+              uid: 502,
+            };
+
+            yield* store.reservation(pending);
+            yield* stop(store, "force", "force", probe, true);
+            expect(yield* store.commandMachine(active)).toStrictEqual(
+              Option.none()
+            );
+            expect(
+              yield* Effect.flip(store.promoteHold(pending))
+            ).toMatchObject({ _tag: "Busy" });
+            yield* settle(store);
+            expect(
+              yield* Effect.flip(store.promoteHold(pending))
+            ).toMatchObject({ _tag: "HoldLost" });
+          })
+        );
+      })
+  );
+
   it.effect("a storage failure rolls back forced deletion and every hold", () =>
     Effect.gen(function* () {
       const stateDir = yield* stateIn;
       const id = "dev";
 
-      const reservations = yield* withStore(stateDir, (store) =>
+      const { command, reservations } = yield* withStore(stateDir, (store) =>
         Effect.gen(function* () {
-          yield* store.insertMachine(row(id, { state: "made.settled" }));
+          const machine = yield* store.insertMachine(
+            row(id, { state: "made.settled" })
+          );
 
-          return yield* Effect.all([
-            store.holdMachine({ id }),
-            store.holdMachine({ id }),
-          ]);
+          const reserve = store.holdMachine({ id });
+          const active = terminal(machine, (yield* reserve).holdId);
+          yield* store.promoteHold(active);
+
+          return {
+            command: active,
+            reservations: yield* Effect.all([reserve, reserve]),
+          };
         })
       );
 
@@ -390,6 +531,10 @@ layer(NodeServices.layer)((it) => {
             Option.none()
           );
           expect((yield* found(store, id)).state).toBe("made.settled");
+
+          expect(yield* store.commandMachine(command)).toStrictEqual(
+            Option.some(yield* found(store, id))
+          );
 
           for (const { holdId } of reservations) {
             yield* store.renewHold({ id, holdId });
@@ -899,7 +1044,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  for (const id of [0, 0x63_62_78_80]) {
+  for (const id of [0, 0x63_62_78_81]) {
     it.effect(
       `a database with application ID ${id} is refused without erasing it`,
       () =>

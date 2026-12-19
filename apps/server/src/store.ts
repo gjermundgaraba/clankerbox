@@ -15,7 +15,9 @@ import {
   Unasked,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
+  Busy,
   Conflict,
+  HoldLost,
   Unsizable,
   Declared,
   Transfer,
@@ -300,6 +302,21 @@ type HoldAction<N extends "holdMachine" | "renewHold" | "releaseHold"> = (
   input: (typeof actionsByName)[N]["input"]["Type"]
 ) => Effect.Effect<(typeof actionsByName)[N]["success"]["Type"], Declared<N>>;
 
+export const CommandHold = Schema.Struct({
+  id: Schema.String,
+  holdId: Schema.String,
+  instance: Schema.String,
+  uid: Schema.Natural,
+  session: Schema.String,
+  boot: Schema.String,
+  pid: Schema.Int,
+  birth: Schema.String,
+});
+
+export type CommandHold = typeof CommandHold.Type;
+
+type PromotionError = NotFound | Busy | HoldLost | Internal;
+
 export interface Interface {
   readonly watch: (
     resource: Watched,
@@ -335,6 +352,20 @@ export interface Interface {
   readonly holdMachine: HoldAction<"holdMachine">;
   readonly renewHold: HoldAction<"renewHold">;
   readonly releaseHold: HoldAction<"releaseHold">;
+  readonly reservation: (
+    input: Pick<CommandHold, "id" | "holdId">
+  ) => Effect.Effect<MachineRow, PromotionError>;
+  readonly promoteHold: (
+    command: CommandHold
+  ) => Effect.Effect<void, PromotionError>;
+  readonly commandHolds: (
+    after: string,
+    limit: number
+  ) => Effect.Effect<readonly CommandHold[], Internal>;
+  readonly commandMachine: (
+    command: CommandHold
+  ) => Effect.Effect<Option.Option<MachineRow>, Internal>;
+  readonly endCommand: (command: CommandHold) => Effect.Effect<void, Internal>;
   readonly submit: <C extends MachineOperation["command"]>(
     identity: CommandIdentity,
     submission: Submission<C>,
