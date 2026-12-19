@@ -84,7 +84,8 @@ export const runTerminalCommand = Command.make(
     keepAwake: Flag.Boolean("keep-awake").pipe(
       Flag.withDescription(
         "Hold the machine until this process exits, even after disconnect. A shell holds until it exits, not until its children exit. Force can revoke a hold without cancelling the command."
-      )
+      ),
+      Flag.withDefault(false)
     ),
   },
   (options) =>

@@ -901,6 +901,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { call, run, id } = yield* machineCli;
 
+        const missing = yield* call([
+          "terminal",
+          "run",
+          id,
+          "--",
+          "/no-such-program",
+        ]);
+
+        expect(missing.code).toBe(1);
+        expect(missing.stderr).toContain("invalid_request");
+
         const started = yield* call([
           "terminal",
           "run",
