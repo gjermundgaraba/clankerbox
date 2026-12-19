@@ -80,11 +80,11 @@ export const hostClient = Effect.fnUntraced(function* (
   connection: Client.Connection,
   id: string
 ) {
-  const context = yield* Layer.build(http);
-  const transport = yield* Effect.provideContext(Client.transport(connection, "host"), context);
+  const withHttp = Effect.provideContext(yield* Layer.build(http));
+  const transport = yield* withHttp(Client.transport(connection, "host"));
   const options = { ...transport, baseUrl: transport.baseUrl + memberPath(id) };
-  const { readHost } = yield* Effect.provideContext(ActionHttp.client(HostHttp, options), context);
-  const open = yield* Effect.provideContext(sessionClient(options, HostSession), context);
+  const { readHost } = yield* withHttp(ActionHttp.client(HostHttp, options));
+  const open = yield* withHttp(sessionClient(options, HostSession));
 
   return { readHost, open };
 });

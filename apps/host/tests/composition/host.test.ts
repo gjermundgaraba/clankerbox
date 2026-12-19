@@ -15,7 +15,13 @@ import { hostToken, postTo } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import { Redacted, Duration, Effect, Fiber, Logger } from "effect";
 import { expect } from "vite-plus/test";
 
-import { finished, hostClient, makes, ref, runningCommand } from "../operations-kit.ts";
+import {
+  finished,
+  hostClient,
+  makes,
+  ref,
+  runningCommand,
+} from "../operations-kit.ts";
 import type { TestHost } from "../support.ts";
 import { connection, emptyAnswer, testHost as started } from "../support.ts";
 
@@ -98,7 +104,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             }))
           );
 
-        const client = yield* hostClient({url: host.url, token: hostToken}, host.id);
+        const client = yield* hostClient(
+          { url: host.url, token: hostToken },
+          host.id
+        );
+
         const command = yield* runningCommand(client, dev, "");
 
         const stopping = yield* Effect.forkChild(Effect.timed(host.dispose));
