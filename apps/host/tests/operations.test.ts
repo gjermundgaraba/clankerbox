@@ -29,6 +29,7 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
+  Clock,
   Deferred,
   Duration,
   Effect,
@@ -38,6 +39,7 @@ import {
   Function,
   Logger,
   Path,
+  Queue,
   Scope,
   Stream,
 } from "effect";
@@ -2114,6 +2116,77 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 });
 
 layer(NodeServices.layer)((it) => {
+  it.effect(
+    "host shutdown starts independent hook cleanups together and waits for their deadlines",
+    () =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.make();
+        const dispatched = yield* Queue.unbounded<string>();
+        const cleanups = new Map<string, number[]>();
+
+        const host = yield* runner({
+          runtime: (runtime) => ({
+            ...runtime,
+            exec: ({ name, instance }, { argv, input }) => {
+              if (argv.at(-1) === "--end") {
+                return Effect.acquireUseRelease(
+                  Clock.currentTimeMillis,
+                  () => Effect.never,
+                  (start) =>
+                    Effect.map(Clock.currentTimeMillis, (end) =>
+                      cleanups.set(name, [start, end])
+                    )
+                );
+              }
+
+              return Effect.succeed({
+                output: input.pipe(
+                  Stream.map((bytes, index) =>
+                    index === 0
+                      ? new TextEncoder().encode(
+                          `CBX1 ${new TextDecoder().decode(bytes).trim()} ${version} ${name} ${instance}\n`
+                        )
+                      : bytes
+                  ),
+                  Stream.onEnd(Queue.offer(dispatched, name))
+                ),
+                exitCode: Effect.never,
+              });
+            },
+          }),
+        }).pipe(Scope.provide(scope));
+
+        const names = ["one", "two"];
+
+        for (const name of names) {
+          keptByRuntime(host, name);
+          yield* deliver(
+            host,
+            delivery({
+              _tag: "startup",
+              hook: "start",
+              machine: ref(name),
+              command: { argv: ["sleep", "60"], timeoutSeconds: 60 },
+            })
+          );
+          yield* Queue.take(dispatched);
+        }
+
+        const now = yield* Clock.currentTimeMillis;
+        const budget = Duration.toMillis(endTimeout);
+        const shutdown = yield* Effect.forkChild(Scope.close(scope, Exit.void));
+        yield* TestClock.adjust(budget - 1);
+        const available = yield* exists(host.dir);
+        yield* TestClock.adjust(budget + 1);
+        yield* Fiber.join(shutdown);
+        expect(available).toBe(true);
+
+        for (const name of names) {
+          expect(cleanups.get(name)).toStrictEqual([now, now + budget]);
+        }
+      })
+  );
+
   it.effect(
     "a stalled guest cannot hold a disconnected session beyond its cleanup budget",
     () =>

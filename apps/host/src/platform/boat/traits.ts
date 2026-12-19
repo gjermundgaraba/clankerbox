@@ -1,3 +1,4 @@
+import { sameSizes } from "@clankerbox/host-contract/traits";
 import type { RuntimeTraits } from "@clankerbox/host-contract/traits";
 import { RuntimeName } from "@gjermundgaraba/clankerbox-sdk";
 import type { Sizes } from "@gjermundgaraba/clankerbox-sdk";
@@ -17,15 +18,7 @@ export const typeOf = (
   offered: readonly BoatType[],
   sizes: Sizes
 ): BoatType | undefined =>
-  offered.find((type) => {
-    const given = sizesOf(type);
-
-    return (
-      given.cpu === sizes.cpu &&
-      given.memoryMiB === sizes.memoryMiB &&
-      given.diskGiB === sizes.diskGiB
-    );
-  });
+  offered.find((type) => sameSizes(sizesOf(type), sizes));
 
 export const traits: RuntimeTraits = {
   runtime: RuntimeName.make("boat"),

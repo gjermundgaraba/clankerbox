@@ -66,7 +66,7 @@ export const archives = Effect.fnUntraced(function* <
         return yield* failure("integrity");
       }
     },
-    metadata.withPermits(1),
+    Semaphore.withPermit(metadata),
     quick
   );
 
@@ -74,7 +74,7 @@ export const archives = Effect.fnUntraced(function* <
     matches(output).pipe(
       Effect.andThen("suffix" in format ? format.validate(path) : Effect.void),
       Effect.andThen(pending.publish(output, path, progress)),
-      slots.withPermits(1),
+      Semaphore.withPermit(slots),
       timeoutFail("2 hours", () => failure("interrupted")),
       Effect.ensuring(
         Effect.sync(() => {
@@ -89,7 +89,7 @@ export const archives = Effect.fnUntraced(function* <
   const remove = (target: Destination) =>
     matches(target).pipe(
       Effect.andThen(pending.remove(target)),
-      metadata.withPermits(1),
+      Semaphore.withPermit(metadata),
       bounded
     );
 

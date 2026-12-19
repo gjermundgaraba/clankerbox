@@ -195,26 +195,22 @@ export const freePort = Effect.callback<number>((resume) => {
   });
 });
 
-export const pause = Effect.sleep(Duration.millis(50));
+const interval = Duration.millis(50);
+
+export const pause = Effect.sleep(interval);
 
 export const eventually = <A, E>(
   read: Effect.Effect<A, E>,
   done: (value: A) => boolean
 ) =>
   Effect.gen(function* () {
-    for (let tries = 0; tries < 100; tries += 1) {
-      const value = yield* read;
+    const last = yield* Effect.repeat(read, {
+      until: done,
+      times: 100,
+      schedule: Schedule.spaced(interval),
+    });
 
-      if (done(value)) {
-        return value;
-      }
-
-      yield* pause;
-    }
-
-    const last = yield* read;
-
-    expect(done(last), `never got there: ${JSON.stringify(last)}`).toBe(true);
+    expect(last).toSatisfy(done, "never got there");
 
     return last;
   });
