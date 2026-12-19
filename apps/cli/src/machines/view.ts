@@ -10,35 +10,43 @@ import { errorText, pairsText } from "../command.ts";
 import { resourceColumns } from "../resources.ts";
 import type { Columns } from "../resources.ts";
 
-export const startupText = ({ startup, id, state, phase }: Machine): string =>
+const summary = ({ startup }: Machine): string =>
   startup === undefined
     ? "-"
     : Match.valueTags(startup, {
         pending: ({ hook }) => `Pending: ${hook}`,
         ready: () => "Ready",
-        notReady: ({ hook, reason }) => {
-          const failure = `Not ready: ${scriptFailed(hook, reason).message}.`;
-
-          if (state !== "running" || phase !== "settled") {
-            return `${failure} Check startup again when the machine is running and settled.`;
-          }
-
-          return reason._tag === "inputsLost"
-            ? `${failure} Retry with fresh inputs: clankerbox retry ${id} --env NAME`
-            : `${failure} Check for partial changes before running clankerbox retry ${id}`;
-        },
+        notReady: ({ hook, reason }) =>
+          `Not ready: ${scriptFailed(hook, reason).message}.`,
       });
+
+export const startupText = (machine: Machine): string => {
+  const text = summary(machine);
+  const { id, startup, state, phase } = machine;
+
+  if (
+    startup?._tag !== "notReady" ||
+    state !== "running" ||
+    phase !== "settled"
+  ) {
+    return text;
+  }
+
+  return startup.reason._tag === "inputsLost"
+    ? `${text} Retry with fresh inputs: clankerbox retry ${id} --env NAME`
+    : `${text} Check for partial changes before running clankerbox retry ${id}`;
+};
 
 const machineColumns: Columns<Machine> = [
   ["ID", (machine) => machine.id],
   ["STATE", stateLabel],
   ...resourceColumns,
   ["HOOKS", (machine) => machine.hooks ?? "-"],
-  ["STARTUP", startupText],
 ];
 
 const listColumns: typeof machineColumns = [
   ...machineColumns,
+  ["STARTUP", summary],
   ["ERROR", (machine) => machine.error?._tag ?? "-"],
 ];
 
@@ -54,6 +62,7 @@ export const machineRows = (
 
 export const machineFields = (machine: Machine, now: DateTime.Utc) => [
   ...machineColumns.map(([label, cell]) => [label, cell(machine, now)]),
+  ["STARTUP", startupText(machine)],
   ["RUNTIME", machine.runtime],
   ["DESIRED", machine.desired],
   ["PHASE", machine.phase],

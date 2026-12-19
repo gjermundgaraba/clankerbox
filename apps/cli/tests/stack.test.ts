@@ -321,14 +321,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(fieldsOf(detail.stdout)).toContainEqual(["HOOKS", "api"]);
         const listed = yield* run(["machines"]);
         expect(listed.stdout).toContain("api");
+        expect(listed.stdout).toMatch(/Not ready: ready.*23/u);
         const first = yield* run(["operation", "lookup", "first"]);
 
-        for (const text of [
-          made.stderr,
-          detail.stdout,
-          listed.stdout,
-          first.stdout,
-        ]) {
+        for (const text of [made.stderr, detail.stdout, first.stdout]) {
           expect(text).toMatch(/Not ready: ready.*23.*retry/u);
           expect(text).not.toContain("$CHECK");
         }

@@ -71,10 +71,11 @@ const startupOf = (
     return {};
   }
 
-  const hook = startup?.remaining[0];
-
-  if (hook !== undefined) {
-    const reason = startup?.reason;
+  if (startup !== undefined) {
+    const {
+      remaining: [hook],
+      reason,
+    } = startup;
 
     return {
       startup:
