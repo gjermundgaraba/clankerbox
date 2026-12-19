@@ -3,11 +3,13 @@ import { randomUUID } from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Duration, Effect } from "effect";
+import { Deferred, Duration, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
+import * as Operations from "../../src/operations.ts";
 import { make, SweepEvery } from "../../src/platform/boxd/boxd.ts";
+import { Runtime, stateIn, stateReadWait } from "../../src/runtime.ts";
 import { runtimeContract } from "../runtime-contract.ts";
 import { fakeBoxd, image, larger, sizes } from "./fake-boxd.ts";
 
@@ -30,7 +32,7 @@ const provider = Effect.gen(function* () {
     Effect.provide(NodeServices.layer)
   );
 
-  return { ...fake, start, emptyState };
+  return { ...fake, start, emptyState, host };
 }).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
 
 runtimeContract({
@@ -63,6 +65,102 @@ const machine = (n: number) => ({
 });
 
 it.effect(
+  "reading a newly visible child leaves its fork reply free to bind the claim",
+  () =>
+    Effect.gen(function* () {
+      const { api, host, forks } = yield* provider;
+      const visible = yield* Deferred.make<undefined>();
+      const reply = yield* Deferred.make<undefined>();
+
+      const runtime = yield* make(
+        {
+          ...api,
+          fork: (source, instance) =>
+            api.fork(source, instance).pipe(
+              Effect.tap(() => Deferred.succeed(visible, undefined)),
+              Effect.tap(() => Deferred.await(reply))
+            ),
+        },
+        host
+      );
+
+      const operations = yield* Operations.make(host).pipe(
+        Effect.provideService(Runtime, runtime)
+      );
+
+      const child = machine(1);
+      const making = yield* Effect.forkChild(runtime.make(child, fromImage));
+      yield* Deferred.await(visible);
+      const reading = yield* operations.read([child]);
+      yield* Deferred.succeed(reply, undefined);
+      const { handle } = yield* Fiber.join(making);
+      expect(reading).toStrictEqual([{ name: child.name, state: "unknown" }]);
+      expect(yield* runtime.find(child)).toBe(handle);
+      expect(forks).toStrictEqual([child.instance]);
+    }).pipe(Effect.provide(NodeServices.layer))
+);
+
+it.effect(
+  "stalled ID confirmations leave listed machines and completed reads visible",
+  () =>
+    Effect.gen(function* () {
+      const { api, host } = yield* provider;
+      const stalled = new Set<string>();
+      const listed = machine(6);
+      let offline = false;
+
+      const runtime = yield* make(
+        {
+          ...api,
+          list: Effect.suspend(() =>
+            offline
+              ? Effect.never
+              : Effect.map(api.list, (vms) =>
+                  vms.filter((vm) => vm.instance === listed.instance)
+                )
+          ),
+          get: (id) => (stalled.has(id) ? Effect.never : api.get(id)),
+        },
+        host
+      );
+
+      const rows = [];
+
+      for (let n = 1; n <= 6; n += 1) {
+        const child = { ...machine(n), name: `vm${n}` };
+        const { handle } = yield* runtime.make(child, fromImage);
+
+        if (n > 1 && n < 6) {
+          stalled.add(handle);
+        }
+
+        rows.push(n === 1 ? child : { ...child, handle });
+      }
+
+      const reading = yield* Effect.forkChild(runtime.observe(rows));
+      yield* TestClock.adjust(stateReadWait);
+      const seen = yield* Fiber.join(reading);
+      expect(rows.map((row) => stateIn(seen, row))).toStrictEqual([
+        "running",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "running",
+      ]);
+
+      offline = true;
+
+      const failed = yield* Effect.forkChild(
+        Effect.flip(runtime.observe(rows))
+      );
+
+      yield* TestClock.adjust(stateReadWait);
+      expect((yield* Fiber.join(failed))._tag).toBe("Internal");
+    }).pipe(Effect.provide(NodeServices.layer))
+);
+
+it.effect(
   "after a restart on either side of publication only the owner can destroy the original disk",
   () =>
     Effect.gen(function* () {
@@ -91,6 +189,9 @@ it.effect(
         const runtime = yield* start;
         const derived = { ...copy, handle: runtime.derivedCopyHandle(copy) };
 
+        expect(stateIn(yield* runtime.observe([source]), source)).toBe(
+          published ? "missing" : "stopped"
+        );
         expect(forks).toStrictEqual([source.instance]);
         const wiped = yield* emptyState;
 

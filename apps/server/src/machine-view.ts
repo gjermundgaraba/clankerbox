@@ -4,6 +4,7 @@ import { NotFound, WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import type { Machine } from "@gjermundgaraba/clankerbox-sdk";
 import { Array as Arr, Effect, Result } from "effect";
 
+import { probeConcurrency } from "./hosts.ts";
 import type { Interface as Hosts } from "./hosts.ts";
 import { desiredOf, machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
@@ -11,6 +12,25 @@ import { identityOf } from "./steps.ts";
 import { originOf } from "./store.ts";
 
 const readBatch = 100;
+
+export const readOn = (
+  hosts: Hosts,
+  host: string,
+  rows: readonly MachineRow[],
+  sweepId = 0
+) =>
+  Effect.map(
+    Effect.forEach(Arr.chunksOf(rows, readBatch), (batch) =>
+      hosts
+        .call(host, (api) =>
+          api.readMachines({
+            machines: Arr.rotate(batch, sweepId).map(identityOf),
+          })
+        )
+        .pipe(Effect.orElseSucceed(() => []))
+    ),
+    (answers) => answers.flat().map(({ name, state }) => [name, state] as const)
+  );
 
 export const readStates = (
   hosts: Hosts,
@@ -23,23 +43,13 @@ export const readStates = (
 
     const answers = yield* Effect.forEach(
       Map.groupBy(kept, ({ host }) => host),
-      ([host, onHost]) =>
-        Effect.forEach(Arr.chunksOf(onHost, readBatch), (batch) =>
-          hosts
-            .call(host, (api) =>
-              api.readMachines({ machines: batch.map(identityOf) })
-            )
-            .pipe(Effect.orElseSucceed(() => []))
-        ),
-      { concurrency: "unbounded" }
+      ([host, onHost]) => readOn(hosts, host, onHost),
+      { concurrency: probeConcurrency }
     );
 
     return new Map<string, MachineState>([
       ...undone.map((name) => [name, "missing"] as const),
-      ...answers
-        .flat()
-        .flat()
-        .map(({ name, state }) => [name, state] as const),
+      ...answers.flat(),
     ]);
   });
 

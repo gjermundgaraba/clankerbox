@@ -24,6 +24,7 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Answered,
+  CapacityReport,
   Declared,
   ListFilter,
   Machine,
@@ -39,6 +40,7 @@ import * as Action from "@gjermundgaraba/effect-actions/Action";
 import {
   Array as Arr,
   Cause,
+  Clock,
   Context,
   DateTime,
   Duration,
@@ -47,6 +49,7 @@ import {
   Option,
   Result,
   Schedule,
+  Semaphore,
   Stream,
 } from "effect";
 import type { Scope } from "effect";
@@ -66,9 +69,9 @@ import { copyChart } from "./copy-chart.ts";
 import { driver, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
-import type { CapacityRead, Swept } from "./fleet.ts";
+import type { Swept } from "./fleet.ts";
 import type { Fresh, Member } from "./hosts.ts";
-import { answering, Hosts } from "./hosts.ts";
+import { answering, bounded, Hosts, probeConcurrency } from "./hosts.ts";
 import { desiredOf, machineChart, wants } from "./machine-chart.ts";
 import type { MachineEvent, MachineRow, Fallback } from "./machine-chart.ts";
 import {
@@ -140,7 +143,7 @@ export interface Interface {
   readonly session: (
     id: string
   ) => Effect.Effect<Socket.Socket, typeof session.error.Type, Scope.Scope>;
-  readonly capacity: Effect.Effect<CapacityRead, Internal>;
+  readonly capacity: Effect.Effect<CapacityReport, Internal>;
 }
 
 export class Machines extends Context.Service<Machines, Interface>()(
@@ -681,11 +684,7 @@ export const make = (
         }
       });
 
-    const sweptSince = (found: MachineRow, sweepAtRest: number | undefined) => {
-      if (sweepAtRest === undefined) {
-        return undefined;
-      }
-
+    const sweptSince = (found: MachineRow, sweepAtRest: number) => {
       const swept = readings.get(found.name);
 
       return swept !== undefined &&
@@ -695,20 +694,46 @@ export const make = (
         : undefined;
     };
 
-    const looking = (found: MachineRow, sweepAtRest: number | undefined) =>
+    const fallback = yield* Semaphore.make(probeConcurrency);
+
+    const sample = (found: MachineRow) =>
       Effect.gen(function* () {
-        const { name } = found;
-        const swept = sweptSince(found, sweepAtRest);
-        const info = swept?.info ?? (yield* hosts.read(found.host));
+        const { boot } = yield* hosts.read(found.host);
 
         const seen: MachineState =
           machineChart.stageOf(found.state) === "made"
-            ? (swept?.seen ?? (yield* stateOf(hosts, found)))
+            ? yield* stateOf(hosts, found)
             : "unknown";
 
+        return { boot, seen };
+      });
+
+    const fallbackSample = Effect.fnUntraced(function* (found: MachineRow) {
+      const until =
+        (yield* Clock.monotonicTimeNanos) + Duration.toNanosUnsafe(readTimeout);
+
+      return yield* bounded(
+        found.host,
+        fallback.withPermit(
+          Effect.flatMap(Clock.monotonicTimeNanos, (now) =>
+            now < until ? sample(found) : Effect.never
+          )
+        ),
+        readTimeout
+      );
+    });
+
+    const looking = (found: MachineRow, sweepAtRest: number | undefined) =>
+      Effect.gen(function* () {
+        const { boot, seen } =
+          sweepAtRest === undefined
+            ? yield* sample(found)
+            : (sweptSince(found, sweepAtRest) ??
+              (yield* fallbackSample(found)));
+
         return yield* applying(
-          name,
-          yield* observation(found, info.boot, seen),
+          found.name,
+          yield* observation(found, boot, seen),
           (current) => sameRevision(found, current)
         );
       });
@@ -1097,31 +1122,29 @@ export const make = (
     const terminals = yield* terminalHolds(store, hosts);
     const tick = recheckHosts(store, hosts, settings.failedRowsLast);
 
-    const sweeping = Effect.gen(function* () {
-      yield* terminals.reconcile;
-      const sweepId = yield* beginSweep;
+    const sweeping = (prepare: typeof tick) =>
+      Effect.gen(function* () {
+        const pass = yield* prepare;
+        yield* terminals.reconcile;
+        const sweepId = yield* beginSweep;
 
-      const resting = (yield* store.machines).filter(
-        ({ state }) => machineChart.activityOf(state) === "recheck"
-      );
+        yield* sweep(hosts, pass, sweepId, (found, swept) =>
+          Effect.andThen(
+            Effect.sync(() => readings.set(found.name, { ...swept, sweepId })),
+            rechecking(found.name, sweepId)
+          )
+        );
 
-      yield* sweep(hosts, resting, (found, swept) =>
-        Effect.andThen(
-          Effect.sync(() => readings.set(found.name, { ...swept, sweepId })),
-          rechecking(found.name, sweepId)
+        for (const [name, swept] of readings) {
+          if (swept.sweepId < sweepId) {
+            readings.delete(name);
+          }
+        }
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError(`the sweep failed:\n${Cause.pretty(cause)}`)
         )
       );
-
-      for (const [name, swept] of readings) {
-        if (swept.sweepId < sweepId) {
-          readings.delete(name);
-        }
-      }
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logError(`the sweep failed:\n${Cause.pretty(cause)}`)
-      )
-    );
 
     const idle = Effect.gen(function* () {
       for (const { name, id } of yield* store.stopIdle(newId)) {
@@ -1138,17 +1161,17 @@ export const make = (
       Effect.repeat(idle, Schedule.spaced(settings.recheck))
     );
 
-    yield* tick;
+    const first = yield* tick;
 
-    for (const found of yield* store.machines) {
+    for (const found of first.rows) {
       yield* drive(found.name);
     }
 
     yield* Effect.forkScoped(
-      Effect.forever(
-        Effect.andThen(
-          sweeping,
-          Effect.andThen(Effect.sleep(settings.recheck), tick)
+      Effect.andThen(
+        sweeping(Effect.succeed(first)),
+        Effect.forever(
+          Effect.andThen(Effect.sleep(settings.recheck), sweeping(tick))
         )
       )
     );

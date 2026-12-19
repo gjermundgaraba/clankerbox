@@ -1815,27 +1815,26 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "machines at rest are read together, once a recheck for their host, not each on its own",
+    "when only the first VM in each sweep answers, a stop at the back of the batch is still detected",
     () =>
       Effect.gen(function* () {
-        const { client, fake } = yield* served({
+        const { client, fake, rows } = yield* served({
+          runtime: { runtime: { observationLimit: 1 } },
           recheck: Duration.millis(100),
         });
 
-        const ids = idsOf(
-          yield* Effect.forEach([1, 2, 3], () =>
-            Effect.map(client.createMachine(request), (op) => op.machine)
+        const first = (yield* client.createMachine(request)).machine.id;
+        const last = (yield* client.createMachine(request)).machine.id;
+        fake.observed.length = 0;
+        turned(fake, last, "stopped");
+
+        yield* eventually(rows, (found) =>
+          found.some(
+            (row) => row.name === last && row.unasked?.what === "stopped"
           )
         );
-
-        fake.observed.length = 0;
-        const batch = ids.toSorted().join(",");
-        yield* eventually(
-          Effect.sync(() =>
-            fake.observed.slice(-3).map((names) => names.toSorted().join(","))
-          ),
-          (reads) =>
-            reads.length === 3 && reads.every((names) => names === batch)
+        expect(fake.observed.map((names) => names.toSorted())).toContainEqual(
+          [first, last].toSorted()
         );
       })
   );

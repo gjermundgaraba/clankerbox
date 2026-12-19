@@ -206,14 +206,17 @@ Each: what Tart does, where, and what of ours depends on it.
   directory under the home's `vms/` (`VMStorageLocal`'s `baseURL`) holds the
   files `initialized` asks for (`layout`), running while a `tart run` holds the
   lock on its `config.json` (`running`, PIDLock.swift), and stopped
-  otherwise (`stateWith`), including VMs Tart reads as suspended.
+  otherwise, including VMs Tart reads as suspended.
   `countsAsVm` reads the directory, and
   `locks.ts` asks who holds each VM's lock with `fcntl(F_GETLK)`, as Tart's
   `PIDLock.pid` does, through macOS's `/usr/bin/perl`, since Node has no
-  `fcntl`: one Perl for every VM a read asks about, packing `struct flock` as
+  `fcntl`: one Perl invocation for the whole batch, packing `struct flock` as
   macOS's `sys/fcntl.h` lays it out (`off_t l_start, l_len; pid_t l_pid; short
   l_type, l_whence`, `pack('q q l s s')`). A read whose Perl fails, or answers
   for fewer VMs than it asked, fails `Internal`, never reading a VM stopped.
+  A complete response can name a file it couldn't open or check. Only that
+  VM reads `unknown`. Never treat its lock as free for admission, capacity or
+  a step.
   Measured on macOS 27.2 with 2.41.1, over a home of 23 VMs and one path that
   isn't a VM: one read of all 24 paths took 0.01 s, 10 of 10; the lock holder
   of a running VM was its job's pid; and a VM's lock read free throughout a
@@ -226,8 +229,8 @@ Each: what Tart does, where, and what of ours depends on it.
   VMDirectory+Archive.swift, VMDirectory.swift's `delete`, VMStorageLocal.swift's
   `rename`), so the host reads such a VM running for that time. Perl ships
   with macOS 27.2, `/usr/bin/perl` 5.34, though Apple has said a later macOS
-  will drop it: check it on a macOS upgrade, with the struct's layout. Each
-  read costs the same however many VMs the home holds, inside the core's
+  will drop it: check it on a macOS upgrade, with the struct's layout. A bulk
+  status read has 8 s including the wait for a slot, under the core's
   `stateReadWait` (9 s).
 - `launchctl print gui/<uid>/<label>` is macOS's, not a stable interface: the
   host reads its tab-indented `state = …` line and its `arguments = { … }`

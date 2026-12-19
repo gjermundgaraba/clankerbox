@@ -231,7 +231,7 @@ as it is.
   connect the agent's full accept queue hangs up is tried 5 times in all,
   750 ms apart in sum (`connect_for_state_probe`,
   `STATE_PROBE_CONNECT_ATTEMPTS`, src/agent/client.rs), so `machine status`
-  reads an unreachable machine within the host's 8 s `machineReadWait`.
+  can read an unreachable machine within an 8 s batch if it starts promptly.
 - `stop` returns after the process is dead, or held by the kernel past its
   SIGKILL (below). It needs the guest's shutdown ack;
   it hard-kills an unreachable VM or an orphaned VMM
@@ -373,10 +373,9 @@ as it is.
   lock, blocking with no bound, and a start holds it through its workload's
   launch, a stop and a delete throughout (`connect_after_startup`,
   src/cli/vm_common.rs), so an exec waits for each. Ours:
-  `observeConcurrency` 8, no host-side lock around smolvm, and
-  each machine's status bounded by `machineReadWait` (8 s from the read's
-  start, its turn included, under the core's 9 s `stateReadWait`), so a status
-  held by the busy timeout reads `unknown`.
+  overlapping batches share eight status slots. Waiting for a slot uses the
+  same 8 s as the probe, under the core's 9 s `stateReadWait`. A queued or
+  blocked status that misses that deadline reads `unknown`.
 - `machine exec` runs as `-u/--user`, which wins over the machine's recorded
   user, taken from the image at first start (`ExecCmd`'s run,
   src/cli/machine.rs). An explicit `--user` is refused on a machine with no

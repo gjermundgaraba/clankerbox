@@ -33,7 +33,6 @@ import {
   minimumVersion,
   copyName,
   machineName,
-  observeEach,
   pathsIn,
   stateOf,
   ramBudget,
@@ -44,7 +43,6 @@ import type {
   Held,
   Identity,
   Interface,
-  MachineState,
   Origin,
   Sized,
   Sizes,
@@ -87,6 +85,19 @@ const callsEnded: Probes = {
   ended: () => Effect.succeed(true),
   firstAclHolder: () => Effect.undefined,
 };
+
+const withoutHandle = (name: string): MachineRef => ({
+  name,
+  instance: name.padEnd(32, "0"),
+  cpu: 1,
+  memoryMiB: 1024,
+  diskGiB: 10,
+});
+
+const operationsOver = (runtime: Interface) =>
+  Operations.make({ id: "smolvm", bases: new Map([["ubuntu", image]]) }).pipe(
+    Effect.provideService(Runtime, runtime)
+  );
 
 const runtimeOf = (
   settings: Settings,
@@ -475,30 +486,30 @@ layer(NodeServices.layer)((it) => {
         const runtime = yield* runtimeOf(yield* prepared(), spawner);
         const logged: unknown[] = [];
 
-        const observed = yield* runtime
-          .observe([machine, sized({ ...machine, name: "two" })])
+        const operations = yield* operationsOver(runtime);
+
+        const observed = yield* operations
+          .read([machine, sized({ ...machine, name: "two" })])
           .pipe(
             Effect.provide(
               Logger.layer([Logger.make(({ message }) => logged.push(message))])
             )
           );
 
-        expect(observed).toStrictEqual(
-          new Map([
-            ["dev", "unknown"],
-            ["two", "stopped"],
-          ])
-        );
+        expect(observed).toStrictEqual([
+          { name: "dev", state: "unknown" },
+          { name: "two", state: "stopped" },
+        ]);
         expect(logged).toStrictEqual([
           [
-            "couldn't read dev's state: smolvm machine status cbx-dev-01234567 exited 1: Error: database is locked",
+            "read dev: smolvm machine status cbx-dev-01234567 exited 1: Error: database is locked",
           ],
         ]);
       })
   );
 
   it.effect(
-    "observe reads a status that doesn't answer unknown within 8 s, its wait for a turn included, and only its own machine",
+    "status and capacity share eight slots and stop after 8 s including discovery and waiting",
     () =>
       Effect.gen(function* () {
         const spawner = scripted((call): Reply | undefined => {
@@ -513,23 +524,39 @@ layer(NodeServices.layer)((it) => {
 
         const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-        const hanging = Array.from({ length: 9 }, (_, index) =>
-          sized({ ...machine, name: `h${index}` })
+        const operations = yield* operationsOver(runtime);
+
+        const hanging = Array.from({ length: 100 }, (_, index) =>
+          withoutHandle(`h${index}`)
         );
 
-        const { value, waited } = yield* timed(
-          runtime
-            .observe([machine, ...hanging])
-            .pipe(Effect.provide(Logger.layer([])))
+        const {
+          value: [states, usage],
+          waited,
+        } = yield* timed(
+          Effect.all(
+            [
+              operations.read([machine, ...hanging]),
+              operations.capacity(hanging.map(sized)),
+            ],
+            { concurrency: 2 }
+          ).pipe(Effect.provide(Logger.layer([])))
         );
 
         expect(Duration.format(waited)).toBe("8s");
-        expect(value).toStrictEqual(
-          new Map([
-            ["dev", "missing"],
-            ...hanging.map(({ name }) => [name, "unknown"] as const),
-          ])
-        );
+        expect(states).toStrictEqual([
+          { name: machine.name, state: "missing" },
+          ...hanging.map(({ name }) => ({ name, state: "unknown" })),
+        ]);
+        expect(usage[0]).toMatchObject({
+          unread: hanging.map(({ name }) => name),
+        });
+        expect(
+          spawner.calls.filter(
+            ({ args }) => args[1] === "status" && !args.includes(machine.handle)
+          )
+        ).toHaveLength(8);
+        expect((yield* operations.read([machine]))[0]?.state).toBe("missing");
       })
   );
 
@@ -1316,21 +1343,10 @@ layer(NodeServices.layer)((it) => {
 
         const runtime = yield* runtimeOf(yield* prepared(), spawner);
 
-        const held: readonly Held[] = [
-          { _tag: "found", machine },
-          {
-            _tag: "found",
-            machine: sized({ ...machine, name: "two", memoryMiB: 1024 }),
-          },
-          {
-            _tag: "booting",
-            machine: sized({
-              ...machine,
-              name: "boot",
-              memoryMiB: 512,
-            }),
-          },
-        ];
+        const held: Held = {
+          peers: [machine, sized({ ...machine, name: "two", memoryMiB: 1024 })],
+          booting: [sized({ ...machine, name: "boot", memoryMiB: 512 })],
+        };
 
         const admitNext = (memoryMiB: number) => {
           const target = sized({ ...machine, name: "next", memoryMiB });
@@ -1338,7 +1354,7 @@ layer(NodeServices.layer)((it) => {
           return admitOn(runtime)({
             action: "createMachine",
             machine: target,
-            machines: [...held, { _tag: "booting", machine: target }],
+            held: { ...held, booting: [...held.booting, target] },
           });
         };
 
@@ -1446,7 +1462,7 @@ layer(NodeServices.layer)((it) => {
         yield* admitOn(runtime)({
           action: "createMachine",
           machine,
-          machines: [{ _tag: "booting", machine }],
+          held: { peers: [], booting: [machine] },
         });
       })
   );
@@ -1462,18 +1478,17 @@ layer(NodeServices.layer)((it) => {
           model.spawner
         );
 
-        const admitted = (machines: readonly Held[]) =>
-          admitOn(runtime)({
-            action: "createMachine",
-            machine,
-            machines: [{ _tag: "booting", machine }, ...machines],
-          });
+        const admit = admitOn(runtime)({
+          action: "createMachine",
+          machine,
+          held: { peers: [], booting: [machine] },
+        });
 
-        yield* admitted([]);
+        yield* admit;
 
         model.vms.set("image-seed-0123456789abcdef-4242", { state: "created" });
 
-        const refused = yield* Effect.flip(admitted([]));
+        const refused = yield* Effect.flip(admit);
 
         expect(refused._tag).toBe("Capacity");
       })
@@ -1544,54 +1559,6 @@ layer(NodeServices.layer)((it) => {
     })
   );
 });
-
-const observed = (name: string) =>
-  sized({
-    name,
-    instance: name.padStart(32, "0"),
-    cpu: 1,
-    memoryMiB: 1024,
-    diskGiB: 10,
-  });
-
-layer(NodeServices.layer)((it) => {
-  it.effect("no more than 8 reads run at once", () =>
-    Effect.gen(function* () {
-      let running = 0;
-      let most = 0;
-
-      yield* observeEach(
-        Array.from({ length: 12 }, (_, index) => observed(`m${index}`)),
-        () =>
-          Effect.gen(function* (): Effect.fn.Return<MachineState> {
-            running += 1;
-            most = Math.max(most, running);
-
-            yield* Effect.yieldNow;
-
-            running -= 1;
-
-            return "running" satisfies MachineState;
-          })
-      );
-
-      expect(most).toBe(8);
-    })
-  );
-});
-
-const withoutHandle = (name: string): MachineRef => ({
-  name,
-  instance: name.padEnd(32, "0"),
-  cpu: 1,
-  memoryMiB: 1024,
-  diskGiB: 10,
-});
-
-const operationsOver = (runtime: Interface) =>
-  Operations.make({ id: "smolvm", bases: new Map([["ubuntu", image]]) }).pipe(
-    Effect.provideService(Runtime, runtime)
-  );
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
@@ -1688,10 +1655,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           (report) => report.status !== "running"
         );
 
-        expect(Object.fromEntries(read)).toStrictEqual({
-          dev: "running",
-          two: "unknown",
-        });
+        expect(read).toStrictEqual([
+          { name: "dev", state: "running" },
+          { name: "two", state: "unknown" },
+        ]);
         expect(capacity).toContainEqual({
           resource: "memoryMiB",
           unread: ["two"],

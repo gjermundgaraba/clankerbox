@@ -117,6 +117,8 @@ Each rule below came from review findings that repeated across PRs. Add a row wh
 | A loop or host step that outlives a request must not inherit its context. Clearing log fields still retains the request body. | `apps/server/tests/driver.test.ts` and `apps/host/tests/composition/routes.test.ts` check the running fiber. |
 | Listing snapshots must not read each disk again. | `apps/server/tests/snapshots.test.ts` checks which rows SQLite returns when listing. |
 | Refresh only the machines a list observed. | `apps/server/tests/machines.test.ts` counts the unrelated rows SQLite returns to a filtered list. |
+| Overlapping status and capacity requests share the runtime's limit for VM reads, including discovery. Waiting for a turn counts against the read deadline. | `apps/host/tests/platform/smolvm/smolvm.test.ts` stalls both batches and checks the number started, the elapsed time and a later read. |
+| A recheck probes each host once, even when unreachable. Bound concurrent fallback probes when every machine wakes at once. | `apps/server/tests/fleet.test.ts` measures requests during an outage through the fallback interval. |
 
 ## Boundaries
 

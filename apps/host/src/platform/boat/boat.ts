@@ -22,13 +22,14 @@ import type { FileSystem, Scope } from "effect";
 import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 
+import { observation } from "../../observation.ts";
 import {
   CannotStart,
   Handle,
   missing,
   notRunning,
   Runtime,
-  stateReadWait,
+  targetOf,
 } from "../../runtime.ts";
 import type {
   Identity,
@@ -134,8 +135,6 @@ const dropped = (machine: Pick<Target, "name">) =>
 const pollEvery = Duration.millis(500);
 
 const listedWithin = Duration.seconds(5);
-
-const observeWithin = Duration.subtract(stateReadWait, Duration.seconds(1));
 
 const internal =
   (what: string) =>
@@ -621,6 +620,30 @@ export const make = (
       Effect.mapError(internal("couldn't read the account's limits"))
     );
 
+    const find: Interface["find"] = (machine, purpose) =>
+      searched(machine, purpose).pipe(
+        Effect.mapError(internal(`couldn't search for ${machine.name}`)),
+        Effect.tap((sandbox) =>
+          purpose === "guest" ? checkGuest(sandbox) : Effect.void
+        ),
+        Effect.map((sandbox) =>
+          sandbox === undefined ? undefined : Handle.make(sandbox.id)
+        )
+      );
+
+    const batch = observation(4);
+
+    const byId = (machine: Target) =>
+      Effect.map(read(machine), (sandbox) => seenAs(machine, sandbox));
+
+    const discover = Effect.fnUntraced(function* (machine: Identity) {
+      const handle = yield* find(machine);
+
+      return handle === undefined
+        ? "missing"
+        : yield* byId(targetOf(machine, handle));
+    });
+
     const runtime: Found = {
       traits,
       version: "api v1",
@@ -631,16 +654,7 @@ export const make = (
             })
           : undefined,
       admission: undefined,
-      find: (machine, purpose) =>
-        searched(machine, purpose).pipe(
-          Effect.mapError(internal(`couldn't search for ${machine.name}`)),
-          Effect.tap((sandbox) =>
-            purpose === "guest" ? checkGuest(sandbox) : Effect.void
-          ),
-          Effect.map((sandbox) =>
-            sandbox === undefined ? undefined : Handle.make(sandbox.id)
-          )
-        ),
+      find,
       derivedCopyHandle: destination,
       checkCopy: Effect.fn("Boat.checkCopy")(function* (copy) {
         yield* saved.copySource(copy);
@@ -652,58 +666,52 @@ export const make = (
           });
         }
       }),
-      observe: Effect.fnUntraced(function* (machines, purpose) {
-        const [only] = machines;
+      guestState: (machine) =>
+        Effect.map(guestRead(machine), (sandbox) => seenAs(machine, sandbox)),
+      observe: (machines) =>
+        batch(({ seen, each, shared }) => {
+          const [known, unresolved] = Arr.partition(machines, (machine) =>
+            machine.handle === undefined
+              ? Result.fail(machine)
+              : Result.succeed(targetOf(machine, machine.handle))
+          );
 
-        if (machines.length === 1 && only !== undefined) {
-          const sandbox = yield* purpose === "guest"
-            ? guestRead(only)
-            : read(only);
+          const identified = Effect.gen(function* () {
+            if (known.length < 2) {
+              return yield* each(known, byId);
+            }
 
-          return new Map([[only.name, seenAs(only, sandbox)]]);
-        }
+            const sandboxes = yield* api
+              .sandboxes(mark)
+              .pipe(
+                Effect.mapError(internal("couldn't list this host's machines")),
+                shared
+              );
 
-        const seen = new Map<string, MachineState>();
-
-        yield* Effect.gen(function* () {
-          const sandboxes = yield* api
-            .sandboxes(mark)
-            .pipe(
-              Effect.mapError(internal("couldn't list this host's machines"))
+            const listedById = new Map(
+              sandboxes.map((sandbox) => [sandbox.id, sandbox])
             );
 
-          const byId = new Map(
-            sandboxes.map((sandbox) => [sandbox.id, sandbox])
-          );
+            const skipped: Target[] = [];
 
-          const skipped: Target[] = [];
+            for (const machine of known) {
+              const sandbox = listedById.get(machine.handle);
 
-          for (const machine of machines) {
-            const sandbox = byId.get(machine.handle);
-
-            if (sandbox === undefined) {
-              skipped.push(machine);
-            } else {
-              seen.set(machine.name, seenAs(machine, sandbox));
+              if (sandbox === undefined) {
+                skipped.push(machine);
+              } else {
+                seen.set(machine.name, seenAs(machine, sandbox));
+              }
             }
-          }
 
-          yield* Effect.forEach(
-            skipped,
-            (machine) =>
-              read(machine).pipe(
-                Effect.map((sandbox) =>
-                  seen.set(machine.name, seenAs(machine, sandbox))
-                ),
-                Effect.ignore
-              ),
-            { concurrency: 4, discard: true }
-          );
-        }).pipe(Effect.timeoutOption(observeWithin));
+            yield* each(skipped, byId);
+          });
 
-        return seen;
-      }),
-
+          return Effect.all([identified, each(unresolved, discover)], {
+            concurrency: 2,
+            discard: true,
+          });
+        }),
       capacity: () => capacity,
       make: (machine, origin) =>
         Effect.gen(function* () {

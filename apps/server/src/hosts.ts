@@ -54,7 +54,7 @@ export class Unsent extends Data.TaggedError("Unsent")<Failed> {}
 
 export type Unreachable = Unanswered | Incompatible | Unsent;
 
-const probeConcurrency = 8;
+export const probeConcurrency = 8;
 
 const hostApi = (member: Member) =>
   Effect.gen(function* () {
@@ -232,7 +232,7 @@ const unusable = (host: string, error: unknown): Unreachable => {
 
 const isHostError = Schema.is(HostError);
 
-const bounded = <A, E, R>(
+export const bounded = <A, E, R>(
   host: string,
   answer: Effect.Effect<A, E, R>,
   within: Duration.Duration

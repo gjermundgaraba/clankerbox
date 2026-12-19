@@ -50,7 +50,6 @@ import type { Settings } from "../../../src/platform/tart/tart.ts";
 import { diskGiBOf } from "../../../src/platform/tart/traits.ts";
 import { Runtime } from "../../../src/runtime.ts";
 import type {
-  Held,
   Identity,
   Interface,
   Origin,
@@ -590,7 +589,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
         expect(mac.vms.get(vm)).toBe("stopped");
         expect(
-          (yield* runtime.capacity([{ _tag: "found", machine }])).find(
+          (yield* runtime.capacity({ peers: [machine], booting: [] })).find(
             ({ resource }) => resource === "runningVms"
           )
         ).toMatchObject({ used: 0 });
@@ -841,10 +840,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           admitOn(runtime)({
             action: "startMachine",
             machine: b,
-            machines: [
-              { _tag: "found", machine: a },
-              { _tag: "booting", machine: b },
-            ],
+            held: { peers: [a], booting: [b] },
           })
         );
 
@@ -859,11 +855,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           admitOn(runtime)({
             action: "startMachine",
             machine: b,
-            machines: [
-              { _tag: "found", machine: a },
-              { _tag: "booting", machine: b },
-              { _tag: "booting", machine: c },
-            ],
+            held: { peers: [a], booting: [b, c] },
           })
         );
 
@@ -872,10 +864,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* admitOn(runtime)({
           action: "startMachine",
           machine: b,
-          machines: [
-            { _tag: "found", machine: a },
-            { _tag: "booting", machine: b },
-          ],
+          held: { peers: [a], booting: [b] },
         });
       })
   );
@@ -892,16 +881,19 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         mac.vms.set(vmOf(a), "running");
         mac.vms.set(vmOf(b), "stopped");
 
-        const idle = yield* runtime.capacity([
-          { _tag: "found", machine: a },
-          { _tag: "found", machine: b },
-        ]);
+        const operations = yield* operationsOn(runtime);
+        expect((yield* operations.capacity([]))[0]).toStrictEqual({
+          resource: "runningVms",
+          limit: 2,
+          used: 2,
+        });
+        const { handle, ...unresolved } = a;
+        const idle = yield* operations.capacity([unresolved, b]);
 
-        const booting = yield* runtime.capacity([
-          { _tag: "booting", machine: a },
-          { _tag: "found", machine: b },
-          { _tag: "booting", machine: c },
-        ]);
+        const booting = yield* runtime.capacity({
+          peers: [b],
+          booting: [a, c],
+        });
 
         expect(idle).toStrictEqual([
           { resource: "runningVms", limit: 2, used: 2 },
@@ -929,7 +921,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* admitOn(runtime)({
           action: "startMachine",
           machine: target,
-          machines: [{ _tag: "booting", machine: target }],
+          held: { peers: [], booting: [target] },
         });
 
         mac.vms.set("operators-other", "running");
@@ -938,7 +930,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           admitOn(runtime)({
             action: "startMachine",
             machine: target,
-            machines: [{ _tag: "booting", machine: target }],
+            held: { peers: [], booting: [target] },
           })
         );
 
@@ -1395,16 +1387,30 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         mac.vms.set(vmOf(up), "running");
         mac.vms.set(vmOf(down), "stopped");
 
-        const before = mac.spawner.calls.length;
-        const observed = yield* runtime.observe([up, down, gone]);
+        const operations = yield* operationsOn(runtime);
+        const broken = machineOn("broken");
+        mac.vms.set(broken.handle, "stopped");
+        mac.hooks.print = (vm) =>
+          vm === broken.handle ? { exitCode: 1 } : undefined;
 
-        expect(observed).toStrictEqual(
-          new Map([
-            [up.name, "running"],
-            [down.name, "stopped"],
-            [gone.name, "missing"],
-          ])
-        );
+        const { handle, ...cloning } = machineOn("cloning");
+        mac.elsewhere.add({ name: "tart", args: `tart clone image ${handle}` });
+
+        const before = mac.spawner.calls.length;
+
+        const machines = [up, down, gone, cloning, broken];
+        expect(yield* operations.read(machines)).toStrictEqual([
+          { name: up.name, state: "running" },
+          { name: down.name, state: "stopped" },
+          { name: gone.name, state: "missing" },
+          { name: cloning.name, state: "unknown" },
+          { name: broken.name, state: "unknown" },
+        ]);
+        expect(yield* operations.capacity(machines)).toStrictEqual([
+          { resource: "runningVms", limit: 2, used: 1 },
+          { resource: "cpu", unread: [cloning.name, broken.name] },
+          { resource: "memoryMiB", unread: [cloning.name, broken.name] },
+        ]);
         expect(
           mac.spawner.calls.slice(before).filter(({ file }) => file === binary)
         ).toStrictEqual([]);
@@ -1424,7 +1430,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         mac.hooks.print = () => ({ stdout: launchctlPrint("spawn-scheduled") });
 
         const observed = yield* runtime.observe([machine]);
-        const used = yield* runtime.capacity([{ _tag: "found", machine }]);
+        const used = yield* runtime.capacity({ peers: [machine], booting: [] });
         const before = calls(mac).length;
 
         yield* runtime.start(machine);
@@ -1482,6 +1488,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           },
         ];
 
+        const operations = yield* operationsOn(runtime);
         const logged: string[] = [];
         const seen = [];
         const failures = [];
@@ -1490,7 +1497,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           mac.hooks.print = (label) => (label === vm ? { stdout } : undefined);
 
           seen.push(
-            yield* runtime.observe([machine, other]).pipe(
+            yield* operations.read([machine, other]).pipe(
               Effect.provide(
                 Logger.layer([
                   Logger.make(({ logLevel, message }) => {
@@ -1509,15 +1516,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
 
         expect(seen).toStrictEqual(
-          unreadable.map(
-            () =>
-              new Map([
-                [machine.name, "unknown"],
-                [other.name, "stopped"],
-              ])
-          )
+          unreadable.map(() => [
+            { name: machine.name, state: "unknown" },
+            { name: other.name, state: "stopped" },
+          ])
         );
-        expect(logged).toStrictEqual(told.map((message) => `Warn: ${message}`));
+        expect(logged).toStrictEqual(
+          told.map((message) => `Warn: read ${machine.name}: ${message}`)
+        );
         expect(failures).toStrictEqual(
           told.map((message) => ["Internal", message])
         );
@@ -1579,20 +1585,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           args: "/Applications/Tart App/tart.app/Contents/MacOS/tart run --no-graphics operators-vm",
         });
 
-        const held: readonly Held[] = [
-          { _tag: "found", machine: a },
-          { _tag: "found", machine: b },
-        ];
+        const held = { peers: [a, b], booting: [] };
 
         const used = yield* runtime.capacity(held);
 
         const refused = yield* admitOn(runtime)({
           action: "startMachine",
           machine: b,
-          machines: [
-            { _tag: "found", machine: a },
-            { _tag: "booting", machine: b },
-          ],
+          held: { peers: [a], booting: [b] },
         }).pipe(
           Effect.match({ onFailure: failure, onSuccess: () => "admitted" })
         );
@@ -1602,10 +1602,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* admitOn(runtime)({
           action: "startMachine",
           machine: b,
-          machines: [
-            { _tag: "found", machine: a },
-            { _tag: "booting", machine: b },
-          ],
+          held: { peers: [a], booting: [b] },
         });
 
         expect(used[0]).toStrictEqual({
@@ -1642,7 +1639,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
           yield* runtime.start(machine);
 
-          const used = yield* runtime.capacity([{ _tag: "found", machine }]);
+          const used = yield* runtime.capacity({
+            peers: [machine],
+            booting: [],
+          });
 
           yield* runtime.stop(machine);
 
@@ -1666,23 +1666,41 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a lock read that fails, or answers short, fails a read, a start, a stop, and publication as Internal, and signals or copies nothing",
+    "a named lock error spares healthy peers but fails counting and mutations; a broken lock reader also fails observation",
     () =>
       Effect.gen(function* () {
         const { mac, runtime } = yield* runtimeOn();
         const machine = machineOn("dev");
-        const vm = vmOf(machine);
-
-        const config = path.join(
-          mac.settings.tartHome ?? "",
-          "vms",
-          vm,
-          "config.json"
-        );
+        const config = path.join(mac.dirOf(machine.handle), "config.json");
 
         yield* runtime.make(machine, fromImage("base"));
 
         const before = calls(mac).length;
+
+        const other = machineOn("other");
+        mac.vms.set(other.handle, "stopped");
+        const operations = yield* operationsOn(runtime);
+        const denied = `error Permission denied\t${config}\n`;
+        mac.hooks.locks = () => ({
+          stdout: `${denied}0\t${path.join(mac.dirOf(other.handle), "config.json")}\nend\n`,
+        });
+
+        expect(yield* operations.read([machine, other])).toStrictEqual([
+          { name: machine.name, state: "unknown" },
+          { name: other.name, state: "stopped" },
+        ]);
+        expect(
+          (yield* Effect.flip(operations.capacity([machine, other])))._tag
+        ).toBe("Internal");
+        expect(
+          (yield* Effect.flip(
+            admitOn(runtime)({
+              action: "startMachine",
+              machine: other,
+              held: { peers: [machine], booting: [other] },
+            })
+          ))._tag
+        ).toBe("Internal");
 
         const answers = [
           {
@@ -1696,17 +1714,24 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               "/usr/bin/perl reading the VMs' locks: it answered 1 lines for 1 paths, with no end",
           },
           {
-            reply: { stdout: `error Permission denied\t${config}\nend\n` },
+            reply: { stdout: `${denied}end\n` },
             message: `/usr/bin/perl reading the VMs' locks: ${config}: error Permission denied`,
+            named: true,
           },
         ];
 
-        for (const { reply, message } of answers) {
+        for (const { reply, message, named } of answers) {
           mac.hooks.locks = () => reply;
+
+          if (named !== true) {
+            expect(
+              failure(yield* Effect.flip(operations.read([machine])))
+            ).toStrictEqual(["Internal", message]);
+          }
 
           expect(
             [
-              yield* Effect.flip(runtime.observe([machine])),
+              yield* Effect.flip(runtime.guestState(machine)),
               yield* Effect.flip(runtime.start(machine)),
               yield* Effect.flip(runtime.stop(machine)),
               yield* Effect.flip(runtime.publish(machine, snapOf())),
@@ -1731,12 +1756,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(
           [
-            yield* Effect.flip(runtime.capacity([{ _tag: "found", machine }])),
+            yield* Effect.flip(
+              runtime.capacity({ peers: [machine], booting: [] })
+            ),
             yield* Effect.flip(
               runtime.admission?.admit({
                 action: "createMachine",
                 machine,
-                machines: [{ _tag: "booting", machine }],
+                held: { peers: [], booting: [machine] },
               }) ?? Effect.void
             ),
           ].map(failure)
@@ -1782,7 +1809,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           args: `/opt/other/tart run --no-graphics ${vm}-copy`,
         });
 
-        const [runs] = yield* runtime.capacity([{ _tag: "found", machine }]);
+        const [runs] = yield* runtime.capacity({
+          peers: [machine],
+          booting: [],
+        });
 
         expect(runs).toStrictEqual({
           resource: "runningVms",
@@ -1806,6 +1836,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* runtime.observe([machine])).toStrictEqual(
           new Map([[machine.name, "running"]])
         );
+        expect(
+          yield* runtime.capacity({ peers: [machine], booting: [] })
+        ).toStrictEqual([
+          { resource: "runningVms", limit: 2, used: 0 },
+          { resource: "cpu", used: machine.cpu },
+          { resource: "memoryMiB", used: machine.memoryMiB },
+        ]);
       })
   );
 
@@ -1937,10 +1974,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* runtime.make(a, fromImage("base"));
         yield* runtime.make(b, fromImage("base"));
 
-        const held: readonly Held[] = [
-          { _tag: "found", machine: a },
-          { _tag: "found", machine: b },
-        ];
+        const held = { peers: [a, b], booting: [] };
 
         const used = yield* runtime.capacity(held);
 
@@ -1948,7 +1982,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           admitOn(runtime)({
             action: "createMachine",
             machine: c,
-            machines: [...held, { _tag: "booting", machine: c }],
+            held: { ...held, booting: [c] },
           })
         );
 

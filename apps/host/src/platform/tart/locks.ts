@@ -26,34 +26,42 @@ export const readerArguments = (
   paths: readonly string[]
 ): readonly string[] => ["-e", script, "--", ...paths];
 
+type Holder = Result.Result<number, string>;
+
 export const holders = (
   paths: readonly string[],
   output: string
-): Result.Result<readonly number[], string> => {
+): Result.Result<ReadonlyMap<string, Holder>, string> => {
   const lines = output.split("\n");
 
-  if (lines.length !== paths.length + 2 || lines.at(-2) !== "end") {
+  if (
+    lines.length !== paths.length + 2 ||
+    lines.at(-2) !== "end" ||
+    lines.at(-1) !== ""
+  ) {
     return Result.fail(
       `it answered ${lines.length - 1} lines for ${paths.length} paths, with no end`
     );
   }
 
-  const read: number[] = [];
+  const read = new Map<string, Holder>();
 
   for (const [at, path] of paths.entries()) {
-    const [holder = "", named] = (lines[at] ?? "").split("\t");
+    const [holder = "", named, extra] = (lines[at] ?? "").split("\t");
 
-    if (named !== path) {
+    if (named !== path || extra !== undefined) {
       return Result.fail(
         `it answered ${JSON.stringify(lines[at])} for ${path}`
       );
     }
 
-    if (holder !== "none" && !/^\d+$/u.test(holder)) {
+    if (/^error .+$/u.test(holder)) {
+      read.set(path, Result.fail(`${path}: ${holder}`));
+    } else if (holder === "none" || /^\d+$/u.test(holder)) {
+      read.set(path, Result.succeed(holder === "none" ? 0 : Number(holder)));
+    } else {
       return Result.fail(`${path}: ${holder}`);
     }
-
-    read.push(holder === "none" ? 0 : Number(holder));
   }
 
   return Result.succeed(read);

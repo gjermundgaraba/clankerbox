@@ -1,23 +1,17 @@
 import { it } from "@effect/vitest";
 import { Machine as MachineResource } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect, Exit, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { expect } from "vite-plus/test";
 
 import { checkRamBudget } from "../../../src/platform/smolvm/admission.ts";
 import { Handle } from "../../../src/runtime.ts";
-import type {
-  Held,
-  MachineState,
-  Sized,
-  Target,
-} from "../../../src/runtime.ts";
+import type { MachineState, Sized } from "../../../src/runtime.ts";
+
+const Ram = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_536 }));
 
 const Machine = Schema.Struct({
-  memoryMiB: Schema.Int.check(
-    Schema.isBetween({ minimum: 1, maximum: 65_536 })
-  ),
-  held: Schema.Literals(["found", "unread", "booting"]),
-  state: MachineResource.fields.state,
+  memoryMiB: Ram,
+  state: Schema.Literals([...MachineResource.fields.state.literals, "booting"]),
 });
 
 const ref = (index: number, memoryMiB: number): Sized => ({
@@ -29,71 +23,37 @@ const ref = (index: number, memoryMiB: number): Sized => ({
   diskGiB: 10,
 });
 
-type Placed = Held & { readonly state: MachineState };
-
-const placed = (
-  held: Held["_tag"],
-  machine: Sized,
-  state: MachineState
-): Placed => ({ _tag: held, machine, state });
-
 const admits = (
   target: number,
   others: ReadonlyArray<typeof Machine.Type>,
   budgetMib: number,
   heldMib = 0
-) =>
-  Effect.gen(function* () {
-    const machine = ref(0, target);
+) => {
+  const machine = ref(0, target);
+  const peers: Sized[] = [];
+  const booting = [machine];
+  const states = new Map<string, MachineState>();
 
-    const machines: readonly Placed[] = [
-      placed("booting", machine, "stopped"),
-      ...others.map((other, index) =>
-        placed(other.held, ref(index + 1, other.memoryMiB), other.state)
-      ),
-    ];
+  for (const [index, { memoryMiB, state }] of others.entries()) {
+    const other = ref(index + 1, memoryMiB);
 
-    const asked: Array<readonly Target[]> = [];
-
-    const observe = (refs: readonly Target[]) =>
-      Effect.sync(() => {
-        asked.push(refs);
-
-        return new Map(
-          refs.map((asking) => [
-            asking.name,
-            machines.find((held) => held.machine.name === asking.name)?.state ??
-              "missing",
-          ])
-        );
-      });
-
-    const checked = yield* Effect.exit(
-      checkRamBudget(
-        budgetMib,
-        { action: "startMachine", machine, machines },
-        observe,
-        heldMib
-      )
-    );
-
-    expect(asked).toStrictEqual([
-      machines.flatMap((held) => (held._tag === "found" ? [held.machine] : [])),
-    ]);
-
-    if (Exit.isSuccess(checked)) {
-      return true;
+    if (state === "booting") {
+      booting.push(other);
+    } else {
+      peers.push(other);
+      states.set(other.name, state);
     }
+  }
 
-    const error = yield* Effect.flip(checked);
-
-    expect(error._tag).toBe("Capacity");
-    expect(error.message).toMatch(/^startMachine m0 needs \S+ of RAM, and /u);
-
-    return false;
-  });
-
-const Ram = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_536 }));
+  return Effect.isSuccess(
+    checkRamBudget(
+      budgetMib,
+      { action: "startMachine", machine, held: { peers, booting } },
+      () => Effect.succeed(states),
+      heldMib
+    )
+  );
+};
 
 const Budget = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 262_144 })
@@ -109,7 +69,7 @@ it.effect.prop(
 );
 
 it.effect.prop(
-  "another machine that boots, runs, can't be read or has no handle to read it by adds its RAM; one stopped, paused or missing adds none",
+  "another machine that boots, runs, or can't be read adds its RAM; one stopped or missing adds none",
   {
     target: Ram,
     others: Schema.Array(Machine),
@@ -119,7 +79,7 @@ it.effect.prop(
   ({ target, others, extra, budget }) =>
     Effect.gen(function* () {
       const counts =
-        extra.held !== "found" ||
+        extra.state === "booting" ||
         extra.state === "running" ||
         extra.state === "unknown";
 

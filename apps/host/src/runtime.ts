@@ -30,7 +30,7 @@ import type { Scope, Stream } from "effect";
 
 export { Handle } from "@clankerbox/host-contract";
 
-export type { MachineRef, MachineState } from "@clankerbox/host-contract";
+export type { MachineRef, MachineState, Ref } from "@clankerbox/host-contract";
 
 export class CannotStart extends Schema.TaggedError<
   CannotStart,
@@ -117,10 +117,10 @@ export const lastLines = (text: string): string =>
 
 export type Sized = Target & Sizes;
 
-export type Held =
-  | { readonly _tag: "found"; readonly machine: Sized }
-  | { readonly _tag: "unread"; readonly machine: MachineRef }
-  | { readonly _tag: "booting"; readonly machine: MachineRef };
+export interface Held {
+  readonly peers: readonly MachineRef[];
+  readonly booting: readonly MachineRef[];
+}
 
 export type Origin =
   | { readonly _tag: "image"; readonly image: string }
@@ -136,7 +136,7 @@ export type Booting = "createMachine" | "startMachine";
 export interface Activation {
   readonly action: Booting | "checkClone";
   readonly machine: MachineRef;
-  readonly machines: readonly Held[];
+  readonly held: Held;
 }
 
 export interface Command {
@@ -211,12 +211,14 @@ export interface Interface {
   ) => Effect.Effect<Handle | undefined, RuntimeError>;
   readonly checkCopy: (copy: Sized) => Effect.Effect<void, RoomError | Missing>;
   readonly derivedCopyHandle: (copy: Identity) => Handle;
+  readonly guestState: (
+    machine: Target
+  ) => Effect.Effect<MachineState, RuntimeError>;
   readonly observe: (
-    machines: readonly Target[],
-    purpose?: "guest"
+    machines: readonly Ref[]
   ) => Effect.Effect<Observed, RuntimeError>;
   readonly capacity: (
-    machines: readonly Held[]
+    held: Held
   ) => Effect.Effect<readonly Reading[], RuntimeError>;
   readonly make: (
     machine: Identity & Sizes,

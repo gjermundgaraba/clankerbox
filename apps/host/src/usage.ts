@@ -1,47 +1,25 @@
 import { powerOf } from "@clankerbox/host-contract";
 import type { Reading } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect } from "effect";
 
 import { stateIn } from "./runtime.ts";
-import type {
-  Held,
-  MachineRef,
-  MachineState,
-  Observed,
-  Target,
-} from "./runtime.ts";
+import type { Held, MachineRef, Observed } from "./runtime.ts";
 
-type Observe<E = never> = (
-  machines: readonly Target[]
-) => Effect.Effect<Observed, E>;
+export const inUse = ({ peers, booting }: Held, states: Observed) => {
+  const running = [...booting];
+  const unread: MachineRef[] = [];
 
-interface InUse {
-  readonly running: readonly MachineRef[];
-  readonly unread: readonly MachineRef[];
-}
+  for (const machine of peers) {
+    const state = powerOf(stateIn(states, machine));
 
-export const inUse = <E>(
-  machines: readonly Held[],
-  observe: Observe<E>
-): Effect.Effect<InUse, E> =>
-  Effect.gen(function* () {
-    const found = machines.flatMap((held) =>
-      held._tag === "found" ? [held.machine] : []
-    );
+    if (state === "running") {
+      running.push(machine);
+    } else if (state === "unknown") {
+      unread.push(machine);
+    }
+  }
 
-    const read = yield* observe(found);
-
-    const inState = (state: MachineState) =>
-      found.filter((machine) => powerOf(stateIn(read, machine)) === state);
-
-    const told = (tag: Exclude<Held["_tag"], "found">) =>
-      machines.flatMap((held) => (held._tag === tag ? [held.machine] : []));
-
-    return {
-      running: [...told("booting"), ...inState("running")],
-      unread: [...told("unread"), ...inState("unknown")],
-    };
-  });
+  return { running, unread };
+};
 
 export const allotted = (
   running: ReadonlyArray<Pick<MachineRef, "cpu" | "memoryMiB">>,

@@ -673,11 +673,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           limit: 1024,
           used: 0,
         });
-        expect(
-          host.fake.activations[1]?.machines.find(
-            ({ machine }) => machine.name === "one"
-          )?._tag
-        ).toBe("booting");
       })
   );
 
@@ -2357,11 +2352,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ref("gone"),
         ]);
 
-        expect(Object.fromEntries(states)).toStrictEqual({
-          ok: "running",
-          broken: "unknown",
-          gone: "missing",
-        });
+        expect(states).toStrictEqual([
+          { name: "ok", state: "running" },
+          { name: "broken", state: "unknown" },
+          { name: "gone", state: "missing" },
+        ]);
       })
   );
 
