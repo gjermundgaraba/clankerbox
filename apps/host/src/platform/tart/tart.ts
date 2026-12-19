@@ -213,19 +213,6 @@ export const plist = (job: {
     ``,
   ].join("\n");
 
-// https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Get.swift#L4
-const decodeInfo = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      CPU: Schema.Int,
-      Memory: Schema.Int,
-      Disk: Schema.NullOr(Schema.Int),
-      DiskFormat: Schema.String,
-      State: Schema.String,
-    })
-  )
-);
-
 export const minimumVersion = "2.42.0";
 
 export const testedVersion = "2.42.0";
@@ -704,19 +691,6 @@ export const make = (
         }
       });
 
-    const info = Effect.fnUntraced(function* (vm: string) {
-      const ran = yield* call(["get", vm, "--format", "json"], `get ${vm}`);
-
-      return yield* decodeInfo(ran.stdout).pipe(
-        Effect.mapError(
-          (error) =>
-            new Internal({
-              message: `tart get ${vm} answered something unexpected: ${error.message}`,
-            })
-        )
-      );
-    });
-
     const set = Effect.fnUntraced(function* (
       machine: Sized,
       cloneSizes?: Sizing
@@ -736,7 +710,7 @@ export const make = (
       if (asked.diskGiB !== undefined) {
         // A whole-GB --disk-size can be smaller than the current ASIF disk in bytes. Tart refuses shrinks:
         // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L318-L335
-        const { Disk } = yield* info(vm);
+        const { Disk } = yield* Home.get(call, vm);
 
         if (Disk === null || diskGiBOf(Disk) !== asked.diskGiB) {
           flags.push("--disk-size", String(diskGb(asked.diskGiB)));
@@ -944,7 +918,8 @@ export const make = (
         set({ ...machine, ...to })
       ),
       sizes: Effect.fn("Tart.sizes")(function* (machine, knownDisk) {
-        const { CPU, Memory, Disk, DiskFormat, State } = yield* info(
+        const { CPU, Memory, Disk, DiskFormat, State } = yield* Home.get(
+          call,
           machine.handle
         );
 

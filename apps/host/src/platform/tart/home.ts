@@ -2,10 +2,45 @@ import { homedir } from "node:os";
 import path from "node:path";
 
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import type { FileSystem } from "effect";
 
 import { files } from "../process.ts";
+import type { Ran } from "../process.ts";
+
+export type Call = (
+  args: readonly string[],
+  what: string,
+  ok?: readonly number[]
+) => Effect.Effect<Ran, Internal>;
+
+// https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Get.swift#L4
+const Info = Schema.fromJsonString(
+  Schema.Struct({
+    CPU: Schema.Int,
+    Memory: Schema.Int,
+    Disk: Schema.NullOr(Schema.Int),
+    DiskFormat: Schema.Literals(["raw", "asif"]),
+    State: Schema.Literals(["stopped", "running", "suspended"]),
+  })
+);
+
+export type Info = typeof Info.Type;
+
+const decodeInfo = Schema.decodeUnknownEffect(Info);
+
+export const get = Effect.fnUntraced(function* (call: Call, vm: string) {
+  const ran = yield* call(["get", vm, "--format", "json"], `get ${vm}`);
+
+  return yield* decodeInfo(ran.stdout).pipe(
+    Effect.mapError(
+      (error) =>
+        new Internal({
+          message: `tart get ${vm} answered something unexpected: ${error.message}`,
+        })
+    )
+  );
+});
 
 export type Home = ReturnType<typeof make>;
 

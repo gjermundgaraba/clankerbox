@@ -426,7 +426,7 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
           return hooks.delete(vm);
         }
 
-        if (!held(vm)) {
+        if (!existsSync(path.join(dirOf(vm), "config.json"))) {
           return {
             exitCode: 2,
             stderr: `the specified VM "${vm}" does not exist\n`,

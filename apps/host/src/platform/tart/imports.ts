@@ -23,8 +23,8 @@ import {
   localError,
 } from "../archives/archives.ts";
 import type { Archives, Materialized } from "../archives/archives.ts";
-import type { cliIn, Ran } from "../process.ts";
-import type { Home } from "./home.ts";
+import type { cliIn } from "../process.ts";
+import * as Home from "./home.ts";
 import * as Tvm from "./tvm.ts";
 import type { Source } from "./tvm.ts";
 
@@ -66,14 +66,10 @@ const access = () => failure("access");
 export const make = Effect.fnUntraced(function* (
   open: Open,
   host: string,
-  home: Home,
+  home: Home.Home,
   release: string,
   run: Effect.Success<ReturnType<typeof cliIn>>["run"],
-  call: (
-    args: readonly string[],
-    what: string,
-    ok?: readonly number[]
-  ) => Effect.Effect<Ran, Internal>,
+  call: Home.Call,
   idle: (name: string) => Effect.Effect<void, Internal>
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -178,22 +174,20 @@ export const make = Effect.fnUntraced(function* (
     return idleEntries;
   });
 
-  const inspect = (vm: string) =>
+  const inspect = (vm: string, expected?: Source["descriptor"]) =>
     Tvm.inspect(
       fs,
       home.directory(vm),
-      call(["get", vm, "--format", "json"], `get ${vm}`).pipe(
-        Effect.mapError(localError),
-        Effect.map(({ stdout }) => stdout)
-      ),
-      release
+      Home.get(call, vm).pipe(Effect.mapError(localError)),
+      release,
+      expected?.disk
     );
 
   const verify = Effect.fnUntraced(function* (
     vm: string,
     expected: Source["descriptor"]
   ) {
-    const actual = yield* inspect(vm).pipe(
+    const actual = yield* inspect(vm, expected).pipe(
       Effect.mapError((error) => {
         if (error._tag === "PlatformError") {
           return cachedError(error);

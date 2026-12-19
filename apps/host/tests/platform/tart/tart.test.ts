@@ -1277,20 +1277,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "delete after a crash before the clone finds nothing native, and succeeds",
-    () =>
-      Effect.gen(function* () {
-        const { mac, runtime } = yield* runtimeOn();
-        const machine = machineOn("dev");
-        const vm = vmOf(machine);
-
-        yield* runtime.delete(machine);
-
-        expect(mac.jobs.has(vm)).toBe(false);
-      })
-  );
-
-  it.effect(
     "delete fails, keeping the job, when Tart can't delete the VM",
     () =>
       Effect.gen(function* () {
@@ -2008,6 +1994,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const logLeft = yield* found;
 
         yield* runtime.delete(machine);
+        yield* runtime.delete(machine);
 
         expect([listed, jobLeft, logLeft]).toStrictEqual([vm, vm, vm]);
         expect(yield* found).toBeUndefined();
@@ -2032,7 +2019,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         for (const vm of [machine.handle, copy.handle]) {
           mac.vms.set(vm, "stopped");
-          rmSync(path.join(mac.dirOf(vm), "config.json"));
+          rmSync(
+            path.join(
+              mac.dirOf(vm),
+              vm === copy.handle ? "nvram.bin" : "config.json"
+            )
+          );
           writeFileSync(path.join(mac.dirOf(vm), "disk.img"), "private");
         }
 

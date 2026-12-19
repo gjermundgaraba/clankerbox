@@ -217,7 +217,7 @@ layer(NodeServices.layer)((it) => {
           expect(yield* Effect.flip(use)).toMatchObject({
             reason: "integrity",
           });
-          expect(b.vms.keys()).toStrictEqual([first.handle]);
+          expect(existsSync(b.dirOf(cached))).toBe(false);
         });
 
         b.hooks.get = () => ({ exitCode: 1, stderr: "diskutil unavailable" });
@@ -227,8 +227,19 @@ layer(NodeServices.layer)((it) => {
         expect(contents(warm.handle)).toBe("disk");
         expect(contents(first.handle)).toBe("private");
         b.vms.delete(warm.handle);
-        writeFileSync(path.join(b.dirOf(cached), "disk.img"), "edit");
+        b.hooks.get = () => ({
+          stdout: JSON.stringify({
+            CPU: 4,
+            Memory: 8192,
+            Disk: null,
+            DiskFormat: "asif",
+            State: "stopped",
+          }),
+        });
+        expect(yield* Effect.flip(use)).toMatchObject({ reason: "access" });
+        writeFileSync(disk(cached), "edit");
         yield* damaged;
+        delete b.hooks.get;
 
         objects.set(copy.instance, archive);
         b.hooks.imported = (vm) => {
@@ -249,6 +260,7 @@ layer(NodeServices.layer)((it) => {
         b.vms.delete(repaired.handle);
         rmSync(path.join(b.dirOf(cached), "nvram.bin"));
         yield* damaged;
+        expect(contents((yield* use).handle)).toBe("disk");
       })
   );
 

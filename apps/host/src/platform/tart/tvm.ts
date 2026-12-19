@@ -11,6 +11,7 @@ import { hash, failure, localError } from "../archives/archives.ts";
 import { expect } from "../process.ts";
 import type { cliIn } from "../process.ts";
 import { standaloneFiles } from "./home.ts";
+import type { Info } from "./home.ts";
 
 export const format = "tvm:1";
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
@@ -74,16 +75,6 @@ const configuration = Schema.decodeUnknownEffect(
     })
   ),
   { onExcessProperty: "error" }
-);
-
-const decodeInfo = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      State: Schema.Literals(["stopped", "running", "suspended"]),
-      DiskFormat: Schema.Literals(["raw", "asif"]),
-      Disk: Schema.NullOr(positive),
-    })
-  )
 );
 
 const hardwareProbe = `function run(argv) {
@@ -190,8 +181,9 @@ export const inspect = Effect.fnUntraced(
   function* (
     fs: FileSystem.FileSystem,
     dir: string,
-    info: Effect.Effect<string, TransferFailed>,
-    release: string
+    info: Effect.Effect<Info, TransferFailed>,
+    release: string,
+    expectedDisk?: string
   ) {
     const entries = yield* fs.readDirectory(dir);
 
@@ -223,9 +215,7 @@ export const inspect = Effect.fnUntraced(
     const expanded =
       (yield* size("disk.img")) + (yield* size("nvram.bin")) + configBudget;
 
-    const { Disk, DiskFormat, State } = yield* decodeInfo(yield* info).pipe(
-      Effect.mapError(() => failure("access"))
-    );
+    const { Disk, DiskFormat, State } = yield* info;
 
     if (State !== "stopped") {
       return yield* failure("interrupted");
@@ -233,10 +223,6 @@ export const inspect = Effect.fnUntraced(
 
     if (DiskFormat !== "asif") {
       return yield* incompatible();
-    }
-
-    if (Disk === null) {
-      return yield* failure("access");
     }
 
     const digest = Effect.fnUntraced(function* (name: string) {
@@ -249,6 +235,17 @@ export const inspect = Effect.fnUntraced(
 
       return sha.digest("hex");
     });
+
+    if (Disk === null || Disk <= 0) {
+      if (
+        expectedDisk !== undefined &&
+        (yield* digest("disk.img")) !== expectedDisk
+      ) {
+        return yield* failure("integrity");
+      }
+
+      return yield* failure("access");
+    }
 
     return {
       release,
