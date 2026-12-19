@@ -1,3 +1,4 @@
+import { Measured } from "@clankerbox/host-contract";
 import type {
   HostSession,
   Clone,
@@ -607,33 +608,27 @@ export const make = (
       ).pipe(Effect.catch((error) => warn(error.message)));
     });
 
-    const allocation = Effect.fnUntraced(function* (
-      machine: Target,
-      disk:
-        | { readonly known?: number | undefined }
-        | { readonly atStart: number } = {}
-    ) {
-      const read = yield* runtime
-        .sizes(machine, "known" in disk ? disk.known : undefined)
-        .pipe(
-          inTime(
-            `the ${traits.runtime} runtime's read of ${machine.name}'s sizes`
-          )
-        );
+    const unmeasured = (machine: Target) =>
+      new Internal({
+        message: `the ${traits.runtime} runtime couldn't confirm ${machine.name}'s CPU, memory and disk`,
+      });
 
-      const sizes =
-        "atStart" in disk
-          ? { ...read, diskGiB: read.diskGiB ?? disk.atStart }
-          : read;
+    const measurement = (machine: Target, knownDisk?: number) =>
+      runtime.sizes(machine, knownDisk).pipe(
+        inTime(
+          `the ${traits.runtime} runtime's read of ${machine.name}'s sizes`
+        ),
+        Effect.map(({ cpu, memoryMiB, diskGiB }) => ({
+          cpu,
+          memoryMiB,
+          ...(diskGiB === undefined ? {} : { diskGiB }),
+        }))
+      );
 
-      if (!Schema.is(Sizes)(sizes)) {
-        return yield* new Internal({
-          message: `the ${traits.runtime} runtime couldn't confirm ${machine.name}'s CPU, memory and disk`,
-        });
-      }
-
-      return sizes;
-    });
+    const allocation = (machine: Target, knownDisk?: number) =>
+      measurement(machine, knownDisk).pipe(
+        Effect.filterOrFail(Schema.is(Sizes), () => unmeasured(machine))
+      );
 
     const resized = (progress: Progress, step: Resize) =>
       Effect.gen(function* () {
@@ -654,7 +649,7 @@ export const make = (
           return yield* missing(traits.runtime, machine);
         }
 
-        const before = yield* allocation(machine, { known: machine.diskGiB });
+        const before = yield* allocation(machine, machine.diskGiB);
         const shrinking = sizeRefusal(traits, name, before, to);
 
         if (shrinking !== undefined) {
@@ -822,9 +817,11 @@ export const make = (
               return yield* notRunning(machine, seen);
             }
 
-            const sizes = yield* allocation(machine, {
-              atStart: machine.diskGiB,
-            });
+            const sizes = yield* measurement(machine).pipe(
+              Effect.filterOrFail(Schema.is(Measured), () =>
+                unmeasured(machine)
+              )
+            );
 
             progress.outcome = { ...progress.outcome, sizes };
 
@@ -1221,7 +1218,7 @@ export const make = (
       read: reading,
       sizes: (machine, knownDisk) =>
         Effect.flatMap(machineTarget(machine), (target) =>
-          allocation(target, { known: knownDisk })
+          allocation(target, knownDisk)
         ),
       capacity: (machines) =>
         Effect.flatMap(heldBy(machines), runtime.capacity).pipe(

@@ -45,7 +45,15 @@ export class NotFound extends Schema.TaggedError<
 export class Conflict extends Schema.TaggedError<
   Conflict,
   { readonly brand: unique symbol }
->()("Conflict", { message: Schema.String, ...where }, { httpApiStatus: 409 }) {}
+>()(
+  "Conflict",
+  {
+    message: Schema.String,
+    recorded: Schema.optionalKey(Schema.Literal(true)),
+    ...where,
+  },
+  { httpApiStatus: 409 }
+) {}
 
 /** The SDK can no longer confirm uninterrupted ownership of a machine hold. */
 export class HoldLost extends Schema.TaggedError<

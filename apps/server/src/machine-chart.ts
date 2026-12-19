@@ -30,7 +30,9 @@ type Unasked = NonNullable<Facts["unasked"]>;
 
 export interface Outcome {
   readonly handle?: Handle;
-  readonly sizes?: Pick<Facts, "cpu" | "memoryMiB" | "diskGiB">;
+  readonly sizes?: Pick<Facts, "cpu" | "memoryMiB"> & {
+    readonly diskGiB?: number;
+  };
   readonly prepared?: true;
   readonly stoppedForResize?: true;
   readonly reservedMiB?: number;
@@ -132,9 +134,14 @@ const reservation = (context: Facts, outcome: Outcome) => {
     );
   }
 
-  return outcome.sizes === undefined || context.reservedMiB === undefined
-    ? context.reservedMiB
-    : outcome.sizes.memoryMiB;
+  if (outcome.sizes === undefined) {
+    return context.reservedMiB;
+  }
+
+  return outcome.sizes.diskGiB === undefined &&
+    context.reservedMiB !== undefined
+    ? outcome.sizes.memoryMiB
+    : undefined;
 };
 
 const told = (context: Facts, { outcome }: On<"reported">["event"]) => ({

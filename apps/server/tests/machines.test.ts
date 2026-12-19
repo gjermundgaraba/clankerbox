@@ -2462,6 +2462,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ...doubled,
         });
 
+        turned(fake, dev, "stopped");
+        const idle = yield* client.resizeMachine({ id: dev, ...doubled });
+        expect(idle.machine).toMatchObject({
+          state: "stopped",
+          desired: "running",
+          phase: "failed",
+          error: { _tag: "WrongState" },
+        });
         yield* client.stopMachine({ id: dev });
         fake.failNext("start", new Internal({ message: "start refused" }));
         yield* Effect.flip(client.startMachine({ id: dev }));
@@ -2741,7 +2749,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* crash;
         const second = yield* start();
         yield* Effect.addFinalizer(() => second.crash);
-        const back = yield* clientOf(second.url, { noWait: true });
+        const back = yield* clientOf(second.url);
         const { holdId } = yield* back.holdMachine({ id });
 
         const old = {
@@ -2757,7 +2765,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           action: "resizeMachine",
         });
         expect(unknown.operationId).toBeUndefined();
+        yield* back.renewHold({ id, holdId });
+        yield* back.releaseHold({ id, holdId });
+        yield* back.stopMachine({ id });
         fake.resizedTo(id, grown);
+        expect((yield* back.startMachine({ id })).machine).toMatchObject(grown);
+        fake.resizedTo(id, { cpu: grown.cpu, memoryMiB: grown.memoryMiB });
         const same = yield* back.resizeMachine({ id, ...grown });
         expect(same).toMatchObject({
           status: "succeeded",
@@ -2766,7 +2779,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* Effect.flip(back.resizeMachine(old))).toStrictEqual(
           unknown
         );
-        yield* back.renewHold({ id, holdId });
       })
   );
 

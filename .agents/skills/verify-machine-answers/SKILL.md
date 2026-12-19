@@ -80,7 +80,7 @@ In `Holds.cfg`, TLC also checks:
 | `Frozen` | A bound request keeps its input and result through replay, competing deliveries and restart. |
 | `Fresh` | No stale probe admits work. No stale read changes the row or leases a step. |
 | `HeldWake` | The same rule as `AuthorizedWake` for every transition except the external power-on itself. |
-| `HeldRestTrue`, `ViewTrue` | Only actual external drift can explain a mismatch at rest. A live read of an unexpected power-on never shows settled. |
+| `HeldRestTrue`, `ViewTrue` | Only actual external drift can explain a mismatch at rest. A live read of an unexpected power change never shows settled. |
 | `Corrected` | After the last hold ends, fair recovery, reads and host steps correct an unexpected power-on unless another hold, change of intent or terminal failure intervenes. |
 
 In `Drifting.cfg` and `RetryDrift.cfg`, `AnswerTrue` excuses two answers

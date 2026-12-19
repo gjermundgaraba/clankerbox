@@ -57,6 +57,7 @@ import {
 } from "./builds.ts";
 import type { BuildRequest } from "./builds.ts";
 import { advancing, applied } from "./chart.ts";
+import { sameSizes } from "./commands.ts";
 import type { CopyRow } from "./copy-chart.ts";
 import { copyChart } from "./copy-chart.ts";
 import { driver, hold, recording } from "./driver.ts";
@@ -562,9 +563,7 @@ export const make = (
       if (
         found.desired === "stopped" &&
         sizes !== undefined &&
-        sizes.cpu === to.cpu &&
-        sizes.diskGiB === to.diskGiB &&
-        sizes.memoryMiB === to.memoryMiB
+        sameSizes(sizes, to)
       ) {
         return yield* stored(found.name, {
           type: "reported",
@@ -856,10 +855,7 @@ export const make = (
     ) => {
       const id = newId();
 
-      const to =
-        "event" in submission && submission.event.type === "resize"
-          ? submission.event.sizes
-          : undefined;
+      const to = "sizes" in submission ? submission.sizes : undefined;
 
       return Effect.uninterruptibleMask((restore) =>
         store
@@ -1053,37 +1049,29 @@ export const make = (
     });
 
     const change = <C extends Exclude<MachineOperation["command"], "create">>(
-      command: C,
-      { id: name, requestId, env, force = false }: Request<"stopMachine">,
-      event: Extract<
-        MachineEvent,
-        { type: "ask" | "delete" | "resize" | "retry" }
-      >,
-      holdId?: string
-    ): Effect.Effect<MachineOperation, Declared<`${C}Machine`>> =>
-      submit(
+      input: Submission<C>,
+      requestId: string
+    ): Effect.Effect<MachineOperation, Declared<`${C}Machine`>> => {
+      const { command, name, env, holdId, force } = input;
+      const sizes = "sizes" in input ? input.sizes : undefined;
+
+      return submit(
         requestId,
         store.fingerprint(
           JSON.stringify([
             command,
             name,
-            event.type === "resize"
-              ? [event.sizes.cpu, event.sizes.memoryMiB, event.sizes.diskGiB]
-              : null,
+            sizes === undefined
+              ? null
+              : [sizes.cpu, sizes.memoryMiB, sizes.diskGiB],
             sortedPairs(env ?? {}),
             holdId,
-            force,
+            force ?? false,
           ])
         ),
-        {
-          command,
-          name,
-          event,
-          ...(env === undefined ? {} : { env }),
-          force,
-          ...(holdId === undefined ? {} : { holdId }),
-        }
+        input
       );
+    };
 
     const read = (id: string) =>
       Effect.gen(function* () {
@@ -1174,22 +1162,24 @@ export const make = (
       ),
       create,
       makeBuilder,
-      start: (input) =>
+      start: ({ id: name, requestId, ...input }) =>
+        change({ ...input, command: "start", name }, requestId),
+      retry: ({ id: name, requestId, ...input }) =>
+        change({ ...input, command: "retry", name }, requestId),
+      stop: ({ id: name, requestId, ...input }) =>
+        change({ ...input, command: "stop", name }, requestId),
+      resize: ({ id: name, requestId, cpu, memoryMiB, diskGiB, ...input }) =>
         change(
-          "start",
-          input,
-          { type: "ask", desired: "running" },
-          input.holdId
+          {
+            ...input,
+            command: "resize",
+            name,
+            sizes: { cpu, memoryMiB, diskGiB },
+          },
+          requestId
         ),
-      retry: (input) => change("retry", input, { type: "retry" }),
-      stop: (input) =>
-        change("stop", input, { type: "ask", desired: "stopped" }),
-      resize: ({ cpu, memoryMiB, diskGiB, ...input }) =>
-        change("resize", input, {
-          type: "resize",
-          sizes: { cpu, memoryMiB, diskGiB },
-        }),
-      delete: (input) => change("delete", input, { type: "delete" }),
+      delete: ({ id: name, requestId, ...input }) =>
+        change({ ...input, command: "delete", name }, requestId),
       session: openSession,
       capacity: capacity(store, hosts).pipe(
         Effect.withSpan("Machines.capacity")

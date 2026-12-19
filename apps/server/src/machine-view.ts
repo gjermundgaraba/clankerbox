@@ -61,15 +61,18 @@ const condition = (
 
   if (
     phase === "settled" &&
-    found.desired === "stopped" &&
-    seen === "running"
+    (seen === "running" || seen === "stopped") &&
+    found.desired !== seen
   ) {
     return {
       phase: "failed",
       error: new WrongState({
         machine: found.name,
         state: seen,
-        message: `${found.name} is running unexpectedly. Start it to keep it running or release holds to let it stop`,
+        message:
+          seen === "running"
+            ? `${found.name} is running unexpectedly. Start it to keep it running or release holds to let it stop`
+            : `${found.name} stopped unexpectedly. Start it to use the same disk, then check which processes survived`,
       }),
     };
   }

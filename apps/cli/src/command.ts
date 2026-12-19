@@ -92,7 +92,8 @@ const failureText = (error: ClankerboxError) => {
       : `${change} accepted, operation ${operationId} failed: ${message}`;
   }
 
-  return _tag !== "Conflict" && Schema.is(MachineRefusal)(error)
+  return (_tag !== "Conflict" || error.recorded === true) &&
+    Schema.is(MachineRefusal)(error)
     ? refusalText(error)
     : errorText(error);
 };

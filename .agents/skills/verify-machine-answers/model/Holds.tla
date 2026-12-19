@@ -119,9 +119,9 @@ Reversed == drift = "reversed" /\ revision = 1 /\ row.desired = "stopped" /\ vm 
 
 HeldRestTrue == RestTrue \/ Reversed
 
-Shown == IF AtRest /\ row.desired = "stopped" /\ vm = "running"
+Shown == IF AtRest /\ vm \in {"stopped", "running"} /\ vm # row.desired
          THEN "failed" ELSE Phase(row)
-ViewTrue == Shown = "settled" /\ vm = "running" => row.desired = "running"
+ViewTrue == Shown = "settled" /\ vm \in {"stopped", "running"} => row.desired = vm
 
 StrictSuccess ==
   \A k \in Everyone : requests[k].res = "ok" => Matches(requests[k].d, requests[k].vmAt)

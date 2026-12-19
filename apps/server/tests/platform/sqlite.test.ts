@@ -217,7 +217,6 @@ const stop = (
     {
       command: "stop",
       name: "dev",
-      event: { type: "ask", desired: "stopped" },
     },
     () => probe
   );
@@ -259,7 +258,6 @@ layer(NodeServices.layer)((it) => {
               {
                 command: "start",
                 name: id,
-                event: { type: "ask", desired: "running" },
                 holdId,
               },
               () => Effect.die("unexpected probe")
@@ -379,7 +377,6 @@ layer(NodeServices.layer)((it) => {
             {
               name: id,
               command: "delete",
-              event: { type: "delete" },
               force: true,
             },
             () => Effect.die("unexpected probe")

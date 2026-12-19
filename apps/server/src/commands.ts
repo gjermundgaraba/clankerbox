@@ -80,12 +80,15 @@ export const admission = (
     return row;
   }
 
+  const retry =
+    intent === "hold" || intent === "viewer" ? "" : " with a fresh request ID";
+
   if (active !== undefined) {
     return new Busy({
       id: name,
       operationId: active,
       next: "follow",
-      message: `machine ${name} is busy; follow operation ${active} before trying again with a fresh request ID`,
+      message: `machine ${name} is busy; follow operation ${active} before trying again${retry}`,
     });
   }
 
@@ -106,14 +109,14 @@ export const admission = (
     return new Busy({
       id: name,
       next: "inspect",
-      message: `machine ${name} is busy (${row.state}); inspect it before trying again with a fresh request ID`,
+      message: `machine ${name} is busy (${row.state}); inspect it before trying again${retry}`,
     });
   }
 
   return row;
 };
 
-const sameSizes = (a: Sizes, b: Sizes) =>
+export const sameSizes = (a: Sizes, b: Sizes) =>
   a.cpu === b.cpu && a.memoryMiB === b.memoryMiB && a.diskGiB === b.diskGiB;
 
 export interface Checked extends ProbeResult {
@@ -129,27 +132,52 @@ type Decision =
 
 type Change = Exclude<Submission, { command: "create" }>;
 
+const eventOf = (change: Change) => {
+  switch (change.command) {
+    case "start":
+    case "stop": {
+      return {
+        type: "ask",
+        desired: change.command === "start" ? "running" : "stopped",
+      } as const;
+    }
+
+    case "resize": {
+      return { type: change.command, sizes: change.sizes } as const;
+    }
+
+    case "delete":
+    case "retry": {
+      return { type: change.command } as const;
+    }
+  }
+};
+
 const invalid = (
-  { name, event }: Change,
+  change: Change,
   row: MachineRow,
   selected: (hook: StartupHook) => boolean,
   checked: Checked | undefined
 ) => {
+  const { name, command } = change;
+
   if (checked !== undefined && !sameRevision(checked.probe, row)) {
     return new Conflict({
+      recorded: true,
       message: `machine ${name} changed during verification; inspect it before trying again with a fresh request ID`,
     });
   }
 
-  if (event.type === "retry") {
+  if (command === "retry") {
     if (
       !row.prepared ||
       row.desired !== "running" ||
       (row.startup !== undefined && row.startup.reason === undefined)
     ) {
       return new Conflict({
+        recorded: true,
         id: name,
-        message: `machine ${name} must be running and prepared before retry; start it first`,
+        message: `machine ${name} must be running and prepared before retry; start it first, then retry with a fresh request ID`,
       });
     }
 
@@ -157,14 +185,15 @@ const invalid = (
 
     if (hook !== undefined && !selected(hook)) {
       return new Conflict({
+        recorded: true,
         id: name,
-        message: `restore ${hook} in hooks ${row.hooks}, then stop and start machine ${name} to select it before retrying`,
+        message: `restore ${hook} in hooks ${row.hooks}, then stop and start machine ${name} to select it before retrying with a fresh request ID`,
       });
     }
   }
 
-  return event.type === "resize"
-    ? sizeRefusal(row, name, row, event.sizes)
+  return command === "resize"
+    ? sizeRefusal(row, name, row, change.sizes)
     : undefined;
 };
 
@@ -186,7 +215,9 @@ export const commandOn = (
     return { refused, row };
   }
 
-  const { name, command, event, force } = change;
+  const { name, command, force } = change;
+
+  const event = eventOf(change);
 
   const disruptive =
     command === "stop" || command === "resize" || command === "delete";

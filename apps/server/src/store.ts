@@ -34,7 +34,7 @@ import { Context, Effect, Schema, SchemaGetter } from "effect";
 import type { DateTime, Latch, Scope, Option } from "effect";
 
 import type { CopyRow } from "./copy-chart.ts";
-import type { Read, MachineRow, MachineEvent } from "./machine-chart.ts";
+import type { Read, MachineRow } from "./machine-chart.ts";
 
 export type { MachineState } from "@clankerbox/host-contract";
 
@@ -234,16 +234,14 @@ export type Submission<
       readonly read: Read;
       readonly untried?: readonly string[];
     }
-  | {
-      readonly command: Exclude<MachineOperation["command"], "create">;
+  | ({
       readonly name: string;
       readonly holdId?: string;
       readonly force?: boolean;
-      readonly event: Extract<
-        MachineEvent,
-        { readonly type: "ask" | "resize" | "delete" | "retry" }
-      >;
-    }
+    } & (
+      | { readonly command: "start" | "stop" | "delete" | "retry" }
+      | { readonly command: "resize"; readonly sizes: Sizes }
+    ))
 );
 
 export interface BuildIdentity {

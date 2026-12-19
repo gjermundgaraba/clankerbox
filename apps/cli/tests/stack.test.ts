@@ -292,6 +292,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const stopped = yield* run(["stop", id]);
         expect(stopped.code, stopped.stderr).toBe(0);
 
+        const retry = yield* run(["retry", id, "--request-id", "early"]);
+        expect(retry.stderr).toContain(`retry ${id} refused`);
+        expect(retry.stderr).toContain("fresh request ID");
+
         const child = yield* spawn([
           "hold",
           id,
@@ -331,6 +335,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         const receipt = yield* run(["operation", "lookup", "wake", "--json"]);
+        const reuse = yield* run(["retry", id, "--request-id", "wake"]);
+        expect(reuse.stderr).toContain("already bound");
+        expect(reuse.stderr).not.toContain("Nothing queued");
         expect(JSON.parse(receipt.stdout)).toMatchObject({
           command: "start",
           status: "succeeded",
