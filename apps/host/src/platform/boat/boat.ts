@@ -39,6 +39,7 @@ import type {
 import type { HostSettings } from "../../settings.ts";
 import * as Api from "./api.ts";
 import type { Held, Sandbox, SshKey } from "./api.ts";
+import * as Claims from "./claims.ts";
 import {
   noRoom,
   KeyedApiUrl,
@@ -228,8 +229,10 @@ export const make = (
       });
     }
 
-    const saved = yield* snapshots(api, `${host.stateDir}/boat/saves`);
-    const channel = yield* Ssh.make(`${host.stateDir}/boat`);
+    const dir = `${host.stateDir}/boat`;
+    const channel = yield* Ssh.make(dir);
+    const claims = yield* Claims.make(dir, host.id);
+    const saved = snapshots(api, claims);
     const pins = new Map<string, Pin>();
     const mark = { [hostLabel]: host.id };
 
@@ -431,7 +434,7 @@ export const make = (
       sandboxes.flatMap((sandbox): MarkedMachine[] => {
         const instance = sandbox.labels?.[instanceLabel];
 
-        return instance === undefined
+        return instance === undefined || sandbox.labels?.[hostLabel] !== host.id
           ? []
           : [{ instance, handle: Handle.make(sandbox.id) }];
       })
@@ -835,7 +838,7 @@ export const make = (
     };
 
     return yield* rented(runtime, {
-      dir: `${host.stateDir}/boat`,
+      claims,
       marked: markedMachines,
     });
   });

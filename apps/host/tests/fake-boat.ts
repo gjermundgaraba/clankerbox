@@ -1456,9 +1456,16 @@ export const fakeBoat = (
     };
 
     const layerOf = (id: string) =>
-      Boat.layer({ api: url, apiKeyFile }, { id, stateDir }).pipe(
-        Layer.provide(fakeBoatSsh(url, apiKey))
-      );
+      Boat.layer(
+        { api: url, apiKeyFile },
+        {
+          id,
+          stateDir:
+            id === (options.id ?? "boat")
+              ? stateDir
+              : path.join(options.dir, id),
+        }
+      ).pipe(Layer.provide(fakeBoatSsh(url, apiKey)));
 
     return {
       url,

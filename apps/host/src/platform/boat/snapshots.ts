@@ -1,20 +1,12 @@
 import { Conflict, Internal, Invalid } from "@gjermundgaraba/clankerbox-sdk";
-import { Duration, Effect, FileSystem, Schema } from "effect";
+import { Duration, Effect } from "effect";
 
 import { Handle, missingCopy, timeoutFail } from "../../runtime.ts";
 import type { Identity, Origin, Target, Sized } from "../../runtime.ts";
-import { files } from "../process.ts";
 import type { Api } from "./api.ts";
+import type { Claims } from "./claims.ts";
 import { bounded, untilRest } from "./http.ts";
 import { traits } from "./traits.ts";
-
-const Reservation = Schema.Struct({
-  source: Schema.String,
-  snapshotId: Schema.optionalKey(Schema.NonEmptyString),
-  deleting: Schema.Boolean,
-});
-
-const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(Reservation));
 
 const pending = () =>
   new Conflict({ message: "Boat has not confirmed the end of this save" });
@@ -31,57 +23,10 @@ export const destination = ({ instance }: Identity) =>
 // https://github.com/gjermundgaraba/clankerbox/commit/cfb98b89977939811607608dcfd4f10671b041b9
 const savingWithin = Duration.hours(2);
 
-export const snapshots = Effect.fn("Boat.snapshots")(function* (
+export const snapshots = (
   api: Api,
-  dir: string
-) {
-  const fs = yield* FileSystem.FileSystem;
-  yield* files(
-    "create the Boat reservation directory",
-    fs.makeDirectory(dir, { recursive: true, mode: 0o700 })
-  );
-  const path = (name: string) => `${dir}/${name}`;
-
-  const record = (name: string, value: typeof Reservation.Type) => {
-    const file = path(name);
-
-    return files(
-      "reserve the Boat save",
-      Effect.andThen(
-        fs.writeFileString(`${file}.next`, JSON.stringify(value), {
-          mode: 0o600,
-        }),
-        fs.rename(`${file}.next`, file)
-      )
-    ).pipe(Effect.uninterruptible);
-  };
-
-  const reservation = (name: string) =>
-    files(
-      "read the Boat reservation",
-      fs
-        .readFileString(path(name))
-        .pipe(
-          Effect.catchReason(
-            "PlatformError",
-            "NotFound",
-            () => Effect.undefined
-          )
-        )
-    ).pipe(
-      Effect.flatMap((text) =>
-        text === undefined
-          ? Effect.undefined
-          : decode(text).pipe(Effect.mapError(failed))
-      )
-    );
-
-  const forget = (name: string) =>
-    files(
-      "remove the Boat reservation",
-      fs.remove(path(name), { force: true })
-    );
-
+  { reservation, reserve, record, forget }: Claims
+) => {
   const read = (name: string) => api.saved(name).pipe(Effect.mapError(failed));
 
   const copySource = Effect.fn("Boat.copySource")(function* (copy: Sized) {
@@ -92,7 +37,7 @@ export const snapshots = Effect.fn("Boat.snapshots")(function* (
     if (
       held === undefined ||
       held.deleting ||
-      held.snapshotId === undefined ||
+      held.snapshotId === null ||
       found?.status !== "ready" ||
       found.name !== name ||
       found.snapshotId !== held.snapshotId ||
@@ -151,8 +96,7 @@ export const snapshots = Effect.fn("Boat.snapshots")(function* (
       return yield* failed();
     }
 
-    const held = { source: machine.handle, deleting: false };
-    yield* record(name, held);
+    yield* reserve(name, machine.handle);
     yield* api.save(machine.handle, name).pipe(
       Effect.catchTag("Unanswered", () => Effect.void),
       Effect.tapError((error) =>
@@ -174,13 +118,13 @@ export const snapshots = Effect.fn("Boat.snapshots")(function* (
     if (
       found?.status !== "ready" ||
       found.name !== name ||
-      found.sourceSandboxId !== held.source ||
+      found.sourceSandboxId !== machine.handle ||
       found.snapshotId === undefined
     ) {
       return yield* failed();
     }
 
-    yield* record(name, { ...held, snapshotId: found.snapshotId });
+    yield* record(name, found.snapshotId, false);
 
     return name;
   });
@@ -196,14 +140,14 @@ export const snapshots = Effect.fn("Boat.snapshots")(function* (
     const found = yield* read(name);
 
     if (found === undefined) {
-      if (!held.deleting && held.snapshotId === undefined) {
+      if (!held.deleting && held.snapshotId === null) {
         return yield* pending();
       }
     } else {
       if (
         found.name !== name ||
         found.sourceSandboxId !== held.source ||
-        (held.snapshotId !== undefined && found.snapshotId !== held.snapshotId)
+        (held.snapshotId !== null && found.snapshotId !== held.snapshotId)
       ) {
         return yield* failed();
       }
@@ -212,7 +156,7 @@ export const snapshots = Effect.fn("Boat.snapshots")(function* (
         return yield* pending();
       }
 
-      yield* record(name, { ...held, deleting: true });
+      yield* record(name, held.snapshotId, true);
       yield* api.unsave(name).pipe(Effect.mapError(failed));
 
       if ((yield* read(name)) !== undefined) {
@@ -224,4 +168,4 @@ export const snapshots = Effect.fn("Boat.snapshots")(function* (
   }, bounded("delete saved snapshot"));
 
   return { source, save, remove, copySource };
-});
+};

@@ -14,7 +14,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
 import { WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import type { Scope } from "effect";
 import {
   Cause,
   Context,
@@ -26,6 +25,7 @@ import {
   Layer,
   Redacted,
   Schedule,
+  Scope,
   Schema,
 } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -67,7 +67,9 @@ const onFakeBoatOver = (
     const dir = yield* scratch;
     const boat = yield* fakeBoat({ ...options, dir });
 
-    const context = yield* Layer.build(
+    const scope = yield* Scope.fork(yield* Effect.scope);
+
+    const context = yield* Layer.buildWithScope(
       Layer.provide(
         boat.layer,
         Layer.mergeAll(
@@ -75,10 +77,16 @@ const onFakeBoatOver = (
           http,
           Layer.succeed(SweepEvery, Duration.millis(100))
         )
-      )
+      ),
+      scope
     );
 
-    return { boat, dir, runtime: Context.get(context, Runtime) };
+    return {
+      boat,
+      dir,
+      stop: Scope.close(scope, Exit.void),
+      runtime: Context.get(context, Runtime),
+    };
   }).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
 
 const onFakeBoatWith = (options: Omit<FakeBoatOptions, "dir">) =>
@@ -132,6 +140,7 @@ const onBoat = <A, E>(
   body: (fake: {
     readonly boat: FakeBoat;
     readonly dir: string;
+    readonly stop: Effect.Effect<void>;
     readonly runtime: Interface;
   }) => Effect.Effect<A, E, Scope.Scope>,
   options: Omit<FakeBoatOptions, "dir"> = {}
@@ -534,7 +543,7 @@ describe("the boat runtime over fake boat", () => {
   it.live(
     "only exact cleanup after restart removes a late save and preserves the disk a new machine boots with a key of its own",
     () =>
-      onBoat(({ boat, runtime }) =>
+      onBoat(({ boat, runtime, stop }) =>
         Effect.gen(function* () {
           const source = yield* made(runtime, "dev");
 
@@ -583,6 +592,8 @@ describe("the boat runtime over fake boat", () => {
           expect(boat.sandboxes.has(source.handle)).toBe(false);
           expect(boat.snapshots.size).toBe(2);
           expect(late.outcome.cleared).toBeUndefined();
+
+          yield* stop;
 
           const restarted = Context.get(
             yield* Layer.build(Layer.provide(boat.layer, services)),

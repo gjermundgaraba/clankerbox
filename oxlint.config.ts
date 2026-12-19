@@ -270,13 +270,13 @@ export default config({
       },
     },
     {
-      files: ["apps/host/src/platform/boxd/claims.ts"],
+      files: ["apps/host/src/platform/{boat,boxd}/claims.ts"],
       rules: {
         "fence/allowed-imports": [
           "error",
           {
             allow: [...runtimeImports, "^node:sqlite$"],
-            because: "the Boxd claim store alone owns the host's SQLite file",
+            because: "only a runtime's claim store owns its SQLite file",
           },
         ],
       },
