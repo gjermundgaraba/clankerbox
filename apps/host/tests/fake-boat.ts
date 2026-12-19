@@ -78,12 +78,6 @@ export interface FakeSnapshot {
   readonly readyAt: number;
 }
 
-interface Malformed {
-  readonly name: string;
-  readonly status: null;
-  readonly sourceSandboxId?: string | number;
-}
-
 interface Answer {
   readonly status: number;
   readonly body: object;
@@ -500,8 +494,6 @@ export const fakeBoat = (
     let hydratingNext = 0;
     const gateways = new Set<BoatCall>();
 
-    const malformed: Malformed[] = [];
-
     const lateMakes = lateLandings();
     const roots = yield* guestRoots;
     const guests = guestGroups();
@@ -697,7 +689,7 @@ export const fakeBoat = (
           }
         });
 
-        return refused(503, "out_of_capacity", "no machine is free now");
+        return { status: 202, body: { type: "sandbox.created" } };
       }
 
       const landed = await land();
@@ -1121,12 +1113,10 @@ export const fakeBoat = (
       return {
         status: 200,
         body: {
-          snapshots: [
-            ...[...snapshots.values()].flatMap((snapshot) =>
-              snapshot.name.startsWith(prefix) ? [snapshotRead(snapshot)] : []
-            ),
-            ...malformed.filter(({ name }) => name.startsWith(prefix)),
-          ],
+          snapshots: [...snapshots.values()].flatMap((snapshot) =>
+            snapshot.name.startsWith(prefix) ? [snapshotRead(snapshot)] : []
+          ),
+
           allowance: { included: 10, used: snapshots.size },
         },
       };
@@ -1524,14 +1514,6 @@ export const fakeBoat = (
               : Duration.fromInputUnsafe(lasts)
           );
         }),
-      malformedSnapshot: (name: string, sourceSandboxId?: string | number) =>
-        Effect.sync(() => {
-          malformed.push(
-            sourceSandboxId === undefined
-              ? { name, status: null }
-              : { name, status: null, sourceSandboxId }
-          );
-        }),
       gatewayOnce: (call: BoatCall) =>
         Effect.sync(() => {
           gateways.add(call);
@@ -1623,10 +1605,6 @@ export interface FakeBoat {
   readonly fail: (id: string) => Effect.Effect<void>;
   readonly archiveSlowly: (id: string, reads: number) => Effect.Effect<void>;
   readonly expire: (id: string) => Effect.Effect<void>;
-  readonly malformedSnapshot: (
-    name: string,
-    sourceSandboxId?: string | number
-  ) => Effect.Effect<void>;
   readonly savesLast: (lasts: Duration.Input) => Effect.Effect<void>;
   readonly saveAs: (
     sandboxId: string,

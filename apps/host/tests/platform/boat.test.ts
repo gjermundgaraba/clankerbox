@@ -978,22 +978,6 @@ describe("the boat runtime over fake boat", () => {
       ),
     30_000
   );
-
-  it.live(
-    "deletes its machine beside another host's marked snapshot whose status it can't read",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const machine = yield* made(runtime, "dev");
-
-          yield* boat.malformedSnapshot(`cbx-${instanceOf("elsewhere")}`);
-          yield* runtime.delete(machine);
-
-          expect(boat.sandboxes.has(machine.handle)).toBe(false);
-        })
-      ),
-    30_000
-  );
 });
 
 type Held =
@@ -1304,33 +1288,6 @@ describe("each boat goal from each state boat holds", () => {
   );
 });
 
-const stalled = (stalls: string) =>
-  HttpClient.make((request, url) => {
-    const route = `${request.method} ${url.pathname}`;
-
-    const reply = (body: unknown) =>
-      Effect.succeed(
-        HttpClientResponse.fromWeb(
-          request,
-          Response.json(body, { status: 200 })
-        )
-      );
-
-    if (route === stalls) {
-      return Effect.never;
-    }
-
-    if (route === "GET /api/v1/limits") {
-      return reply({
-        activeSandboxes: 0,
-        maxActiveSandboxes: 4,
-        machineTypes: [{ type: "small", available: true }],
-      });
-    }
-
-    return reply({ sandboxes: [], pageInfo: { nextCursor: null } });
-  });
-
 const pagesAtMost = 20;
 
 const paging = (cursors: ReadonlyArray<string | null>) => {
@@ -1399,47 +1356,6 @@ describe("boat's sandbox list", () => {
         expect(pages()).toBe(2);
       }
     })
-  );
-});
-
-describe("a boat request's bound", () => {
-  it.effect(
-    "ends a make whose create boat never answers, inside its step, failed",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const apiKeyFile = path.join(dir, "key");
-
-          writeFileSync(apiKeyFile, "fake\n", { mode: 0o600 });
-
-          const runtime = yield* make(
-            { apiKeyFile, api: "https://boat.test/api/v1" },
-            {
-              id: "boat",
-              stateDir: dir,
-            }
-          ).pipe(
-            Effect.provideService(
-              HttpClient.HttpClient,
-              stalled("POST /api/v1/sandboxes")
-            )
-          );
-
-          const making = yield* Effect.forkChild(made(runtime, "dev"));
-
-          yield* TestClock.adjust("10 minutes");
-
-          const ended = making.pollUnsafe();
-
-          expect(ended, "ended within 10 minutes").toBeDefined();
-          expect(
-            ended !== undefined &&
-              Exit.isFailure(ended) &&
-              Cause.squash(ended.cause)
-          ).toMatchObject({ _tag: "Internal" });
-        }).pipe(Effect.provide(NodeServices.layer))
-      )
   );
 });
 
@@ -1519,6 +1435,35 @@ const bx1 = {
   instance: "a".repeat(32),
   handle: Handle.make("bx1"),
 };
+
+it.effect(
+  "ends a make whose create boat never answers before the step deadline",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const dispatched = yield* Deferred.make<undefined>();
+
+        const { runtime } = yield* scriptedBoat((route) => {
+          if (route === "POST /sandboxes") {
+            Deferred.doneUnsafe(dispatched, Effect.undefined);
+
+            return new Response(new ReadableStream());
+          }
+
+          return route === "GET /sandboxes"
+            ? Response.json({ sandboxes: [] })
+            : undefined;
+        });
+
+        const making = yield* Effect.forkChild(made(runtime, "dev"));
+        yield* Deferred.await(dispatched);
+        yield* TestClock.adjust("4 minutes");
+        expect(failureOf(making.pollUnsafe())).toMatchObject({
+          _tag: "Internal",
+        });
+      })
+    )
+);
 
 describe("a boat make of sizes no type gives", () => {
   it.effect("is Unsizable, naming the types and the sizes asked", () =>

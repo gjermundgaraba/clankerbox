@@ -506,7 +506,9 @@ export const runtimeContract = (subject: Subject): void => {
             const land = yield* yield* given(faults.landLate);
             const late = sized("late");
 
-            yield* Effect.flip(made(runtime, "late"));
+            expect(yield* Effect.flip(made(runtime, "late"))).toMatchObject({
+              _tag: "Internal",
+            });
             yield* runtime.delete({
               ...late,
               handle: yield* runtime.find(late),
@@ -601,7 +603,9 @@ export const runtimeContract = (subject: Subject): void => {
           Effect.gen(function* () {
             const land = yield* yield* given(faults.landLate);
 
-            yield* Effect.flip(made(runtime, "late"));
+            expect(yield* Effect.flip(made(runtime, "late"))).toMatchObject({
+              _tag: "Internal",
+            });
 
             const before = yield* runtime.find(sized("late"));
 
