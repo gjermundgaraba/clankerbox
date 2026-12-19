@@ -98,14 +98,8 @@ export const snapshots = (
 
     yield* reserve(name, machine.handle);
     yield* api.save(machine.handle, name).pipe(
-      Effect.catchTag("Unanswered", () => Effect.void),
-      Effect.tapError((error) =>
-        error._tag === "Unreadable" ||
-        (error._tag === "Refused" && error.status < 500)
-          ? forget(name)
-          : Effect.void
-      ),
       Effect.mapError(failed),
+      Effect.tapError(() => forget(name)),
       bounded("save snapshot")
     );
 
@@ -116,7 +110,7 @@ export const snapshots = (
     ).pipe(timeoutFail(savingWithin, failed));
 
     if (
-      found?.status !== "ready" ||
+      (found?.status !== "ready" && found?.status !== "failed") ||
       found.name !== name ||
       found.sourceSandboxId !== machine.handle ||
       found.snapshotId === undefined
@@ -126,14 +120,24 @@ export const snapshots = (
 
     yield* record(name, found.snapshotId, false);
 
+    if (found.status === "failed") {
+      return yield* failed();
+    }
+
     return name;
   });
 
-  const remove = Effect.fn("Boat.deleteCopy")(function* (copy: Target) {
+  const remove = Effect.fn("Boat.deleteCopy")(function* (
+    copy: Target & { readonly unconfirmed?: true }
+  ) {
     const name = destination(copy);
     const held = yield* reservation(name);
 
     if (held === undefined) {
+      if (copy.unconfirmed !== true && (yield* read(name)) !== undefined) {
+        return yield* failed();
+      }
+
       return;
     }
 
@@ -156,7 +160,7 @@ export const snapshots = (
         return yield* pending();
       }
 
-      yield* record(name, held.snapshotId, true);
+      yield* record(name, found.snapshotId ?? null, true);
       yield* api.unsave(name).pipe(Effect.mapError(failed));
 
       if ((yield* read(name)) !== undefined) {

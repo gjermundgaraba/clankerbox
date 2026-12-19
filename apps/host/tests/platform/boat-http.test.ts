@@ -29,7 +29,12 @@ describe("a provider's call asked again", () => {
     () =>
       Effect.gen(function* () {
         const busy = counted(
-          () => new Busy({ message: "wait", wait: Duration.seconds(1) })
+          () =>
+            new Busy({
+              message: "wait",
+              wait: Duration.seconds(1),
+              rateLimited: false,
+            })
         );
 
         const lost = counted(() => new Unanswered({ message: "lost" }));

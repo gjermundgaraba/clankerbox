@@ -2,7 +2,7 @@ import { Effect, Option, Schema } from "effect";
 import type { Redacted } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
-import { sender, Unanswered, Unreadable } from "./http.ts";
+import { askedAgain, sender, Unanswered, Unreadable } from "./http.ts";
 import type { ApiError, Repeats } from "./http.ts";
 
 export const BoatType = Schema.Literals([
@@ -137,7 +137,6 @@ const SavedSnapshot = Schema.Struct({
   name: Schema.String,
   status: Schema.String,
   sourceSandboxId: Schema.optionalKey(Schema.String),
-  error: Schema.optionalKey(Schema.String),
 });
 
 const ListedSnapshot = Schema.Struct({
@@ -211,6 +210,14 @@ const unconfirmed = () =>
     message: "Boat did not confirm sandbox isolation and state",
   });
 
+const uncertainSave = (error: ApiError) =>
+  error._tag === "Busy"
+    ? !error.rateLimited
+    : error._tag !== "Refused" ||
+      error.status >= 500 ||
+      error.status === 408 ||
+      error.code === "idempotency_in_progress";
+
 export const make = (
   url: string,
   key: Redacted.Redacted,
@@ -234,9 +241,10 @@ export const make = (
 
     const found = <A>(
       request: HttpClientRequest.HttpClientRequest,
-      decode: Schema.Decoder<A>
+      decode: Schema.Decoder<A>,
+      repeats: Repeats = "idempotent"
     ): Effect.Effect<A | undefined, ApiError> =>
-      done(request, decode).pipe(
+      done(request, decode, repeats).pipe(
         Effect.catchIf(
           (error) => error._tag === "Refused" && error.status === 404,
           () => Effect.undefined
@@ -356,16 +364,16 @@ export const make = (
           confirmed(id, "running")
         ),
       save: (id: string, name: string) =>
-        Effect.asVoid(
+        Effect.andThen(
+          confirmed(id, "stopped"),
           done(
             HttpClientRequest.post("/saved-snapshots").pipe(
               HttpClientRequest.bodyJsonUnsafe({ sandboxId: id, name })
             ),
             Schema.Unknown,
-            "once",
-            confirmed(id, "stopped")
-          )
-        ),
+            "never"
+          ).pipe(Effect.catchIf(uncertainSave, () => Effect.void))
+        ).pipe(askedAgain("once"), Effect.asVoid),
       saved: (name: string) =>
         Effect.map(
           found(HttpClientRequest.get(`/saved-snapshots/${name}`), SavedOne),
@@ -385,7 +393,8 @@ export const make = (
         Effect.asVoid(
           found(
             HttpClientRequest.make("DELETE")(`/saved-snapshots/${name}`),
-            Schema.Unknown
+            Schema.Unknown,
+            "never"
           )
         ),
     };

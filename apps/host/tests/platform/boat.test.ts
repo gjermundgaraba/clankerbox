@@ -1792,14 +1792,144 @@ describe("boat SSH authorization", () => {
   );
 });
 
-describe("a boat refusal that asks to be waited out", () => {
+describe("a reserved Boat save", () => {
+  const copy = { name: "build", instance: instanceOf("build") };
+  const name = `cbx-${copy.instance}`;
+  const target = { ...copy, handle: Handle.make(name) };
+  const uncertain = { ...target, unconfirmed: true as const };
+
+  const snapshot = {
+    name,
+    status: "ready",
+    snapshotId: "frozen",
+    sourceSandboxId: bx1.handle,
+  };
+
+  for (const [status, code, sends, cleanup] of [
+    [429, undefined, 6, "done"],
+    [429, "IP_RATE_LIMIT_EXCEEDED", 6, "done"],
+    [429, "rate_limited", 1, "done"],
+    [409, "save_in_progress", 1, "Conflict"],
+    [429, "save_in_progress", 1, "Conflict"],
+    [503, "sandbox_starting", 1, "Conflict"],
+    [202, undefined, 1, "Conflict"],
+  ] as const) {
+    it.effect(
+      `HTTP ${status} ${code ?? "without JSON"}: ${sends} sends, cleanup ${cleanup}`,
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const sent = yield* Deferred.make<undefined>();
+
+            const { runtime, asked } = yield* scriptedBoat((route) => {
+              if (route === "POST /saved-snapshots") {
+                Deferred.doneUnsafe(sent, Effect.undefined);
+
+                return code === undefined
+                  ? new Response("not JSON", { status })
+                  : Response.json({ error: { code } }, { status });
+              }
+
+              return route === "GET /sandboxes/bx1"
+                ? sandboxIn("archived")
+                : undefined;
+            });
+
+            const publishing = yield* Effect.forkChild(
+              runtime.publish(bx1, copy)
+            );
+
+            yield* Deferred.await(sent);
+            yield* TestClock.adjust("1 minute");
+            expect(yield* Effect.flip(Fiber.join(publishing))).toMatchObject({
+              _tag: "Internal",
+            });
+            expect(
+              asked.filter((route) => route === "POST /saved-snapshots")
+            ).toHaveLength(sends);
+            expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(cleanup);
+          })
+        )
+    );
+  }
+
+  it.effect(
+    "remembers a late save's ID across a lost DELETE and never deletes its replacement",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sent = yield* Deferred.make<undefined>();
+          let found: typeof snapshot | undefined;
+
+          const { runtime, asked } = yield* scriptedBoat((route) => {
+            if (route === "POST /saved-snapshots") {
+              return Response.json({ code: "unknown" }, { status: 503 });
+            }
+
+            if (
+              route === `GET /saved-snapshots/${name}` &&
+              found !== undefined
+            ) {
+              return Response.json({ snapshot: found });
+            }
+
+            if (route === `DELETE /saved-snapshots/${name}`) {
+              if (found?.snapshotId !== snapshot.snapshotId) {
+                found = undefined;
+
+                return Response.json({});
+              }
+
+              Deferred.doneUnsafe(sent, Effect.undefined);
+              found = { ...snapshot, snapshotId: "replacement" };
+
+              return new Response(null, { status: 502 });
+            }
+
+            return route === "GET /sandboxes/bx1"
+              ? sandboxIn("archived")
+              : undefined;
+          });
+
+          yield* Effect.flip(runtime.publish(bx1, copy));
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Conflict"
+          );
+          found = { ...snapshot, sourceSandboxId: Handle.make("other") };
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Internal"
+          );
+          found = snapshot;
+
+          const deleting = yield* Effect.forkChild(
+            runtime.deleteCopy(uncertain)
+          );
+
+          yield* Deferred.await(sent);
+          yield* TestClock.adjust("1 minute");
+          expect(yield* outcome(Fiber.join(deleting))).toBe("Internal");
+          expect(found?.snapshotId).toBe("replacement");
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Internal"
+          );
+          found = undefined;
+          yield* runtime.deleteCopy(uncertain);
+          yield* runtime.deleteCopy(target);
+          found = snapshot;
+          yield* runtime.deleteCopy(uncertain);
+          expect(yield* outcome(runtime.deleteCopy(target))).toBe("Internal");
+          expect(
+            asked.filter((route) => route.startsWith("DELETE"))
+          ).toStrictEqual([`DELETE /saved-snapshots/${name}`]);
+        })
+      )
+  );
+
   it.effect(
     "a restricted builder prevents a save retry and frees its name for a fresh publication",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
-          const copy = { name: "build", instance: instanceOf("build") };
-          const name = `cbx-${copy.instance}`;
           const busy = yield* Deferred.make<undefined>();
           const sandbox = { ...safe, state: "archived", hydrated: false };
           let sends = 0;
@@ -1823,14 +1953,7 @@ describe("a boat refusal that asks to be waited out", () => {
             }
 
             if (route === `GET /saved-snapshots/${name}` && sends === 2) {
-              return Response.json({
-                snapshot: {
-                  name,
-                  status: "ready",
-                  snapshotId: "frozen",
-                  sourceSandboxId: bx1.handle,
-                },
-              });
+              return Response.json({ snapshot });
             }
 
             return undefined;
@@ -1849,7 +1972,9 @@ describe("a boat refusal that asks to be waited out", () => {
         })
       )
   );
+});
 
+describe("a boat refusal that asks to be waited out", () => {
   it.effect(
     "is a bare 429, waited as its Retry-After asks, and the call sent again once that wait ends",
     () =>

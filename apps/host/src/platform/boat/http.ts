@@ -66,6 +66,7 @@ export class Busy extends Schema.TaggedError<
 >()("Busy", {
   message: Schema.String,
   wait: Schema.Duration,
+  rateLimited: Schema.Boolean,
 }) {}
 
 export class Unreadable extends Schema.TaggedError<
@@ -125,20 +126,6 @@ const retryAfter = (
 
 const tooManyRequests = 429;
 
-const askedToWait = (
-  call: string,
-  response: HttpClientResponse.HttpClientResponse,
-  why: string
-): Effect.Effect<never, Busy> =>
-  Effect.flatMap(retryAfter(response), (wait) =>
-    Effect.fail(
-      new Busy({
-        message: `${call} answered ${why}, which asks to be waited out`,
-        wait,
-      })
-    )
-  );
-
 export const apiKey = (
   file: string
 ): Effect.Effect<Redacted.Redacted, CannotStart, FileSystem.FileSystem> =>
@@ -158,7 +145,7 @@ export const apiKey = (
 
 const triesPerCall = 6;
 
-export type Repeats = "idempotent" | "once";
+export type Repeats = "idempotent" | "once" | "never";
 
 const backoff = Schedule.exponential(Duration.millis(250)).pipe(
   Schedule.modifyDelay(({ input, duration }) =>
@@ -170,8 +157,12 @@ const backoff = Schedule.exponential(Duration.millis(250)).pipe(
 
 export const askedAgain =
   (repeats: Repeats) =>
-  <A, E, R>(call: Effect.Effect<A, E, R>): Effect.Effect<A, E | Busy, R> =>
-    Effect.retry(call, {
+  <A, E, R>(call: Effect.Effect<A, E, R>): Effect.Effect<A, E | Busy, R> => {
+    if (repeats === "never") {
+      return call;
+    }
+
+    return Effect.retry(call, {
       while: (error) =>
         error instanceof Busy ||
         (repeats === "idempotent" && error instanceof Unanswered),
@@ -185,10 +176,12 @@ export const askedAgain =
             new Busy({
               message: `${busy.message}, still at the last of its ${triesPerCall} sends`,
               wait: busy.wait,
+              rateLimited: busy.rateLimited,
             })
           )
       )
     );
+  };
 
 const Envelope = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
@@ -266,11 +259,16 @@ const refusal = (
       asksToWait.has(refused.code) ||
       (status === tooManyRequests && !noRoom.has(refused.code))
     ) {
-      return yield* askedToWait(
-        call,
-        response,
-        asksToWait.has(refused.code) ? refused.code : "HTTP 429"
-      );
+      const { code } = refused;
+      const why = asksToWait.has(code) ? code : "HTTP 429";
+
+      return yield* new Busy({
+        message: `${call} answered ${why}, which asks to be waited out`,
+        wait: yield* retryAfter(response),
+        rateLimited:
+          status < 500 &&
+          (code === "IP_RATE_LIMIT_EXCEEDED" || code === "http_429"),
+      });
     }
 
     return yield* refused;
