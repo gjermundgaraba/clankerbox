@@ -97,7 +97,6 @@ export const poll = (
         api.runOperation({
           id: op.id,
           boot: op.boot,
-          scope: { resource: op.resource, name: op.name },
           sequence: op.sequence,
           step: built,
         })

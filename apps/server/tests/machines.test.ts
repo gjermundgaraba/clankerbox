@@ -1150,7 +1150,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* host.operations.run({
           id: "from-another-store",
           boot: host.operations.boot,
-          scope: { resource: "machine", name: dev },
           sequence: 10,
           step: { _tag: "remove", machine: { name: dev, instance: "old" } },
         });

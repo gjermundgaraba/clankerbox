@@ -125,19 +125,11 @@ const operationsOn = (runtime: Interface) =>
 
 const finishOn =
   (operations: Effect.Success<ReturnType<typeof operationsOn>>) =>
-  (
-    id: string,
-    sequence: number,
-    step: Extract<Step, { _tag: "make" | "remove" | "deleteCopy" }>
-  ) =>
+  (id: string, sequence: number, step: Step) =>
     Effect.andThen(
       operations.run({
         id,
         boot: operations.boot,
-        scope:
-          step._tag === "deleteCopy"
-            ? { resource: "copy", name: step.copy.name }
-            : { resource: "machine", name: step.machine.name },
         sequence,
         step,
       }),

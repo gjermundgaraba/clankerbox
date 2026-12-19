@@ -97,7 +97,6 @@ const made = (
   sourceImage = image
 ): Omit<Body<"runOperation">, "boot"> => ({
   id,
-  scope: { resource: "machine", name: "dev" },
   sequence,
   step: {
     _tag: "make",
@@ -192,7 +191,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     })
   );
 
-  it.effect("a sequence the scope has seen answers Conflict", () =>
+  it.effect("an older operation for the same machine answers Conflict", () =>
     Effect.gen(function* () {
       const { url } = yield* serve();
 
@@ -588,7 +587,6 @@ const onDev = (
   step: Body<"runOperation">["step"]
 ): Omit<Body<"runOperation">, "boot"> => ({
   id,
-  scope: { resource: "machine", name: "dev" },
   sequence,
   step,
 });

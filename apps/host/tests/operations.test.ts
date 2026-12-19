@@ -145,7 +145,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           );
 
         yield* published("kept");
-        yield* published("lost");
+        yield* published("dev");
 
         const removed = yield* finished(
           host,
@@ -153,13 +153,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           3
         );
 
-        expect(yield* stored(host, "lost")).toBe(true);
-        yield* finished(host, { _tag: "deleteCopy", copy: copyRef("lost") }, 2);
+        const drop = { _tag: "deleteCopy", copy: copyRef("dev") } as const;
+        const stale = yield* Effect.flip(deliver(host, delivery(drop)));
+        expect(stale._tag).toBe("Conflict");
+        expect(yield* stored(host, "dev")).toBe(true);
+        yield* finished(host, drop, 2);
         expect(removed.status).toBe("done");
         expect(host.fake.machines.has("dev")).toBe(false);
         expect([
           yield* stored(host, "kept"),
-          yield* stored(host, "lost"),
+          yield* stored(host, "dev"),
         ]).toStrictEqual([true, false]);
       })
   );
@@ -190,7 +193,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a lower or equal sequence in a scope is Conflict and runs nothing",
+    "a lower or equal sequence refuses work only on the same machine",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
@@ -213,23 +216,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ]);
         expect(equal.message).toContain("this host has seen 5");
         expect(host.fake.calls).toStrictEqual(calls);
+
+        const other = yield* finished(host, {
+          _tag: "remove",
+          machine: ref("other"),
+        });
+
+        expect(other.status).toBe("done");
       })
-  );
-
-  it.effect("a sequence counts in its scope, not across scopes", () =>
-    Effect.gen(function* () {
-      const host = yield* runner();
-
-      yield* finished(host, { _tag: "remove", machine: ref("dev") }, 5);
-
-      const other = yield* finished(
-        host,
-        { _tag: "remove", machine: ref("other") },
-        1
-      );
-
-      expect(other.status).toBe("done");
-    })
   );
 
   it.effect(
@@ -585,6 +579,35 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect([published.status, errorOf(created)]).toStrictEqual([
           "done",
           ["done", undefined],
+        ]);
+      })
+  );
+
+  it.effect(
+    "the host enforces the snapshot minimum before looking up a clone source",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* runner();
+        const copy = copyRef("built");
+
+        const checked = yield* Effect.flip(
+          host.operations.checkClone({
+            machine: ref("dev"),
+            copy: { ...copy, diskGiB: 20 },
+            machines: [],
+          })
+        );
+
+        const made = yield* finished(
+          host,
+          makes("dev", {
+            source: { _tag: "copy", copy: { ...copy, memoryMiB: 2048 } },
+          })
+        );
+
+        expect([checked._tag, made.error?._tag]).toStrictEqual([
+          "Unsizable",
+          "Unsizable",
         ]);
       })
   );

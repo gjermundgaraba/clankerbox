@@ -163,15 +163,9 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
 
             const id = `${name}-${sequence}`;
 
-            const resource =
-              body._tag === "publish" || body._tag === "deleteCopy"
-                ? "copy"
-                : "machine";
-
             yield* operations.run({
               id,
               boot: operations.boot,
-              scope: { resource, name },
               sequence,
               step: body,
             });

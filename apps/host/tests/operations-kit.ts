@@ -169,15 +169,10 @@ export const makes = (
 
 let delivered = 0;
 
-export const scopeOf = (step: Step): Operation["scope"] =>
-  "copy" in step
-    ? { resource: "copy", name: step.copy.name }
-    : { resource: "machine", name: step.machine.name };
-
 export const delivery = (step: Step, sequence = 1): Omit<Operation, "boot"> => {
   delivered += 1;
 
-  return { id: `op-${delivered}`, scope: scopeOf(step), sequence, step };
+  return { id: `op-${delivered}`, sequence, step };
 };
 
 export const deliver = (
