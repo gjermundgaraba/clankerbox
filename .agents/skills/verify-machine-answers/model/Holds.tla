@@ -1,14 +1,17 @@
 ------------------------------- MODULE Holds -------------------------------
 EXTENDS MachineAnswers
 
-VARIABLES holds, revision, readAt, probe
-all == <<vars, holds, revision, readAt, probe>>
+VARIABLES holds, commands, revision, readAt, probe
+usage == <<holds, commands>>
+all == <<vars, usage, revision, readAt, probe>>
 
 Empty == Idle @@ [force |-> FALSE]
 NoProbe == [at |-> 0, seen |-> None, force |-> FALSE]
 Tokens == 1..2
-Live == {i \in Tokens : holds[i] \in {"live", "renewed"}}
+Renewable == {i \in Tokens : holds[i] = "live"}
+Live == Renewable \cup commands
 Busy == Pending # {} \/ Phase(row) \notin Resting
+Admit == planeUp /\ ~Busy /\ row.desired # "deleted"
 AtRest == Phase(row) = "settled" /\ Pending = {}
 
 HeldInit ==
@@ -16,32 +19,48 @@ HeldInit ==
        Initial([Absent EXCEPT !.state = "made.settled", !.desired = power,
                 !.confirmed = TRUE, !.prepared = power = "running"], power, Empty)
   /\ holds = [i \in Tokens |-> "new"]
+  /\ commands = {}
   /\ revision = 1
   /\ readAt = 0
   /\ probe = NoProbe
 
 Hold(i) ==
+  /\ \/ Admit /\ holds[i] = "new" /\ (i = 1 \/ holds[1] # "new")
+     \/ planeUp /\ i \in Renewable
+  /\ holds' = [holds EXCEPT ![i] = "live"]
+  /\ UNCHANGED <<vars, probe, commands>>
+
+Release(i) ==
+  /\ i \in Live
+  /\ UNCHANGED commands
+  /\ holds' = IF i \in Renewable THEN [holds EXCEPT ![i] = "ended"] ELSE holds
   /\ UNCHANGED <<vars, probe>>
-  /\ \/ /\ planeUp /\ ~Busy /\ row.desired # "deleted"
-        /\ holds[i] = "new" /\ (i = 1 \/ holds[1] # "new")
-        /\ holds' = [holds EXCEPT ![i] = "live"]
-     \/ /\ planeUp /\ i \in Live
-        /\ holds' = [holds EXCEPT ![i] = "renewed"]
-     \/ /\ i \in Live
-        /\ holds' = [holds EXCEPT ![i] = "ended"]
+
+Promote(i) ==
+  /\ Admit /\ i \in Renewable
+  /\ commands' = commands \cup {i}
+  /\ holds' = [holds EXCEPT ![i] = "consumed"]
+  /\ UNCHANGED <<vars, probe>>
+
+ConfirmExit(i) ==
+  /\ planeUp /\ i \in commands
+  /\ commands' = commands \ {i}
+  /\ holds' = [holds EXCEPT ![i] = "ended"]
+  /\ UNCHANGED <<vars, probe>>
 
 Refuse(k, q, reason) ==
   /\ requests' = [requests EXCEPT ![k] = [q EXCEPT !.pc = "done", !.res = reason]]
-  /\ UNCHANGED <<row, holds>>
+  /\ UNCHANGED <<row, usage>>
 
 Accept(k, q, noop) ==
   LET event == IF q.d = "deleted" THEN "delete" ELSE "ask:" \o q.d
       asked == Row(row, event, NoOp)
   IN /\ row' = IF noop THEN Row(asked, "read:stopped", NoOp) ELSE asked
      /\ requests' = [requests EXCEPT ![k] = Outcome(q, row')]
-     /\ holds' = IF q.force /\ ~noop
-                 THEN [i \in Tokens |-> IF i \in Live THEN "ended" ELSE holds[i]]
-                 ELSE holds
+     /\ IF q.force /\ ~noop
+        THEN /\ holds' = [i \in Tokens |-> IF i \in Live THEN "ended" ELSE holds[i]]
+             /\ commands' = {}
+        ELSE UNCHANGED usage
 
 Submit(k, d, force, sample) ==
   /\ planeUp
@@ -51,12 +70,12 @@ Submit(k, d, force, sample) ==
          checking == sample.at # 0
          needsProbe == d = "stopped" /\ Live # {} /\ ~checking
      IN IF requests[k].pc # "idle"
-        THEN UNCHANGED <<requests, row, holds>>
-        ELSE IF d = "running" /\ 1 \notin Live THEN Refuse(k, q, "holdLost")
+        THEN UNCHANGED <<requests, row, usage>>
+        ELSE IF d = "running" /\ 1 \notin Renewable THEN Refuse(k, q, "holdLost")
         ELSE IF row.state = "absent" THEN Refuse(k, q, "notFound")
         ELSE IF Busy \/ (row.desired = "deleted" /\ d # "deleted")
              THEN Refuse(k, q, "busy")
-        ELSE IF needsProbe THEN probe = NoProbe /\ UNCHANGED <<requests, row, holds>>
+        ELSE IF needsProbe THEN probe = NoProbe /\ UNCHANGED <<requests, row, usage>>
         ELSE IF checking /\ sample.at # revision THEN Refuse(k, q, "conflict")
         ELSE IF sample.seen = "unknown" THEN Refuse(k, q, "checkFailed")
         ELSE IF sample.seen = "stopped" THEN Accept(k, q, TRUE)
@@ -83,7 +102,7 @@ Reverse ==
   /\ UNCHANGED <<row, planeUp, inputsAvailable, read, knownHostBoot, hostReachable,
                  hostBoot, highestSeqThisBoot, hostOperation, deliveries, cancelsInFlight,
                  vmChangesPerOp, requests, nextOp, faults, crashes, partitions, restarts,
-                 drops, late, hostKeepsTombstone, holds, probe>>
+                 drops, late, hostKeepsTombstone, usage, probe>>
 
 Apply ==
   /\ planeUp /\ read # NoRead
@@ -95,11 +114,11 @@ Apply ==
      ELSE Decide
 
 HeldNext ==
-  /\ \/ \E i \in Tokens : Hold(i)
+  /\ \/ \E i \in Tokens : Hold(i) \/ Release(i) \/ Promote(i) \/ ConfirmExit(i)
      \/ Arrive
      \/ Reverse
-     \/ /\ Crash /\ probe' = NoProbe /\ UNCHANGED holds
-     \/ /\ UNCHANGED <<holds, probe>>
+     \/ /\ Crash /\ probe' = NoProbe /\ UNCHANGED usage
+     \/ /\ UNCHANGED <<usage, probe>>
         /\ \/ AtRest /\ probe = NoProbe /\ Drift
            \/ Read /\ Phase(row) # "failed" /\ faults' = faults
            \/ Apply \/ Revive
@@ -126,17 +145,23 @@ ViewTrue == Shown = "settled" /\ vm \in {"stopped", "running"} => row.desired = 
 StrictSuccess ==
   \A k \in Everyone : requests[k].res = "ok" => Matches(requests[k].d, requests[k].vmAt)
 
+CommandRows == commands = {i \in Tokens : holds[i] = "consumed"}
+
+Conversion ==
+  [][ commands' \ commands # {} =>
+        ~Busy /\ commands' \ commands \subseteq Renewable /\ Live' = Live ]_all
+
 NoHeldLease == row.op.kind \in {"stop", "remove"} => Live = {}
 
 ConditionalWake ==
-  [][ \A k \in Clients : k \in Pending' \ Pending => 1 \in Live ]_all
+  [][ \A k \in Clients : k \in Pending' \ Pending => 1 \in Renewable ]_all
 
 ForceOnly ==
   [][ /\ Pending' \ Pending # {} => ~Busy
       /\ Creator \in Pending' \ Pending =>
            /\ Live = {} \/ (requests'[Creator].force /\ Live' = {})
            /\ probe # NoProbe /\ probe' = NoProbe => requests'[Creator].force /\ probe.seen = "running"
-      /\ requests' # requests /\ Creator \notin Pending' \ Pending => holds' = holds
+      /\ requests' # requests /\ Creator \notin Pending' \ Pending => UNCHANGED usage
     ]_all
 
 NoResurrection ==
