@@ -252,20 +252,63 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "an operation delivered again after it was collected is Conflict, never run twice",
+    "startup runs once if argv wins delivery, never if input loss wins, even after collection",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
-        const operation = delivery(makes("dev"));
+        yield* finished(host, makes("dev"));
 
-        yield* deliver(host, operation);
-        yield* ended(host, operation.id);
-        yield* host.operations.collect(operation.id);
+        const hook = {
+          _tag: "startup",
+          machine: ref("dev"),
+          hook: "initialize",
+        } as const;
 
-        const again = yield* Effect.flip(deliver(host, operation));
+        const refusal = { ...hook, command: "inputsLost" } as const;
 
-        expect(again._tag).toBe("Conflict");
-        expect(counted(host.fake.calls, "create dev")).toBe(1);
+        const original = {
+          ...hook,
+          command: {
+            argv: [
+              "/bin/sh",
+              "-c",
+              'echo "$TOKEN" >>"$CLANKERBOX_ROOT/runs"; exit 23',
+            ],
+            env: { TOKEN: "original" },
+            timeoutSeconds: 10,
+          },
+        } as const;
+
+        const lost = delivery(refusal, 2);
+        const late = { ...lost, step: original };
+        yield* deliver(host, lost);
+        const failed = yield* ended(host, lost.id);
+
+        expect(failed.error).toMatchObject({
+          _tag: "ScriptFailed",
+          script: "initialize",
+          reason: { _tag: "inputsLost" },
+        });
+        expect(yield* deliver(host, late)).toStrictEqual(failed);
+        yield* host.operations.collect(lost.id);
+        expect((yield* Effect.flip(deliver(host, late)))._tag).toBe("Conflict");
+        expect(yield* exists(rootOf(host, "runs"))).toBe(false);
+
+        const retry = delivery(original, 3);
+        const { entered, release } = host.fake.holdNext("exec");
+        yield* deliver(host, retry);
+        yield* entered;
+        expect((yield* deliver(host, { ...retry, step: refusal })).status).toBe(
+          "running"
+        );
+        yield* release;
+
+        expect((yield* ended(host, retry.id)).error).toMatchObject({
+          _tag: "ScriptFailed",
+          script: "initialize",
+          reason: { _tag: "exit", status: 23 },
+        });
+        expect(yield* read(rootOf(host, "runs"))).toBe("original\n");
       })
   );
 
@@ -701,7 +744,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a session waits for a running step and refuses a stopped or missing machine before upgrade",
+    "a session waits for stop and refuses a stopped or missing machine before upgrade",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
@@ -1149,9 +1192,13 @@ const starting: Step = {
   machines: [],
 };
 
-const guestHook = (host: Runner, hook: string, body: string) =>
+const guestHook = (host: Runner, hook: string, body: string, machine = "dev") =>
   Effect.gen(function* () {
-    const file = rootOf(host, `etc/clankerbox/${hook}`);
+    const file = path.join(
+      host.fake.root(machine) ?? "",
+      "etc/clankerbox",
+      hook
+    );
 
     yield* mkdir(path.dirname(file));
     yield* write(file, `#!/bin/sh\nset -eu\n${body}\n`);
@@ -1279,7 +1326,7 @@ const hooked = (
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "only a matching disk gets the clock, start hook and subsequent sessions, even on a running VM",
+    "start verifies the instance before setting the clock, without repeating reset or running a disk start script",
     () =>
       Effect.gen(function* () {
         const host = yield* runner({
@@ -1338,7 +1385,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           _tag: "GuestUnavailable",
           reason: "identity",
         });
-        expect(yield* read(events)).toBe("clock\nclock\nclock\nstart\n");
+        expect(yield* read(events)).toBe("clock\nclock\nclock\n");
 
         yield* remove(state("guest"));
         expect((yield* finished(host, starting, 6)).error).toMatchObject({
@@ -1435,7 +1482,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "start verifies the older guest even without a hook and retries a failed update before running one",
+    "start verifies the older guest and retries a failed update even without hooks",
     () =>
       Effect.gen(function* () {
         const { host, guest, current, file } = yield* oldGuest;
@@ -1448,25 +1495,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* read(guest)).toBe(older);
 
         yield* identified(host);
-        yield* guestHook(
-          host,
-          "start",
-          [
-            'test "$(cat "$CLANKERBOX_ROOT/var/lib/clankerbox/instance")" = dev-instance',
-            'cat "$CLANKERBOX_ROOT/var/lib/clankerbox/guest" >"$CLANKERBOX_ROOT/started"',
-          ].join("\n")
-        );
-
         yield* write(file, current.slice(0, -1));
         expect((yield* finished(host, starting, 3)).error).toMatchObject({
           _tag: "GuestUnavailable",
         });
         expect(yield* read(guest)).toBe(older);
-        expect(yield* exists(rootOf(host, "started"))).toBe(false);
 
         yield* write(file, current);
         expect((yield* finished(host, starting, 4)).status).toBe("done");
-        expect(yield* read(rootOf(host, "started"))).toBe(current);
+        expect(yield* read(guest)).toBe(current);
       })
   );
 
@@ -1841,7 +1878,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a working machine gets a fresh identity and starts, but a derived builder skips the hook",
+    "a working machine gets a fresh identity and runs the mandatory reset, but a derived builder skips it",
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
@@ -1852,15 +1889,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* finished(host, makes("builder"));
 
         const root = host.fake.root("builder") ?? "";
-        const hook = path.join(root, "etc/clankerbox/start");
         yield* chmod(path.join(root, "var/lib/clankerbox/clankermux"), 0o700);
-
-        yield* mkdir(path.dirname(hook));
-        yield* write(
-          hook,
-          '#!/bin/sh\nset -eu\ncat "$CLANKERBOX_ROOT/var/lib/clankerbox/instance" >"$CLANKERBOX_ROOT/started"\n'
+        yield* guestHook(
+          host,
+          "new-identity",
+          'cat "$CLANKERBOX_ROOT/var/lib/clankerbox/instance" >"$CLANKERBOX_ROOT/reset"',
+          "builder"
         );
-        yield* chmod(hook, 0o755);
+        yield* guestHook(host, "start", "exit 1", "builder");
         yield* finished(host, { _tag: "stop", machine: ref("builder") }, 2);
         yield* finished(host, {
           _tag: "publish",
@@ -1879,7 +1915,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(builder.status).toBe("done");
         expect(builder.outcome.prepared).toBe(true);
         expect(
-          yield* exists(path.join(host.fake.root("derived") ?? "", "started"))
+          yield* exists(path.join(host.fake.root("derived") ?? "", "reset"))
         ).toBe(false);
 
         const report = yield* finished(
@@ -1897,7 +1933,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* read(guest("var/lib/clankerbox/machine-id"))).toBe(
           "dev\n"
         );
-        expect(yield* read(guest("started"))).toBe("dev-instance\n");
+        expect(yield* read(guest("reset"))).toBe("dev-instance\n");
         expect(
           (yield* stat(guest("var/lib/clankerbox/guest"))).mode & 0o777
         ).toBe(0o700);

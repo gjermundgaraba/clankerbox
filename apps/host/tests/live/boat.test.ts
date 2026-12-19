@@ -16,7 +16,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
 import { connected } from "../../src/connection.ts";
-import { newIdentity, prepare, prepareBase, rotate } from "../../src/guest.ts";
+import { newIdentity, prepareBase, rotate } from "../../src/guest.ts";
 import * as Api from "../../src/platform/boat/api.ts";
 import type { BoatType, Sandbox, SshKey } from "../../src/platform/boat/api.ts";
 import * as Boat from "../../src/platform/boat/boat.ts";
@@ -683,7 +683,7 @@ describe.runIf(live)("boat, against the real account", () => {
         yield* rotate(guest, copy);
         yield* newIdentity(guest, copy);
 
-        yield* prepare(guest, copy);
+        yield* guest.verify(copy);
         const copyKey = yield* verifiedKey(copy);
 
         const absent = yield* probe(guest, {

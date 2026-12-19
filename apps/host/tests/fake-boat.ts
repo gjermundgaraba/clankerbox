@@ -22,6 +22,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Boat from "../src/platform/boat/boat.ts";
 import { furnish, withAdmin, writeStubs } from "./fake-runtime.ts";
 import { guestGroups } from "./guest-groups.ts";
+import { guestRoots } from "./guest-roots.ts";
 import { lateLandings } from "./late-landing.ts";
 import type { Dropped, Faults } from "./runtime-contract.ts";
 import { handle } from "./scripted.ts";
@@ -500,7 +501,13 @@ export const fakeBoat = (
     const malformed: Malformed[] = [];
 
     const lateMakes = lateLandings();
+    const roots = yield* guestRoots;
     const guests = guestGroups();
+
+    const endGuest = async (root: string) => {
+      await guests.end(root);
+      roots.stop(root);
+    };
 
     let keepsStoppedFor = Duration.toMillis(
       Duration.fromInputUnsafe(options.keepsStoppedFor ?? Duration.minutes(10))
@@ -734,7 +741,7 @@ export const fakeBoat = (
 
     const removed = (sandbox: FakeSandbox) => {
       sandboxes.delete(sandbox.id);
-      void guests.end(sandbox.root);
+      void endGuest(sandbox.root);
     };
 
     const vanishNow = (id: string) => {
@@ -826,7 +833,7 @@ export const fakeBoat = (
         };
       }
 
-      await guests.end(sandbox.root);
+      await endGuest(sandbox.root);
       await rm(path.join(sandbox.root, "dev", "shm"), {
         recursive: true,
         force: true,
@@ -914,7 +921,7 @@ export const fakeBoat = (
 
       if (sandbox !== undefined) {
         sandboxes.delete(id);
-        await guests.end(sandbox.root);
+        await endGuest(sandbox.root);
         await rm(sandbox.root, { recursive: true, force: true });
       }
 
@@ -1375,7 +1382,7 @@ export const fakeBoat = (
         ["/bin/sh", "-c", asked.remote],
         {
           ...process.env,
-          CLANKERBOX_ROOT: sandbox.root,
+          CLANKERBOX_ROOT: roots.short(sandbox.root),
           PATH: `${stubs}:${process.env["PATH"] ?? ""}`,
         },
         session
@@ -1438,7 +1445,7 @@ export const fakeBoat = (
         Effect.promise(async () => {
           for (const sandbox of sandboxes.values()) {
             if (sandbox.labels[Boat.instanceLabel] === instance) {
-              await guests.end(sandbox.root);
+              await endGuest(sandbox.root);
               sandbox.running = false;
               sandbox.stoppedAt = undefined;
             }
