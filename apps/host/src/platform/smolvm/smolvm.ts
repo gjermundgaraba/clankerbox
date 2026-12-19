@@ -47,6 +47,7 @@ import { inUse } from "../../usage.ts";
 import {
   ArchiveSettings,
   failure as transferFailure,
+  localError,
   openArchives,
 } from "../archives/archives.ts";
 import type { Archives } from "../archives/archives.ts";
@@ -253,8 +254,20 @@ const seedBuilder = /^image-seed-[0-9a-f]{16}-(?<pid>[1-9]\d{0,6})$/u;
 
 const pidLimit = 2 ** 22;
 
-const isSeed = (name: string) =>
-  Number(seedBuilder.exec(name)?.groups?.["pid"]) < pidLimit;
+const isSeed = (name: string) => {
+  const match = seedBuilder.exec(name);
+
+  return match !== null && Number(match.groups?.["pid"]) < pidLimit;
+};
+
+const sizeFlags = ({ cpu, memoryMiB, diskGiB }: Sizes) => [
+  "--cpus",
+  String(cpu),
+  "--mem",
+  String(memoryMiB),
+  "--storage",
+  String(diskGiB),
+];
 
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/vm_common.rs#L3562
 const decodeSizes = Schema.decodeUnknownEffect(
@@ -741,15 +754,10 @@ export const make = (
             "--name",
             handle,
             ...source,
-            "--cpus",
-            String(machine.cpu),
-            "--mem",
-            String(machine.memoryMiB),
+            ...sizeFlags(machine),
             "--net",
             "--net-backend",
             "virtio-net",
-            "--storage",
-            String(machine.diskGiB),
           ],
           `machine create ${handle}`
         ),
@@ -815,7 +823,11 @@ export const make = (
         const pack = path.join(directory, packStub + packSuffix);
 
         const archive = yield* Effect.andThen(
-          packed(machine, directory, () => transferFailure("interrupted")),
+          packed(machine, directory, () => transferFailure("interrupted")).pipe(
+            Effect.catchTag("Internal", (error) =>
+              Effect.fail(localError(error))
+            )
+          ),
           storage.publish(output, pack, progress)
         ).pipe(
           Effect.ensuring(
@@ -931,18 +943,7 @@ export const make = (
       resize: Effect.fn("Smolvm.resize")((machine, to) =>
         Effect.asVoid(
           call(
-            [
-              "machine",
-              "update",
-              "--name",
-              machine.handle,
-              "--cpus",
-              String(to.cpu),
-              "--mem",
-              String(to.memoryMiB),
-              "--storage",
-              String(to.diskGiB),
-            ],
+            ["machine", "update", "--name", machine.handle, ...sizeFlags(to)],
             `machine update ${machine.handle}`
           )
         )

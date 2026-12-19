@@ -71,12 +71,16 @@ case "$1" in
     test -z "\${SMOLVM_BOOT_BINARY-}"
     case "$2" in
       status) echo '{"state":"stopped"}' ;;
-      create) cmp "$6" "$HOME/source" ;;
-      start) ;;
+      create) test "$5" = --from; cmp "$6" "$HOME/source"; touch "$HOME/$4.created" ;;
+      start) mv "$HOME/$4.created" "$HOME/$4.running" ;;
       *) exit 1 ;;
     esac ;;
   pack)
     touch "$7"
+    if test -f "$HOME/full"; then
+      echo 'No space left on device' >&2
+      exit 1
+    fi
     if ! test -f "$HOME/started"; then
       touch "$TMPDIR/assets.tar.zst" "$SMOLVM_PACK_STAGING/layers"
       echo $$ > "$HOME/started"
@@ -166,9 +170,18 @@ describe.runIf(process.platform === "linux" && process.arch === "x64")(
                 quiet
               );
 
-            yield* clone("b");
-            objects.clear();
-            yield* clone("c");
+            for (const name of ["b", "c"]) {
+              const { handle } = yield* clone(name);
+              expect(
+                yield* fs.exists(path.join(dataDir, `${handle}.running`))
+              ).toBe(true);
+              objects.clear();
+            }
+
+            yield* fs.writeFileString(path.join(dataDir, "full"), "");
+            expect(yield* Effect.flip(publish("3".repeat(32)))).toMatchObject({
+              reason: "space",
+            });
           })
       );
     });

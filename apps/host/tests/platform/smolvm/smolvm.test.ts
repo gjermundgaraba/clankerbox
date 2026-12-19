@@ -554,11 +554,11 @@ layer(NodeServices.layer)((it) => {
             "2",
             "--mem",
             "2048",
+            "--storage",
+            "20",
             "--net",
             "--net-backend",
             "virtio-net",
-            "--storage",
-            "20",
           ],
           ["machine", "start", "--name", "cbx-dev-01234567"],
         ]);
