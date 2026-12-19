@@ -26,11 +26,12 @@ report what is new and optional separately, and don't commit unless asked.
 Each line names where the code holds it and how to check it again.
 
 - Routes and bodies: `POST /sandboxes` with
-  `Idempotency-Key`, `noEnv: true`, `monitoring: false`, `ttlSeconds: null`;
+  `Idempotency-Key`, `noEnv: true`, `monitoring: false`, `ttlSeconds: null`,
+  `requireDiskRetention: true`;
   `GET /sandboxes/{id}` answers `{sandbox}`; `GET /sandboxes?label=k=v`
   pages by `limit`, `cursor` and `pageInfo.nextCursor`, null or empty on the
-  last page, and a cursor answered twice fails the list as unanswered; `POST .../resume {type?, ttlSeconds}`,
-  `POST .../stop`, `DELETE /sandboxes/{id}` with `X-Ascii-Confirm-Delete:
+  last page, and a cursor answered twice fails the list as unanswered; `POST .../resume {type?, noEnv: true, ttlSeconds: null}`,
+  `POST .../stop {requireDiskRetention: true, exact: true}`, `DELETE /sandboxes/{id}` with `X-Ascii-Confirm-Delete:
   <id>`; `POST .../sshkey {key}` answers `hostKey`, `machineIp` and
   `sshEndpoint`; `POST /saved-snapshots {sandboxId, name}`,
   `GET /saved-snapshots?namePrefix=cbx-`, each with its `sourceSandboxId`,
@@ -59,11 +60,13 @@ Each line names where the code holds it and how to check it again.
   a 404 alone cannot prove that the save won't arrive. Confirm cleanup
   waits and only deletes the reserved name with matching source and,
   when known, snapshot ID. Never prune everything a builder made.
-- A resume within minutes of a stop answers 200 with the same machine, host
-  key and address, and counts no start; past that, or with a `type`, it
-  answers 202 and counts one. A resume of a sandbox that runs answers 200,
-  `status: running`, and counts no start (measured on the operator's
-  account on 2026-11-14).
+- A [resume within ten minutes](https://docs.boat.dev/snapshots/stop#resume-within-10-minutes)
+  can keep the same machine or start a fresh one. Check the status, host key
+  and starts spent. The operator saw 200 for a kept machine and 202 for
+  a fresh one on 2026-11-14, before the host sent `noEnv` on resume.
+  A running sandbox can now refuse with `sandbox_running_stop_first`.
+  Confirm `monitoring` and `holdsCreatorLogins` are false before guest use
+  or saving a builder. A successful resume alone proves neither.
   A start whose answer was lost reads the sandbox until it rests and sends
   the resume again only while boat holds it stopped, three sends in all.
   (`api.ts`'s `resume`, `boat.ts`'s `start`; live suite.)
@@ -132,8 +135,8 @@ Each line names where the code holds it and how to check it again.
   the YAML says a resume answers 409 `snapshot_data_expired`;
   the rest are on their way. None of `error`, `cancelled` and an expiry was
   met on the operator's account: the YAML's `Sandbox.state` and
-  `dataExpiredAt` and the docs' "A sandbox is in error" say so. (`boat.ts`'s
-  `heldOf`, `readAs` and `ends`, one table each run through; the fake's
+  `dataExpiredAt` and the docs' "A sandbox is in error" say so. (`api.ts`'s
+  `heldOf` and `boat.ts`'s `readAs` and `ends`, one table each run through; the fake's
   `fail`, `cancel`, `vanish`, `archiveSlowly` and `expire`, and the test of
   each goal from each state.)
 - Each request is bounded by `answerWithin` in `platform/boat/http.ts`: 30
