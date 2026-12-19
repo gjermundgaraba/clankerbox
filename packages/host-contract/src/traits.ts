@@ -1,12 +1,12 @@
 import {
   Platform,
+  Sizes,
   formatCpu,
   formatGib,
   formatMib,
   RuntimeName,
   Unsizable,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Sizes } from "@gjermundgaraba/clankerbox-sdk";
 import { Schema } from "effect";
 
 export const RuntimeTraits = Schema.Struct({
@@ -15,6 +15,8 @@ export const RuntimeTraits = Schema.Struct({
 }).annotate({ identifier: "RuntimeTraits" });
 
 export type RuntimeTraits = typeof RuntimeTraits.Type;
+
+export const sameSizes = Schema.toEquivalence(Sizes);
 
 export const formatSizes = ({ cpu, memoryMiB, diskGiB }: Sizes): string =>
   `${formatCpu(cpu)}, ${formatMib(memoryMiB)} of RAM and ${formatGib(diskGiB)} of disk`;

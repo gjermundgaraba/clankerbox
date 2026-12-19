@@ -38,6 +38,7 @@ import {
   Function,
   Logger,
   Path,
+  Queue,
   Scope,
   Stream,
 } from "effect";
@@ -2114,6 +2115,71 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 });
 
 layer(NodeServices.layer)((it) => {
+  it.effect(
+    "host shutdown starts independent hook cleanups together and waits for their deadlines",
+    () =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.make();
+        const dispatched = yield* Queue.unbounded<string>();
+        const cleaning = new Set<string>();
+
+        const host = yield* runner({
+          runtime: (runtime) => ({
+            ...runtime,
+            exec: ({ name, instance }, { argv, input }) => {
+              if (argv.at(-1) === "--end") {
+                return Effect.acquireUseRelease(
+                  Effect.sync(() => cleaning.add(name)),
+                  () => Effect.never,
+                  () => Effect.sync(() => cleaning.delete(name))
+                );
+              }
+
+              return Effect.succeed({
+                output: input.pipe(
+                  Stream.map((bytes, index) =>
+                    index === 0
+                      ? new TextEncoder().encode(
+                          `CBX1 ${new TextDecoder().decode(bytes).trim()} ${version} ${name} ${instance}\n`
+                        )
+                      : bytes
+                  ),
+                  Stream.onEnd(Queue.offer(dispatched, name))
+                ),
+                exitCode: Effect.never,
+              });
+            },
+          }),
+        }).pipe(Scope.provide(scope));
+
+        const names = ["one", "two"];
+
+        for (const name of names) {
+          keptByRuntime(host, name);
+          yield* deliver(
+            host,
+            delivery({
+              _tag: "startup",
+              hook: "start",
+              machine: ref(name),
+              command: { argv: ["sleep", "60"], timeoutSeconds: 60 },
+            })
+          );
+          yield* Queue.take(dispatched);
+        }
+
+        const shutdown = yield* Effect.forkChild(Scope.close(scope, Exit.void));
+        yield* TestClock.adjust(Duration.toMillis(endTimeout) - 1);
+        const active = new Set(cleaning);
+        const available = yield* exists(host.dir);
+        yield* TestClock.adjust(Duration.toMillis(endTimeout) + 1);
+        yield* Fiber.join(shutdown);
+        expect(active).toStrictEqual(new Set(names));
+        expect(available).toBe(true);
+        expect(cleaning.size).toBe(0);
+      })
+  );
+
   it.effect(
     "a stalled guest cannot hold a disconnected session beyond its cleanup budget",
     () =>

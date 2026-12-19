@@ -139,26 +139,24 @@ export const observeEach = (
     Effect.forEach(
       machines,
       (machine) =>
-        turns
-          .withPermits(1)(read(machine))
-          .pipe(
-            timeoutFail(
-              machineReadWait,
-              () =>
-                new Internal({
-                  message: `no answer within ${Duration.format(machineReadWait)}`,
-                })
-            ),
-            Effect.catch((error): Effect.Effect<MachineState> =>
-              Effect.as(
-                Effect.logWarning(
-                  `couldn't read ${machine.name}'s state: ${error.message}`
-                ),
-                "unknown" as const
-              )
-            ),
-            Effect.map((state) => [machine.name, state] as const)
+        turns.withPermit(read(machine)).pipe(
+          timeoutFail(
+            machineReadWait,
+            () =>
+              new Internal({
+                message: `no answer within ${Duration.format(machineReadWait)}`,
+              })
           ),
+          Effect.catch((error): Effect.Effect<MachineState> =>
+            Effect.as(
+              Effect.logWarning(
+                `couldn't read ${machine.name}'s state: ${error.message}`
+              ),
+              "unknown" as const
+            )
+          ),
+          Effect.map((state) => [machine.name, state] as const)
+        ),
       { concurrency: "unbounded" }
     ).pipe(Effect.map((entries): Observed => new Map(entries)))
   );
@@ -838,7 +836,7 @@ export const make = (
           format,
           compatibility,
         } as const;
-      }, exporting.withPermits(1)),
+      }, Semaphore.withPermit(exporting)),
       make: Effect.fnUntraced(function* (machine, copy, progress) {
         yield* compatible(copy);
         const pack = yield* storage.acquire(copy, progress);

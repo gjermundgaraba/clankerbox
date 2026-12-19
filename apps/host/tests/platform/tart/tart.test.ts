@@ -21,6 +21,7 @@ import {
   Effect,
   Exit,
   Fiber,
+  Latch,
   Layer,
   Logger,
   Stream,
@@ -638,10 +639,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const machine = machineOn("dev");
         const vm = vmOf(machine);
 
-        const probed = Promise.withResolvers<undefined>();
+        const probed = yield* Latch.make();
 
         mac.hooks.probe = () => {
-          probed.resolve(undefined);
+          probed.openUnsafe();
 
           return { exitCode: 1, stderr: "is the Tart Guest Agent running?\n" };
         };
@@ -651,9 +652,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             Effect.flip(runtime.make(machine, fromImage("base")))
           );
 
-          yield* Effect.promise(async () => {
-            await probed.promise;
-          });
+          yield* probed.await;
 
           while (fiber.pollUnsafe() === undefined) {
             yield* TestClock.adjust(Duration.seconds(1));

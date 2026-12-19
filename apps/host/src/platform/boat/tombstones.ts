@@ -100,7 +100,7 @@ export const tombstoned = <
       );
 
     const bury = (instance: string) =>
-      writing.withPermits(1)(
+      writing.withPermit(
         Effect.gen(function* () {
           if (buried.has(instance)) {
             return;
@@ -161,7 +161,7 @@ export const tombstoned = <
         tombstoneLast
       );
 
-      yield* writing.withPermits(1)(
+      yield* writing.withPermit(
         Effect.suspend(() => {
           const old = [...buried].filter(
             ([instance, buriedAt]) =>

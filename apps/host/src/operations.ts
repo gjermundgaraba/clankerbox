@@ -45,8 +45,9 @@ import {
   References,
   Semaphore,
   Schema,
+  Scope,
 } from "effect";
-import type { FileSystem, Path, Scope } from "effect";
+import type { FileSystem, Path } from "effect";
 import { Hex } from "effect/encoding";
 import type { Socket } from "effect/socket";
 
@@ -294,7 +295,7 @@ export const make = (
       )
     );
 
-    const hostScope = yield* Effect.scope;
+    const hostScope = yield* Scope.fork(yield* Effect.scope, "parallel");
     const hostContext = yield* Effect.context();
 
     const forkOnHost = <A, E>(work: Effect.Effect<A, E>) =>
@@ -475,7 +476,7 @@ export const make = (
       machine: MachineRef,
       machines: readonly MachineRef[]
     ) =>
-      admitting.withPermits(1)(
+      admitting.withPermit(
         Effect.gen(function* () {
           yield* room(action, machine, machines);
           yield* Effect.acquireRelease(
@@ -1103,7 +1104,7 @@ export const make = (
     }, Effect.uninterruptible);
 
     const run: Interface["run"] = (operation) =>
-      accepting.withPermits(1)(
+      accepting.withPermit(
         Effect.gen(function* () {
           const same = entries.get(operation.id);
 

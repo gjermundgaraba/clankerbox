@@ -308,7 +308,7 @@ export const make = Effect.fnUntraced(function* (
       } as const;
     },
     Effect.scoped,
-    exporting.withPermits(1)
+    Semaphore.withPermit(exporting)
   );
 
   return { storage, source, publish };

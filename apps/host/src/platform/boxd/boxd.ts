@@ -1,4 +1,8 @@
-import { formatSizes, sizeRefusal } from "@clankerbox/host-contract/traits";
+import {
+  formatSizes,
+  sameSizes,
+  sizeRefusal,
+} from "@clankerbox/host-contract/traits";
 import {
   Capacity,
   GuestUnavailable,
@@ -69,9 +73,7 @@ const sizesOf = ({ cpu, memoryMiB, diskGiB }: Sizes): Sizes => ({
 });
 
 const verifySize = (given: Sizes, expected: Sizes) =>
-  given.cpu === expected.cpu &&
-  given.memoryMiB === expected.memoryMiB &&
-  given.diskGiB === expected.diskGiB
+  sameSizes(given, expected)
     ? Effect.void
     : Effect.fail(
         new Internal({
@@ -136,7 +138,7 @@ export const make = Effect.fnUntraced(function* (api: Api.Api, host: Host) {
   ) =>
     Effect.scoped(
       Effect.flatMap(RcMap.get(locks, instance), (lock) =>
-        lock.withPermits(1)(effect)
+        lock.withPermit(effect)
       )
     );
 

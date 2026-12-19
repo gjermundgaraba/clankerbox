@@ -1,4 +1,4 @@
-import { sizeRefusal } from "@clankerbox/host-contract/traits";
+import { sameSizes, sizeRefusal } from "@clankerbox/host-contract/traits";
 import {
   Busy,
   Capacity,
@@ -17,7 +17,6 @@ import type {
   Machine,
   MachineOperation,
   MachineRefusal,
-  Sizes,
   StartupHook,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Array as Arr } from "effect";
@@ -115,9 +114,6 @@ export const admission = (
 
   return row;
 };
-
-export const sameSizes = (a: Sizes, b: Sizes) =>
-  a.cpu === b.cpu && a.memoryMiB === b.memoryMiB && a.diskGiB === b.diskGiB;
 
 export interface Checked extends ProbeResult {
   readonly probe: MachineRow;

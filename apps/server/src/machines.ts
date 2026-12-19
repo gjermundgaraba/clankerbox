@@ -3,7 +3,7 @@ import type {
   MachineState,
   Report,
 } from "@clankerbox/host-contract";
-import { newId } from "@clankerbox/host-contract/traits";
+import { newId, sameSizes } from "@clankerbox/host-contract/traits";
 import {
   Internal,
   Conflict,
@@ -44,6 +44,7 @@ import {
   Layer,
   Option,
   Result,
+  Schedule,
 } from "effect";
 import type { Duration, Scope } from "effect";
 import type { Socket } from "effect/socket";
@@ -57,7 +58,6 @@ import {
 } from "./builds.ts";
 import type { BuildRequest } from "./builds.ts";
 import { advancing, applied } from "./chart.ts";
-import { sameSizes } from "./commands.ts";
 import type { CopyRow } from "./copy-chart.ts";
 import { copyChart } from "./copy-chart.ts";
 import { driver, hold, recording } from "./driver.ts";
@@ -326,7 +326,6 @@ export const make = (
   Effect.gen(function* () {
     const store = yield* Store;
     const hosts = yield* Hosts;
-    const scope = yield* Effect.scope;
 
     const readings = new Map<string, Swept & { readonly sweepId: number }>();
 
@@ -1130,9 +1129,8 @@ export const make = (
       )
     );
 
-    yield* Effect.forkIn(
-      Effect.forever(Effect.andThen(idle, Effect.sleep(settings.recheck))),
-      scope
+    yield* Effect.forkScoped(
+      Effect.repeat(idle, Schedule.spaced(settings.recheck))
     );
 
     yield* tick;
@@ -1141,14 +1139,13 @@ export const make = (
       yield* drive(found.name);
     }
 
-    yield* Effect.forkIn(
+    yield* Effect.forkScoped(
       Effect.forever(
         Effect.andThen(
           sweeping,
           Effect.andThen(Effect.sleep(settings.recheck), tick)
         )
-      ),
-      scope
+      )
     );
 
     return {
