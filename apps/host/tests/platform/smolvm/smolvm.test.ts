@@ -1612,7 +1612,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* operations.run({
             id,
             boot: operations.boot,
-            scope: { resource: "machine", name: dev.name },
             sequence: index + 1,
             step: { _tag: "resize", machine: dev, to },
           });
@@ -1629,7 +1628,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* operations.run({
           id: "make-web",
           boot: operations.boot,
-          scope: { resource: "machine", name: "web" },
           sequence: 1,
           step: {
             _tag: "make",

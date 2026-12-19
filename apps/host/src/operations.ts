@@ -11,16 +11,18 @@ import type {
   Outcome,
   Ref,
   Report,
-  Scope as Resource,
   Source,
   Step,
 } from "@clankerbox/host-contract";
-import { sizeRefusal, isId } from "@clankerbox/host-contract/traits";
+import {
+  cloneRefusal,
+  sizeRefusal,
+  isId,
+} from "@clankerbox/host-contract/traits";
 import {
   buildSteps,
   Conflict,
   TransferFailed,
-  Unsizable,
   ScriptFailed,
   Sizes,
   scriptFailed,
@@ -30,6 +32,7 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Capacity,
+  Unsizable,
   HostError,
   Missing,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -113,7 +116,13 @@ export class Operations extends Context.Service<Operations, Interface>()(
 
 const reportWait = Duration.seconds(5);
 
-const keyOf = ({ resource, name }: Resource) => `${resource} ${name}`;
+const keyOf = (resource: "machine" | "copy", name: string) =>
+  `${resource} ${name}`;
+
+const subjectOf = (step: Step) =>
+  step._tag === "publish" || step._tag === "deleteCopy"
+    ? { resource: "copy" as const, name: step.copy.name }
+    : { resource: "machine" as const, name: step.machine.name };
 
 const sizedOf = (machine: MachineRef, handle: Handle): Sized => ({
   ...targetOf(machine, handle),
@@ -312,7 +321,7 @@ export const make = (
     );
 
     const entries = new Map<string, Entry>();
-    const scopes = new Map<string, Accepted>();
+    const fences = new Map<string, Accepted>();
     const booting = new Map<string, MachineRef>();
     const sessions = new Map<string, Set<ActiveSession>>();
 
@@ -416,18 +425,8 @@ export const make = (
       }
     });
 
-    const sizeFor = (machine: MachineRef, copy?: CopyRef) => {
-      if (
-        copy !== undefined &&
-        (machine.memoryMiB < copy.memoryMiB || machine.diskGiB < copy.diskGiB)
-      ) {
-        return new Unsizable({
-          message: `this snapshot needs at least ${copy.memoryMiB} MiB of RAM and ${copy.diskGiB} GiB of disk`,
-        });
-      }
-
-      return runtime.checkSize(machine);
-    };
+    const sizeFor = (machine: MachineRef, copy?: CopyRef) =>
+      cloneRefusal(copy, machine) ?? runtime.checkSize(machine);
 
     const checkClone = Effect.fn("Operations.checkClone")(function* ({
       machine,
@@ -1020,11 +1019,11 @@ export const make = (
         return Effect.asVoid(Deferred.succeed(active.done, undefined));
       });
 
-      const key = keyOf({ resource: "machine", name });
+      const key = keyOf("machine", name);
 
       const register = accepting.withPermit(
         Effect.sync(() => {
-          const held = scopes.get(key);
+          const held = fences.get(key);
           const step = held === undefined ? undefined : entries.get(held.id);
 
           if (step?.progress.status === "running" && step.kind !== "startup") {
@@ -1048,12 +1047,31 @@ export const make = (
       }
     });
 
-    const accept = Effect.fnUntraced(function* (
-      operation: Operation,
-      before: string | undefined
-    ) {
-      const { id, step, scope, sequence } = operation;
-      const name = `${step._tag} ${keyOf(scope)}`;
+    const run = Effect.fnUntraced(function* (operation: Operation) {
+      const { id, step, sequence } = operation;
+      const same = entries.get(id);
+
+      if (same !== undefined) {
+        return reported(id, same.progress);
+      }
+
+      if (operation.boot !== boot) {
+        return yield* new Conflict({
+          message: `operation ${id} is for boot ${operation.boot}, and this host is ${boot}`,
+        });
+      }
+
+      const { resource, name: target } = subjectOf(step);
+      const key = keyOf(resource, target);
+      const before = fences.get(key);
+
+      if (before !== undefined && sequence <= before.sequence) {
+        return yield* new Conflict({
+          message: `operation ${id} is number ${sequence} on ${key}, and this host has seen ${before.sequence}`,
+        });
+      }
+
+      const name = `${step._tag} ${key}`;
 
       const progress: Progress = {
         status: "running",
@@ -1067,50 +1085,25 @@ export const make = (
       const attempt =
         before === undefined
           ? work
-          : Effect.andThen(Effect.uninterruptible(forgetting(before)), work);
+          : Effect.andThen(Effect.uninterruptible(forgetting(before.id)), work);
 
-      const fiber = yield* privateStep(step, progress, attempt).pipe(
+      return yield* privateStep(step, progress, attempt).pipe(
         Effect.onExit((exit) => ended(progress, id, name, exit)),
         Effect.provideService(References.CurrentLogAnnotations, {
           operation: id,
           step: step._tag,
-          [scope.resource]: scope.name,
+          [resource]: target,
         }),
-        forkOnHost
+        forkOnHost,
+        Effect.map((fiber) => {
+          entries.set(id, { fiber, progress, kind: step._tag });
+          fences.set(key, { sequence, id });
+
+          return reported(id, progress);
+        }),
+        Effect.uninterruptible
       );
-
-      entries.set(id, { fiber, progress, kind: step._tag });
-      scopes.set(keyOf(scope), { sequence, id });
-
-      return reported(id, progress);
-    }, Effect.uninterruptible);
-
-    const run: Interface["run"] = (operation) =>
-      accepting.withPermit(
-        Effect.gen(function* () {
-          const same = entries.get(operation.id);
-
-          if (same !== undefined) {
-            return reported(operation.id, same.progress);
-          }
-
-          if (operation.boot !== boot) {
-            return yield* new Conflict({
-              message: `operation ${operation.id} is for boot ${operation.boot}, and this host is ${boot}`,
-            });
-          }
-
-          const at = scopes.get(keyOf(operation.scope));
-
-          if (at !== undefined && operation.sequence <= at.sequence) {
-            return yield* new Conflict({
-              message: `operation ${operation.id} is number ${operation.sequence} on ${keyOf(operation.scope)}, and this host has seen ${at.sequence}`,
-            });
-          }
-
-          return yield* accept(operation, at?.id);
-        })
-      );
+    }, Semaphore.withPermit(accepting));
 
     const wait: Interface["wait"] = (id) =>
       Effect.suspend(() => {

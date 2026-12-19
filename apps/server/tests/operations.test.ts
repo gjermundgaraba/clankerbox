@@ -65,7 +65,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             id: op.id,
             boot: op.boot,
             sequence: op.sequence,
-            scope: { resource: "machine", name },
             step: yield* machineStep(store, row, op),
           });
 

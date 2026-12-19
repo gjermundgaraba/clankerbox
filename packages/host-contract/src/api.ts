@@ -162,17 +162,9 @@ export const Step = Schema.Union([
 
 export type Step = typeof Step.Type;
 
-export const Scope = Schema.Struct({
-  resource: Schema.Literals(["machine", "copy"]),
-  name: Schema.String,
-});
-
-export type Scope = typeof Scope.Type;
-
 export const Operation = Schema.Struct({
   id: Schema.String,
   boot: Schema.String,
-  scope: Scope,
   sequence: Schema.Int,
   step: Step,
 });
@@ -290,7 +282,7 @@ export const HostHttp = ActionHttp.make(
       ...write,
       error: [Invalid, Conflict] as const,
       description:
-        "Start an operation and answer at once. Conflict refuses a sequence the scope has seen, or another host process's operation.",
+        "Start an operation and answer at once. Conflict refuses a sequence the machine or copy has seen, or another host process's operation.",
       input: Operation,
       success: Report,
     }),

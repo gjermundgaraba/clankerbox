@@ -21,6 +21,18 @@ export const sameSizes = Schema.toEquivalence(Sizes);
 export const formatSizes = ({ cpu, memoryMiB, diskGiB }: Sizes): string =>
   `${formatCpu(cpu)}, ${formatMib(memoryMiB)} of RAM and ${formatGib(diskGiB)} of disk`;
 
+export const cloneRefusal = (
+  copy: Sizes | undefined,
+  machine: Sizes,
+  snapshot = "this snapshot"
+): Unsizable | undefined =>
+  copy !== undefined &&
+  (machine.memoryMiB < copy.memoryMiB || machine.diskGiB < copy.diskGiB)
+    ? new Unsizable({
+        message: `${snapshot} needs at least ${copy.memoryMiB} MiB of RAM and ${copy.diskGiB} GiB of disk`,
+      })
+    : undefined;
+
 export const sizeRefusal = (
   traits: RuntimeTraits,
   name: string,

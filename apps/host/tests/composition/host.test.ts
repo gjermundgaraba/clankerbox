@@ -49,7 +49,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* first.operations.run({
           id: "op-1",
           boot: first.operations.boot,
-          scope: { resource: "machine", name: "dev" },
           sequence: 1,
           step: {
             _tag: "remove",
@@ -129,7 +128,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             answered("runOperation", {
               id: "op-during-stop",
               boot: host.operations.boot,
-              scope: { resource: "machine", name: "other" },
               sequence: 1,
               step: {
                 _tag: "remove",

@@ -282,9 +282,9 @@ A pass covers this scope, and only it:
   rest on `apps/host/tests/platform/tombstones.test.ts` and the runtime
   contract's late-landing case; a wiped or second store, which keeps no
   tombstone, on `apps/server/tests/fleet.test.ts`.
-- **The sequence fence is global.** The model's operation ID is its sequence,
-  and the host's `highestSeqThisBoot` stands for the scope's sequence, which is
-  one scope here. A fence per scope is the same for one machine.
+- **One sequence fence.** The model's operation ID is its sequence.
+  `highestSeqThisBoot` tracks the one machine in the model. Keeping separate
+  fences for different machines and copies rests on the host operations tests.
 - **Only a definite failure moves a row.** The move to another host on
   `Capacity` is out; the model's create has one host.
 - **One result per accepted request.** A pending command becomes
@@ -344,7 +344,7 @@ Each model part stands for this code:
 | `Collect`                        | `machine-chart.ts` `reported`, `lost`; `machines.ts` `following`; `operations.ts` `poll`, `collect`; `store.advance` |
 | `Deliver`, `Repeat`, `Lose`      | `apps/host/src/operations.ts` `run`, its boot and sequence fence           |
 | `HostStep`, `HostFail`           | `apps/host/src/operations.ts` `perform`, and `made` for a make, which may report it prepared |
-| `HostRestart`                    | a new process: `Operations.boot`, empty `entries` and `scopes`             |
+| `HostRestart`                    | a new process: `Operations.boot`, empty `entries` and `fences`             |
 | `Crash`, `Revive`                | a new process: the database stays, private inputs go; `machines.ts` start-up     |
 | `Drift`, `Reverse` | external changes of power |
 | `LandLate`                       | a provider making a machine whose answer was lost; the fake's `landLate` hook |

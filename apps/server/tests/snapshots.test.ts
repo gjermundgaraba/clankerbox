@@ -285,16 +285,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ).toBe(false);
         }
 
-        expect((yield* Effect.flip(client.createMachine(request)))._tag).toBe(
-          "Unsizable"
-        );
-
         const { machine: smaller } = yield* client.createMachine({
           ...request,
           memoryMiB: doubled.memoryMiB,
         });
 
         expect(smaller).toMatchObject({ phase: "settled", cpu: request.cpu });
+
+        yield* host.dispose;
+        const refused = yield* Effect.flip(client.createMachine(request));
+        expect(refused._tag).toBe("Unsizable");
+        expect(refused.message).toContain(web.name);
       })
   );
 

@@ -29,7 +29,7 @@ The control plane is one instance over one SQLite file. Back up its state direct
 
 **Before upgrading**, check [which existing machines the new host can update](#updating-existing-machines). The server refuses an incompatible database without migrating or erasing it. If you must replace an incompatible installation, save your work and remove its resources with the old installation first. A new state directory does not import or clean up old resources. Anything left at a provider can still cost money.
 
-The npm packages are `@gjermundgaraba/clankerbox` (the CLI), `@gjermundgaraba/clankerbox-server`, `@gjermundgaraba/clankerbox-host`, and the TypeScript SDK `@gjermundgaraba/clankerbox-sdk`. All four share a version, and a control plane refuses a client or host of another `major.minor`, so install matching versions. `clankerbox hosts` shows such a host `incompatible`, with why under `PROBLEM`, as it does one that answers in another contract, and the control plane uses it for nothing: a create passes it over, saying why.
+The npm packages are `@gjermundgaraba/clankerbox` (the CLI), `@gjermundgaraba/clankerbox-server`, `@gjermundgaraba/clankerbox-host`, and the TypeScript SDK `@gjermundgaraba/clankerbox-sdk`. All four share a version. Upgrade the control plane and hosts together, using matching builds. A control plane refuses a client or host of another `major.minor`. When the initial host read detects a mismatch, `clankerbox hosts` shows `incompatible` and the reason under `PROBLEM`; placement skips that host. With mixed builds of the same `major.minor`, a host can pass that read but refuse operations, leaving work pending.
 
 ## Install
 
