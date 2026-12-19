@@ -143,17 +143,17 @@ export class Machines extends Context.Service<Machines, Interface>()(
 ) {}
 
 const unexpectedState = ({ name, owner }: MachineRow, state: MachineState) => {
-  if (state === "restricted") {
-    return restricted(name);
-  }
-
   if (owner !== undefined) {
     return new Internal({
       message:
-        state === "running"
+        state === "running" || state === "restricted"
           ? "the builder's guest preparation could not be confirmed; build again"
           : "the builder stopped unexpectedly before saving; build again",
     });
+  }
+
+  if (state === "restricted") {
+    return restricted(name);
   }
 
   return new WrongState({
