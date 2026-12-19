@@ -75,10 +75,13 @@ VM, `late` is `LateSwept` and excuses nothing more.
 
 ## Run it
 
+Use `--quick` for a two-client check in about a minute. Omit it for a full run.
+Pass break names to `breaks.ts` to run only those cases.
+
 ```sh
-.agents/skills/verify-machine-answers/scripts/check.sh --quick   # two clients, about 1 min
-.agents/skills/verify-machine-answers/scripts/check.sh           # all six configs
-vpx .agents/skills/verify-machine-answers/scripts/breaks.ts      # every break below, or those named
+.agents/skills/verify-machine-answers/scripts/check.sh --quick
+.agents/skills/verify-machine-answers/scripts/check.sh
+vpx .agents/skills/verify-machine-answers/scripts/breaks.ts
 ```
 
 `check.sh` and `breaks.ts` run TLC through `scripts/tlc.sh`, which holds its
@@ -138,7 +141,7 @@ A pass covers this scope, and only it:
   may be in flight at once. All blocking reasons collapse to one state.
 - **`RetryDrift.cfg`**: the same prepared clone and initializer with two retry
   callers, one step or read fault, one unasked stop and four operations.
-  No crashes or restarts, partitions or dropped deliveries. The other four
+  No crashes or restarts, partitions or dropped deliveries. The other
   configs select no startup hooks.
 - **`TwoClients.cfg`**: two clients beside the creator, with a crash and a
   partition and no other fault, and seven operations. Every invariant holds over
