@@ -30,9 +30,18 @@ const quoted = (word: string): string =>
 const remoteCommand = ({ argv }: Command): string =>
   ["sudo", "-n", "--", ...argv].map(quoted).join(" ");
 
-export const make = (dir: string) =>
+export const make = (stateDir: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
+    const dir = `${stateDir}/boat`;
+
+    if (!(yield* files(`read ${stateDir}`, fs.exists(stateDir)))) {
+      yield* files(
+        `make ${stateDir} (create its parent first)`,
+        fs.makeDirectory(stateDir, { mode: 0o700 })
+      );
+    }
+
     const identity = `${dir}/id_ed25519`;
 
     const cli = yield* cliIn({
@@ -53,10 +62,7 @@ export const make = (dir: string) =>
 
     yield* (yield* files(`read ${dir}`, fs.exists(dir)))
       ? ownerOnly("key folder", dir, `chmod 700 it`)
-      : files(
-          `make ${dir}`,
-          fs.makeDirectory(dir, { recursive: true, mode: 0o700 })
-        );
+      : files(`make ${dir}`, fs.makeDirectory(dir, { mode: 0o700 }));
 
     const keygen = cli
       .run(

@@ -228,9 +228,8 @@ export const make = (
       });
     }
 
-    const dir = `${host.stateDir}/boat`;
-    const channel = yield* Ssh.make(dir);
-    const claims = yield* Claims.make(dir, host.id);
+    const channel = yield* Ssh.make(host.stateDir);
+    const claims = yield* Claims.make(`${host.stateDir}/boat`, host.id);
     const saved = snapshots(api, claims);
     const pins = new Map<string, Pin>();
     const mark = { [hostLabel]: host.id };
@@ -684,7 +683,6 @@ export const make = (
 
             if (sandbox === undefined) {
               skipped.push(machine);
-              seen.set(machine.name, "unknown");
             } else {
               seen.set(machine.name, seenAs(machine, sandbox));
             }

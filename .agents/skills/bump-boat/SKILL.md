@@ -122,7 +122,7 @@ Each line names where the code holds it and how to check it again.
   untaken sends in all, never provoked on the account. (`boat.ts`'s
   `retyped`; the fake's `loseRequest` and the resize tests.)
 - The states: `ready`, `idle` and `running` run; `archived` is stopped,
-  and `archiving` reads stopped, publication waiting for it to rest;
+  and `archiving` reads unknown, publication waiting for it to rest;
   `error`, a machine boat lost or failed to start, is unbilled, read as
   stopped, ends a stop at once, is resumed by a start, which the docs say
   recovers it and the fake models, a start that finds it still in error

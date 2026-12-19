@@ -160,6 +160,8 @@ const SavedSnapshot = Schema.Struct({
   sourceSandboxId: Schema.optionalKey(Schema.String),
 });
 
+export type SavedSnapshot = typeof SavedSnapshot.Type;
+
 const ListedSnapshot = Schema.Struct({
   name: Schema.String,
   sourceSandboxId: Schema.optionalKey(Schema.String),
@@ -396,10 +398,16 @@ export const make = (
             HttpClientRequest.post("/saved-snapshots").pipe(
               HttpClientRequest.bodyJsonUnsafe({ sandboxId: id, name })
             ),
-            Schema.Unknown,
+            SavedOne,
             "never"
-          ).pipe(Effect.catchIf(uncertainSave, () => Effect.void))
-        ).pipe(askedAgain("once"), Effect.asVoid),
+          ).pipe(
+            Effect.map(({ snapshot }) => snapshot),
+            Effect.catchIf(uncertainSave, () => Effect.undefined)
+          )
+        ).pipe(
+          askedAgain("once"),
+          Effect.mapError(() => "refused" as const)
+        ),
       saved: (name: string) =>
         Effect.map(
           found(HttpClientRequest.get(`/saved-snapshots/${name}`), SavedOne),

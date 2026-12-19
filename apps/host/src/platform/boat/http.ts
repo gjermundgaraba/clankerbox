@@ -184,14 +184,21 @@ export const askedAgain =
     );
   };
 
-const Envelope = Schema.Struct({
-  code: Schema.optionalKey(Schema.String),
-  error: Schema.optionalKey(
+const decodeCode = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
     Schema.Struct({
       code: Schema.optionalKey(Schema.String),
+      error: Schema.optionalKey(
+        Schema.Union([
+          Schema.String,
+          Schema.Struct({
+            code: Schema.optionalKey(Schema.String),
+          }),
+        ])
+      ),
     })
-  ),
-});
+  )
+);
 
 export const noRoom: ReadonlySet<string> = new Set([
   "limit_reached",
@@ -224,55 +231,53 @@ interface Answer<A> {
   readonly body: A;
 }
 
-const refusalOf = (status: number, body: unknown) => {
-  const envelope = Option.getOrUndefined(
-    Schema.decodeUnknownOption(Envelope)(body)
-  );
-
-  const code = envelope?.error?.code ?? envelope?.code ?? `http_${status}`;
-
-  return new Refused({
-    status,
-    code,
-    message: `boat answered HTTP ${status}${knownCodes.has(code) ? `: ${code}` : ""}`,
-  });
-};
-
 const refusal = (
   call: string,
   response: HttpClientResponse.HttpClientResponse
 ): Effect.Effect<never, Refused | Unanswered | Busy> =>
   Effect.gen(function* () {
     const { status } = response;
+    const body = yield* Effect.orElseSucceed(response.text, () => undefined);
+    const envelope = Option.getOrUndefined(decodeCode(body));
 
-    const refused = refusalOf(
-      status,
-      yield* Effect.orElseSucceed(response.json, () => undefined)
-    );
+    const nested = Schema.is(Schema.String)(envelope?.error)
+      ? undefined
+      : envelope?.error?.code;
 
-    if (status >= 500 && refused.code === `http_${status}`) {
+    const top = envelope?.code;
+
+    const code =
+      nested !== undefined && top !== undefined && top !== nested
+        ? undefined
+        : (nested ?? top);
+
+    if (status >= 500 && code === undefined) {
       return yield* new Unanswered({
         message: `${call}: HTTP ${status} with no answer of boat's, as a gateway gives`,
       });
     }
 
+    const asks = code !== undefined && asksToWait.has(code);
+
     if (
-      asksToWait.has(refused.code) ||
-      (status === tooManyRequests && !noRoom.has(refused.code))
+      asks ||
+      (status === tooManyRequests && (code === undefined || !noRoom.has(code)))
     ) {
-      const { code } = refused;
-      const why = asksToWait.has(code) ? code : "HTTP 429";
+      const why = asks ? code : "HTTP 429";
 
       return yield* new Busy({
         message: `${call} answered ${why}, which asks to be waited out`,
         wait: yield* retryAfter(response),
         rateLimited:
-          status < 500 &&
-          (code === "IP_RATE_LIMIT_EXCEEDED" || code === "http_429"),
+          status < 500 && (code === "IP_RATE_LIMIT_EXCEEDED" || body === ""),
       });
     }
 
-    return yield* refused;
+    return yield* new Refused({
+      status,
+      code: code ?? `http_${status}`,
+      message: `boat answered HTTP ${status}${code !== undefined && knownCodes.has(code) ? `: ${code}` : ""}`,
+    });
   });
 
 export const sender =

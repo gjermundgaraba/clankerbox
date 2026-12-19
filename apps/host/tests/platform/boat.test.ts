@@ -607,10 +607,11 @@ describe("the boat runtime over fake boat", () => {
           );
 
           const lost = { name: "late", instance: instanceOf("late") };
-          yield* restarted.deleteCopy({
-            ...lost,
-            handle: restarted.derivedCopyHandle(lost),
-          });
+          const target = { ...lost, handle: restarted.derivedCopyHandle(lost) };
+          expect(
+            yield* Effect.flip(restarted.deleteCopy(target))
+          ).toMatchObject({ _tag: "Internal" });
+          yield* restarted.deleteCopy({ ...target, unconfirmed: true });
           expect([...boat.snapshots.keys()]).toStrictEqual([handle]);
 
           const origin = {
@@ -687,7 +688,13 @@ describe("the boat runtime over fake boat", () => {
           expect(Date.now() - cutAt).toBeLessThan(1000);
 
           const lost = { name: "build", instance: instanceOf("build") };
-          const left = { ...lost, handle: runtime.derivedCopyHandle(lost) };
+
+          const left = {
+            ...lost,
+            handle: runtime.derivedCopyHandle(lost),
+            unconfirmed: true as const,
+          };
+
           const refused = yield* Effect.flip(runtime.deleteCopy(left));
 
           yield* runtime.deleteCopy(left).pipe(
@@ -1598,7 +1605,7 @@ it.effect(
             sandboxes: [safe],
             pageInfo: { nextCursor: "next" },
           }),
-          Response.json({ sandboxes: [] }),
+          Response.json({ sandboxes: [{ ...safe, id: "later" }] }),
         ];
 
         const replies = new Map([
@@ -1616,13 +1623,18 @@ it.effect(
           route === "GET /sandboxes" ? pages.shift() : replies.get(route)
         );
 
-        const machines = ["bx1", "stalled", "skipped", "wrong", "gone"].map(
-          (id) => ({
-            ...bx1,
-            name: id,
-            handle: Handle.make(id),
-          })
-        );
+        const machines = [
+          "bx1",
+          "later",
+          "stalled",
+          "skipped",
+          "wrong",
+          "gone",
+        ].map((id) => ({
+          ...bx1,
+          name: id,
+          handle: Handle.make(id),
+        }));
 
         const reading = yield* Effect.forkChild(
           runtime.observe(machines).pipe(inTime("boat"))
@@ -1630,7 +1642,12 @@ it.effect(
 
         yield* TestClock.adjust(stateReadWait);
         const seen = yield* Fiber.join(reading);
-        expect(Object.fromEntries(seen)).toStrictEqual({
+        expect(
+          Object.fromEntries(
+            machines.map((machine) => [machine.name, stateIn(seen, machine)])
+          )
+        ).toStrictEqual({
+          later: "running",
           bx1: "running",
           stalled: "unknown",
           skipped: "stopped",
@@ -1948,6 +1965,7 @@ describe("a reserved Boat save", () => {
 
   for (const [status, code, sends, cleanup] of [
     [429, undefined, 6, "done"],
+    [429, "malformed", 1, "Conflict"],
     [429, "IP_RATE_LIMIT_EXCEEDED", 6, "done"],
     [429, "rate_limited", 1, "done"],
     [409, "save_in_progress", 1, "Conflict"],
@@ -1966,9 +1984,18 @@ describe("a reserved Boat save", () => {
               if (route === "POST /saved-snapshots") {
                 Deferred.doneUnsafe(sent, Effect.undefined);
 
-                return code === undefined
-                  ? new Response("not JSON", { status })
-                  : Response.json({ error: { code } }, { status });
+                if (code === undefined || code === "malformed") {
+                  return new Response(code === undefined ? null : "not JSON", {
+                    status,
+                  });
+                }
+
+                return Response.json(
+                  status === 429
+                    ? { code, error: "rate or save" }
+                    : { error: { code } },
+                  { status }
+                );
               }
 
               return route === "GET /sandboxes/bx1"
@@ -1993,6 +2020,43 @@ describe("a reserved Boat save", () => {
         )
     );
   }
+
+  it.effect(
+    "never publishes or deletes a different ID after Boat identifies a save",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let sent = false;
+
+          const { runtime, asked } = yield* scriptedBoat((route) => {
+            if (route === "POST /saved-snapshots") {
+              sent = true;
+
+              return Response.json(
+                { snapshot: { ...snapshot, status: "saving" } },
+                { status: 202 }
+              );
+            }
+
+            if (sent && route === `GET /saved-snapshots/${name}`) {
+              return Response.json({
+                snapshot: { ...snapshot, snapshotId: "different" },
+              });
+            }
+
+            return route === "GET /sandboxes/bx1"
+              ? sandboxIn("archived")
+              : undefined;
+          });
+
+          expect(yield* outcome(runtime.publish(bx1, copy))).toBe("Internal");
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Internal"
+          );
+          expect(asked).not.toContain(`DELETE /saved-snapshots/${name}`);
+        })
+      )
+  );
 
   it.effect(
     "remembers a late save's ID across a lost DELETE and never deletes its replacement",
@@ -2035,6 +2099,18 @@ describe("a reserved Boat save", () => {
           yield* Effect.flip(runtime.publish(bx1, copy));
           expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
             "Conflict"
+          );
+          found = { ...snapshot, status: "saving" };
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Conflict"
+          );
+          found = undefined;
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Conflict"
+          );
+          found = { ...snapshot, snapshotId: "other" };
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Internal"
           );
           found = { ...snapshot, sourceSandboxId: Handle.make("other") };
           expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(

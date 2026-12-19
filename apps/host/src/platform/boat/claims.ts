@@ -19,12 +19,14 @@ const retiredOf = Schema.decodeUnknownEffect(
   )
 );
 
+const Phase = Schema.Literals(["pending", "finished", "deleting"]);
+
 const reservationOf = Schema.decodeUnknownSync(
   Schema.UndefinedOr(
     Schema.Struct({
       source: Schema.String,
       snapshotId: Schema.NullOr(Schema.NonEmptyString),
-      deleting: Schema.BooleanFromBit,
+      phase: Phase,
     })
   )
 );
@@ -50,8 +52,8 @@ const claims = (db: DatabaseSync) => {
   const byName = db.prepare("SELECT * FROM saves WHERE name=?");
   const reserve = db.prepare("INSERT INTO saves(name,source) VALUES (?,?)");
 
-  const record = db.prepare(`UPDATE saves SET snapshotId=$id, deleting=$deleting
-     WHERE name=$name AND (snapshotId IS NULL OR snapshotId=$id) AND deleting<=$deleting`);
+  const record = db.prepare(`UPDATE saves SET snapshotId=$id, phase=$phase
+     WHERE name=$name AND (snapshotId IS NULL OR snapshotId=$id) AND (phase='pending' OR $phase='deleting')`);
 
   const forget = db.prepare("DELETE FROM saves WHERE name=?");
 
@@ -69,12 +71,13 @@ const claims = (db: DatabaseSync) => {
       sql(`reserve ${name}`, () => {
         reserve.run(name, source);
       }),
-    record: (name: string, snapshotId: string | null, deleting: boolean) =>
+    record: (
+      name: string,
+      snapshotId: string | null,
+      phase: typeof Phase.Type
+    ) =>
       sql(`record ${name}`, () => {
-        if (
-          record.run({ id: snapshotId, deleting: Number(deleting), name })
-            .changes === 0
-        ) {
+        if (record.run({ id: snapshotId, phase, name }).changes === 0) {
           throw new Error("no matching reservation");
         }
       }),
@@ -97,7 +100,12 @@ export const make = Effect.fnUntraced(function* (dir: string, host: string) {
       message: `cannot open Boat claims at ${file}: ${describe(cause)}`,
     });
 
-  if (yield* fs.exists(`${dir}/saves`).pipe(Effect.mapError(failed))) {
+  const saves = yield* fs.readDirectory(`${dir}/saves`).pipe(
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])),
+    Effect.mapError(failed)
+  );
+
+  if (saves.length > 0) {
     return yield* failed(
       "incompatible Boat saves directory; keep the existing state intact"
     );
@@ -169,7 +177,7 @@ export const make = Effect.fnUntraced(function* (dir: string, host: string) {
           name TEXT PRIMARY KEY,
           source TEXT NOT NULL,
           snapshotId TEXT,
-          deleting INTEGER NOT NULL DEFAULT 0 CHECK(deleting IN (0,1))
+          phase TEXT NOT NULL DEFAULT 'pending' CHECK(phase IN ('pending','finished','deleting'))
         ) STRICT, WITHOUT ROWID`);
         db.prepare("INSERT INTO owner VALUES(?)").run(host);
         const insert = db.prepare("INSERT INTO retired VALUES (?)");

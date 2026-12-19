@@ -157,7 +157,7 @@ layer(NodeServices.layer)((it) => {
           _tag: "CannotStart",
         });
         expect(yield* fs.readFileString(`${saves}/unresolved`)).toBe("pending");
-        yield* fs.rename(saves, `${dir}/aside`);
+        yield* fs.rename(`${saves}/unresolved`, `${dir}/aside`);
         yield* Effect.scoped(
           Effect.gen(function* () {
             yield* open;
