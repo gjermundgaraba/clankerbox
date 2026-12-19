@@ -4,7 +4,7 @@ import {
   scriptFailed,
   ScriptFailed,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { OperationEnv } from "@gjermundgaraba/clankerbox-sdk";
+import type { BuildStep, OperationEnv } from "@gjermundgaraba/clankerbox-sdk";
 import { Duration, Effect, Exit, Option, References, Stream } from "effect";
 import type { Scope } from "effect";
 import { Hex } from "effect/encoding";
@@ -107,7 +107,7 @@ const end = Effect.fnUntraced(function* (
   }
 });
 
-type Script = "build" | "beforeSnapshot" | "beforeStop" | "beforeDelete";
+type Script = BuildStep | "beforeStop" | "beforeDelete";
 
 const launch = (
   runtime: GuestRuntime,

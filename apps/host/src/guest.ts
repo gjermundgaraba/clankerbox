@@ -1,6 +1,7 @@
 import { defaultBuildTimeoutSeconds } from "@clankerbox/host-contract";
 import type {
   BuildScript,
+  BuildStep,
   OperationEnv,
   ScriptFailed,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -66,7 +67,7 @@ export const prepareBase = (
 export const runBuild = (
   runtime: GuestRuntime,
   machine: Target,
-  step: "build" | "beforeSnapshot",
+  step: BuildStep,
   command: BuildScript,
   env?: OperationEnv
 ) =>

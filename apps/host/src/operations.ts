@@ -15,6 +15,7 @@ import type {
 } from "@clankerbox/host-contract";
 import { sizeRefusal, isId } from "@clankerbox/host-contract/traits";
 import {
+  buildSteps,
   Conflict,
   TransferFailed,
   Unsizable,
@@ -747,7 +748,7 @@ export const make = (
           yield* newIdentity(guest, ref);
           yield* prepare(guest, ref);
         } else {
-          for (const buildStep of ["build", "beforeSnapshot"] as const) {
+          for (const buildStep of buildSteps) {
             const command = step.builder[buildStep];
 
             if (command !== undefined) {

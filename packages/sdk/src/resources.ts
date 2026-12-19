@@ -201,6 +201,10 @@ export const Transfer = Schema.Struct({
 
 export type Transfer = typeof Transfer.Type;
 
+export const buildSteps = ["build", "beforeSnapshot"] as const;
+
+export type BuildStep = (typeof buildSteps)[number];
+
 /** Follow by ID, independent of later changes to the name. Publication need not wait for cleanup. */
 export const SnapshotOperation = Schema.Struct({
   id: Schema.String,
@@ -211,8 +215,7 @@ export const SnapshotOperation = Schema.Struct({
   step: Schema.Literals([
     "make",
     "preparation",
-    "build",
-    "beforeSnapshot",
+    ...buildSteps,
     "stop",
     "save",
     "publish",

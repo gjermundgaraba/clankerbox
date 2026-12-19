@@ -12,6 +12,7 @@ import {
   Name,
   Reading,
   Builder,
+  buildSteps,
   HookCommand,
   OperationEnv,
   Size,
@@ -172,7 +173,7 @@ export const defaultBuildTimeoutSeconds = 600;
 export const Outcome = Schema.Struct({
   storage: Schema.optionalKey(Verified),
   buildStep: Schema.optionalKey(
-    Schema.Literals(["preparation", "build", "beforeSnapshot"])
+    Schema.Literals(["preparation", ...buildSteps])
   ),
   handle: Schema.optionalKey(Handle),
   sizes: Schema.optionalKey(Sizes),
