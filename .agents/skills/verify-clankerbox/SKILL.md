@@ -26,7 +26,7 @@ The first build needs network access for uncached dependencies and Clankermux.
 
 ```sh
 S=.agents/skills/verify-clankerbox/scripts
-RUN=$($S/launch.sh)                  # or: $S/launch.sh tart, $S/launch.sh smolvm 8192 2, $S/launch.sh fixed:1,smolvm:1
+RUN=$($S/launch.sh)
 cb() { "$S/cb.sh" "$RUN" "$@"; }
 cb hosts --json
 cb snapshot build "$RUN/recipes/web.yaml"
