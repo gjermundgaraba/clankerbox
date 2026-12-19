@@ -102,6 +102,7 @@ export default config({
           {
             allow: [
               ...domainImports,
+              "^@gjermundgaraba/clankerbox-sdk/terminal-hold$",
               "^@gjermundgaraba/effect-actions/Action$",
             ],
             because:

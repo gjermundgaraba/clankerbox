@@ -11,11 +11,12 @@ description: Model-check, with TLA+ and TLC, that a clankerbox machine request's
 stop or delete, the VM is what that request asked for. A running VM need
 not have passed project startup. Only a successful hook report advances
 startup. A failed or lost report blocks that hook until an explicit retry.
-Only one command can be pending. A competing request gets `Busy`, not a turn
-in a queue. The client reads its own command's saved outcome even after another
-command has finished. A refusal never becomes a command while the receipt
+Only one lifecycle command can be pending. A competing request gets `Busy`,
+not a turn in a queue. The client reads its own saved outcome even after
+another command finishes. A refusal never becomes a command while the receipt
 is live. A disruptive change must displace all live holds with explicit force
-or refuse. A failed create leaves no VM behind, however late an old
+or refuse. Promoting a reservation to a command hold leaves no gap in
+protection. A failed create leaves no VM behind, however late an old
 delivery arrives. An operation runs at most once, however often it is
 delivered. The configs with `AllAnswered` also check that every request
 gets an answer. These checks cover the
@@ -75,7 +76,9 @@ In `Holds.cfg`, TLC also checks:
 | --- | --- |
 | `StrictSuccess` | Every success, including a completed no-op before the client reads it, matches the VM at commit. No drift exceptions. |
 | `ForceOnly` | Force cannot bypass a busy machine. Only a forced change may displace holds, and then all of them. An ordinary held stop cannot wait for release to gain admission. |
-| `ConditionalWake`, `NoResurrection` | The start needs its own live token at admission. An ended token stays ended. |
+| `Conversion` | Promotion needs a live reservation and no lifecycle work in progress. The same tokens protect the machine before and after the write. |
+| `CommandRows` | Each consumed reservation has exactly one command row until its process is confirmed gone or a forced change is accepted. |
+| `ConditionalWake`, `NoResurrection` | The start needs its own unconsumed live token at admission. An ended token stays ended. |
 | `NoHeldLease` | No stop or removal lease and live hold coexist, in either order. |
 | `Frozen` | A bound request keeps its input and result through replay, competing deliveries and restart. |
 | `Fresh` | No stale probe admits work. No stale read changes the row or leases a step. |
@@ -125,7 +128,7 @@ names the action that led to it, such as `<Collect line ...>`, followed by
 every variable's value. `trace.json` holds the same states as data. Read it
 state by state: the action, then what changed, mostly `row`, `vm`,
 `hostOperation` and `deliveries`. In `Holds.cfg`, TLC labels transitions
-`HeldNext`. Compare `holds`, `requests` and the revision of each outstanding
+`HeldNext`. Compare `holds`, `commands`, `requests` and the revision of each outstanding
 read or probe. Map each action to its code with the coverage table.
 
 ## Bounds and assumptions
@@ -169,11 +172,20 @@ A pass covers this scope, and only it:
   record stands for its durable binding: matching and conflicting replays
   both leave it alone. A duplicate can win while a held stop probes. One
   probe and one passive or command read can be in flight together. Two
-  tokens can overlap or follow each other. Renewal extends a live token
-  once; release and expiry share the transition to ended. One control plane
-  crash discards reads and probes, not committed receipts or holds. One
-  command step can fail. Up to three leases, no hook, host restart,
-  partition or lost host delivery.
+  tokens can overlap or follow each other. One control plane crash discards
+  reads and probes, not committed receipts or holds. One command step can
+  fail. Up to three leases, no hook, host restart, partition or lost host
+  delivery.
+- **Both tokens in `Holds.cfg` can become command holds.** With no clock,
+  renewal leaves a reservation live. Release and expiry share a transition.
+  Each token stands for a distinct terminal. Promotion models the store
+  write, not the earlier guest check: the VM can have stopped since then.
+  `holds` tracks which tokens should still protect a command (`consumed`);
+  `commands` models the actual rows. Confirmed exit can arrive at any time
+  after commit, including after a crash, or never. A duplicate or refused
+  promotion, a late regular release and an inconclusive observation leave
+  the state unchanged. Check process identity, exit during handoff,
+  dispatch and conflicts on the same terminal in tests.
 - **One drift in `Holds.cfg`**: the VM can power on unexpectedly at initial
   rest, before any sample, or stop unasked at rest, even after a running
   sweep. In the latter order, a held stop can settle from a newer observation
@@ -272,7 +284,8 @@ Each model part stands for this code:
 | `Phase`, `IsStep`                | `machine-chart.ts` `machineChart.phaseOf`, a leaf's `step`                 |
 | `Wants`                          | `machine-chart.ts` `wants`, for a cut and for a failure                    |
 | `Decide`, `Apply` | `machine-chart.ts` read transition and the store's revision and hold checks before leasing a step |
-| `Hold`, `Submit`, `Accept`, `Refuse` | `commands.ts` and `platform/sqlite.ts` reservation and command admission, receipts and held stop probe |
+| `Hold`, `Release`, `Submit`, `Accept`, `Refuse` | `commands.ts` and `platform/sqlite.ts` reservation and command admission, receipts and held stop probe |
+| `Promote`, `ConfirmExit` | `platform/sqlite.ts` reservation consumption and command release |
 | `Shown` | `machine-view.ts` projection of a live observation |
 | `Create`                         | `apps/server/src/machines.ts` `plan`, `store.submit`, `store.acceptBuild`                |
 | `Request`                        | `machine-chart.ts` `ask`, `retry`, `delete`; `commands.ts` `admission`, `commandOn`; `store.submit` |
@@ -350,7 +363,15 @@ change.
 | `noop-revokes`: a forced no-op revokes | model | `Holds.cfg` | `ForceOnly` |
 | `force-overlap`: force bypasses a pending command | model | `Holds.cfg` | `OneCommand` |
 | `renew-after-revoke`: renewal restores an ended token after forced work fails | model | `Holds.cfg` | `NoResurrection` |
-| `revoked-wake`: a different live hold suffices to wake | model | `Holds.cfg` | `ConditionalWake` |
+| `revoked-wake`: a different reservation suffices to wake | model | `Holds.cfg` | `ConditionalWake` |
+| `busy-promotion`: promote during a pending start | model | `Holds.cfg` | `Conversion` |
+| `revoked-promotion`: promote an ended token after a force request | model | `Holds.cfg` | `Conversion` |
+| `consumed-wake`: wake with a consumed token | model | `Holds.cfg` | `ConditionalWake` |
+| `promotion-gap`: consume the reservation before inserting the command row | model | `Holds.cfg` | `CommandRows` |
+| `release-command`: a late ordinary release deletes a command row | model | `Holds.cfg` | `CommandRows` |
+| `exit-clears-all`: one exit clears both command rows | model | `Holds.cfg` | `CommandRows` |
+| `force-keeps-command`: force leaves command rows behind | model | `Holds.cfg` | `CommandRows` |
+| `passive-stop-command`: a passive stop checks only reservations | model | `Holds.cfg` | `NoHeldLease` |
 | `replay-refusal`: forget a refusal after release | model | `Holds.cfg` | `Frozen` |
 | `overwrite-winner`: a late probe replaces a receipt | model | `Holds.cfg` | `Frozen` |
 | `passive-stop-held`: a passive lease ignores a live hold | model | `Holds.cfg` | `NoHeldLease` |

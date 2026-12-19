@@ -18,7 +18,7 @@ import {
   stop,
 } from "./machines/commands.ts";
 import { exec } from "./machines/exec.ts";
-import { terminal } from "./machines/terminal.ts";
+import { runTerminalCommand, terminal } from "./machines/terminal.ts";
 import { operation, lookupRequest, getOperation } from "./operations.ts";
 import {
   createSnapshot,
@@ -33,6 +33,7 @@ export const actionCommands = {
   getMachine,
   createMachine: create,
   holdMachine: hold,
+  promoteTerminalHold: runTerminalCommand,
   renewHold: hold,
   releaseHold: hold,
   startMachine: start,

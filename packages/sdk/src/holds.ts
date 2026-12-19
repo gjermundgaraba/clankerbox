@@ -7,7 +7,7 @@ import type { Machine } from "./resources.ts";
 
 type Holds = Pick<Interface, "holdMachine" | "renewHold" | "releaseHold">;
 
-const elapsedSinceNow = (clock: Clock.Clock) => {
+export const elapsedSinceNow = (clock: Clock.Clock) => {
   const wall = clock.currentTimeMillisUnsafe();
   const mono = clock.monotonicTimeNanosUnsafe();
 
@@ -17,6 +17,32 @@ const elapsedSinceNow = (clock: Clock.Clock) => {
       Number(clock.monotonicTimeNanosUnsafe() - mono) / 1_000_000
     );
 };
+
+const release = (client: Holds, id: string, holdId: string) =>
+  Effect.ignore(client.releaseHold({ id, holdId }));
+
+export const reserveCommand = Effect.fnUntraced(function* (
+  client: Holds & Pick<Interface, "promoteTerminalHold">,
+  id: string
+) {
+  let promoted = false;
+
+  const { holdId } = yield* Effect.acquireRelease(
+    client.holdMachine({ id }),
+    (hold) => (promoted ? Effect.void : release(client, id, hold.holdId))
+  );
+
+  return Effect.fnUntraced(function* ({
+    uid,
+    session,
+  }: {
+    readonly uid: number;
+    readonly session: string;
+  }) {
+    yield* client.promoteTerminalHold({ id, holdId, uid, session });
+    promoted = true;
+  });
+});
 
 export const reserve = Effect.fnUntraced(function* (
   client: Holds,
@@ -28,7 +54,7 @@ export const reserve = Effect.fnUntraced(function* (
 
   const { holdId, lifetimeSeconds } = yield* Effect.acquireRelease(
     client.holdMachine({ id, viewer: viewer ?? false }),
-    (hold) => Effect.ignore(client.releaseHold({ id, holdId: hold.holdId }))
+    (hold) => release(client, id, hold.holdId)
   );
 
   let lifetime = lifetimeSeconds * 1000;

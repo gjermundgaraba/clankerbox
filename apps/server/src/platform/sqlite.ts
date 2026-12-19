@@ -55,6 +55,7 @@ import { machineChart } from "../machine-chart.ts";
 import { stillNeeded } from "../placement.ts";
 import {
   CannotStart,
+  CommandHold,
   CopyFacts,
   Facts,
   notFound,
@@ -81,7 +82,7 @@ import type {
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_81;
+export const applicationId = 0x63_62_78_82;
 
 const lifetimeSeconds = 180;
 const holdLifetime = Duration.toMillis(Duration.seconds(lifetimeSeconds));
@@ -142,6 +143,17 @@ const schema = `CREATE TABLE hook_sets (
   ) STRICT;
   CREATE INDEX machine_holds ON holds(machine,expires_at);
   CREATE INDEX hold_expiry ON holds(expires_at);
+  CREATE TABLE command_holds (
+    hold_id TEXT PRIMARY KEY,
+    machine TEXT NOT NULL REFERENCES machines(name) ON DELETE CASCADE,
+    instance TEXT NOT NULL,
+    uid INTEGER NOT NULL,
+    session TEXT NOT NULL,
+    boot TEXT NOT NULL,
+    pid INTEGER NOT NULL,
+    birth TEXT NOT NULL,
+    UNIQUE(machine,instance,uid,session)
+  ) STRICT;
   CREATE TABLE selected_hooks (
     machine TEXT PRIMARY KEY REFERENCES machines(name) ON DELETE CASCADE,
     definition TEXT NOT NULL,
@@ -435,6 +447,12 @@ const decodeReceipt = Schema.decodeUnknownSync(
   })
 );
 
+const commandHoldColumns = Schema.encodeSync(CommandHold);
+
+const commandHoldOf = Schema.decodeUnknownSync(
+  CommandHold.pipe(Schema.encodeKeys({ id: "machine", holdId: "hold_id" }))
+);
+
 const decodeCommand = Schema.decodeUnknownSync(
   Schema.Struct({
     id: Schema.String,
@@ -610,12 +628,42 @@ export const open = (
       "SELECT 1 FROM holds WHERE id=? AND machine=? AND expires_at>?"
     );
 
+    const live = (name: string, holdId: string) =>
+      liveHold.get(holdId, name, clock.currentTimeMillisUnsafe()) !== undefined;
+
     const heldMachine = yield* prepare(
-      "SELECT 1 FROM holds WHERE machine=? AND expires_at>? LIMIT 1"
+      `SELECT 1 FROM holds WHERE machine=? AND expires_at>?
+       UNION ALL SELECT 1 FROM command_holds WHERE machine=? AND instance=? LIMIT 1`
     );
 
-    const inUse = (name: string) =>
-      heldMachine.get(name, clock.currentTimeMillisUnsafe()) !== undefined;
+    const inUse = ({ name, instance }: Pick<MachineRow, "name" | "instance">) =>
+      heldMachine.get(name, clock.currentTimeMillisUnsafe(), name, instance) !==
+      undefined;
+
+    const insertCommandHold = yield* prepare(
+      `INSERT INTO command_holds(hold_id,machine,instance,uid,session,boot,pid,birth)
+       SELECT id,machine,$instance,$uid,$session,$boot,$pid,$birth
+       FROM holds WHERE id=$holdId AND machine=$id AND expires_at>$now
+       ON CONFLICT DO NOTHING`
+    );
+
+    const selectCommandHolds = yield* prepare(
+      "SELECT * FROM command_holds WHERE hold_id>? ORDER BY hold_id LIMIT ?"
+    );
+
+    const selectCommandMachine = yield* prepare(
+      `SELECT m.* FROM command_holds c
+       JOIN machines m ON m.name=c.machine AND m.instance=c.instance
+       WHERE c.hold_id=? AND c.machine=? AND c.instance=?`
+    );
+
+    const endCommand = yield* prepare(
+      "DELETE FROM command_holds WHERE hold_id=? AND machine=? AND instance=?"
+    );
+
+    const revokeCommands = yield* prepare(
+      "DELETE FROM command_holds WHERE machine=?"
+    );
 
     const releaseHold = yield* prepare(
       "DELETE FROM holds WHERE id=? AND machine=?"
@@ -1026,7 +1074,7 @@ export const open = (
       readonly wrote: boolean;
     }
 
-    const advanced = <R, O extends Operation>(
+    const advanced = <R extends Rows[Lease["resource"]], O extends Operation>(
       resource: Lease["resource"],
       table: Table<R, O>,
       name: string,
@@ -1056,7 +1104,7 @@ export const open = (
         if (begin !== undefined) {
           if (
             begin.kind === "stop" &&
-            inUse(name) &&
+            inUse(row) &&
             currentCommand.get(name) === undefined
           ) {
             return {
@@ -1423,11 +1471,7 @@ export const open = (
 
           const { holdId } = submission;
 
-          if (
-            holdId !== undefined &&
-            liveHold.get(holdId, name, clock.currentTimeMillisUnsafe()) ===
-              undefined
-          ) {
+          if (holdId !== undefined && !live(name, holdId)) {
             return refuse(holdLost(name));
           }
 
@@ -1444,7 +1488,7 @@ export const open = (
               decodeHooks(selectedDefinition.get(name)?.["definition"])[
                 hook
               ] !== undefined,
-            () => inUse(name),
+            () => inUse(row),
             checked
           );
 
@@ -1477,6 +1521,7 @@ export const open = (
 
           if (decision.revoke) {
             revokeHolds.run(name);
+            revokeCommands.run(name);
           }
 
           if (command === "stop" || command === "resize") {
@@ -1562,6 +1607,78 @@ export const open = (
           releaseHold.run(holdId, id);
 
           return null;
+        }),
+      reservation: Effect.fn("Store.reservation")(function* ({ id, holdId }) {
+        const result = yield* sql("check reservation", () => {
+          const row = admit(id, "hold");
+
+          if (row instanceof NotFound || row instanceof Busy) {
+            return row;
+          }
+
+          return live(id, holdId) ? row : holdLost(id);
+        });
+
+        if ("_tag" in result) {
+          return yield* result;
+        }
+
+        return result;
+      }),
+      promoteHold: Effect.fn("Store.promoteHold")(function* (command) {
+        const { id, holdId, instance } = command;
+
+        const refused = yield* transaction(db, "promote hold", () => {
+          const row = admit(id, "hold");
+
+          if (row instanceof NotFound || row instanceof Busy) {
+            return row;
+          }
+
+          if (row.instance !== instance) {
+            return holdLost(id);
+          }
+
+          if (
+            insertCommandHold.run({
+              ...commandHoldColumns(command),
+              now: clock.currentTimeMillisUnsafe(),
+            }).changes === 0
+          ) {
+            return live(id, holdId)
+              ? new Busy({
+                  id,
+                  message:
+                    "this terminal already has a command hold; the reservation was not consumed",
+                })
+              : holdLost(id);
+          }
+
+          releaseHold.run(holdId, id);
+
+          return undefined;
+        });
+
+        if (refused !== undefined) {
+          return yield* refused;
+        }
+      }),
+      commandHolds: (after, limit) =>
+        sql("list command holds", () =>
+          selectCommandHolds.all(after, limit).map((raw) => commandHoldOf(raw))
+        ),
+      commandMachine: ({ id, holdId, instance }) =>
+        sql("find command machine", () =>
+          Option.map(
+            Option.fromNullishOr(
+              selectCommandMachine.get(holdId, id, instance)
+            ),
+            rowOf
+          )
+        ),
+      endCommand: ({ id, holdId, instance }) =>
+        sql("end command hold", () => {
+          endCommand.run(holdId, id, instance);
         }),
       submit: Effect.fn("Store.submit")(
         function* (identity, submission, probe) {

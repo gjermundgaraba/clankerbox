@@ -19,7 +19,7 @@ import type { Scope } from "effect";
 import type { Socket } from "effect/socket";
 
 import { Invalid } from "./errors.ts";
-import type { reserve } from "./holds.ts";
+import type { reserve, reserveCommand } from "./holds.ts";
 import { Port } from "./resources.ts";
 import { attach, pump } from "./session-http.ts";
 
@@ -91,11 +91,14 @@ export type TcpConnection = Omit<Operation, "accepted" | typeof streamEnded>;
 
 type AdmissionError = SessionClosed | SessionBusy | InvalidOperation;
 
-export const reserveViewer = Symbol("reserveViewer");
+export const holds = Symbol("holds");
 
 /** A stream holds a slot until its output is drained or its scope closes. */
 export interface Session {
-  readonly [reserveViewer]: ReturnType<typeof reserve>;
+  readonly [holds]: {
+    readonly viewer: ReturnType<typeof reserve>;
+    readonly command: ReturnType<typeof reserveCommand>;
+  };
   readonly closed: Effect.Effect<void>;
   /** Dial a TCP port on the guest's IPv4 loopback. */
   readonly connect: (
@@ -538,11 +541,13 @@ const runSession = Effect.fnUntraced(function* <E>(
   ]);
 }, Effect.scoped);
 
+const unavailable = Effect.fail(
+  new Invalid({ message: "holds require a control plane session" })
+);
+
 export const session = Effect.fnUntraced(function* <E>(
   open: Effect.Effect<Socket.Socket, E, Scope.Scope>,
-  viewer: Session[typeof reserveViewer] = Effect.fail(
-    new Invalid({ message: "viewer holds require a control plane session" })
-  )
+  usage?: Session[typeof holds]
 ): Effect.fn.Return<Session, E | SessionClosed, Scope.Scope> {
   const ready = yield* Deferred.make<Operations, E | SessionClosed>();
 
@@ -557,7 +562,7 @@ export const session = Effect.fnUntraced(function* <E>(
 
   return {
     ...link,
-    [reserveViewer]: viewer,
+    [holds]: usage ?? { viewer: unavailable, command: unavailable },
     closed: Effect.asVoid(Fiber.await(worker)),
   };
 });

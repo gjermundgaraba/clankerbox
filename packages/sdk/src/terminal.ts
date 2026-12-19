@@ -5,16 +5,30 @@ import {
   StreamFramer,
 } from "@gjermundgaraba/clankermux/proto";
 import type * as Mux from "@gjermundgaraba/clankermux/proto";
-import { Data, Effect, Exit, Schema, Scope, Semaphore, Stream } from "effect";
+import {
+  Clock,
+  Data,
+  Effect,
+  Exit,
+  Schema,
+  Scope,
+  Semaphore,
+  Sink,
+  Stream,
+} from "effect";
 
 import type { HoldLost } from "./errors.ts";
 import { argument } from "./guest-options.ts";
+import { elapsedSinceNow } from "./holds.ts";
 import { frameMetadata } from "./session-http.ts";
-import { exchange, InputBusy, reserveViewer } from "./session.ts";
+import { exchange, holds, InputBusy } from "./session.ts";
 import type { Session } from "./session.ts";
+
+export { session } from "./session.ts";
 
 const maxFrame = 1_048_576;
 const maxTail = 65_536;
+const maxLine = 1024;
 
 const user = Schema.optionalKey(argument.check(Schema.isNonEmpty()));
 const uuid = Schema.String.check(Schema.isUUID());
@@ -60,9 +74,12 @@ const muxReason = Schema.Literals([
   "read_only",
 ] satisfies Mux.ErrorCode[]);
 
-/** An invalid request or a confirmed failure from the guest or terminal supervisor. */
+/** An invalid request, a preparation timeout or a refusal from the guest or supervisor. */
 export class TerminalFailure extends Data.TaggedError("TerminalFailure")<{
-  readonly reason: typeof guestReason.Type | typeof muxReason.Type;
+  readonly reason:
+    | typeof guestReason.Type
+    | typeof muxReason.Type
+    | "prepare_timeout";
 }> {}
 
 const invalid = () => new TerminalFailure({ reason: "invalid" });
@@ -72,8 +89,11 @@ const validate = <A>(schema: Schema.Codec<A>, value: A) =>
 
 const encode = Schema.encodeOption(Schema.fromJsonString(Schema.Unknown));
 
+const requestFrame = (metadata: unknown) =>
+  frameMetadata(encode(metadata), 65_536);
+
 const open = Effect.fnUntraced(function* (machine: Session, metadata: unknown) {
-  const request = frameMetadata(encode(metadata), 65_536);
+  const request = requestFrame(metadata);
 
   if (!request) {
     return yield* invalid();
@@ -83,6 +103,23 @@ const open = Effect.fnUntraced(function* (machine: Session, metadata: unknown) {
 
   return yield* exchange(op, request, (detail) =>
     validReason(detail) ? new TerminalFailure({ reason: detail }) : undefined
+  );
+});
+
+type Exchange = Effect.Success<ReturnType<typeof open>>;
+
+const decodeReply = Effect.fnUntraced(function* <A>(
+  op: Exchange,
+  bytes: Uint8Array,
+  schema: Schema.Codec<A, unknown>
+) {
+  const json = yield* Effect.try({
+    try: () => new TextDecoder("utf8", { fatal: true }).decode(bytes),
+    catch: op.interrupted,
+  });
+
+  return yield* Schema.decodeEffect(Schema.fromJsonString(schema))(json).pipe(
+    Effect.mapError(op.interrupted)
   );
 });
 
@@ -120,15 +157,7 @@ const control = Effect.fnUntraced(function* <
     mode: "oneOf",
   });
 
-  const json = yield* Effect.try({
-    try: () =>
-      new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks)),
-    catch: op.interrupted,
-  });
-
-  const response = yield* Schema.decodeEffect(Schema.fromJsonString(reply))(
-    json
-  ).pipe(Effect.mapError(op.interrupted));
+  const response = yield* decodeReply(op, Buffer.concat(chunks), reply);
 
   if ("code" in response) {
     return yield* new TerminalFailure({ reason: response.code });
@@ -137,31 +166,181 @@ const control = Effect.fnUntraced(function* <
   return response.result;
 }, Effect.scoped);
 
+const runRequest = Effect.fnUntraced(function* (options: typeof run.Type) {
+  const { user: account, argv, ...params } = yield* validate(run, options);
+
+  return {
+    user: account,
+    method: "run" as const,
+    params: { ...params, argv: [...argv], interactive: true },
+  };
+});
+
 const started = Schema.Struct({ session: uuid, log: Schema.String });
 
-/** Launch a detached PTY once. A lost reply can leave a running command without a known ID. */
-export const runTerminal = Effect.fn("Client.runTerminal")(function* (
+const prepared = Schema.Struct({ uid: Schema.Natural, session: uuid });
+
+const processIdentity = Schema.Struct({
+  boot: Schema.NonEmptyString,
+  pid: Schema.Int.check(Schema.isGreaterThan(0)),
+  birth: Schema.NonEmptyString,
+});
+
+const readLine = Effect.fnUntraced(function* <A>(
+  op: Exchange,
+  schema: Schema.Codec<A>
+) {
+  let size = 0;
+
+  const [chunks, rest] = yield* Stream.peel(
+    op.output,
+    Sink.takeUntil((chunk) => {
+      size += chunk.length;
+
+      return size > maxLine || chunk.includes(10);
+    })
+  );
+
+  if (size > maxLine) {
+    return yield* op.interrupted();
+  }
+
+  const bytes = Buffer.concat(chunks);
+
+  if (bytes.indexOf(10) !== bytes.length - 1) {
+    return yield* op.interrupted();
+  }
+
+  const value = yield* decodeReply(op, bytes, schema);
+
+  return { value, confirmed: Stream.runForEach(rest, op.interrupted) };
+});
+
+export const prepareTerminal = Effect.fnUntraced(function* (
   machine: Session,
   options: typeof run.Type
 ) {
-  const { user: account, argv, ...params } = yield* validate(run, options);
+  const request = yield* runRequest(options);
+  const { argv, cwd, env } = request.params;
+  const target = requestFrame({ argv, env });
 
-  const { session } = yield* control(
-    machine,
-    account,
-    "run",
-    {
-      ...params,
-      argv: [...argv],
-      interactive: true,
-    },
-    started
-  );
+  if (!target || !requestFrame(request)) {
+    return yield* invalid();
+  }
+
+  const op = yield* open(machine, { prepare: { user: request.user, cwd } });
+  const { value, confirmed } = yield* readLine(op, prepared);
 
   return {
-    id: session,
-    ...(account === undefined ? {} : { user: account }),
-  } satisfies Terminal;
+    ...value,
+    dispatch: op
+      .write(target)
+      .pipe(Effect.andThen(op.end), Effect.andThen(confirmed)),
+  };
+});
+
+const reference = (session: string, account: string | undefined): Terminal => ({
+  id: session,
+  ...(account === undefined ? {} : { user: account }),
+});
+
+class TerminalDispatchUnknown extends Data.TaggedError(
+  "TerminalDispatchUnknown"
+)<{
+  readonly terminal: Terminal;
+}> {}
+
+const launchBudget = 120_000;
+
+const runHeld = Effect.fnUntraced(function* (
+  machine: Session,
+  options: typeof run.Type
+) {
+  const elapsed = elapsedSinceNow(yield* Clock.Clock);
+  const timeout = new TerminalFailure({ reason: "prepare_timeout" });
+
+  const { session, dispatch } = yield* Effect.gen(function* () {
+    const promote = yield* machine[holds].command;
+    const target = yield* prepareTerminal(machine, options);
+    yield* promote(target);
+
+    return target;
+  }).pipe(
+    Effect.timeoutOrElse({ duration: launchBudget, orElse: () => timeout })
+  );
+
+  const remaining = launchBudget - elapsed();
+
+  if (remaining <= 0) {
+    return yield* timeout;
+  }
+
+  const ref = reference(session, options.user);
+
+  yield* dispatch.pipe(
+    Effect.timeout(remaining),
+    Effect.mapError((error) =>
+      error._tag === "TerminalFailure"
+        ? error
+        : new TerminalDispatchUnknown({ terminal: ref })
+    )
+  );
+
+  return ref;
+}, Effect.scoped);
+
+/**
+ * Launch a detached PTY once. By default no hold is taken and a lost reply can
+ * leave a running command without a known ID.
+ *
+ * Set `keepAwake: true` to hold the running machine until the PTY leader exits,
+ * even after disconnect. If you start a shell, the hold follows the shell, not its children.
+ * A forced change can revoke the hold without cancelling the command.
+ *
+ * With a hold, inspect shows the launcher. A bad cwd or refused hold fails launch.
+ * Success confirms dispatch, not exec: follow for diagnostics and exit 127 (not
+ * found) or 126 (other exec failure). The program can also exit with those codes.
+ * Use an executable or a shebang, or invoke `sh script` for bare shell text.
+ * On `TerminalDispatchUnknown`, inspect or follow the error's `terminal`; don't rerun.
+ */
+export const runTerminal = Effect.fn("Client.runTerminal")(function* (
+  machine: Session,
+  options: typeof run.Type & { readonly keepAwake?: boolean }
+) {
+  const { keepAwake = false, ...command } = options;
+
+  if (yield* validate(Schema.Boolean, keepAwake)) {
+    return yield* runHeld(machine, command);
+  }
+
+  const { user: account, method, params } = yield* runRequest(command);
+  const { session } = yield* control(machine, account, method, params, started);
+
+  return reference(session, account);
+});
+
+export const watchTerminal = Effect.fnUntraced(function* (
+  machine: Session,
+  target: typeof prepared.Type
+) {
+  const watch = yield* validate(prepared, target);
+  const op = yield* open(machine, { watch });
+  yield* op.end;
+
+  const { value, confirmed } = yield* readLine(op, processIdentity);
+
+  return { identity: value, exited: confirmed };
+});
+
+export const observeTerminal = Effect.fnUntraced(function* (
+  machine: Session,
+  identity: typeof processIdentity.Type
+) {
+  const observe = yield* validate(processIdentity, identity);
+  const op = yield* open(machine, { observe });
+  yield* op.end;
+
+  yield* Stream.runForEach(op.output, op.interrupted);
 });
 
 const exit = Schema.Union(
@@ -433,7 +612,7 @@ export const attachTerminal = Effect.fn("Client.attachTerminal")(function* (
     channel: number,
     scope: Scope.Closeable
   ) {
-    const hold = yield* machine[reserveViewer];
+    const hold = yield* machine[holds].viewer;
 
     if (scope.state._tag === "Closed") {
       return yield* op.interrupted();

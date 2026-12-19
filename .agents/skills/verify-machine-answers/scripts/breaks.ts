@@ -94,15 +94,63 @@ const breaks: readonly Break[] = [
   ),
   holdBreak(
     "renew-after-revoke",
-    `planeUp /\\ i \\in Live`,
-    `planeUp /\\ (i \\in Live \\/ (holds[i] = "ended" /\\ requests[Creator].force /\\ requests[Creator].res = "error"))`,
+    `planeUp /\\ i \\in Renewable`,
+    `planeUp /\\ (i \\in Renewable \\/ (holds[i] = "ended" /\\ requests[Creator].force /\\ requests[Creator].res = "error"))`,
     "NoResurrection"
   ),
   holdBreak(
     "revoked-wake",
-    `1 \\notin Live`,
-    `Live = {}`,
+    `1 \\notin Renewable`,
+    `Renewable = {}`,
     "ConditionalWake"
+  ),
+  holdBreak(
+    "busy-promotion",
+    `Admit /\\ i \\in Renewable`,
+    `planeUp /\\ i \\in Renewable`,
+    "Conversion"
+  ),
+  holdBreak(
+    "revoked-promotion",
+    `Admit /\\ i \\in Renewable`,
+    `Admit /\\ (i \\in Renewable \\/ (holds[i] = "ended" /\\ requests[Creator].force))`,
+    "Conversion"
+  ),
+  holdBreak(
+    "consumed-wake",
+    `1 \\notin Renewable`,
+    `1 \\notin Live`,
+    "ConditionalWake"
+  ),
+  holdBreak(
+    "promotion-gap",
+    `commands' = commands \\cup {i}`,
+    `UNCHANGED commands`,
+    "CommandRows"
+  ),
+  holdBreak(
+    "release-command",
+    `UNCHANGED commands`,
+    `commands' = commands \\ {i}`,
+    "CommandRows"
+  ),
+  holdBreak(
+    "exit-clears-all",
+    `commands' = commands \\ {i}`,
+    `commands' = {}`,
+    "CommandRows"
+  ),
+  holdBreak(
+    "force-keeps-command",
+    `commands' = {}`,
+    `UNCHANGED commands`,
+    "CommandRows"
+  ),
+  holdBreak(
+    "passive-stop-command",
+    `read.seen = "running" /\\ Live # {}`,
+    `read.seen = "running" /\\ Renewable # {}`,
+    "NoHeldLease"
   ),
   holdBreak(
     "replay-refusal",

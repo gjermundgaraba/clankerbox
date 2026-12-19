@@ -5,13 +5,17 @@ import { duplexPair } from "node:stream";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import { it } from "@effect/vitest";
 import { encodeFrame, FrameType } from "@gjermundgaraba/clankermux/proto";
-import { Deferred, Effect, Fiber, Queue, Stream } from "effect";
+import { Deferred, Duration, Effect, Fiber, Queue, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
-import { HoldLost } from "../src/errors.ts";
-import { attachTerminal, exec } from "../src/node.ts";
-import { reserveViewer, session } from "../src/session.ts";
-import { elapsing } from "./clock.ts";
+import { reserveCommand } from "../src/holds.ts";
+import { Client, HoldLost, Unconfirmed } from "../src/index.ts";
+import { attachTerminal, exec, runTerminal } from "../src/node.ts";
+import { holds, session } from "../src/session.ts";
+import { elapsing, ticking } from "./clock.ts";
+import { stubServer, transport } from "./stub-server.ts";
+import { callerToken } from "./tls.ts";
 
 it.effect(
   "a refused open releases its transport before the caller scope ends",
@@ -240,6 +244,138 @@ const withTrailers = (stream: ServerHttp2Stream) => {
 
 const terminal = { id: "e831fdc6-5fe2-4cda-a82e-eff848fb2fd2" };
 
+const launch = { argv: ["test"], env: { TOKEN: "private" } } as const;
+const operator = { user: "dev" };
+
+const unknownDispatch = {
+  _tag: "TerminalDispatchUnknown",
+  terminal: { ...terminal, ...operator },
+};
+
+const metadata = (payload: unknown) => {
+  const data = Buffer.from(JSON.stringify(payload));
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+
+  return Buffer.concat([length, data]);
+};
+
+for (const { cut, delay, refusal, expected } of [
+  {
+    cut: "lost prepare reply",
+    expected: { _tag: "OperationInterrupted" },
+  },
+  {
+    cut: "revoked",
+    refusal: new HoldLost({ message: "forced stop" }),
+    expected: { _tag: "HoldLost" },
+  },
+  {
+    cut: "unconfirmed",
+    refusal: new Unconfirmed({ message: "lost promotion" }),
+    expected: { _tag: "Unavailable", readOnly: false },
+  },
+  {
+    cut: "promotion timeout",
+    delay: 90,
+    expected: { _tag: "Unavailable", readOnly: false },
+  },
+  {
+    cut: "launch timeout",
+    delay: 80,
+    expected: { _tag: "TerminalFailure", reason: "prepare_timeout" },
+  },
+  {
+    cut: "lost dispatch reply",
+    delay: 80,
+    expected: unknownDispatch,
+  },
+  {
+    cut: "dispatch timeout",
+    expected: unknownDispatch,
+  },
+]) {
+  it.effect(
+    `held launch: ${cut} never replays or sends an unconfirmed target`,
+    () =>
+      Effect.gen(function* () {
+        const { client, guest } = yield* TestClock.withLive(connected);
+        const url = "https://cbx.test";
+
+        const server = stubServer({
+          refuse: refusal ? { promoteTerminalHold: refusal } : {},
+          answerAfter: { promoteTerminalHold: Duration.seconds(delay ?? 0) },
+        });
+
+        yield* Effect.addFinalizer(() => Effect.promise(server.dispose));
+
+        const api = yield* Client.make({ url, token: callerToken }).pipe(
+          Effect.provide(transport(new Map([[url, server]])))
+        );
+
+        const peer = yield* Deferred.make<ServerHttp2Stream>();
+        const closed = yield* Deferred.make<undefined>();
+        const bytes: Buffer[] = [];
+
+        guest.on("stream", (stream) => {
+          stream.respond();
+          stream.once("data", () => {
+            Deferred.doneUnsafe(peer, Effect.succeed(stream));
+          });
+          stream.on("data", (chunk: Buffer) => {
+            bytes.push(chunk);
+          });
+          stream.once("end", () => {
+            if (cut !== "dispatch timeout") {
+              stream.close(constants.NGHTTP2_CANCEL);
+            }
+          });
+          stream.once("close", () => {
+            Deferred.doneUnsafe(closed, Effect.undefined);
+          });
+        });
+
+        const run = runTerminal(
+          {
+            ...client,
+            [holds]: { ...client[holds], command: reserveCommand(api, "dev") },
+          },
+          { ...operator, ...launch, keepAwake: true }
+        );
+
+        const fiber = yield* Effect.forkChild(Effect.flip(run));
+        const stream = yield* Deferred.await(peer);
+
+        if (cut === "launch timeout") {
+          yield* TestClock.adjust("60 seconds");
+        }
+
+        if (cut === "lost prepare reply") {
+          stream.close(constants.NGHTTP2_CANCEL);
+        } else {
+          stream.write(
+            `${JSON.stringify({ uid: 501, session: terminal.id })}\n`
+          );
+        }
+
+        const error = yield* ticking(Fiber.join(fiber), "1 second");
+        expect(error).toMatchObject(expected);
+        yield* Deferred.await(closed);
+
+        const prepare = metadata({ prepare: operator });
+        expect(Buffer.concat(bytes)).toStrictEqual(
+          expected === unknownDispatch
+            ? Buffer.concat([prepare, metadata(launch)])
+            : prepare
+        );
+        expect(server.reservations()).toStrictEqual([]);
+        expect(
+          server.calls.filter((call) => call === "hold.promote")
+        ).toHaveLength(cut === "lost prepare reply" ? 0 : 1);
+      })
+  );
+}
+
 const channel = (type: FrameType, body?: unknown, id = 1) =>
   encodeFrame(type, id, Buffer.from(JSON.stringify(body) ?? ""));
 
@@ -269,7 +405,7 @@ const viewing = Effect.gen(function* () {
   });
 
   const viewer = yield* attachTerminal(
-    { ...client, [reserveViewer]: reserve },
+    { ...client, [holds]: { ...client[holds], viewer: reserve } },
     terminal,
     "watch"
   );
