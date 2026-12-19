@@ -1137,7 +1137,7 @@ export const open = (
     const inserting = <A>(
       resource: Subject,
       name: string,
-      run: (commit: AfterCommit) => Conflict | A
+      run: () => Conflict | A
     ) =>
       transaction(db, `insert ${resource} ${name}`, run).pipe(
         Effect.flatMap((error) =>
@@ -1967,11 +1967,7 @@ export const open = (
             );
             insert(row, read);
 
-            if (placement !== undefined) {
-              afterCommit.push(() => placements.set(row.name, placement));
-            }
-
-            afterCommit.push(wakeSnapshots);
+            afterCommit.push(() => placements.set(row.name, placement));
 
             return recordReceipt(identity, row.owner);
           }).pipe(
@@ -2025,7 +2021,7 @@ export const open = (
         })
       ),
       insertCopy: Effect.fn("Store.insertCopy")((record) =>
-        inserting("copy", record.name, (commit) => {
+        inserting("copy", record.name, () => {
           if (building.get(record.build) === undefined) {
             return new Conflict({
               id: record.build,
@@ -2034,7 +2030,6 @@ export const open = (
           }
 
           insertCopy.run(copyColumns(record));
-          commit.push(wakeSnapshots);
 
           return undefined;
         })

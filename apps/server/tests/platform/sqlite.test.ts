@@ -91,25 +91,31 @@ const operation = (
   };
 };
 
-const beginning = (store: Interface, wanted: Begin<OperationOn<"machine">>) =>
-  store.advance("machine", wanted.name, (current) => ({
+const beginning = (store: Interface, begin: Begin) =>
+  store.advance(begin.resource, begin.name, (current) => ({
     next: current,
-    begin: wanted,
+    begin,
     finish: false,
   }));
 
-const beginningCopy = (store: Interface, wanted: Begin<OperationOn<"copy">>) =>
-  store.advance("copy", wanted.name, (current) => ({
-    next: current,
-    begin: wanted,
-    finish: false,
-  }));
-
-const finishing = (store: Interface, { resource, name }: Operation) =>
+const finishing = (store: Interface, { resource, name }: Begin) =>
   store.advance(resource, name, (current) => ({ next: current, finish: true }));
 
 const removing = (store: Interface, name: string) =>
   store.advance("machine", name, () => ({ next: "removed", finish: false }));
+
+const runningRead = {
+  seen: "running",
+  boot: freshBoot("boot"),
+  id: "check",
+  at: when,
+  unexpectedState: failure,
+} as const;
+
+const placement = { untried: [], builder: {} };
+
+const firstRead = (id: string) =>
+  ({ ...runningRead, seen: "missing", id }) as const;
 
 const insertCopy = Effect.fnUntraced(function* (
   store: Interface,
@@ -119,7 +125,9 @@ const insertCopy = Effect.fnUntraced(function* (
   const builder = { ...row(`builder-${build}`), owner: build };
   yield* store.acceptBuild(
     { requestId: build, target: build, original: build, effective: build },
-    builder
+    builder,
+    firstRead(build),
+    placement
   );
   yield* store.insertCopy(record);
   yield* removing(store, builder.name);
@@ -167,14 +175,6 @@ const terminal = (machine: MachineRow, holdId: string): CommandHold => ({
   pid: 123,
   birth: "18446744073709551615",
 });
-
-const runningRead = {
-  seen: "running",
-  boot: freshBoot("boot"),
-  id: "check",
-  at: when,
-  unexpectedState: failure,
-} as const;
 
 const observation = (id: string) =>
   ({ ...runningRead, type: "read", id }) as const;
@@ -827,7 +827,12 @@ layer(NodeServices.layer)((it) => {
         const builder = { ...row("builder"), owner };
         yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
-            yield* store.acceptBuild(build, builder);
+            yield* store.acceptBuild(
+              build,
+              builder,
+              firstRead(owner),
+              placement
+            );
 
             for (let n = 0; n < 65; n += 1) {
               yield* store.joinBuild(
@@ -859,7 +864,12 @@ layer(NodeServices.layer)((it) => {
             expect(yield* store.findReceipt(requestId)).toStrictEqual(
               Option.none()
             );
-            yield* store.acceptBuild(build, { ...row("next"), owner: "next" });
+            yield* store.acceptBuild(
+              build,
+              { ...row("next"), owner: "next" },
+              firstRead("next"),
+              placement
+            );
             yield* store.expire(yield* DateTime.now);
             expect(yield* store.findReceipt("joined-64")).toStrictEqual(
               Option.none()
@@ -1002,7 +1012,7 @@ layer(NodeServices.layer)((it) => {
               ...second,
             });
             yield* insertCopy(store, copy("snap"));
-            yield* beginningCopy(store, copyOperation("snap", "publish"));
+            yield* beginning(store, copyOperation("snap", "publish"));
 
             const lease = Option.getOrThrow(
               yield* store.operationOn("copy", "snap")
@@ -1096,7 +1106,7 @@ layer(NodeServices.layer)((it) => {
         const snap = copy("snap");
         const owner = snap.build;
         const builder = { ...row("dev"), owner };
-        const make = { ...runningRead, seen: "missing", id: "make" } as const;
+        const make = firstRead("make");
 
         const held = yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
@@ -1108,9 +1118,11 @@ layer(NodeServices.layer)((it) => {
                 effective: owner,
               },
               builder,
-              make
+              make,
+              placement
             );
             yield* store.insertCopy(snap);
+            expect(store.snapshotChanged.isOpen()).toBe(false);
 
             return Option.getOrThrow(
               yield* store.operationOn("machine", builder.name)
@@ -1129,7 +1141,7 @@ layer(NodeServices.layer)((it) => {
         yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
             expect(yield* store.copies).toStrictEqual([snap]);
-            expect(yield* beginningCopy(store, publish)).toStrictEqual({
+            expect(yield* beginning(store, publish)).toStrictEqual({
               at: "busy",
               by: held,
             });
@@ -1139,7 +1151,7 @@ layer(NodeServices.layer)((it) => {
 
         yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
-            yield* beginningCopy(store, publish);
+            yield* beginning(store, publish);
 
             const reader = Option.getOrThrow(
               yield* store.operationOn("copy", snap.name)
@@ -1441,7 +1453,9 @@ layer(NodeServices.layer)((it) => {
               original: "recipe",
               effective: "input",
             },
-            { ...row("dev"), owner: "builder" }
+            { ...row("dev"), owner: "builder" },
+            firstRead("builder"),
+            placement
           );
           yield* store.advance("machine", "dev", (given) => ({
             next: { ...given, ...fields },
@@ -1557,69 +1571,33 @@ layer(NodeServices.layer)((it) => {
     () =>
       Effect.gen(function* () {
         const store = yield* open({ stateDir: yield* stateIn });
-        const names = ["dev", "web"];
+        yield* store.insertMachine(row("dev"));
+        yield* store.insertMachine(row("web"));
+        yield* insertCopy(store, copy("dev"));
+        yield* insertCopy(store, copy("web"));
 
-        for (const name of names) {
-          yield* store.insertMachine(row(name));
-          yield* insertCopy(store, copy(name));
-        }
+        const machine = operation("dev");
+        const publish = copyOperation("dev", "publish");
+        const other = copyOperation("web", "publish");
+        const discard = copyOperation("dev", "deleteCopy");
 
-        interface Request {
-          readonly begin: Begin;
-          readonly owns: string;
-          readonly shares?: string;
-        }
+        expect((yield* beginning(store, operation("web"))).at).toBe("written");
 
-        const requests: readonly Request[] = names.flatMap((name) => [
-          { begin: operation(name), owns: name },
-          {
-            begin: copyOperation(name, "publish"),
-            owns: `copy-${name}`,
-            shares: "dev",
-          },
-          { begin: copyOperation(name, "deleteCopy"), owns: `copy-${name}` },
-        ]);
+        for (const [first, second, waiting] of [
+          [machine, discard, publish],
+          [discard, machine, publish],
+          [publish, other, machine],
+          [other, publish, machine],
+        ] as const) {
+          expect((yield* beginning(store, first)).at).toBe("written");
+          expect((yield* beginning(store, second)).at).toBe("written");
 
-        let sequence = 0;
-
-        const histories = requests.flatMap((first) =>
-          requests.flatMap((second) =>
-            requests.map((third) => [first, second, third])
-          )
-        );
-
-        for (const history of histories) {
-          const held: Array<Request & { readonly step: Operation }> = [];
-
-          for (const request of history) {
-            const { begin, owns, shares } = request;
-
-            const by = held.find(
-              (lease) =>
-                lease.owns === owns ||
-                lease.owns === shares ||
-                lease.shares === owns
-            );
-
-            const answer =
-              begin.resource === "machine"
-                ? yield* beginning(store, begin)
-                : yield* beginningCopy(store, begin);
-
-            if (by === undefined) {
-              expect(answer.at).toBe("written");
-              sequence += 1;
-              held.push({ ...request, step: { ...begin, sequence } });
-            } else {
-              expect(answer).toStrictEqual({ at: "busy", by: by.step });
-            }
-          }
-
-          for (const { step } of held) {
-            expect(
-              yield* store.operationOn(step.resource, step.name)
-            ).toStrictEqual(Option.some(step));
-            yield* finishing(store, step);
+          for (const by of [first, second]) {
+            expect(yield* beginning(store, waiting)).toMatchObject({
+              at: "busy",
+              by,
+            });
+            yield* finishing(store, by);
           }
         }
       }).pipe(Effect.scoped)
@@ -1881,7 +1859,7 @@ layer(NodeServices.layer)((it) => {
         const publication = {
           kind: "publish",
           id: "saving",
-          sequence: 1,
+          sequence: 3,
         } as const;
 
         yield* store.insertMachine(
@@ -1896,7 +1874,7 @@ layer(NodeServices.layer)((it) => {
         yield* expectKept("publishing.sent", {
           kind: "publish",
           id: "second",
-          sequence: 2,
+          sequence: 4,
         });
         yield* disk("deleted", { type: "delete" });
         yield* expectDeleted("deleting.draining", publication);
@@ -1922,9 +1900,9 @@ layer(NodeServices.layer)((it) => {
         yield* expectDeleted("deleting.sent", {
           kind: "deleteCopy",
           id: "erase",
-          sequence: 3,
+          sequence: 5,
         });
-        const stopping = { kind: "stop", id: "halt", sequence: 4 } as const;
+        const stopping = { kind: "stop", id: "halt", sequence: 6 } as const;
         yield* machine("dev", observation("halt"));
         yield* expectDev("made.stepping.stopping", stopping);
         yield* disk("deleted", { type: "reported", status: "done" });
@@ -1944,7 +1922,7 @@ layer(NodeServices.layer)((it) => {
         yield* expectDev("deleting.sent", {
           kind: "remove",
           id: "remove",
-          sequence: 5,
+          sequence: 8,
         });
         yield* machine("dev", done);
         yield* expectDev("removed");

@@ -386,8 +386,8 @@ export interface Interface {
   readonly acceptBuild: (
     identity: BuildIdentity,
     row: MachineRow & { readonly owner: string },
-    read?: Read,
-    placement?: Placement
+    read: Read,
+    placement: Placement & { readonly builder: Builder }
   ) => Effect.Effect<SnapshotOperation, Conflict | Internal>;
   readonly noteTransfer: (
     id: string,
