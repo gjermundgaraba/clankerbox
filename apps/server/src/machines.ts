@@ -84,6 +84,7 @@ import type {
   OperationOn,
   Submission,
 } from "./store.ts";
+import { terminalHolds } from "./terminal-holds.ts";
 
 export interface Settings {
   readonly recheck: Duration.Duration;
@@ -127,6 +128,9 @@ export interface Interface {
   readonly stop: Change<"stopMachine">;
   readonly resize: Change<"resizeMachine">;
   readonly delete: Change<"deleteMachine">;
+  readonly promoteTerminalHold: (
+    input: Request<"promoteTerminalHold">
+  ) => Effect.Effect<null, Declared<"promoteTerminalHold">>;
   readonly session: (
     id: string
   ) => Effect.Effect<Socket.Socket, typeof session.error.Type, Scope.Scope>;
@@ -1081,9 +1085,11 @@ export const make = (
         return observedMachine(found, seen, yield* row(id));
       });
 
+    const terminals = yield* terminalHolds(store, hosts);
     const tick = recheckHosts(store, hosts, settings.failedRowsLast);
 
     const sweeping = Effect.gen(function* () {
+      yield* terminals.reconcile;
       const sweepId = yield* beginSweep;
 
       const resting = (yield* store.machines).filter(
@@ -1180,6 +1186,7 @@ export const make = (
         ),
       delete: ({ id: name, requestId, ...input }) =>
         change({ ...input, command: "delete", name }, requestId),
+      promoteTerminalHold: terminals.promote,
       session: openSession,
       capacity: capacity(store, hosts).pipe(
         Effect.withSpan("Machines.capacity")

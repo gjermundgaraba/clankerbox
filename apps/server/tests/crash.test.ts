@@ -9,7 +9,13 @@ import {
   Internal,
   retryable,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { http } from "@gjermundgaraba/clankerbox-sdk/node";
+import {
+  http,
+  sendTerminal,
+  followTerminal,
+  runTerminal,
+} from "@gjermundgaraba/clankerbox-sdk/node";
+import { prepareTerminal } from "@gjermundgaraba/clankerbox-sdk/terminal-hold";
 import { read, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import { DateTime, Duration, Effect, Latch, Option, Schedule } from "effect";
@@ -33,6 +39,7 @@ import {
   plane,
   request,
   seed,
+  sessionAt,
   restartedHost,
   running,
   web,
@@ -94,6 +101,86 @@ const unsent = (
   });
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
+  it.effect(
+    "a committed launcher dies on disconnect without running and a dispatched command protects the machine across restart",
+    () =>
+      Effect.gen(function* () {
+        const { first, client, restart } = yield* killedPlane();
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        const { holdId } = yield* client.holdMachine({ id });
+
+        const original = yield* sessionAt(first.url, id);
+
+        const { session, uid } = yield* prepareTerminal(original, {
+          argv: ["echo", "never"],
+        });
+
+        const promote = client.promoteTerminalHold({
+          id,
+          holdId,
+          session,
+          uid,
+        });
+
+        yield* promote;
+        expect(yield* Effect.flip(promote)).toMatchObject({
+          _tag: "HoldLost",
+        });
+        yield* client.releaseHold({ id, holdId });
+        expect(yield* Effect.flip(client.stopMachine({ id }))).toMatchObject({
+          _tag: "Held",
+        });
+
+        const terminal = yield* Effect.scoped(
+          Effect.flatMap(sessionAt(first.url, id), (connection) =>
+            runTerminal(connection, {
+              argv: ["sh", "-ec", "read done; exit 16"],
+              keepAwake: true,
+            })
+          )
+        );
+
+        expect(yield* first.store.commandHolds("", 3)).toHaveLength(2);
+        const second = yield* restart;
+        const link = yield* sessionAt(second.url, id);
+
+        const result = yield* followTerminal(
+          link,
+          { id: session },
+          {
+            after: 0,
+            timeoutMs: 5000,
+          }
+        );
+
+        expect(result.data).toHaveLength(0);
+        expect(result.exit).toBeDefined();
+        expect(
+          yield* eventually(
+            second.store.commandHolds("", 2),
+            (page) => page.length === 1
+          )
+        ).toMatchObject([{ session: terminal.id }]);
+        expect(
+          yield* Effect.flip(second.client.stopMachine({ id }))
+        ).toMatchObject({ _tag: "Held" });
+        yield* sendTerminal(link, terminal, Buffer.from("end\n"));
+        expect(
+          (yield* followTerminal(link, terminal, { after: 0, timeoutMs: 5000 }))
+            .exit
+        ).toStrictEqual({ code: 16 });
+        yield* eventually(
+          second.store.commandHolds("", 1),
+          (page) => page.length === 0
+        );
+        yield* second.client.stopMachine({ id });
+      })
+  );
+
   it.effect(
     "restart preserves guest refusals on start and build receipts without private builder details",
     () =>

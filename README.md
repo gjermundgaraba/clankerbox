@@ -443,7 +443,7 @@ Each caller gets its own hold, even between commands. Closing one doesn't releas
 
 Wait for release or use `--force` with a fresh request ID. **Forced deletion destroys the working disk even if someone is using it.** Force overrides only holds. Accepting a forced change ends all current holds for good, even if the change fails. Losing a hold doesn't guarantee the process stopped.
 
-The client renews every 30 seconds. If it disappears, its hold expires three minutes after the last confirmation by the server. A disconnect can interrupt work before the holder notices. On `HoldLost`, check what ran before acquiring again.
+For a block of work or a viewer, the client renews every 30 seconds. [Command holds](#keep-the-machine-awake-for-a-command) need no renewal. If a renewing client disappears, its hold expires three minutes after the last confirmation by the server. A disconnect can interrupt work before the holder notices. On `HoldLost`, check what ran before acquiring again.
 
 Use `--request-id` to track a possible start with `operation lookup`. Joining a running machine creates no receipt. The request ID never deduplicates your work.
 
@@ -461,7 +461,7 @@ Open `http://127.0.0.1:3000` on your computer. Omit `--local` to choose a free p
 
 ### Shared terminals
 
-Use `terminal run` instead of `exec` when a program should keep running after you disconnect. It runs in a PTY, so stdout and stderr share one stream and the terminal can echo input. A relative `--cwd` starts from the account’s home directory. Keep the machine ID, account (root by default) and terminal ID. Running a terminal alone doesn't take a hold or preserve a process across a reboot.
+Use `terminal run` instead of `exec` when a program should keep running after you disconnect. It runs in a PTY, so stdout and stderr share one stream and the terminal can echo input. A relative `--cwd` starts from the account’s home directory. Keep the machine ID, account (root by default) and terminal ID. By default, a terminal takes no hold. No hold preserves a process across a reboot.
 
 ```sh
 term=$(clankerbox terminal run "$id" --user admin -- sh -c 'read line; echo "got $line"; exit 17')
@@ -477,13 +477,26 @@ clankerbox terminal follow "$id" "$term" --user admin --timeout-ms 5000
 - The live screen expires shortly after exit. Even if `inspect` can no longer find it, `follow` can still read a saved result. A missing result is unknown. Don't automatically repeat a launch or input after losing the reply: it may have run, even if you never received an ID.
 - **Output can include secrets.** Clankermux keeps the full raw log and exit record on the machine, with no automatic expiration. Monitor disk usage. Once a terminal is finished, the account can remove its `<id>.log` in `/var/lib/clankerbox/terminals-<uid>/log` to free space while keeping the saved exit. Removing `<id>.exit` too loses that result once the session is gone.
 
+#### Keep the machine awake for a command
+
+```sh
+term=$(clankerbox terminal run "$id" --user admin --keep-awake -- make test)
+clankerbox terminal follow "$id" "$term" --user admin --timeout-ms 5000
+```
+
+Use `--keep-awake` on an already running machine. It doesn't wake the machine or wait for startup. A pending change, including startup, gives `Busy`. You can still run a repair command after startup fails.
+
+The [hold](#hold-a-machine-through-a-block-of-work) lasts until the launched process exits, even if you close every viewer, disconnect the client or restart the control plane. A hung command still counts. A shell holds until the shell exits, not until its last background job ends or the PTY finishes draining. Other holds are independent. The control plane keeps the hold if the guest is unreachable and checks again when it can. A forced change can revoke protection without cancelling the command, even just before it starts.
+
+Each command hold uses a separate guest connection and a guest worker. Allow up to two minutes to launch. The guest starts a waiting launcher and the control plane verifies its process before the client sends your command. `inspect` shows the launcher’s argv even after the program replaces it. A rejected hold or invalid working directory fails the launch. Once dispatched, a missing program produces exit 127 and other execution failures produce 126. Check the diagnostic in `follow`: programs can also return those codes. Use a shebang or invoke `sh script` explicitly for shell scripts without one. If dispatch is uncertain, inspect or follow the reported terminal ID instead of repeating the command.
+
 ### Writing a build script
 
 Each script runs as `admin` in that account’s home on a private builder. Setting `HOME` changes the variable, not the working directory. Use a shebang to choose an interpreter, otherwise the guest uses `/bin/sh`. On macOS the interpreter must accept a non-seekable pipe.
 
 ClankerBox keeps scripts and supplied values in memory, not in logs or the snapshot. It keeps keyed fingerprints for matching requests. It discards script output, even on failure. A script can still write credentials to disk or send them elsewhere. Use only trusted commands and images.
 
-Keep `/var/lib/clankerbox` for the host. Only a new disk gets a new identity. The host can [update the guest and Clankermux executables](#updating-existing-machines) in place. Each connection uses the runtime’s private VM agent or Boat’s pinned SSH session. The host checks the disk’s machine ID, instance and guest version on that connection before sending work. This catches misdirected commands, not a malicious guest administrator. The guest program listens on no port. A new disk gets fresh entropy. If the image contains SSH host keys, preparation replaces them with a new Ed25519 key so clones don’t share a private key.
+Keep `/var/lib/clankerbox` for the host. Only a new disk gets a new identity. The host can [update the guest, terminal launcher and Clankermux executables](#updating-existing-machines) in place. Each connection uses the runtime’s private VM agent or Boat’s pinned SSH session. The host checks the disk’s machine ID, instance and guest version on that connection before sending work. This catches misdirected commands, not a malicious guest administrator. The guest program listens on no port. A new disk gets fresh entropy. If the image contains SSH host keys, preparation replaces them with a new Ed25519 key so clones don’t share a private key.
 
 Before running build scripts, clankerbox prepares the guest as root:
 
@@ -565,7 +578,7 @@ A host can update a supported CBX1 guest from 0.48.0 or later to a newer release
 
 The updater doesn't scan the fleet or start stopped machines. At the next start the host updates the guest before startup hooks. On a running machine it updates the guest before admitting a new session, without running hooks. The update keeps the disk, identity and keys and never reruns build scripts. Stop and delete hooks, including a stop for resize, can run on a verified older guest without an update.
 
-Replacing the Clankermux executable leaves a running supervisor alone, even with no viewers. Only its next launch uses the replacement. The guest requires a Clankermux 0.11.0 supervisor. Matching protocol v2 alone isn't enough.
+The updater installs the terminal launcher before publishing the guest. A matching build with a missing launcher refuses `--keep-awake` rather than running without protection. Replacing the Clankermux executable leaves a running supervisor alone, even with no viewers. Only its next launch uses the replacement. The guest requires a Clankermux 0.11.0 supervisor. Matching protocol v2 alone isn't enough.
 
 If an update blocks a session, correct the problem and open a new session explicitly. That won't clear a failed start. If you lost the start reply, check `clankerbox operation lookup REQUEST_ID --json` first. After a recorded failure, request `start` with a new request ID.
 
@@ -684,6 +697,8 @@ const terminal =
   });
 const viewer = yield * NodeClient.attachTerminal(session, terminal, "watch");
 ```
+
+Use `NodeClient.runTerminal(session, { argv: ["make", "test"], keepAwake: true })` for a [command hold](#keep-the-machine-awake-for-a-command). On `TerminalDispatchUnknown`, the error’s `terminal` is the reference to inspect or follow.
 
 Both viewer modes take a separate hold on OPEN, including during startup for diagnosis. Wait for CLOSED before opening again. Drain frames to observe a detach promptly. If you stop reading, close the viewer's scope or it can keep renewing. Losing the hold ends that viewer, not the terminal. A raw session doesn't manage holds for you.
 

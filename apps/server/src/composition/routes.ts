@@ -24,6 +24,7 @@ const app = Action.implement(
       getMachine: ({ id, holdSeconds }) => machines.get(id, holdSeconds),
       createMachine: (request) => machines.create(request),
       holdMachine: store.holdMachine,
+      promoteTerminalHold: machines.promoteTerminalHold,
       renewHold: store.renewHold,
       releaseHold: store.releaseHold,
       startMachine: machines.start,

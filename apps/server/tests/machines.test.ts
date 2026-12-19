@@ -6,7 +6,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { Capacity, Internal, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
 import type { BuildScript, Machine } from "@gjermundgaraba/clankerbox-sdk";
-import { exec, inspectTerminal } from "@gjermundgaraba/clankerbox-sdk/node";
+import {
+  exec,
+  inspectTerminal,
+  runTerminal,
+} from "@gjermundgaraba/clankerbox-sdk/node";
 import {
   exists,
   read,
@@ -363,6 +367,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           const session = yield* sessionAt(url, id).pipe(
             Effect.timeout("5 seconds")
           );
+
+          expect(
+            yield* Effect.flip(
+              runTerminal(session, { argv: ["false"], keepAwake: true })
+            )
+          ).toMatchObject({ _tag: "Busy", operationId: op.id });
 
           expect(
             yield* exec(session, {
