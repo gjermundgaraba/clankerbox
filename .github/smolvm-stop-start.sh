@@ -153,8 +153,57 @@ test "$(cb exec "$first" -- cat /home/admin/session)" = "$session"
 test "$(cb exec "$first" -- cat /home/admin/healthy)" = "$api_pid"
 echo "Retry reused admin terminal $session and its HTTP service (PID $api_pid)"
 cb exec "$first" -- sh -c 'echo root-marker > /root/marker && mkdir -p /workspace && echo workspace-marker > /workspace/marker && sync'
-cb stop "$first"
+
+held=$(cb terminal run "$first" --keep-awake --cwd /tmp -- sh -ec 'exec "$@"' sh perl -MPOSIX -e '
+  die unless $> == 0;
+  my $uid = getpwnam("admin") or die;
+  POSIX::setuid($uid) or die $!;
+  alarm 300;
+  exec "sh", "-ec", q{read -r key; echo "$key-$$-$(id -un)"; exit 17};
+')
+leader=$(cb terminal inspect "$first" "$held" | jq -er .pid)
+
+wait_for_observer() {
+  cb exec "$first" -- sh -ec '
+    uid=$(id -u admin)
+    for i in $(seq 1 300); do
+      if grep -Eq "^Uid:[[:space:]]+$uid[[:space:]]+$uid[[:space:]]" "/proc/$1/status"; then
+        for proc in /proc/[0-9]*; do
+          if test "$proc" != "${2-}" &&
+             grep -qsE "^Pid:[[:space:]]+$1$" "$proc"/fdinfo/* &&
+             test "$(readlink "$proc/exe")" = /var/lib/clankerbox/guest; then
+            echo "$proc"
+            exit 0
+          fi
+        done
+      fi
+      sleep .1
+    done
+    exit 1
+  ' sh "$leader" "$@"
+}
+
+expect_held() {
+  if cb stop "$first" --json > "$dir/refusal.json"; then exit 1; fi
+  jq -e '.error.tag == "Held"' "$dir/refusal.json"
+}
+
+watcher=$(wait_for_observer)
+expect_held
+stop "$server"
+start_server
+wait_until_host_listed_up
+wait_for_observer "$watcher"
+expect_held
+cb terminal send "$first" "$held" $'done\n'
+cb terminal follow "$first" "$held" --timeout-ms 10000 | jq -er 'select(.exit.code == 17) | .data' | base64 -d | tr -d '\r' | grep -Fx "done-$leader-admin"
+for _ in $(seq 30); do
+  if cb stop "$first" --json > "$dir/refusal.json"; then break; fi
+  jq -e '.error.tag == "Held"' "$dir/refusal.json"
+  sleep 1
+done
 cb get "$first" --json | jq -e '.state == "stopped"'
+echo "Terminal PID $leader kept its hold across exec, a switch to admin and server restart, then released it on exit"
 
 second=$(create)
 test "$first" != "$second"

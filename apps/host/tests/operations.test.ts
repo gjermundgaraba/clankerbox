@@ -1311,10 +1311,11 @@ const guestBuild = (build: string) =>
     "",
   ].join("\n");
 
-const older = guestBuild("0.48.0");
+const priorVersion = "0.48.0";
+const older = guestBuild(priorVersion);
 const native = `${process.platform}-${process.arch}`;
 
-const oldGuest = Effect.gen(function* () {
+const priorInstall = Effect.gen(function* () {
   const before = yield* runner();
 
   yield* finished(before, makes("dev"));
@@ -1328,6 +1329,25 @@ const oldGuest = Effect.gen(function* () {
   yield* write(guest, older);
   yield* chmod(guest, 0o700);
 
+  const build = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      vi.spyOn(SDK, "version", "get").mockReturnValue(priorVersion)
+    ),
+    (spy) =>
+      Effect.sync(() => {
+        spy.mockRestore();
+      })
+  );
+
+  return { before, guest, gate, build };
+});
+
+const updateHost = Effect.fnUntraced(function* ({
+  before,
+  guest,
+  gate,
+  build,
+}: Effect.Success<typeof priorInstall>) {
   const file = path.join(before.dir, "release");
   const release = "0.49.0";
   const current = guestBuild(release);
@@ -1337,13 +1357,7 @@ const oldGuest = Effect.gen(function* () {
     createHash("sha256").update(current).digest("hex")
   );
 
-  yield* Effect.acquireRelease(
-    Effect.sync(() => vi.spyOn(SDK, "version", "get").mockReturnValue(release)),
-    (spy) =>
-      Effect.sync(() => {
-        spy.mockRestore();
-      })
-  );
+  build.mockReturnValue(release);
 
   const host = yield* runner({ fake: before.fake }).pipe(
     Effect.updateService(Path.Path, (paths) => ({
@@ -1357,6 +1371,8 @@ const oldGuest = Effect.gen(function* () {
 
   return { host, guest, gate, current, file };
 });
+
+const oldGuest = Effect.flatMap(priorInstall, updateHost);
 
 const notRunning = [
   { step: "remove", before: stopping, sent: removing, ends: "missing" },
@@ -1452,12 +1468,34 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "concurrent first sessions on an older guest upgrade before admission",
+    "concurrent first sessions on an older guest upgrade before admission without interrupting a terminal",
     () =>
       Effect.gen(function* () {
-        const { host, guest, gate, current } = yield* oldGuest;
-        const mux = rootOf(host, "var/lib/clankerbox/clankermux");
+        const prior = yield* priorInstall;
+        const mux = rootOf(prior.before, "var/lib/clankerbox/clankermux");
         const previous = yield* stat(mux);
+
+        const startup = (hook: "start" | "ready", ...args: string[]): Step => ({
+          _tag: "startup",
+          machine: ref("dev"),
+          hook,
+          command: { argv: [mux, ...args], timeoutSeconds: 10 },
+        });
+
+        const start = startup(
+          "start",
+          "create",
+          "--label",
+          "live",
+          "--",
+          "/bin/sh",
+          "-ec",
+          'read -r answer; test "$answer" = resumed'
+        );
+
+        expect((yield* finished(prior.before, start, 2)).status).toBe("done");
+
+        const { host, guest, gate, current } = yield* updateHost(prior);
         const admission = refusedSession(host);
 
         expect(
@@ -1475,6 +1513,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const hash = createHash("sha256").update(yield* readBytes(gate));
         expect(hash.digest("hex")).toBe((yield* read(checksum)).trim());
+
+        const resume = startup(
+          "ready",
+          "send",
+          "-s",
+          "live",
+          "--enter",
+          "resumed",
+          "--wait-exit"
+        );
+
+        expect((yield* finished(host, resume, 3)).status).toBe("done");
 
         yield* remove(gate);
         expect(yield* admission).toStrictEqual(refusedUpgrade);

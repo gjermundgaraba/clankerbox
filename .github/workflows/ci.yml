@@ -40,7 +40,7 @@ jobs:
           cargo fmt --check
           cargo test --locked --lib
           cargo clippy --locked --all-targets -- -D warnings
-          for guest in ../host/guests/linux-{x64,arm64}; do
+          for guest in ../host/guests/linux-{x64,arm64}{,-gate}; do
             file "$guest" | grep -Eq 'static-pie linked|statically linked'
           done
       - run: git diff --exit-code
@@ -97,6 +97,14 @@ jobs:
       - run: vp run --filter ./apps/host --fail-if-no-match build
       - name: Check all packaged binaries and run the Apple Silicon guest and Clankermux
         run: bash .github/packed-guests.sh
+      - name: Upgrade the native macOS guest with a live terminal
+        working-directory: apps/host
+        env:
+          CLANKERBOX_GUEST_PREBUILT: "1"
+          TMPDIR: /tmp
+        run: |
+          vp test run tests/operations.test.ts -t 'older guest|between inspection and install|stale, incompatible' --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/upgrades.json"
+          jq -e '.numPassedTests >= 5' "$RUNNER_TEMP/upgrades.json"
       - name: Transfer files, forward ports and share terminals with the native macOS guest
         working-directory: apps/server
         env:
@@ -198,7 +206,7 @@ jobs:
           sudo env "PATH=$PATH" "SMOLVM_PREFIX=$SMOLVM_PREFIX" CLANKERBOX_LIVE=1 CLANKERBOX_GUEST_PREBUILT=1 vp test run tests/live/smolvm.test.ts --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/smolvm.json"
       - name: Check that the suite ran its test and skipped none
         run: jq -e '[.testResults[].assertionResults[]] | length > 0 and all(.status == "passed")' "$RUNNER_TEMP/smolvm.json"
-      - name: Check independent machine disks after deleting a snapshot and restarting the control plane
+      - name: Check terminal holds and independent machine disks across control plane restarts
         run: bash .github/smolvm-stop-start.sh "$SMOLVM_PREFIX"
 
   smolvm:
