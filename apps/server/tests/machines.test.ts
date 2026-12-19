@@ -1588,7 +1588,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       expect(at(yield* machine(dev))).toStrictEqual([
         "stopped",
         "running",
-        "settled",
+        "failed",
       ]);
     })
   );
@@ -1669,7 +1669,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         }
 
         const rested = yield* Effect.forEach([dev, other], (name) =>
-          eventually(machine(name), ({ phase }) => phase === "failed")
+          eventually(
+            machine(name),
+            ({ unasked }) => unasked?.what === "stopped"
+          )
         );
 
         yield* Effect.sleep(Duration.millis(600));
