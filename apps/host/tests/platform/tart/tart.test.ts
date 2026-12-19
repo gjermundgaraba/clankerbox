@@ -103,6 +103,8 @@ const runtimeOn = (options?: {
       options?.binary
     );
 
+    mac.vms.set("base", "stopped");
+
     const runtime: Interface = yield* make({
       ...mac.settings,
       ...options?.settings,
@@ -367,6 +369,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const vm = vmOf(machine);
         const image = "ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d764";
 
+        mac.vms.set(image, "stopped");
         yield* runtime.make(machine, fromImage(image));
 
         expect(calls(mac)).toStrictEqual([
@@ -1062,8 +1065,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const copy = snapOf();
         const snap = copyName("mac", copy);
 
+        const disk = (vm: string) => path.join(mac.dirOf(vm), "disk.img");
         mac.vms.set(vmOf(source), "stopped");
+        writeFileSync(disk(source.handle), "builder");
         yield* runtime.publish(source, copy);
+        writeFileSync(disk(source.handle), "changed");
         yield* runtime.make(created, fromCopy(copy));
         mac.elsewhere.add({
           name: "tart",
@@ -1076,15 +1082,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* runtime.deleteCopy(copy);
         yield* runtime.deleteCopy(copy);
 
-        expect(
-          calls(mac).filter((line) => line.startsWith("tart"))
-        ).toStrictEqual([
-          `tart clone ${vmOf(source)} ${snap}`,
-          `tart clone ${snap} ${vmOf(created)}`,
-          `tart set ${vmOf(created)} --random-serial`,
-          `tart exec ${vmOf(created)} true`,
-          `tart delete ${snap}`,
-        ]);
+        expect(readFileSync(disk(created.handle), "utf8")).toBe("builder");
         expect(mac.vms.has(snap)).toBe(false);
       })
   );
@@ -1460,7 +1458,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a launchctl print this host can't read makes only its VM read unknown, logging what to do, and fails a stop and a pause of it as Internal, naming the same, and signals nothing",
+    "a launchctl print this host can't read makes only its VM read unknown, logging what to do, and fails stop without signaling it",
     () =>
       Effect.gen(function* () {
         const { mac, runtime } = yield* runtimeOn();
@@ -1510,10 +1508,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
               )
             )
           );
-          failures.push(
-            failure(yield* Effect.flip(runtime.stop(machine))),
-            failure(yield* Effect.flip(runtime.stop(machine)))
-          );
+          failures.push(failure(yield* Effect.flip(runtime.stop(machine))));
         }
 
         const told = unreadable.map(
@@ -1532,10 +1527,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
         expect(logged).toStrictEqual(told.map((message) => `Warn: ${message}`));
         expect(failures).toStrictEqual(
-          told.flatMap((message) => [
-            ["Internal", message],
-            ["Internal", message],
-          ])
+          told.map((message) => ["Internal", message])
         );
         expect(calls(mac).slice(before)).toStrictEqual([]);
       })

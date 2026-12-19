@@ -51,7 +51,6 @@ export const dataDir = ({ env }: Call): Reply => ({
 export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
   const vms = new Map<string, Vm>();
   const packs: string[] = [];
-  const unrecorded = new Set<string>();
 
   const record = (name: string, vm: Vm) => ({
     name,
@@ -66,18 +65,12 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
       const held = args.slice(3).map((scope) => {
         const { name } = scopeOf.exec(scope)?.groups ?? {};
 
-        return name !== undefined && (vms.has(name) || unrecorded.has(name))
+        return name !== undefined && vms.has(name)
           ? String(heldBytes)
           : "[not set]";
       });
 
       return { stdout: `${held.join("\n\n")}\n` };
-    }
-
-    if (args[0] === "kill") {
-      const { name } = scopeOf.exec(args.at(-1) ?? "")?.groups ?? {};
-
-      unrecorded.delete(name ?? "");
     }
 
     return args[1] === "--property=LoadState" ? { stdout: "loaded\n" } : {};
@@ -258,13 +251,6 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     return call.file === "systemctl" ? systemctl(call) : smolvm(call);
   });
 
-  const orphanVmm = (name: string) => {
-    vms.set(name, { state: "created" });
-    unrecorded.add(name);
-  };
-
-  const vmmsLeft = () => [...unrecorded];
-
   const running = new Set<number>();
 
   const box = (uid: number | undefined = 0): Probes => ({
@@ -278,8 +264,6 @@ export const smolvmModel = (heldBytes = 300 * 1024 * 1024) => {
     packs,
     spawner,
     faults,
-    orphanVmm,
-    vmmsLeft,
     running,
     box,
   };

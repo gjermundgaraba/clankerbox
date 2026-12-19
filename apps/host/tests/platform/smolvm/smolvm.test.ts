@@ -1471,7 +1471,7 @@ layer(NodeServices.layer)((it) => {
 
         yield* admitted([]);
 
-        model.orphanVmm("image-seed-0123456789abcdef-4242");
+        model.vms.set("image-seed-0123456789abcdef-4242", { state: "created" });
 
         const refused = yield* Effect.flip(admitted([]));
 
@@ -1480,7 +1480,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a stopped builder packs its workspace without booting, and a new machine boots from the pack at its own sizes",
+    "a stopped builder packs without booting, and a new machine boots from the pack at its own sizes",
     () =>
       Effect.gen(function* () {
         const model = smolvmModel();

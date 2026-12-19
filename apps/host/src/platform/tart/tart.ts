@@ -44,6 +44,7 @@ import type {
   Origin,
   MachineState,
   Observed,
+  Sized,
   Sizes,
   Sizing,
   SharedCopies,
@@ -224,12 +225,6 @@ const decodeInfo = Schema.decodeUnknownEffect(
     })
   )
 );
-
-const sizeFlags = ({ cpu, memoryMiB, diskGiB }: Sizing): readonly string[] => [
-  ...(cpu === undefined ? [] : ["--cpu", String(cpu)]),
-  ...(memoryMiB === undefined ? [] : ["--memory", String(memoryMiB)]),
-  ...(diskGiB === undefined ? [] : ["--disk-size", String(diskGb(diskGiB))]),
-];
 
 export const minimumVersion = "2.42.0";
 
@@ -709,71 +704,71 @@ export const make = (
         }
       });
 
-    // A whole-GB --disk-size can be smaller than the current ASIF disk in bytes. Tart refuses shrinks:
-    // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L318-L335
-    const unchangedDisk = (
-      vm: string,
-      sizes: Sizes,
-      flags: readonly string[]
-    ) =>
-      Effect.gen(function* () {
-        const at = flags.indexOf("--disk-size");
+    const info = Effect.fnUntraced(function* (vm: string) {
+      const ran = yield* call(["get", vm, "--format", "json"], `get ${vm}`);
 
-        if (at === -1) {
-          return flags;
+      return yield* decodeInfo(ran.stdout).pipe(
+        Effect.mapError(
+          (error) =>
+            new Internal({
+              message: `tart get ${vm} answered something unexpected: ${error.message}`,
+            })
+        )
+      );
+    });
+
+    const set = Effect.fnUntraced(function* (
+      machine: Sized,
+      cloneSizes?: Sizing
+    ) {
+      const vm = machine.handle;
+      const asked = cloneSizes ?? machine;
+      const flags = cloneSizes === undefined ? [] : ["--random-serial"];
+
+      if (asked.cpu !== undefined) {
+        flags.push("--cpu", String(asked.cpu));
+      }
+
+      if (asked.memoryMiB !== undefined) {
+        flags.push("--memory", String(asked.memoryMiB));
+      }
+
+      if (asked.diskGiB !== undefined) {
+        // A whole-GB --disk-size can be smaller than the current ASIF disk in bytes. Tart refuses shrinks:
+        // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L318-L335
+        const { Disk } = yield* info(vm);
+
+        if (Disk === null || diskGiBOf(Disk) !== asked.diskGiB) {
+          flags.push("--disk-size", String(diskGb(asked.diskGiB)));
         }
+      }
 
-        const ran = yield* call(["get", vm, "--format", "json"], `get ${vm}`);
+      const ran = yield* tart(["set", vm, ...flags], `set ${vm}`);
 
-        const { Disk } = yield* decodeInfo(ran.stdout).pipe(
-          Effect.mapError(
-            (error) =>
-              new Internal({
-                message: `tart get ${vm} answered something unexpected: ${error.message}`,
-              })
-          )
-        );
+      if (ran.exitCode !== 0 && ran.stderr.includes(shrinkRefusal)) {
+        return yield* new Unsizable({
+          message: `machine ${machine.name}'s disk of ${formatGib(machine.diskGiB)} is below the disk Tart holds for it, and Tart only grows a disk: ${lastLines(ran.stderr)}`,
+        });
+      }
 
-        return Disk !== null && diskGiBOf(Disk) === sizes.diskGiB
-          ? [...flags.slice(0, at), ...flags.slice(at + 2)]
-          : flags;
-      });
+      if (ran.exitCode !== 0 && ran.stderr.includes(minimumRefusal)) {
+        return yield* new Unsizable({
+          message: `machine ${machine.name}'s ${formatCpu(machine.cpu)} and ${formatMib(machine.memoryMiB)} are below what its guest takes: ${lastLines(ran.stderr)}`,
+        });
+      }
 
-    const set = (machine: Target, sizes: Sizes, asked: readonly string[]) =>
-      Effect.gen(function* () {
-        const vm = machine.handle;
-        const flags = yield* unchangedDisk(vm, sizes, asked);
-
-        if (flags.length === 0) {
-          return;
-        }
-
-        const ran = yield* tart(["set", vm, ...flags], `set ${vm}`);
-
-        if (ran.exitCode !== 0 && ran.stderr.includes(shrinkRefusal)) {
-          return yield* new Unsizable({
-            message: `machine ${machine.name}'s disk of ${formatGib(sizes.diskGiB)} is below the disk Tart holds for it, and Tart only grows a disk: ${lastLines(ran.stderr)}`,
-          });
-        }
-
-        if (ran.exitCode !== 0 && ran.stderr.includes(minimumRefusal)) {
-          return yield* new Unsizable({
-            message: `machine ${machine.name}'s ${formatCpu(sizes.cpu)} and ${formatMib(sizes.memoryMiB)} are below what its guest takes: ${lastLines(ran.stderr)}`,
-          });
-        }
-
-        yield* expect(ran, `tart set ${vm}`);
-      });
+      yield* expect(ran, `tart set ${vm}`);
+    });
 
     const clone = (from: string, into: string) =>
       Effect.asVoid(call(["clone", from, into], `clone ${from} ${into}`));
 
     const launchClone = Effect.fnUntraced(function* (
       machine: Identity & Sizes,
-      sizes: readonly string[]
+      sizes: Sizing = machine
     ) {
       const made = { ...machine, handle: vmOf(machine) };
-      yield* set(made, machine, ["--random-serial", ...sizes]);
+      yield* set(made, sizes);
       yield* boot(made);
 
       const { cpu, memoryMiB, diskGiB } = machine;
@@ -792,15 +787,12 @@ export const make = (
           yield* checkCopy(origin.copy);
           yield* clone(origin.copy.handle, vmOf(machine));
 
-          return yield* launchClone(
-            machine,
-            sizeFlags(changes(origin.copy, machine))
-          );
+          return yield* launchClone(machine, changes(origin.copy, machine));
         }
 
         yield* clone(origin.image, vmOf(machine));
 
-        return yield* launchClone(machine, sizeFlags(machine));
+        return yield* launchClone(machine);
       });
 
     yield* files(
@@ -830,7 +822,7 @@ export const make = (
             Effect.scoped
           );
 
-          return yield* launchClone(machine, sizeFlags(machine)).pipe(
+          return yield* launchClone(machine).pipe(
             Effect.catchTag("Capacity", () =>
               Effect.fail(
                 new Internal({
@@ -949,35 +941,21 @@ export const make = (
         return handle;
       }),
       resize: Effect.fn("Tart.resize")((machine, to) =>
-        set(machine, to, sizeFlags(to))
+        set({ ...machine, ...to })
       ),
-      sizes: Effect.fn("Tart.sizes")((machine, knownDisk) => {
-        const vm = machine.handle;
-
-        return Effect.flatMap(
-          call(["get", vm, "--format", "json"], `get ${vm}`),
-          (ran) =>
-            decodeInfo(ran.stdout).pipe(
-              Effect.map(({ CPU, Memory, Disk, DiskFormat, State }) => {
-                const held =
-                  DiskFormat === "asif" && State === "running"
-                    ? knownDisk
-                    : undefined;
-
-                return {
-                  cpu: CPU,
-                  memoryMiB: Memory,
-                  diskGiB: Disk === null ? held : diskGiBOf(Disk),
-                };
-              }),
-              Effect.mapError(
-                (error) =>
-                  new Internal({
-                    message: `tart get ${vm} answered something unexpected: ${error.message}`,
-                  })
-              )
-            )
+      sizes: Effect.fn("Tart.sizes")(function* (machine, knownDisk) {
+        const { CPU, Memory, Disk, DiskFormat, State } = yield* info(
+          machine.handle
         );
+
+        const held =
+          DiskFormat === "asif" && State === "running" ? knownDisk : undefined;
+
+        return {
+          cpu: CPU,
+          memoryMiB: Memory,
+          diskGiB: Disk === null ? held : diskGiBOf(Disk),
+        };
       }),
       deleteCopy: Effect.fn("Tart.deleteCopy")((copy) =>
         remove(copy.handle, "copy")

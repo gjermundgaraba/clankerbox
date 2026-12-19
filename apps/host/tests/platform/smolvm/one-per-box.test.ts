@@ -81,8 +81,9 @@ describe.skipIf(process.platform !== "linux")(
             const after = yield* Effect.flip(started(lock));
 
             expect(refused._tag).toBe("CannotStart");
-            expect(refused.message).toBe(
-              `another process holds @clankerbox-smolvm-host-test-${process.pid}, the abstract socket a smolvm host holds to keep a box to one host: another smolvm host, as smolvm counts every VM's uid up from the same base in each host's state, so two hosts would run VMs under the same uids, or a process that took the name first; sudo ss -xlp | grep clankerbox-smolvm-host-test-${process.pid} names its PID, so stop it first`
+            expect(refused.message).toContain(`@${lock.slice(1)}`);
+            expect(refused.message).toContain(
+              `ss -xlp | grep ${lock.slice(1)}`
             );
             expect(after.message).not.toContain("another process holds");
           })

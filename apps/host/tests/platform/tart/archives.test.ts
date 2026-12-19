@@ -1,6 +1,7 @@
 import {
   existsSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
   mkdirSync,
@@ -198,6 +199,12 @@ layer(NodeServices.layer)((it) => {
           b.spawner.calls.filter(({ args }) => args[0] === "import")
         ).toHaveLength(1);
 
+        const disk = (vm: string) => path.join(b.dirOf(vm), "disk.img");
+        const contents = (vm: string) => readFileSync(disk(vm), "utf8");
+        expect(contents(first.handle)).toBe("disk");
+        writeFileSync(disk(first.handle), "private");
+        expect(contents(second.handle)).toBe("disk");
+        expect(contents(cached)).toBe("disk");
         b.vms.delete(second.handle);
         const archive = objects.get(copy.instance);
         assert.isDefined(archive);
@@ -217,6 +224,8 @@ layer(NodeServices.layer)((it) => {
         expect(yield* Effect.flip(use)).toMatchObject({ reason: "access" });
         delete b.hooks.get;
         const warm = yield* use;
+        expect(contents(warm.handle)).toBe("disk");
+        expect(contents(first.handle)).toBe("private");
         b.vms.delete(warm.handle);
         writeFileSync(path.join(b.dirOf(cached), "disk.img"), "edit");
         yield* damaged;
