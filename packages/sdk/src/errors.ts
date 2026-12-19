@@ -178,7 +178,7 @@ export const scriptFailed = (
     reason,
     message: Match.value(reason).pipe(
       Match.tagsExhaustive({
-        refused: () => `${script}: the guest refused the command`,
+        refused: () => `${script}: command not dispatched`,
         deadline: ({ timeoutSeconds }) =>
           `${script}: deadline of ${timeoutSeconds}s exceeded`,
         exit: ({ status }) =>

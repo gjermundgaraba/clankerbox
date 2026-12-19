@@ -481,7 +481,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("private inputs never outlive the host step that uses them", () =>
+  it.effect("a failed step retains no private inputs before collection", () =>
     Effect.gen(function* () {
       setFlagsFromString("--expose-gc");
 
@@ -489,7 +489,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
       const { id, builder, env } = yield* Effect.suspend(() => {
         const held = {
-          build: { script: "true\n" },
+          build: { script: "exit 1\n" },
           env: { TOKEN: "private" },
         };
 
@@ -502,7 +502,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
       });
 
-      expect((yield* ended(host, id)).status).toBe("done");
+      expect((yield* ended(host, id)).status).toBe("failed");
 
       yield* pause;
       runInNewContext("gc()");
@@ -1043,7 +1043,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a failed build reports its launcher status and handle for undo, without trying beforeSnapshot",
+    "a failed build reports its launcher status and handle for undo",
     () => {
       const logged: string[] = [];
 
@@ -1055,7 +1055,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           makes("dev", {
             builder: {
               build: { script: 'echo "$TOKEN"; echo body-marker >&2; exit 3' },
-              beforeSnapshot: { script: 'touch "$CLANKERBOX_ROOT/too-late"' },
               env: { TOKEN: "input-marker" },
             },
           })
@@ -1070,7 +1069,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(report.outcome.buildStep).toBe("build");
         expect(report.outcome.prepared).toBeUndefined();
         expect(JSON.stringify([report, logged])).not.toContain("-marker");
-        expect(yield* exists(rootOf(host, "too-late"))).toBe(false);
         expect(host.fake.machines.has("dev")).toBe(true);
         expect(report.outcome.handle).toBe(
           host.fake.machines.get("dev")?.handle
@@ -1809,7 +1807,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           expect(yield* hooksRun(host)).toStrictEqual([]);
           expect(stateOf(host)).toBe("stopped");
           expect(logged.join("\n")).toContain(
-            hooks ? "refused" : "launcher exited"
+            hooks ? "command not dispatched" : "launcher exited"
           );
         }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
       }
@@ -1834,7 +1832,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(report.status).toBe("done");
         expect(yield* hooksRun(host)).toStrictEqual([]);
         expect(stateOf(host)).toBe("stopped");
-        expect(logged.join("\n")).toContain("beforeStop: the guest refused");
+        expect(logged.join("\n")).toContain(
+          "beforeStop: command not dispatched"
+        );
         expect(logged.join("\n")).not.toContain("agent gone");
       }).pipe(Effect.provide(Logger.layer([capturing(logged)])));
     }

@@ -16,7 +16,6 @@ import { assert, describe, expect } from "vite-plus/test";
 
 import { markName, runInGuest, runPrivate } from "../src/exec.ts";
 import type { GuestRuntime } from "../src/exec.ts";
-import { newIdentity } from "../src/guest.ts";
 import {
   endScript,
   guestShells,
@@ -52,7 +51,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const hook = path.join(root, "etc/clankerbox/stop");
 
-        yield* newIdentity(guest, machine);
         yield* mkdir(path.dirname(hook));
         yield* write(
           hook,

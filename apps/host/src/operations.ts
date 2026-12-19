@@ -185,6 +185,8 @@ const ended = (
     );
 
     progress.status = "failed";
+    // Why: V8 keeps stack frames and their closures until the stack is read.
+    void error.stack;
     progress.error = error;
 
     yield* Cause.hasDies(exit.cause)
@@ -238,18 +240,6 @@ const privateStep = (
     })
   );
 };
-
-const apartFromItsRequest = <E>(
-  { id, step, scope }: Operation,
-  effect: Effect.Effect<void, E>
-): Effect.Effect<void, E> =>
-  effect.pipe(
-    Effect.provideService(References.CurrentLogAnnotations, {
-      operation: id,
-      step: step._tag,
-      [scope.resource]: scope.name,
-    })
-  );
 
 type Make = Extract<Step, { readonly _tag: "make" }>;
 
@@ -306,6 +296,11 @@ export const make = (
     );
 
     const hostScope = yield* Effect.scope;
+    const hostContext = yield* Effect.context();
+
+    const forkOnHost = <A, E>(work: Effect.Effect<A, E>) =>
+      Effect.setContext(Effect.forkIn(work, hostScope), hostContext);
+
     const admitting = yield* Semaphore.make(1);
     const accepting = yield* Semaphore.make(1);
 
@@ -1004,14 +999,14 @@ export const make = (
           ? work
           : Effect.andThen(Effect.uninterruptible(forgetting(before)), work);
 
-      const fiber = yield* Effect.forkIn(
-        apartFromItsRequest(
-          operation,
-          Effect.onExit(privateStep(step, progress, attempt), (exit) =>
-            ended(progress, id, name, exit)
-          )
-        ),
-        hostScope
+      const fiber = yield* privateStep(step, progress, attempt).pipe(
+        Effect.onExit((exit) => ended(progress, id, name, exit)),
+        Effect.provideService(References.CurrentLogAnnotations, {
+          operation: id,
+          step: step._tag,
+          [scope.resource]: scope.name,
+        }),
+        forkOnHost
       );
 
       entries.set(id, { fiber, progress });
@@ -1065,7 +1060,7 @@ export const make = (
 
         return fiber === undefined
           ? Effect.void
-          : Effect.asVoid(Effect.forkIn(Fiber.interrupt(fiber), hostScope));
+          : Effect.asVoid(forkOnHost(Fiber.interrupt(fiber)));
       });
 
     const collect: Interface["collect"] = (id) =>
