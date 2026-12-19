@@ -91,7 +91,8 @@ export interface Interface {
   ) => Effect.Effect<Observed, Internal>;
   readonly sizes: (
     machine: Ref,
-    knownDisk?: number
+    knownDisk?: number,
+    purpose?: "recovery"
   ) => Effect.Effect<Sizes, Missing | Internal>;
   readonly capacity: (
     machines: readonly MachineRef[]
@@ -641,10 +642,15 @@ export const make = (
         )
       );
 
-    const allocation = (machine: Target, knownDisk?: number) =>
-      checkedSizes(machine, knownDisk).pipe(
-        Effect.filterOrFail(Schema.is(Sizes), () => unmeasured(machine))
-      );
+    const allocation = (
+      machine: Target,
+      knownDisk?: number,
+      purpose?: "recovery"
+    ) =>
+      (purpose === "recovery"
+        ? Effect.map(measurement(machine), ({ sizes }) => sizes)
+        : checkedSizes(machine, knownDisk)
+      ).pipe(Effect.filterOrFail(Schema.is(Sizes), () => unmeasured(machine)));
 
     const resized = (progress: Progress, step: Resize) =>
       Effect.gen(function* () {
@@ -1240,9 +1246,10 @@ export const make = (
       cancel,
       collect,
       read: reading,
-      sizes: (machine, knownDisk) =>
-        Effect.flatMap(machineTarget(machine, "guest"), (target) =>
-          allocation(target, knownDisk)
+      sizes: (machine, knownDisk, purpose) =>
+        Effect.flatMap(
+          machineTarget(machine, purpose === "recovery" ? undefined : "guest"),
+          (target) => allocation(target, knownDisk, purpose)
         ),
       capacity: (machines) =>
         Effect.flatMap(heldBy(machines), runtime.capacity).pipe(

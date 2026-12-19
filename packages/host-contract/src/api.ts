@@ -272,6 +272,7 @@ export const HostHttp = ActionHttp.make(
       input: Schema.Struct({
         target: Ref,
         knownDisk: Schema.optionalKey(Size),
+        purpose: Schema.optionalKey(Schema.Literal("recovery")),
       }),
       success: Sizes,
     }),

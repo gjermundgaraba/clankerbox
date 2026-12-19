@@ -564,7 +564,7 @@ export const make = (
       const sizes = Option.getOrUndefined(
         yield* Effect.option(
           hosts.call(found.host, (api) =>
-            api.readSizes({ target: identityOf(found) })
+            api.readSizes({ target: identityOf(found), purpose: "recovery" })
           )
         )
       );
