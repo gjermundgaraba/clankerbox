@@ -5,6 +5,7 @@ import {
   ClankerboxError,
   clankerboxErrors,
   Invalid,
+  MachineRefusal,
   retryable,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Labels } from "@gjermundgaraba/clankerbox-sdk";
@@ -70,9 +71,35 @@ export const errorText = (error: {
   readonly message: string;
 }): string => `${error._tag}: ${error.message}`;
 
-const failText = (error: { readonly _tag: string; readonly message: string }) =>
+const machineChange = ({ action, id }: ClankerboxError) =>
+  [action?.replace(/Machine$/u, ""), id].join(" ").trim();
+
+export const refusalText = (error: MachineRefusal) =>
+  `${error._tag}: ${machineChange(error)} refused. Nothing queued. ${error.message}`;
+
+const failureText = (error: ClankerboxError) => {
+  const { _tag, action, message, operationId, requestId } = error;
+
+  if (requestId === undefined || action?.endsWith("Machine") !== true) {
+    return errorText(error);
+  }
+
+  if (operationId !== undefined && _tag !== "Busy") {
+    const accepted = `${_tag}: ${machineChange(error)} accepted`;
+
+    return _tag === "Unavailable"
+      ? `${accepted}: ${message}`
+      : `${accepted}, operation ${operationId} failed: ${message}`;
+  }
+
+  return _tag !== "Conflict" && Schema.is(MachineRefusal)(error)
+    ? refusalText(error)
+    : errorText(error);
+};
+
+const failText = (error: ClankerboxError) =>
   Effect.andThen(
-    Console.error(`clankerbox: ${errorText(error)}`),
+    Console.error(`clankerbox: ${failureText(error)}`),
     Effect.fail(new Exited({ code: 1 }))
   );
 
@@ -141,7 +168,7 @@ export const mutationFlags = {
   timeout: Flag.String("timeout").pipe(
     Flag.withMetavar("DURATION"),
     Flag.withDescription(
-      "Stop waiting after this long, for the reply and for the machine or build to rest together, such as 90s or 10m; unbounded by default. A request the control plane answered stays saved and still acts."
+      "Stop waiting after this long, for the reply and for the machine or build to rest together, such as 90s or 10m; unbounded by default. A timeout does not cancel an accepted operation."
     ),
     Flag.optional
   ),
