@@ -218,7 +218,8 @@ export const make = (
 
           if (cursor !== undefined && seen.has(cursor)) {
             return yield* new Unanswered({
-              message: `GET /sandboxes answered the page cursor ${cursor} twice, so its list has no end`,
+              message:
+                "GET /sandboxes repeated a page cursor, so its list has no end",
             });
           }
 

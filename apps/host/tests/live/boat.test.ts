@@ -674,6 +674,7 @@ describe.runIf(live)("boat, against the real account", () => {
 
         const resized = yield* runtime.sizes(ci);
 
+        expect(resized.restriction).toBeUndefined();
         yield* runtime.start(ci);
 
         const cold = yield* verifiedKey(ci);
