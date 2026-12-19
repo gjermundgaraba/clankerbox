@@ -1671,7 +1671,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const rested = yield* Effect.forEach([dev, other], (name) =>
           eventually(
             machine(name),
-            ({ unasked }) => unasked?.what === "stopped"
+            ({ unasked, state }) =>
+              unasked?.what === "stopped" && state !== "unknown"
           )
         );
 
