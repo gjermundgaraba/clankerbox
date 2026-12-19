@@ -112,7 +112,7 @@ const runningRead = {
   unexpectedState: failure,
 } as const;
 
-const placement = { untried: [], builder: {} };
+const placement = { builder: {} };
 
 const firstRead = (id: string) =>
   ({ ...runningRead, seen: "missing", id }) as const;

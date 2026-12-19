@@ -205,7 +205,6 @@ export interface CommandIdentity {
 }
 
 export interface Placement {
-  readonly untried: readonly string[];
   readonly builder?: Builder;
 }
 
@@ -225,7 +224,6 @@ export type Submission<
       readonly command: "create";
       readonly row: MachineRow;
       readonly read: Read;
-      readonly untried?: readonly string[];
     }
   | ({
       readonly name: string;

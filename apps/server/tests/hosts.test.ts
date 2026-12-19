@@ -4,6 +4,7 @@ import { layer } from "@effect/vitest";
 import { startHost } from "@gjermundgaraba/clankerbox-host/testing";
 import { readTimeout, version } from "@gjermundgaraba/clankerbox-sdk";
 import { exec } from "@gjermundgaraba/clankerbox-sdk/node";
+import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   Deferred,
@@ -454,10 +455,11 @@ layer(NodeServices.layer, { excludeTestServices: true })(
     );
 
     it.effect(
-      "refuses a base build before acceptance when more than one batch of candidates stays silent",
+      "refuses before acceptance across silent batches but skips them for base builds when draining",
       () =>
         Effect.gen(function* () {
           let starting = true;
+          let draining = false;
 
           const url = yield* tlsHost((_incoming, response) => {
             if (starting) {
@@ -465,14 +467,23 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             }
           });
 
+          const host = yield* startHost(yield* scratch);
+
+          const silent = Array.from({ length: 9 }, (_, i) => ({
+            id: `silent-${i}`,
+            url,
+            token: hostToken,
+            get draining() {
+              return draining;
+            },
+          }));
+
           const { url: server } = yield* running({
             hosts: [],
-            members: Array.from({ length: 9 }, (_, i) => ({
-              id: `silent-${i}`,
-              url,
-              token: hostToken,
-              draining: false,
-            })),
+            members: [
+              ...silent,
+              { id: host.id, url: host.url, token: hostToken, draining: false },
+            ],
           });
 
           const client = yield* clientOf(server, { noWait: true });
@@ -485,6 +496,10 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           expect(
             yield* Effect.flip(client.lookupRequest({ requestId }))
           ).toMatchObject({ _tag: "NotFound" });
+
+          draining = true;
+          const made = yield* client.createSnapshot({ ...web, requestId });
+          expect(made.status).toBe("building");
         }),
       30_000
     );

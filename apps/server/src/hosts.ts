@@ -101,7 +101,7 @@ export interface Interface {
   ) => Effect.Effect<Fresh, Unreachable>;
   readonly checkSizes: (
     sizes: Sizes,
-    remaining: readonly string[]
+    candidates: readonly Member[]
   ) => Stream.Stream<Reached>;
   readonly reachAll: Effect.Effect<readonly Reached[]>;
 }
@@ -390,17 +390,12 @@ export const make = (
       reachAll: Effect.forEach(members, (member) => reach(member), {
         concurrency: probeConcurrency,
       }),
-      checkSizes: (sizes, remaining) => {
-        const candidates = new Set(remaining);
-
-        return Stream.fromIterable(
-          members.filter((member) => candidates.has(member.id))
-        ).pipe(
+      checkSizes: (sizes, candidates) =>
+        Stream.fromIterable(candidates).pipe(
           Stream.mapEffect((member) => reach(member, sizes), {
             concurrency: probeConcurrency,
           })
-        );
-      },
+        ),
     } satisfies Interface;
   });
 

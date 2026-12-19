@@ -981,16 +981,8 @@ export const open = (
       next: MachineRow | "removed",
       afterCommit: AfterCommit
     ) => {
-      const held = placements.get(name);
-
-      if (held !== undefined) {
-        const remaining = stillNeeded(held, next);
-
-        afterCommit.push(() =>
-          remaining === undefined
-            ? placements.delete(name)
-            : placements.set(name, remaining)
-        );
+      if (placements.has(name) && !stillNeeded(next)) {
+        afterCommit.push(() => placements.delete(name));
       }
 
       const raw = currentCommand.get(name);
@@ -1569,11 +1561,7 @@ export const open = (
           }
 
           next = insert(submission.row, submission.read, definition);
-          const { untried } = submission;
-
-          if (untried !== undefined && untried.length > 0) {
-            commit.push(() => placements.set(name, { untried }));
-          }
+          commit.push(() => placements.set(name, {}));
         } else {
           const refuse = (error: MachineRefusal) => {
             const refusal = located(error, {

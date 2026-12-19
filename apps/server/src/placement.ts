@@ -4,13 +4,12 @@ import {
   readTimeout,
   replyTimeout,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Platform } from "@gjermundgaraba/clankerbox-sdk";
+import type { Platform, Sizes } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
-import { Duration, Effect, Option, Stream } from "effect";
+import { Array as Arr, Duration, Effect, Option, Result, Stream } from "effect";
 
-import type { Reached } from "./hosts.ts";
+import type { Interface as Hosts, Member } from "./hosts.ts";
 import type { MachineRow } from "./machine-chart.ts";
-import type { Placement } from "./store.ts";
 
 const placementTime = Duration.times(
   Duration.sum(readTimeout, replyTimeout),
@@ -28,54 +27,44 @@ export const beforeAdmission = <A, E>(search: Effect.Effect<A, E>) =>
       ),
   });
 
-export const after = (candidates: readonly string[], host: string) =>
-  candidates.slice(candidates.indexOf(host) + 1);
-
-export const stillNeeded = (
-  held: Placement,
-  next: MachineRow | "removed"
-): Placement | undefined => {
-  if (next === "removed") {
-    return;
-  }
-
-  if (next.state === "making.due") {
-    return {
-      ...held,
-      untried: after(held.untried, next.host),
-    };
-  }
-
-  const making = next.state === "making.sent" && next.handle === undefined;
-
-  const mayMove =
-    (next.state === "undoing.due" || next.state === "undoing.sent") &&
-    next.error?._tag === "Capacity" &&
-    held.untried.length > 0;
-
-  return making || mayMove ? held : undefined;
-};
+export const stillNeeded = (next: MachineRow | "removed") =>
+  next !== "removed" &&
+  (next.state === "making.due" ||
+    (next.state === "making.sent" && next.handle === undefined) ||
+    ((next.state === "undoing.due" || next.state === "undoing.sent") &&
+      next.error?._tag === "Capacity"));
 
 export const placeBase = Effect.fnUntraced(function* (
-  reached: Stream.Stream<Reached>,
-  base: string,
-  platform: Platform,
-  required?: string
+  hosts: Hosts,
+  sizes: Sizes,
+  {
+    name: base,
+    platform,
+    binding: required,
+  }: {
+    readonly name: string;
+    readonly platform: Platform;
+    readonly binding?: string;
+  },
+  members: readonly Member[] = hosts.members
 ) {
-  const reasons: string[] = [];
+  const [candidates, reasons] = Arr.partition(members, (member) =>
+    member.draining
+      ? Result.fail(`${member.id} is draining`)
+      : Result.succeed(member)
+  );
+
   let unanswered = false;
   let unsizable = false;
 
-  const chosen = yield* reached.pipe(
+  const chosen = yield* hosts.checkSizes(sizes, candidates).pipe(
     Stream.map(({ member, info, problem }) => {
       const binding =
         info && Object.hasOwn(info.baseSources, base)
           ? info.baseSources[base]
           : undefined;
 
-      if (member.draining) {
-        reasons.push(`${member.id} is draining`);
-      } else if (info === undefined) {
+      if (info === undefined) {
         unanswered ||= problem._tag !== "Incompatible";
         reasons.push(`${member.id}: ${problem.message}`);
       } else if (info.traits.platform !== platform) {
