@@ -689,7 +689,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  for (const id of [0, 0x63_62_78_7c]) {
+  for (const id of [0, 0x63_62_78_7d]) {
     it.effect(
       `a database with application ID ${id} is refused without erasing it`,
       () =>
@@ -1016,16 +1016,29 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a begin writes its row with the lease, and neither when it is refused, and a write that fails takes the lease back",
+    "a refused or rolled-back step takes neither the lease nor the hook attempt",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
+        const hooks = "api";
+        const beforeStop = { argv: ["cleanup"], timeoutSeconds: 5 } as const;
 
         const [taken, refused, after, none, broken, devs, others, thrown] =
           yield* withStore(stateDir, (store) =>
             Effect.gen(function* () {
               yield* store.insertMachine(row("dev"));
-              yield* store.insertMachine(row("other"));
+              yield* store.saveHooks({
+                name: hooks,
+                requestId: "hooks",
+                beforeStop,
+              });
+              yield* store.insertMachine(
+                row("other", {
+                  hooks,
+                  state: "made.observing",
+                  desired: "stopped",
+                })
+              );
 
               const first = yield* store.advance("machine", "dev", starting(2));
 
@@ -1043,7 +1056,7 @@ layer(NodeServices.layer)((it) => {
                 yield* Effect.flip(
                   store.advance("machine", "other", (given) => ({
                     next: { ...given, cpu: 0.5 },
-                    begin: operation("other"),
+                    begin: operation("other", { kind: "stop" }),
                     finish: false,
                   }))
                 ),
@@ -1073,6 +1086,19 @@ layer(NodeServices.layer)((it) => {
         );
         expect(others).toStrictEqual(Option.none());
         expect(thrown.message).toContain("a chart threw");
+
+        const hook = yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            const retry = yield* begun(
+              store,
+              operation("other", { kind: "stop" })
+            );
+
+            return yield* store.leaveHook(retry);
+          })
+        );
+
+        expect(hook).toStrictEqual(beforeStop);
       })
   );
 

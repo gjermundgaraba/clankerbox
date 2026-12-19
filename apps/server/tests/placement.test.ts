@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, layer } from "@effect/vitest";
 import {
@@ -9,6 +11,7 @@ import {
   retryable,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Client } from "@gjermundgaraba/clankerbox-sdk";
+import { read } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Effect, Duration, Schedule } from "effect";
 
 import {
@@ -35,8 +38,8 @@ const limited = (id: string, limit: number) => ({
   },
 });
 
-const progress = (read: ReturnType<Client.Interface["lookupRequest"]>) =>
-  read.pipe(
+const progress = (receipt: ReturnType<Client.Interface["lookupRequest"]>) =>
+  receipt.pipe(
     Effect.repeat({
       until: (op) => "transfer" in op,
       schedule: Schedule.spaced("100 millis").pipe(
@@ -360,7 +363,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "only definite capacity refusal can move a builder, and only to the same bound base on the same platform",
     () =>
       Effect.gen(function* () {
-        const { client, hosts } = yield* withClient({
+        const { client, hosts, dir } = yield* withClient({
           hosts: [
             { id: "a" },
             { id: "mac", as: "tart" },
@@ -379,7 +382,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const a = hosts[0]!;
         const b = hosts[3]!;
         a.fake.failNext("admit", new Capacity({ message: "no room" }));
-        yield* seed(client);
+        const file = path.join(dir, "ran");
+        yield* seed(client, {
+          ...web,
+          beforeSnapshot: {
+            script: `#!/bin/sh\ntest -n "$CBX_INPUT" && echo ready >>"${file}"\n`,
+          },
+          env: { CBX_INPUT: "private" },
+        });
+        expect(yield* read(file)).toBe("ready\n");
         expect(callsTo(b, "publish")).toHaveLength(1);
         expect(a.fake.machines.size).toBe(0);
         a.fake.failNext("admit", new Capacity({ message: "no room" }));

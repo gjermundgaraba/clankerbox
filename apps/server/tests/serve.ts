@@ -9,10 +9,7 @@ import { mkdir, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Console, Duration, Effect, FileSystem, Layer, Logger } from "effect";
 
 import { serverLayer } from "../src/composition/server.ts";
-import {
-  defaultFailedRowsLast,
-  defaultHookTimeoutSeconds,
-} from "../src/settings.ts";
+import { defaultFailedRowsLast } from "../src/settings.ts";
 
 const usage =
   "usage: serve.ts <run-dir>, with hosts in <run-dir>/hosts, each draining while <run-dir>/hosts/<id>.draining exists";
@@ -83,7 +80,7 @@ const clientFiles = (run: string, url: string) =>
       yield* write(path.join(run, "recipes", name, "setup.sh"), recipe);
       yield* write(
         path.join(run, "recipes", `${name}.yaml`),
-        `source: {type: base, platform: ${runtime === "tart" ? "macos" : "linux"}, name: ${base}}\ncpu: 2\nmemoryMiB: 4096\ndiskGiB: 80\nsetup: ${name}\n`
+        `source: {type: base, platform: ${runtime === "tart" ? "macos" : "linux"}, name: ${base}}\ncpu: 2\nmemoryMiB: 4096\ndiskGiB: 80\nbuild: {script: ${name}/setup.sh}\n`
       );
     }
 
@@ -109,7 +106,6 @@ const serve = Effect.gen(function* () {
     hosts,
     recheck: Duration.seconds(2),
     failedRowsLast: defaultFailedRowsLast,
-    hookTimeoutSeconds: defaultHookTimeoutSeconds,
   };
 
   return yield* Layer.launch(

@@ -49,7 +49,7 @@ const marked = (marker: string) => ({
   script: `#!/bin/sh\necho ${marker} >>"$CLANKERBOX_ROOT/marker"\n`,
 });
 
-const slowSetup = (dir: string) => {
+const slowScript = (dir: string) => {
   const runs = path.join(dir, "runs");
   const go = path.join(dir, "go");
 
@@ -62,12 +62,13 @@ const slowSetup = (dir: string) => {
   return { runs, go, script };
 };
 
-const inSetup = (
-  readOperation: ReturnType<Client.Interface["lookupRequest"]>
+const inScript = (
+  readOperation: ReturnType<Client.Interface["lookupRequest"]>,
+  step: "build" | "beforeSnapshot"
 ) =>
   readOperation.pipe(
     Effect.repeat({
-      until: (op) => "step" in op && op.step === "setup",
+      until: (op) => "step" in op && op.step === step,
       schedule: Schedule.spaced("100 millis").pipe(
         Schedule.upTo({ duration: Duration.seconds(12) })
       ),
@@ -83,7 +84,7 @@ const cleaned = (client: Client.Interface, id: string) =>
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "two requests race for the last slot, lose a reply and restart mid-setup without a second execution",
+    "two requests race for the last slot, lose a reply and restart mid-build without a second execution",
     () =>
       Effect.gen(function* () {
         const plan = yield* plane({
@@ -93,13 +94,26 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const host = firstHost(plan);
         const first = yield* plan.start();
         const client = yield* clientOf(first.url, { noWait: true });
-        const { runs, go, script } = slowSetup(plan.dir);
-        const build = { ...web, requestId: newRequestId(), setup: { script } };
+        const { runs, go, script } = slowScript(plan.dir);
+
+        const finish = {
+          script: `#!/bin/sh\ntest -n "$TOKEN" && echo finish >>"${runs}"\n`,
+        };
+
+        const build = {
+          ...web,
+          requestId: newRequestId(),
+          build: { script },
+          beforeSnapshot: finish,
+          env: { TOKEN: "private", EMPTY: "" },
+        };
 
         const explicit = {
           ...build,
           requestId: newRequestId(),
-          setup: { script, timeoutSeconds: 600 },
+          build: { script, timeoutSeconds: 600 },
+          beforeSnapshot: { ...finish, timeoutSeconds: 600 },
+          env: { EMPTY: "", TOKEN: "private" },
         };
 
         const transport = yield* HttpClient.HttpClient.pipe(
@@ -124,14 +138,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { id } = yield* client.createSnapshot(explicit);
         yield* Deferred.await(replied);
 
-        const receipt = yield* inSetup(
-          client.lookupRequest({ requestId: build.requestId })
+        const receipt = yield* inScript(
+          client.lookupRequest({ requestId: build.requestId }),
+          "build"
         );
 
         expect(receipt).toMatchObject({
           id,
           status: "building",
-          step: "setup",
+          step: "build",
         });
         yield* Fiber.interrupt(lost);
         yield* first.crash;
@@ -145,22 +160,26 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           })).id
         ).toBe(id);
 
+        expect(
+          yield* Effect.flip(
+            asking.createSnapshot({ ...explicit, requestId: build.requestId })
+          )
+        ).toMatchObject({ _tag: "Conflict" });
+
         for (const changed of [
-          { ...explicit, requestId: build.requestId },
-          {
-            ...build,
-            requestId: newRequestId(),
-            setup: { script: `${script}\n` },
-          },
-          {
-            ...build,
-            requestId: newRequestId(),
-            setup: { script, timeoutSeconds: 59 },
-          },
+          { build: { script: `${script}\n` } },
+          { build: { script, timeoutSeconds: 59 } },
+          { beforeSnapshot: marked("changed") },
+          { beforeSnapshot: { ...finish, timeoutSeconds: 59 } },
+          { env: { ...build.env, TOKEN: "changed" } },
         ]) {
-          expect(
-            (yield* Effect.flip(asking.createSnapshot(changed)))._tag
-          ).toBe("Conflict");
+          for (const requestId of [newRequestId(), build.requestId]) {
+            expect(
+              yield* Effect.flip(
+                asking.createSnapshot({ ...build, ...changed, requestId })
+              )
+            ).toMatchObject({ _tag: "Conflict" });
+          }
         }
 
         yield* write(go, "");
@@ -174,7 +193,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           expect(yield* asking.createSnapshot(recipe)).toStrictEqual(result);
         }
 
-        expect(yield* read(runs)).toBe("run\n");
+        expect(yield* read(runs)).toBe("run\nfinish\n");
         expect(callsTo(host, "create")).toHaveLength(1);
         expect(callsTo(host, "publish")).toHaveLength(1);
         expect(host.fake.machines.size).toBe(0);
@@ -236,7 +255,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a child gets its own identity and setup, never runs the parent's start hook, and stays private even by machine ID",
+    "a child gets its own identity and build, never runs the parent's start hook, and stays private even by machine ID",
     () =>
       Effect.gen(function* () {
         const { client, host, dir, store, url } = yield* withClient();
@@ -245,7 +264,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const identity = 'cat "$CLANKERBOX_ROOT/var/lib/clankerbox/machine-id"';
         yield* seed(client, {
           ...web,
-          setup: {
+          build: {
             script: [
               "#!/bin/sh",
               `${identity} >>"${runs}"`,
@@ -260,7 +279,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const op = yield* asking.createSnapshot({
           ...child,
-          setup: { script: `#!/bin/sh\n${identity} >>"${runs}"\n` },
+          build: { script: `#!/bin/sh\n${identity} >>"${runs}"\n` },
         });
 
         yield* saving.entered;
@@ -312,14 +331,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         const marker = (id: string) => path.join(host.fake.root(id)!, "marker");
-        yield* seed(client, { ...web, setup: marked("old") });
+        yield* seed(client, { ...web, build: marked("old") });
         const [old] = yield* store.copies;
         const asking = yield* clientOf(url, { noWait: true });
         const saving = host.fake.holdNext("publish");
 
         const replacement = yield* asking.createSnapshot({
           ...web,
-          setup: marked("new"),
+          build: marked("new"),
         });
 
         yield* saving.entered;
@@ -453,7 +472,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a child build can be joined offline; losing its setup report fails both requests without replay or replacement",
+    "a child build can be joined offline; losing its beforeSnapshot report fails both requests without replay or replacement",
     () =>
       Effect.gen(function* () {
         const plan = yield* plane({ recheck: Duration.millis(100) });
@@ -461,21 +480,23 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const first = yield* plan.start();
         yield* seed(yield* clientOf(first.url), {
           ...web,
-          setup: marked("old"),
+          build: marked("old"),
         });
         const asking = yield* clientOf(first.url, { noWait: true });
-        const { runs, go, script } = slowSetup(plan.dir);
+        const { runs, go, script } = slowScript(plan.dir);
 
         const recipe = {
           ...web,
           source: parent,
           requestId: newRequestId(),
-          setup: { script },
+          beforeSnapshot: { script },
         };
 
         const { id } = yield* asking.createSnapshot(recipe);
-        expect(yield* inSetup(asking.getOperation({ id }))).toMatchObject({
-          step: "setup",
+        expect(
+          yield* inScript(asking.getOperation({ id }), "beforeSnapshot")
+        ).toMatchObject({
+          step: "beforeSnapshot",
         });
         const [builder] = yield* first.store.machines;
 
@@ -502,7 +523,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
         expect(failed).toMatchObject({
           status: "failed",
-          step: "setup",
+          step: "beforeSnapshot",
           error: { _tag: "Internal" },
         });
         expect((yield* Effect.flip(client.createSnapshot(recipe))).id).toBe(id);
@@ -525,7 +546,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const first = yield* plan.start();
         yield* seed(yield* clientOf(first.url), {
           ...web,
-          setup: marked("old"),
+          build: marked("old"),
         });
         const asking = yield* clientOf(first.url, { noWait: true });
         const saving = host.fake.holdNext("publish");
@@ -565,7 +586,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "failed setup and save keep the old snapshot and keep scripts, output and raw provider errors out of logs, replies and storage",
+    "failed builds preserve the old disk and keep private inputs, output and provider errors out of logs, replies and storage",
     () =>
       Effect.gen(function* () {
         const logged: string[] = [];
@@ -574,41 +595,82 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           logged.push(line);
         });
 
-        const { client, host, stateDir, url, dir } = yield* withClient({
+        const { client, host, stateDir, url, dir, store } = yield* withClient({
           logger,
           runtime: { logger },
           recheck: Duration.millis(100),
         }).pipe(Effect.provideService(References.MinimumLogLevel, "All"));
 
-        const secret = "setup-secret-6f1c";
+        const secret = "build-secret-6f1c";
         const provider = "provider-secret-18ef";
         const output = "output-secret-932a";
+        const credential = "env-secret-ec05";
         const file = path.join(dir, "ran");
-        const script = `#!/bin/sh\nTOKEN=${secret}\necho "$0" >"${file}"\necho ${output} >&2\n`;
+
+        const env = {
+          script: credential,
+          HOME: "/not-home",
+          PATH: "/not-path",
+        };
+
+        const script = `#!/bin/sh\nset -eu\nTOKEN=${secret}\ntest -n "$script"\necho "$script"\necho ${output} >&2\n`;
         yield* seed(client, {
           ...web,
-          setup: { script: `${script}echo kept >"$CLANKERBOX_ROOT/marker"\n` },
+          env,
+          build: { script: `${script}echo kept >"$CLANKERBOX_ROOT/marker"\n` },
         });
         const asking = yield* clientOf(url, { noWait: true });
 
+        const removing = host.fake.holdNext("delete");
+
         const failed = yield* asking.createSnapshot({
           ...web,
-          setup: { script: `${script}exit 3\n` },
+          env,
+          build: { script: `${script}exit 3\n` },
+          beforeSnapshot: { script: `#!/bin/sh\necho too-late >"${file}"\n` },
         });
+
+        yield* removing.entered;
+        const [builder] = yield* store.machines;
+        expect(store.placement(builder!.name)?.builder).toBeUndefined();
+        yield* removing.release;
 
         const error = yield* Effect.flip(
           client.followOperation({ id: failed.id })
         );
 
         const ended = yield* cleaned(client, failed.id);
-        expect(ended).toMatchObject({ status: "failed", step: "setup" });
-        expect(ended.error).toMatchObject({
-          _tag: "ScriptFailed",
-          script: "setup",
+        expect(ended).toMatchObject({
+          status: "failed",
+          step: "build",
+          error: {
+            _tag: "ScriptFailed",
+            script: "build",
+            reason: { _tag: "exit", status: 3 },
+          },
         });
-        const scriptPath = (yield* read(file)).trim();
-        expect(scriptPath).toMatch(/\/dev\/shm\/clankerbox-setup\./u);
-        expect(yield* exists(scriptPath)).toBe(false);
+        expect(yield* exists(file)).toBe(false);
+
+        const slow = yield* asking.createSnapshot({
+          ...web,
+          env,
+          build: { script, timeoutSeconds: 30 },
+          beforeSnapshot: {
+            script: `${script}exec /bin/sleep 60\n`,
+            timeoutSeconds: 1,
+          },
+        });
+
+        const timeout = yield* cleaned(client, slow.id);
+        expect(timeout).toMatchObject({
+          status: "failed",
+          step: "beforeSnapshot",
+          error: {
+            _tag: "ScriptFailed",
+            script: "beforeSnapshot",
+            reason: { _tag: "deadline", timeoutSeconds: 1 },
+          },
+        });
         host.fake.failNext("exec", new Internal({ message: provider }));
         const interrupted = yield* asking.createSnapshot(web);
         const unconfirmed = yield* cleaned(client, interrupted.id);
@@ -619,10 +681,29 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
         host.fake.failNext("publish", new Internal({ message: provider }));
         const save = yield* Effect.flip(client.createSnapshot(web));
-        const { machine: made } = yield* client.createMachine(request);
+        const hooks = "web";
+        yield* client.saveHooks({
+          name: hooks,
+          beforeStop: {
+            argv: ["/bin/sh", "-ec", 'echo "$CBX_LEAVE" >&2; exit 1'],
+            timeoutSeconds: 5,
+          },
+        });
+
+        const { machine: made } = yield* client.createMachine({
+          ...request,
+          hooks,
+        });
+
         expect(yield* read(path.join(host.fake.root(made.id)!, "marker"))).toBe(
           "kept\n"
         );
+
+        const stopped = yield* client.stopMachine({
+          id: made.id,
+          env: { CBX_LEAVE: credential },
+        });
+
         const files = yield* readDirectory(stateDir);
 
         const texts = yield* Effect.forEach(files, (fileName) =>
@@ -639,12 +720,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           texts,
           error,
           ended,
+          timeout,
+          stopped,
           unconfirmed,
           save,
           yield* client.listSnapshots(),
         ]);
 
-        for (const value of [secret, output, provider]) {
+        for (const value of [secret, output, provider, credential]) {
           expect(visible).not.toContain(value);
         }
       })

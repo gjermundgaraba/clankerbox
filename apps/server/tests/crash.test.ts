@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import type { Report } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
@@ -6,7 +8,8 @@ import {
   Internal,
   retryable,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { DateTime, Duration, Effect, Option, Schedule } from "effect";
+import { read } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { DateTime, Duration, Effect, Latch, Option, Schedule } from "effect";
 import { expect, vi } from "vite-plus/test";
 
 import { machineChart } from "../src/machine-chart.ts";
@@ -17,7 +20,9 @@ import {
   at,
   callsTo,
   clientOf,
+  createHooked,
   eventually,
+  leaveHook,
   pause,
   plane,
   request,
@@ -84,7 +89,7 @@ const unsent = (
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "restart preserves guest refusals on start and setup receipts without private builder details",
+    "restart preserves guest refusals on start and build receipts without private builder details",
     () =>
       Effect.gen(function* () {
         const { planned, client, restart } = yield* killedPlane();
@@ -120,26 +125,26 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(retryable(start)).toBe(false);
         refuse(
           new GuestUnavailable({ reason: "identity", id: "private-builder" }),
-          { buildStep: "setup" }
+          { buildStep: "build" }
         );
         yield* Effect.flip(
           client.createSnapshot({
             ...web,
-            requestId: "setup",
-            setup: { script: "exit 0" },
+            requestId: "build",
+            build: { script: "exit 0" },
           })
         );
 
         const { client: back } = yield* restart;
         const command = yield* back.lookupRequest({ requestId: "start" });
-        const build = yield* back.lookupRequest({ requestId: "setup" });
+        const build = yield* back.lookupRequest({ requestId: "build" });
 
         expect(command).toMatchObject({
           status: "failed",
           command: "start",
           error: new GuestUnavailable({ reason: "version" }),
         });
-        expect(build).toMatchObject({ status: "failed", step: "setup" });
+        expect(build).toMatchObject({ status: "failed", step: "build" });
         expect("error" in build && build.error).toStrictEqual(
           new GuestUnavailable({ reason: "identity" })
         );
@@ -299,7 +304,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* second.client.deleteMachine({ id: dev, requestId })
         ).toStrictEqual(result);
 
-        expect(fake.calls).toStrictEqual([`exec ${dev}`, `delete ${dev}`]);
+        expect(fake.calls).toStrictEqual([`delete ${dev}`]);
         expect(fake.machines.size).toBe(0);
       })
   );
@@ -395,30 +400,42 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a step recorded but never sent when the control plane died is sent by the next",
+    "an unsent stop survives a restart, but replay cannot restore its private environment",
     () =>
       Effect.gen(function* () {
-        const { client, first, fake, planned, restart } = yield* killedPlane();
-        const [host] = planned.hosts;
+        const { client, asking, first, fake, planned, restart } =
+          yield* killedPlane();
 
-        const {
-          machine: { id: dev },
-        } = yield* client.createMachine(request);
+        const host = planned.hosts[0]!;
+        const file = path.join(planned.dir, "leave");
 
-        fake.calls.length = 0;
-
-        yield* applying(first.store, dev, {
-          type: "ask",
-          desired: "stopped",
+        const id = yield* createHooked(client, {
+          name: "web",
+          beforeStop: leaveHook(file, "stop"),
         });
-        yield* unsent(first.store, host!.operations.boot, dev, "running");
+
+        const gate = yield* Latch.make();
+        const { wait } = host.operations;
+        vi.spyOn(host.operations, "wait").mockImplementation((op) =>
+          Effect.andThen(gate.await, wait(op))
+        );
+        const input = { id, requestId: "stop", env: { CBX_LEAVE: "private" } };
+        const pending = yield* asking.stopMachine(input);
+        yield* eventually(
+          first.store.operationOn("machine", id),
+          Option.isSome
+        );
 
         const second = yield* restart;
+        const back = yield* clientOf(second.url, { noWait: true });
+        expect(yield* back.stopMachine(input)).toMatchObject({
+          id: pending.id,
+        });
+        yield* gate.open;
 
-        yield* second.rests(dev);
-
-        expect(fake.calls).toStrictEqual([`exec ${dev}`, `stop ${dev}`]);
-        expect(fake.machines.get(dev)?.state).toBe("stopped");
+        yield* second.rests(id);
+        expect(yield* read(file)).toBe("stop:\n");
+        expect(fake.machines.get(id)?.state).toBe("stopped");
       })
   );
 
@@ -629,10 +646,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           .spyOn(host.operations, "wait")
           .mockReturnValue(Effect.never);
 
-        const lost = yield* asking.createSnapshot({
-          ...web,
-          setup: { script: "exit 0" },
-        });
+        const lost = yield* Effect.forEach(
+          [
+            { name: "install", build: { script: "exit 0" } },
+            { name: "finish", beforeSnapshot: { script: "exit 0" } },
+            { name: "private", env: { TOKEN: "private" } },
+          ],
+          (input) => asking.createSnapshot({ ...web, ...input })
+        );
 
         const resumable = yield* asking.createSnapshot({
           ...web,
@@ -647,7 +668,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const client = yield* clientOf(second.url);
 
         for (const { id, status } of [
-          { id: lost.id, status: "failed" },
+          ...lost.map((op) => ({ id: op.id, status: "failed" })),
           { id: resumable.id, status: "published" },
         ]) {
           const done = yield* eventually(
@@ -755,34 +776,59 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect("a stop its host lost to a restart runs again", () =>
-    Effect.gen(function* () {
-      const served = yield* running({ recheck: Duration.millis(100) });
-      const asking = yield* clientOf(served.url, { noWait: true });
-      const client = yield* clientOf(served.url);
-      const [host] = served.hosts;
-      yield* seed(client);
+  it.effect(
+    "a lost stop report followed by missing then running retries only the VM stop; a later wake gets its own hook",
+    () =>
+      Effect.gen(function* () {
+        const served = yield* running({ recheck: Duration.millis(100) });
+        const asking = yield* clientOf(served.url, { noWait: true });
+        const client = yield* clientOf(served.url);
+        const host = served.hosts[0]!;
+        yield* seed(client);
+        const file = path.join(served.dir, "leave");
 
-      const {
-        machine: { id: dev },
-      } = yield* client.createMachine(request);
+        const id = yield* createHooked(client, {
+          name: "web",
+          beforeStop: leaveHook(file, "stop"),
+        });
 
-      const stopping = host!.fake.holdNext("stop");
+        const vm = host.fake.machines.get(id)!;
+        const stopping = host.fake.holdNext("stop");
+        const input = { id, requestId: "stop", env: { CBX_LEAVE: "private" } };
+        const op = yield* asking.stopMachine(input);
+        yield* stopping.entered;
 
-      yield* asking.stopMachine({ id: dev });
-      yield* stopping.entered;
-      yield* restartedHost(host!);
+        vm.state = "missing";
+        yield* restartedHost(host);
 
-      const stopped = yield* eventually(
-        client.getMachine({ id: dev }),
-        ({ state, phase }) => state === "stopped" && phase === "settled"
-      );
+        const failed = yield* eventually(
+          client.getOperation({ id: op.id }),
+          ({ status }) => status === "failed"
+        );
 
-      expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
-      expect(
-        host!.fake.calls.filter((call) => call === `stop ${dev}`)
-      ).toHaveLength(2);
-    })
+        expect(failed).toMatchObject({ machine: { phase: "lost" } });
+        expect(yield* Effect.flip(client.stopMachine(input))).toMatchObject({
+          _tag: "Missing",
+        });
+
+        const stopped = eventually(
+          client.getMachine({ id }),
+          ({ state, phase }) => state === "stopped" && phase === "settled"
+        );
+
+        vm.state = "running";
+        expect(at(yield* stopped)).toStrictEqual([
+          "stopped",
+          "stopped",
+          "settled",
+        ]);
+        expect(counted(host.fake.calls, `stop ${id}`)).toBe(2);
+        expect(yield* read(file)).toBe("stop:env\n");
+
+        vm.state = "running";
+        yield* stopped;
+        expect(yield* read(file)).toBe("stop:env\nstop:\n");
+      })
   );
 
   it.effect(

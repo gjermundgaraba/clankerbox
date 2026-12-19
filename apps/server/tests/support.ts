@@ -12,6 +12,7 @@ import type {
 import { Client, version } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   SnapshotRequest,
+  Hooks,
   Internal,
   Invalid,
   Machine,
@@ -42,10 +43,7 @@ import type { Member } from "../src/hosts.ts";
 import { machineChart } from "../src/machine-chart.ts";
 import type { MachineEvent } from "../src/machine-chart.ts";
 import * as Machines from "../src/machines.ts";
-import {
-  defaultFailedRowsLast,
-  defaultHookTimeoutSeconds,
-} from "../src/settings.ts";
+import { defaultFailedRowsLast } from "../src/settings.ts";
 import type { ServerSettings } from "../src/settings.ts";
 import { Store } from "../src/store.ts";
 import type {
@@ -77,6 +75,28 @@ export const web: SnapshotRequest = {
 };
 
 export const request = { snapshot: web.name, ...standard };
+
+export const leaveHook = (file: string, action: string) =>
+  ({
+    argv: [
+      "/bin/sh",
+      "-ec",
+      'if [ -n "$CBX_LEAVE" ]; then echo "$0:env"; else echo "$0:"; fi >>"$1"',
+      action,
+      file,
+    ],
+    timeoutSeconds: 30,
+  }) as const;
+
+export const createHooked = Effect.fnUntraced(function* (
+  client: Client.Interface,
+  hooks: Hooks
+) {
+  yield* client.saveHooks(hooks);
+
+  return (yield* client.createMachine({ ...request, hooks: hooks.name }))
+    .machine.id;
+});
 
 export const seed = Effect.fnUntraced(function* (
   client: Client.Interface,
@@ -177,7 +197,6 @@ export const plane = (options?: {
   readonly draining?: readonly string[];
   readonly recheck?: Duration.Duration;
   readonly failedRowsLast?: Duration.Duration;
-  readonly hookTimeoutSeconds?: number;
   readonly runtime?: Parameters<typeof startHost>[1];
   readonly logger?: Logger.Logger<unknown, unknown>;
   readonly members?: readonly Member[];
@@ -220,8 +239,6 @@ export const plane = (options?: {
       ],
       recheck: options?.recheck ?? quiet,
       failedRowsLast: options?.failedRowsLast ?? defaultFailedRowsLast,
-      hookTimeoutSeconds:
-        options?.hookTimeoutSeconds ?? defaultHookTimeoutSeconds,
     };
 
     const plan: Plane = {

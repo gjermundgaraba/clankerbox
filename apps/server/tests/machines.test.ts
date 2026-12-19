@@ -5,8 +5,12 @@ import type { MachineState } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { Capacity, Internal, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
-import type { Machine, Setup } from "@gjermundgaraba/clankerbox-sdk";
-import { read, scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import type { BuildScript, Machine } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  exists,
+  read,
+  scratch,
+} from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { testTls } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import { Duration, Effect, Fiber, Option, Result } from "effect";
 import { expect } from "vite-plus/test";
@@ -15,7 +19,9 @@ import { standard, doubled } from "./resources.ts";
 import {
   at,
   clientOf,
+  createHooked,
   eventually,
+  leaveHook,
   pause,
   request,
   seed,
@@ -31,30 +37,10 @@ const installsStart = {
     'mkdir -p "$CLANKERBOX_ROOT/etc/clankerbox"',
     'printf "#!/bin/sh\\necho start >>\\"\\$CLANKERBOX_ROOT/starts\\"\\n" >"$CLANKERBOX_ROOT/etc/clankerbox/start"',
     'chmod 755 "$CLANKERBOX_ROOT/etc/clankerbox/start"',
-    'echo setup >>"$CLANKERBOX_ROOT/setups"',
+    'echo build >>"$CLANKERBOX_ROOT/builds"',
   ].join("\n"),
   timeoutSeconds: 30,
 };
-
-const leftIn = (dir: string) => path.join(dir, "left");
-
-const installsLeaveHooks = (dir: string, then = "") => ({
-  script: [
-    "#!/bin/sh",
-    'mkdir -p "$CLANKERBOX_ROOT/etc/clankerbox"',
-    ...["stop", "delete"].flatMap((hook) => [
-      `printf '#!/bin/sh\\necho %s >>"%s"\\n${then}\\n' ${hook} "${leftIn(dir)}" >"$CLANKERBOX_ROOT/etc/clankerbox/${hook}"`,
-      `chmod 755 "$CLANKERBOX_ROOT/etc/clankerbox/${hook}"`,
-    ]),
-  ].join("\n"),
-  timeoutSeconds: 30,
-});
-
-const hooksRun = (dir: string) =>
-  Effect.map(
-    Effect.orElseSucceed(read(leftIn(dir)), () => ""),
-    (text) => text.split("\n").filter((line) => line !== "")
-  );
 
 const sizesOf = (machine: {
   readonly cpu: number;
@@ -70,10 +56,10 @@ const refusal = (machine: Pick<Machine, "phase" | "error">) => [
 ];
 
 const served = ({
-  setup,
+  build,
   ...options
 }: NonNullable<Parameters<typeof withClient>[0]> & {
-  readonly setup?: Setup;
+  readonly build?: BuildScript;
 } = {}) =>
   Effect.gen(function* () {
     const plane = yield* withClient(options);
@@ -87,7 +73,7 @@ const served = ({
         name: "ubuntu",
         platform: options.hosts?.[0]?.as === "tart" ? "macos" : "linux",
       },
-      ...(setup === undefined ? {} : { setup }),
+      ...(build === undefined ? {} : { build }),
     });
     host.fake.calls.length = 0;
     host.fake.activations.length = 0;
@@ -165,10 +151,10 @@ const lostResize = Effect.gen(function* () {
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "a create from a snapshot runs no setup, then preparation, and answers once the machine runs as asked",
+    "a create from a snapshot runs no build, then preparation, and answers once the machine runs as asked",
     () =>
       Effect.gen(function* () {
-        const { client, fake } = yield* served({ setup: installsStart });
+        const { client, fake } = yield* served({ build: installsStart });
 
         const { machine: made } = yield* client.createMachine(request);
 
@@ -186,90 +172,114 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           yield* read(path.join(root, "var/lib/clankerbox/machine-id"))
         ).toBe(`${made.id}\n`);
         expect(yield* read(path.join(root, "starts"))).toBe("start\n");
-        expect(yield* read(path.join(root, "setups"))).toBe("setup\n");
+        expect(yield* read(path.join(root, "builds"))).toBe("build\n");
       })
   );
-
-  for (const as of ["smolvm", "tart"] as const) {
-    it.effect(
-      `a ${as} machine runs its guest's hook before each stop and delete, and a snapshot builder runs none`,
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-
-          const { client } = yield* served({
-            setup: installsLeaveHooks(dir),
-            hosts: [{ id: as, as }],
-          });
-
-          const afterBuild = yield* hooksRun(dir);
-
-          const {
-            machine: { id: dev },
-          } = yield* client.createMachine(request);
-
-          yield* client.stopMachine({ id: dev });
-          yield* client.startMachine({ id: dev });
-          yield* client.deleteMachine({ id: dev });
-
-          expect(afterBuild).toStrictEqual([]);
-          expect(yield* hooksRun(dir)).toStrictEqual(["stop", "delete"]);
-        })
-    );
-  }
 
   it.effect(
-    "a guest's hook is cut short at the control plane's hookTimeout, and its stop goes on",
+    "a running resize and delete use each boot's selection, never the disk's leave scripts",
     () =>
       Effect.gen(function* () {
-        const dir = yield* scratch;
+        const file = path.join(yield* scratch, "leave");
 
-        const { client, fake } = yield* served({
-          setup: installsLeaveHooks(dir, "exec sleep 60"),
-          hookTimeoutSeconds: 1,
+        const { client } = yield* served({
+          build: {
+            script: [
+              "#!/bin/sh",
+              'mkdir -p "$CLANKERBOX_ROOT/etc/clankerbox"',
+              'cd "$CLANKERBOX_ROOT/etc/clankerbox"',
+              `printf '#!/bin/sh\\necho disk >>"%s"\\n' "${file}" >stop`,
+              "cp stop delete",
+              "chmod 755 stop delete",
+            ].join("\n"),
+          },
         });
 
-        const {
-          machine: { id: dev },
-        } = yield* client.createMachine(request);
+        const id = yield* createHooked(client, {
+          name: "web",
+          beforeStop: leaveHook(file, "first"),
+          beforeDelete: leaveHook(file, "old"),
+        });
 
-        const { machine: stopped } = yield* client.stopMachine({ id: dev });
+        yield* client.saveHooks({
+          name: "web",
+          beforeStop: leaveHook(file, "later"),
+          beforeDelete: leaveHook(file, "second"),
+        });
+        yield* client.resizeMachine({
+          id,
+          ...doubled,
+          env: { CBX_LEAVE: "resize" },
+        });
+        yield* client.deleteMachine({ id, env: { CBX_LEAVE: "delete" } });
 
-        expect(stopped).toMatchObject({ state: "stopped", phase: "settled" });
-        expect(fake.machines.get(dev)?.state).toBe("stopped");
-        expect(yield* hooksRun(dir)).toStrictEqual(["stop"]);
+        const { machine: plain } = yield* client.createMachine(request);
+        yield* client.stopMachine({ id: plain.id });
+
+        expect(yield* read(file)).toBe("first:env\nsecond:env\n");
       })
   );
 
-  for (const [hook, expected] of [
-    ["new-identity", []],
-    ["start", ["delete"]],
-  ] as const) {
-    it.effect(
-      `undo after a failed ${hook} hook ${expected.length === 0 ? "skips" : "runs"} the delete hook`,
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const file = `$CLANKERBOX_ROOT/etc/clankerbox/${hook}`;
+  it.effect(
+    "a hook's own deadline lets stop finish; a stopped machine runs nothing on resize or delete",
+    () =>
+      Effect.gen(function* () {
+        const { client, fake, dir } = yield* served({
+          hosts: [{ id: "mac", as: "tart" }],
+        });
 
-          const { client, row } = yield* served({
-            setup: {
-              script: [
-                installsLeaveHooks(dir).script,
-                `printf '#!/bin/sh\\nexit 1\\n' >"${file}"`,
-                `chmod 755 "${file}"`,
-              ].join("\n"),
-            },
-          });
+        const file = path.join(dir, "leave");
 
-          const dev = failedId(
-            yield* Effect.flip(client.createMachine(request))
-          );
+        const id = yield* createHooked(client, {
+          name: "slow",
+          beforeStop: {
+            argv: ["/bin/sh", "-ec", 'echo stop >>"$0"; exec sleep 60', file],
+            timeoutSeconds: 1,
+          },
+          beforeDelete: leaveHook(file, "delete"),
+        });
 
-          yield* eventually(row(dev), ({ state }) => state === "undone");
+        const { machine: stopped } = yield* client.stopMachine({ id });
 
-          expect(yield* hooksRun(dir)).toStrictEqual(expected);
-        })
+        expect(stopped).toMatchObject({ state: "stopped", phase: "settled" });
+        expect(fake.machines.get(id)?.state).toBe("stopped");
+        yield* client.resizeMachine({ id, ...doubled });
+        yield* client.deleteMachine({ id });
+        expect(yield* read(file)).toBe("stop\n");
+      })
+  );
+
+  for (const hook of ["new-identity", "start"]) {
+    it.effect(`undo after a failed ${hook} hook skips beforeDelete`, () =>
+      Effect.gen(function* () {
+        const file = `$CLANKERBOX_ROOT/etc/clankerbox/${hook}`;
+
+        const { client, row, dir } = yield* served({
+          build: {
+            script: [
+              "#!/bin/sh",
+              'mkdir -p "$CLANKERBOX_ROOT/etc/clankerbox"',
+              `printf '#!/bin/sh\\nexit 1\\n' >"${file}"`,
+              `chmod 755 "${file}"`,
+            ].join("\n"),
+          },
+        });
+
+        const left = path.join(dir, "deleted");
+        const hooks = "web";
+        yield* client.saveHooks({
+          name: hooks,
+          beforeDelete: leaveHook(left, "delete"),
+        });
+
+        const dev = failedId(
+          yield* Effect.flip(client.createMachine({ ...request, hooks }))
+        );
+
+        yield* eventually(row(dev), ({ state }) => state === "undone");
+
+        expect(yield* exists(left)).toBe(false);
+      })
     );
   }
 
@@ -277,7 +287,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a start of a machine that already runs prepares it again, admitting nothing",
     () =>
       Effect.gen(function* () {
-        const { client, fake } = yield* served({ setup: installsStart });
+        const { client, fake } = yield* served({ build: installsStart });
 
         const {
           machine: { id: dev },
@@ -297,7 +307,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
   it.effect("a stopped machine runs its start hook again before deletion", () =>
     Effect.gen(function* () {
-      const { client, fake, rows } = yield* served({ setup: installsStart });
+      const { client, fake, rows } = yield* served({ build: installsStart });
 
       const {
         machine: { id: dev },
@@ -486,39 +496,65 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a stop sent while the runtime can't read the machine waits, sending nothing, and the first recheck that reads it stops it",
+    "a stop waits for a readable machine, keeping only the accepted environment",
     () =>
       Effect.gen(function* () {
-        const { client, fake, machine } = yield* served({
+        const { client, fake, machine, dir } = yield* served({
           recheck: Duration.millis(200),
         });
 
-        const {
-          machine: { id: dev },
-        } = yield* client.createMachine(request);
+        const file = path.join(dir, "leave");
+
+        const dev = yield* createHooked(client, {
+          name: "web",
+          beforeStop: leaveHook(file, "stop"),
+        });
 
         unready(fake, dev);
         fake.calls.length = 0;
 
-        const stop = yield* Effect.forkChild(client.stopMachine({ id: dev }));
+        const input = {
+          id: dev,
+          requestId: "stop",
+          env: { CBX_LEAVE: "accepted", EMPTY: "" },
+        };
+
+        const stop = yield* Effect.forkChild(client.stopMachine(input));
 
         const unread = yield* eventually(
           machine(dev),
           ({ phase, desired }) => phase === "waiting" && desired === "stopped"
         );
 
-        yield* Effect.sleep(Duration.millis(300));
+        expect(
+          yield* Effect.flip(
+            client.stopMachine({
+              ...input,
+              env: { CBX_LEAVE: "changed", EMPTY: "" },
+            })
+          )
+        ).toMatchObject({ _tag: "Conflict" });
 
         const whileUnread = [...fake.calls];
 
         turned(fake, dev, "running");
 
-        const { machine: stopped } = yield* Fiber.join(stop);
+        const result = yield* Fiber.join(stop);
+        expect(
+          yield* client.stopMachine({
+            ...input,
+            env: { EMPTY: "", CBX_LEAVE: "accepted" },
+          })
+        ).toStrictEqual(result);
 
         expect(at(unread)).toStrictEqual(["unknown", "stopped", "waiting"]);
         expect(whileUnread).toStrictEqual([]);
-        expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
-        expect(fake.calls).toStrictEqual([`exec ${dev}`, `stop ${dev}`]);
+        expect(at(result.machine)).toStrictEqual([
+          "stopped",
+          "stopped",
+          "settled",
+        ]);
+        expect(yield* read(file)).toBe("stop:env\n");
       })
   );
 
@@ -527,7 +563,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { asking, fake, machine, rests } = yield* served({
-          setup: installsStart,
+          build: installsStart,
           recheck: Duration.millis(200),
         });
 
@@ -1472,19 +1508,22 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a delete that fails answers the failure, and runs once more at each recheck, not before, until it succeeds",
+    "a failed delete retries at each recheck until it succeeds without rerunning beforeDelete",
     () =>
       Effect.gen(function* () {
-        const { client, fake, rows } = yield* served({
+        const { client, fake, rows, dir } = yield* served({
           recheck: Duration.millis(400),
         });
 
         const deletes = () =>
           fake.calls.filter((call) => call.startsWith("delete"));
 
-        const {
-          machine: { id: dev },
-        } = yield* client.createMachine(request);
+        const file = path.join(dir, "leave");
+
+        const dev = yield* createHooked(client, {
+          name: "web",
+          beforeDelete: leaveHook(file, "delete"),
+        });
 
         fake.failNext("delete", new Internal({ message: "EBUSY" }));
         fake.failNext("delete", new Internal({ message: "EBUSY" }));
@@ -1508,6 +1547,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "EBUSY",
         ]);
         expect(beforeRecheck).toStrictEqual([`delete ${dev}`]);
+        expect(yield* read(file)).toBe("delete:\n");
         expect(deletes()).toStrictEqual([
           `delete ${dev}`,
           `delete ${dev}`,
