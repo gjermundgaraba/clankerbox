@@ -270,8 +270,7 @@ A pass covers this scope, and only it:
   `hostKeepsTombstone` set for good, whatever its search found, and a host
   restart keeps it, as it lies on disk. `AdapterTombstoneSweep` deletes the VM
   at any moment while `hostKeepsTombstone` is set, with or without the control
-  plane, and a make of a tombstoned instance fails with nothing made. A
-  tombstone's day, its file and a restored control plane's make of it again
+  plane, and a make of a tombstoned instance fails with nothing made. Persistence across an empty sweep and restart and a restored control plane's make of it again
   rest on `apps/host/tests/platform/tombstones.test.ts` and the runtime
   contract's late-landing case; a wiped or second store, which keeps no
   tombstone, on `apps/server/tests/fleet.test.ts`.
@@ -300,8 +299,8 @@ A pass says nothing of these, which rest on tests or on nothing:
   publication, resize, placement and a move on `Capacity`,
   a host of another release or contract, and every other machine's loop are
   out.
-- **No wall clock.** The two minutes a wait reads on before `Unavailable`, a command's seven days, a failed
-  row's day and a tombstone's day are out: the model's faults end,
+- **No wall clock.** The two minutes a wait reads on before `Unavailable`, a command's seven days and a failed
+  row's day are out: the model's faults end,
   and only the configs with `AllAnswered` check that every request gets an
   answer.
 - **No partition or lost delivery alongside drift or late make.**
@@ -338,7 +337,7 @@ Each model part stands for this code:
 | `Crash`, `Revive`                | a new process: the database stays, private inputs go; `machines.ts` start-up     |
 | `Drift`                          | a provider stopping a machine unasked; the fake runtime's `drift` hook     |
 | `LandLate`                       | a provider making a machine whose answer was lost; the fake's `landLate` hook |
-| `hostKeepsTombstone`, `AdapterTombstoneSweep` | boat's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/boat/tombstones.ts` `bury`, `refuse` and its sweep |
+| `hostKeepsTombstone`, `AdapterTombstoneSweep` | boat's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/boat/tombstones.ts` and the permanent keys in `apps/host/src/platform/boat/claims.ts` |
 | `Outcome`, `Complete` | `commands.ts` `outcomeOf` and `platform/sqlite.ts` `complete` |
 | `Answer` | `packages/sdk/src/client.ts` `follow`, `finished` |
 
