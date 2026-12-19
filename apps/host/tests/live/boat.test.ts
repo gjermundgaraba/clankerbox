@@ -473,9 +473,19 @@ describe.runIf(live)("boat, against the real account", () => {
         );
         expect(gone).toBeUndefined();
 
-        yield* stopped(consumer.id);
+        const edit = (answer: SshKey, word: "old" | "new") =>
+          ssh(
+            answer,
+            `echo ${word} > "$HOME/${b}" && touch -d @1700000000 "$HOME/${b}" && stat -c '%s:%Y' "$HOME/${b}"`
+          );
 
-        const stoppedAt = Date.now();
+        const original = yield* edit(
+          yield* boat.sshKey(consumer.id, identity.publicKey),
+          "old"
+        );
+
+        expect(original.trim()).toBe("4:1700000000");
+        yield* stopped(consumer.id);
 
         yield* boat.remove(first.id);
         yield* boat.remove(first.id);
@@ -489,18 +499,17 @@ describe.runIf(live)("boat, against the real account", () => {
 
         const newKey = yield* Effect.flatMap(boat.resume(consumer.id), () =>
           until(consumer.id, running)
-        ).pipe(
-          Effect.andThen(boat.sshKey(consumer.id, identity.publicKey)),
-          Effect.tap(() => stopped(consumer.id))
-        );
+        ).pipe(Effect.andThen(boat.sshKey(consumer.id, identity.publicKey)));
 
-        yield* Effect.sleep(
-          Duration.millis(
-            Math.max(0, 11 * 60 * 1000 - (Date.now() - stoppedAt))
-          )
-        );
+        expect(yield* edit(newKey, "new")).toBe(original);
+        yield* stopped(consumer.id);
+
+        yield* Effect.sleep(Duration.minutes(11));
 
         const cold = yield* resumed(consumer.id);
+
+        expect(cold.answer).toBe("started");
+        expect((yield* ssh(cold.key, `cat "$HOME/${b}"`)).trim()).toBe("new");
 
         yield* finding(
           `a plain resume 11 minutes after a stop answered ${cold.answer}, spent ${cold.spent} start, ${cold.key.hostKey === newKey.hostKey ? "the same" : "a new"} host key and ${Boat.endpointOf(cold.key)?.host === Boat.endpointOf(newKey)?.host ? "the same" : "a new"} address`

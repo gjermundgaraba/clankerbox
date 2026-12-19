@@ -19,6 +19,9 @@ const Labels = Schema.Record(Schema.String, Schema.String);
 export const Sandbox = Schema.Struct({
   id: Schema.String,
   state: Schema.String,
+  stop: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ status: Schema.String }))
+  ),
   type: Schema.optionalKey(Schema.String),
   labels: Schema.optionalKey(Labels),
   dataExpiredAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -96,7 +99,12 @@ export interface Body {
   readonly environment?: string | undefined;
 }
 
-const sealed = { noEnv: true, monitoring: false, ttlSeconds: null };
+const sealed = {
+  noEnv: true,
+  monitoring: false,
+  ttlSeconds: null,
+  requireDiskRetention: true,
+};
 
 const keyed = (path: string, body: Body, idempotencyKey: string) =>
   HttpClientRequest.post(path).pipe(
@@ -212,7 +220,10 @@ export const make = (
         Effect.asVoid(
           done(
             HttpClientRequest.post(`/sandboxes/${id}/stop`).pipe(
-              HttpClientRequest.bodyJsonUnsafe({})
+              HttpClientRequest.bodyJsonUnsafe({
+                requireDiskRetention: true,
+                exact: true,
+              })
             ),
             Schema.Unknown
           )

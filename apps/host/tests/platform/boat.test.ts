@@ -141,6 +141,13 @@ const keyOf = (instance: string) => `cbx-boat-${instance}`;
 const posts = (boat: FakeBoat, route: string) =>
   boat.calls.filter((line) => line.startsWith(`POST ${route} `));
 
+const parsed = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+const bodies = (boat: FakeBoat, route: string) =>
+  boat.requests.flatMap(({ method, path: at, body }) =>
+    method === "POST" && at === route ? [parsed(body)] : []
+  );
+
 describe("the boat runtime over fake boat", () => {
   it.live(
     "keeps build and startup inputs off boat's API",
@@ -398,6 +405,28 @@ describe("the boat runtime over fake boat", () => {
           const cold = boat.calls.length;
 
           yield* runtime.start(machine);
+
+          const sandbox = `/sandboxes/${machine.handle}`;
+
+          expect(bodies(boat, "/sandboxes")).toMatchObject([
+            {
+              requireDiskRetention: true,
+              noEnv: true,
+              monitoring: false,
+              ttlSeconds: null,
+            },
+          ]);
+
+          for (const body of bodies(boat, `${sandbox}/stop`)) {
+            expect(body).toStrictEqual({
+              requireDiskRetention: true,
+              exact: true,
+            });
+          }
+
+          for (const body of bodies(boat, `${sandbox}/resume`)) {
+            expect(body).toMatchObject({ ttlSeconds: null });
+          }
 
           expect(startsSince(boat, cold)).toBe(1);
           expect(hostKeyOf(boat, machine.handle)).not.toBe(key);
@@ -1028,7 +1057,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             archiving: {
-              observe: "stopped",
+              observe: "unknown",
               find: "found",
               publish: "done",
               start: "done",
@@ -1473,6 +1502,38 @@ describe("a boat make of a type the account's plan no longer offers", () => {
     )
   );
 });
+
+it.effect(
+  "a ready sandbox reads unknown during a stop and running after it fails",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sandboxes = ["pending", "failing", "failed"].map((status) => ({
+          id: status,
+          state: "ready",
+          stop: { status },
+        }));
+
+        const { runtime } = yield* scriptedBoat((route) =>
+          route === "GET /sandboxes" ? Response.json({ sandboxes }) : undefined
+        );
+
+        const machines = sandboxes.map(({ id }) => ({
+          ...bx1,
+          name: id,
+          handle: Handle.make(id),
+        }));
+
+        expect(
+          Object.fromEntries(yield* runtime.observe(machines))
+        ).toStrictEqual({
+          pending: "unknown",
+          failing: "unknown",
+          failed: "running",
+        });
+      })
+    )
+);
 
 describe("a boat step's bound", () => {
   it.effect(

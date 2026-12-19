@@ -82,7 +82,6 @@ const running = new Set(["ready", "idle", "running"]);
  */
 type Held =
   | "running"
-  | "stopping"
   | "stopped"
   | "expired"
   | "error"
@@ -90,10 +89,9 @@ type Held =
   | "cancelled"
   | "gone";
 
-type Rested = Exclude<Held, "moving" | "stopping">;
+type Rested = Exclude<Held, "moving">;
 
-const rests = (held: Held): held is Rested =>
-  held !== "moving" && held !== "stopping";
+const rests = (held: Held): held is Rested => held !== "moving";
 
 const heldOf = (sandbox: Sandbox | undefined): Held => {
   if (sandbox === undefined) {
@@ -104,15 +102,18 @@ const heldOf = (sandbox: Sandbox | undefined): Held => {
     return "expired";
   }
 
+  if (
+    sandbox.stop?.status === "pending" ||
+    sandbox.stop?.status === "failing"
+  ) {
+    return "moving";
+  }
+
   if (running.has(sandbox.state)) {
     return "running";
   }
 
   switch (sandbox.state) {
-    case "archiving": {
-      return "stopping";
-    }
-
     case "archived": {
       return "stopped";
     }
@@ -130,7 +131,6 @@ const heldOf = (sandbox: Sandbox | undefined): Held => {
 
 const readAs: Readonly<Record<Held, MachineState>> = {
   running: "running",
-  stopping: "stopped",
   stopped: "stopped",
   expired: "missing",
   error: "stopped",
@@ -573,8 +573,7 @@ export const make = (
               });
             }
 
-            case "moving":
-            case "stopping": {
+            case "moving": {
               yield* Effect.sleep(pollEvery);
               break;
             }
