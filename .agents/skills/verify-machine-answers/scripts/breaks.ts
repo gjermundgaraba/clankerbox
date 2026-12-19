@@ -178,6 +178,13 @@ const breaks: readonly Break[] = [
     violated: "nothing",
   },
   {
+    name: "repair-wakes",
+    config: "Drifting.cfg",
+    file: answers,
+    edits: [[` \\/ (k = "repair" /\\ vm = "stopped")`, ""]],
+    violated: "AuthorizedWake",
+  },
+  {
     name: "replay-startup",
     config: "Startup.cfg",
     file: chart,

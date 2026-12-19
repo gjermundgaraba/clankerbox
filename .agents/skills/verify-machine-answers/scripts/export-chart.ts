@@ -130,48 +130,62 @@ const entriesFor = (
     step === undefined ? undefined : flight(step === "any" ? "stop" : step);
 
   const key = `${state}|${desiredOf(row)}|${flag(prepared)}|${flag(failed)}|${name}`;
-  const cursors = step === "startup" ? [pending] : [undefined, pending, blocked];
+
+  const cursors =
+    step === "startup"
+      ? [{ startup: pending, booting: false }]
+      : [
+          { startup: undefined, booting: false },
+          { startup: undefined, booting: true },
+          { startup: pending, booting: false },
+          { startup: blocked, booting: false },
+        ];
+
   let base: string | undefined;
 
-  return cursors.flatMap((startup) => {
-    const { next } = applied(machineChart, { ...row, startup }, event, op);
+  return cursors.flatMap(({ startup, booting }) => {
+    const { next } = applied(
+      machineChart,
+      { ...row, startup, booting },
+      event,
+      op
+    );
 
-    const from = [
-      state,
-      desiredOf(row),
-      prepared,
-      failed,
-      cursor(startup),
-    ] as const;
+    const from = [state, desiredOf(row), prepared, failed] as const;
 
     const to =
       next === "removed"
-        ? (["gone", "deleted", prepared, failed, cursor(startup)] as const)
+        ? (["gone", "deleted", prepared, failed] as const)
         : ([
             next.state,
             desiredOf(next),
             next.prepared,
             next.error !== undefined,
-            cursor(next.startup),
           ] as const);
 
     const value = `${string(to[0])}, ${string(to[1])}, ${bool(to[2])}, ${bool(to[3])}`;
+    const after = next === "removed" ? { startup, booting } : next;
+
+    const same =
+      cursor(startup) === cursor(after.startup) && booting === after.booting;
+
     const unchanged = to.every((field, at) => field === from[at]);
 
-    if (startup === undefined && to[4] === from[4]) {
+    if (same && startup === undefined && !booting) {
       base = value;
 
       return unchanged ? [] : [`E(${string(key)}, ${value})`];
     }
 
-    if (
-      to[4] === from[4] &&
-      (base === value || (base === undefined && unchanged))
-    ) {
+    if (same && (base === value || (base === undefined && unchanged))) {
       return [];
     }
 
-    return [`S(${string(`${key}|${from[4]}`)}, ${value}, ${string(to[4])})`];
+    const specific = `${key}|${cursor(startup)}|${flag(booting)}`;
+
+    return [
+      `S(${string(specific)}, ${value}, ${string(cursor(after.startup))}, ${bool(after.booting)})`,
+    ];
   });
 };
 
@@ -202,11 +216,11 @@ const wanted = (kind: OperationOn<"machine">["kind"]) =>
 export const chartModule = (): string => `---------------------------- MODULE Chart ----------------------------
 EXTENDS TLC
 
-S(k, state, desired, prepared, err, startup) ==
+S(k, state, desired, prepared, err, startup, booting) ==
   [k |-> k, v |-> [state |-> state, desired |-> desired, prepared |-> prepared,
-                   err |-> err, startup |-> startup]]
+                   err |-> err, startup |-> startup, booting |-> booting]]
 
-E(k, state, desired, prepared, err) == S(k, state, desired, prepared, err, "same")
+E(k, state, desired, prepared, err) == S(k, state, desired, prepared, err, "same", FALSE)
 
 Entries == {
   ${entries().join(",\n  ")}

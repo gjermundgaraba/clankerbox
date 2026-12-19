@@ -57,6 +57,7 @@ TLC checks these invariants and properties within the bounds below:
 | `OnceOnly`           | Each operation runs at most once, however often it is delivered                                              |
 | `FailedSays`         | A row resting `failed` carries its error                                                             |
 | `OpIsState`          | An operation is in flight exactly while the row's leaf has a step                                    |
+| `AuthorizedWake` | In `Drifting.cfg`, only a stopped read grants permission to wake. A lost report preserves it; a terminal report ends it. A repair may not power on a VM that stopped before the host acted. |
 | `OnePass` | In both startup configs, each command leases the selected hook at most once. No lease without a pending command and no pending hook at rest on a made machine. |
 | `Checkpoint` | In both startup configs, a fresh prepared running read leases the hook. Only its successful report clears the cursor. Failure or loss blocks it. Either way, read again before answering. |
 | `FirstDelivery` | In `Startup.cfg`, a resend after losing inputs carries a refusal. The first delivery accepted for that ID wins, even after collection. A refusal never launches the hook. |
@@ -120,11 +121,12 @@ A pass covers this scope, and only it:
   rest on `apps/server/tests`. A make's report may
   say it prepared the machine, as a copy's does, so the row rests with no start;
   `CanSend` checks whether its inputs are still available.
-- **The table holds what the model holds of a row**: its leaf, wish, `prepared`
-  and whether it has an error, one hook pending, blocked or complete, and
-  a make's report that it prepared the machine. An `S` entry overrides the
-  ordinary `E` entry for one cursor. Without either the row stays unchanged. `resize`,
-  `ran`, a report's `fallback` and the rest of what a report
+- **The table holds what the model holds of a row**: its leaf, wish, `prepared`,
+  `booting`, whether it has an error, and one hook pending, blocked or complete.
+  An `S` entry overrides the ordinary `E` entry for a cursor and boot permission.
+  The startup configs never wake a VM, so the table needs no combination of a
+  pending or blocked hook and `booting`. Without either entry the row stays
+  unchanged. `resize`, `ran`, a report's `fallback` and the rest of what a report
   tells rest on `machine-chart.test.ts`.
 - **`MachineAnswers.cfg`**: one client beside the creator, with one of each
   fault: a step or read that fails, a control plane crash, a partition, a host
@@ -163,8 +165,11 @@ A pass covers this scope, and only it:
   lost a restart cannot bring it back.
 - **The runtime changes the VM only in steps**, each change atomic. A step cut
   short may make its change or not, and reports `cancelled` only once it ended,
-  which is what Tart's and smolvm's masked stops give. Outside `Drifting.cfg` a
-  VM changes by itself never, and a host's restart leaves it where it is.
+  which is what Tart's and smolvm's masked stops give. Only `Drifting.cfg` and
+  `RetryDrift.cfg` allow an unasked stop. A host restart leaves the VM where it is.
+  The model calls a `start` delivery with `wake: false` a `repair`: if the VM
+  has stopped, the host refuses. After a lost report a fresh stopped read can
+  lease a wake.
   A start can fail after boot, during guest verification, leaving the VM running.
 - **`Drifting.cfg`**: one client beside the creator, a step or read that fails,
   a host restart, and nine operations, with `Drifts` and `LandsLate` set. `Drift` stops a
@@ -280,6 +285,7 @@ change.
 | `skip-undo`: a failed make skips undoing and rests undone                      | chart | `MachineAnswers.cfg` | `Tombstoned`         |
 | `silent-failure`: failing a step records no error                              | chart | `MachineAnswers.cfg` | `FailedSays`         |
 | `report-enters-step`: a report enters a leaf with a step                       | chart | `TwoClients.cfg`     | `OpIsState`          |
+| `repair-wakes`: the host powers on a VM for a repair | model | `Drifting.cfg` | `AuthorizedWake` |
 | `replay-startup`: observing a failed hook leases it again | chart | `Startup.cfg` | `OnePass` |
 | `lost-startup-succeeds`: a lost hook report clears the cursor | chart | `Startup.cfg` | `Checkpoint` |
 | `stale-retry`: a running read from before the retry leases the hook | model | `Startup.cfg` | `Checkpoint` |

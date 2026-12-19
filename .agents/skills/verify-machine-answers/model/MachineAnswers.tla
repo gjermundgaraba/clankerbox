@@ -16,7 +16,7 @@ NoOp == [id |-> 0, kind |-> None, boot |-> 0]
 NoRun == [id |-> 0, kind |-> None, status |-> None, pc |-> None,
           prepared |-> FALSE]
 Absent == [state |-> "absent", desired |-> None, prepared |-> FALSE, err |-> FALSE,
-           startup |-> None, op |-> NoOp, confirmed |-> FALSE]
+           startup |-> None, booting |-> FALSE, op |-> NoOp, confirmed |-> FALSE]
 
 VARIABLES
   row,
@@ -61,17 +61,17 @@ Key(r, e) ==
     \o "|" \o e
 To(r, e) ==
   LET key == Key(r, e)
-      specific == key \o "|" \o r.startup
+      specific == key \o "|" \o r.startup \o "|" \o Flag(r.booting)
   IN IF specific \in Keys THEN Table[specific]
-  ELSE IF key \in Keys THEN [Table[key] EXCEPT !.startup = r.startup]
+  ELSE IF key \in Keys THEN [Table[key] EXCEPT !.startup = r.startup, !.booting = r.booting]
   ELSE [state |-> r.state, desired |-> r.desired, prepared |-> r.prepared,
-        err |-> r.err, startup |-> r.startup]
+        err |-> r.err, startup |-> r.startup, booting |-> r.booting]
 Row(r, e, op) ==
   LET t == To(r, e) IN
   IF t.state = "gone"
   THEN Absent
   ELSE [state |-> t.state, desired |-> t.desired, prepared |-> t.prepared,
-        err |-> t.err, startup |-> t.startup, op |-> op,
+        err |-> t.err, startup |-> t.startup, booting |-> t.booting, op |-> op,
         confirmed |-> e \in {"read:running", "read:stopped"} \/ (r.state = t.state /\ r.confirmed)]
 
 Phase(r) == IF r.state = "absent" THEN None ELSE PhaseOf[r.state]
@@ -194,6 +194,8 @@ CanSend(r) == r.op.kind # "make" \/ Initialize \/ inputsAvailable
 Delivery(r) ==
   IF r.op.kind = "startup" /\ ~inputsAvailable
   THEN [r.op EXCEPT !.kind = "inputsLost"]
+  ELSE IF r.op.kind = "start" /\ ~r.booting
+  THEN [r.op EXCEPT !.kind = "repair"]
   ELSE r.op
 
 Send ==
@@ -293,14 +295,14 @@ HostStep ==
             /\ \E p \in (IF Initialize THEN {TRUE} ELSE BOOLEAN) :
                  hostOperation' = [hostOperation EXCEPT !.status = "done", !.prepared = p]
             /\ UNCHANGED <<vm, vmChangesPerOp>>
-       [] k = "start" /\ hostOperation.pc = "begin" ->
-            IF vm = "missing"
+       [] k \in {"start", "repair"} /\ hostOperation.pc = "begin" ->
+            IF vm = "missing" \/ (k = "repair" /\ vm = "stopped")
             THEN /\ hostOperation' = [hostOperation EXCEPT !.status = "failed"]
                  /\ UNCHANGED <<vm, vmChangesPerOp>>
             ELSE /\ vm' = "running"
                  /\ hostOperation' = [hostOperation EXCEPT !.pc = "verify"]
                  /\ Ran(hostOperation.id)
-       [] k = "start" ->
+       [] k \in {"start", "repair"} ->
             /\ hostOperation' = [hostOperation EXCEPT !.status = "done"]
             /\ UNCHANGED <<vm, vmChangesPerOp>>
        [] k = "inputsLost" ->
@@ -511,7 +513,17 @@ FailedSays ==
 
 OpIsState == row.state # "absent" => (row.op.id # 0 <=> IsStep(row.state))
 
+AuthorizedWake ==
+  [][ /\ ~row.booting /\ row'.booting =>
+           read.state = row.state /\ read.seen = "stopped" /\ row'.op.kind = "start"
+      /\ row.op.kind = "start" /\ row'.op.id = 0 =>
+           row'.booting = (row.booting /\ hostOperation.id # row.op.id)
+      /\ vm = "stopped" /\ vm' = "running" =>
+           row.booting /\ row.op.kind = "start" /\ row.op.id = hostOperation.id
+    ]_vars
+
 OnePass ==
+  /\ ~row.booting
   /\ \A k \in Everyone : requests[k].attempts <= 1
   /\ row.op.kind = "startup" => Pending # {} /\ row.prepared /\ row.startup = "pending"
   /\ Phase(row) \in Resting /\ row.desired = "running" /\ row.state \notin FailedCreate
