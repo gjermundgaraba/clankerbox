@@ -165,7 +165,7 @@ const privateFolder = (dir: string) => {
   privateTo(dir, "chmod 700 it");
 };
 
-const fileOf = (dir: string, run: string) =>
+export const fileOf = (dir: string, run: string) =>
   path.join(dir, `boat-${run}.ledger`);
 
 const parsed = (file: string): Ledger => {

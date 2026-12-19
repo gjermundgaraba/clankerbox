@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import path from "node:path";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
@@ -20,7 +20,6 @@ import { newIdentity, prepareBase, rotate } from "../../src/guest.ts";
 import * as Api from "../../src/platform/boat/api.ts";
 import type { BoatType, Sandbox, SshKey } from "../../src/platform/boat/api.ts";
 import * as Boat from "../../src/platform/boat/boat.ts";
-import { apiKey } from "../../src/platform/boat/http.ts";
 import { Runtime } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
 import { probe } from "../guest-session.ts";
@@ -29,6 +28,7 @@ import { ended, endsACutCommand } from "./cut.ts";
 import { liveHostId } from "./marks.ts";
 import { liveMode } from "./mode.ts";
 import {
+  fileOf,
   ledgerOf,
   ledgersIn,
   liveLedgers,
@@ -107,17 +107,17 @@ const services = Layer.mergeAll(
   NodeHttpClient.layerNodeHttp
 );
 
+const direct = Api.make(api, Redacted.make(key?.trim() ?? ""), environment);
+
 const client = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const dir = yield* scratch;
-  const file = path.join(dir, "boat-key");
 
-  yield* fs.writeFileString(file, key ?? "", { mode: 0o600 });
+  yield* fs.writeFileString(settings(dir).apiKeyFile, key ?? "", {
+    mode: 0o600,
+  });
 
-  return {
-    api: yield* Api.make(api, yield* apiKey(file), environment),
-    dir,
-  };
+  return { api: yield* direct, dir };
 });
 
 const leftovers = (boat: Api.Api, ledgers = ledger.ledgers) =>
@@ -271,25 +271,21 @@ const sshAs = (
 
 describe.runIf(live)("boat, against the real account", () => {
   if (liveMode === "inventory") {
-    it.live("lists sweep candidates without changing them", () =>
-      Effect.gen(function* () {
-        const boat = yield* Api.make(
-          api,
-          Redacted.make(key?.trim() ?? ""),
-          environment
-        );
+    it.live(
+      "lists sweep candidates without changing them",
+      () =>
+        Effect.gen(function* () {
+          const { swept: candidates, listed } = yield* leftovers(
+            yield* direct,
+            () => ledgersIn(liveLedgers)
+          );
 
-        const { swept: candidates, listed } = yield* leftovers(boat, () =>
-          ledgersIn(liveLedgers)
-        );
-
-        expect(ledgersIn(liveLedgers).some(({ run }) => run === host)).toBe(
-          false
-        );
-        process.stdout.write(
-          `The next sweep would delete: ${described(candidates)}. Other live runs: ${described(listed)}.\n`
-        );
-      }).pipe(Effect.provide(NodeHttpClient.layerNodeHttp))
+          expect(existsSync(fileOf(liveLedgers, host))).toBe(false);
+          process.stdout.write(
+            `The next sweep would delete: ${described(candidates)}. Other live runs: ${described(listed)}.\n`
+          );
+        }).pipe(Effect.provide(NodeHttpClient.layerNodeHttp)),
+      { timeout: 5 * 60 * 1000 }
     );
 
     return;

@@ -1,5 +1,5 @@
 import { deepStrictEqual, ok } from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   mkdtempSync,
@@ -46,22 +46,28 @@ try {
   const address = boat.address();
   ok(address !== null && !Predicate.isString(address));
 
-  const preview = spawn("vp", ["test", "run", "tests/live"], {
-    cwd: "apps/host",
-    stdio: ["ignore", "pipe", "inherit"],
-    env: {
-      PATH: process.env["PATH"],
-      HOME: dir,
-      BOAT_API: `http://127.0.0.1:${address.port}`,
-      BOAT_API_KEY: "synthetic",
-      SMOLVM_PREFIX: path.join(dir, "absent"),
-      CLANKERBOX_LIVE: "1",
-      CLANKERBOX_LIVE_LIST_ONLY: "1",
-      CLANKERBOX_LIVE_OVER: run,
-      CLANKERBOX_LIVE_LEDGERS: state,
-      CLANKERBOX_LIVE_EVIDENCE: state,
-    },
-  });
+  const report = path.join(dir, "report.json");
+
+  const preview = spawn(
+    path.resolve("node_modules/.bin/vp"),
+    ["test", "run", "tests/live", "--reporter=json", `--outputFile=${report}`],
+    {
+      cwd: "apps/host",
+      stdio: ["ignore", "pipe", "inherit"],
+      env: {
+        PATH: process.env["PATH"],
+        HOME: dir,
+        BOAT_API: `http://127.0.0.1:${address.port}`,
+        BOAT_API_KEY: "synthetic",
+        SMOLVM_PREFIX: path.join(dir, "absent"),
+        CLANKERBOX_LIVE: "1",
+        CLANKERBOX_LIVE_LIST_ONLY: "1",
+        CLANKERBOX_LIVE_OVER: run,
+        CLANKERBOX_LIVE_LEDGERS: state,
+        CLANKERBOX_LIVE_EVIDENCE: state,
+      },
+    }
+  );
 
   const [, stdout] = await Promise.all([
     once(preview, "close"),
@@ -69,7 +75,12 @@ try {
   ]);
 
   deepStrictEqual(preview.exitCode, 0);
-  ok(stdout.includes("cbx-orphan"));
+  execFileSync("jq", [
+    "-e",
+    ".numTotalTests == 1 and .numPassedTests == 1",
+    report,
+  ]);
+  ok(stdout.includes("would delete: snapshot cbx-orphan"));
   deepStrictEqual(requests.toSorted(), [
     "GET /sandboxes",
     "GET /saved-snapshots",
