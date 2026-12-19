@@ -85,11 +85,11 @@ const failureText = (error: ClankerboxError) => {
   }
 
   if (operationId !== undefined && _tag !== "Busy") {
-    const accepted = `${_tag}: ${machineChange(error)} accepted`;
+    const change = `${_tag}: ${machineChange(error)}`;
 
     return _tag === "Unavailable"
-      ? `${accepted}: ${message}`
-      : `${accepted}, operation ${operationId} failed: ${message}`;
+      ? `${change} ${message}`
+      : `${change} accepted, operation ${operationId} failed: ${message}`;
   }
 
   return _tag !== "Conflict" && Schema.is(MachineRefusal)(error)
