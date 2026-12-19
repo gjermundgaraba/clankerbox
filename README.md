@@ -354,7 +354,7 @@ Retry continues from the first unsuccessful command on that boot. If only `ready
 
 A failed `initialize` blocks startup even after a reboot. Fix the disk and retry, or save a corrected initializer and stop/start to select it before retrying. Removing it doesn't clear the failure: restore the command and select it on a new boot. After successful initialization, editing the set cannot trigger it again.
 
-Pass `--env NAME` once per variable to create, start, resize or retry. A running resize uses the same input for the old boot's cleanup and the new boot's startup. If the control plane loses supplied values before the host accepts a startup command, that command won't run with missing inputs. Retry with fresh values. `CLANKERMUX_SOCKET` is reserved on these four requests, including a resize while stopped.
+Pass `--env NAME` once per variable to create, start, hold, resize or retry. A hold passes the values only to a start. A running resize uses the same input for the old boot's cleanup and the new boot's startup. If the control plane loses supplied values before the host accepts a startup command, that command won't run with missing inputs. Retry with fresh values. `CLANKERMUX_SOCKET` is reserved on these requests, including a resize while stopped.
 
 **Migrating from disk startup:** ClankerBox no longer runs `/etc/clankerbox/start`, even without a hook set. Select the set when creating the machine. Move service startup to its `start` command, adjust permissions and use `sudo` for work that needs root.
 
@@ -430,6 +430,14 @@ clankerbox capacity
   - Cleanup needs `/bin/sh`, `awk` and `date`, plus `grep` and `xargs` on Linux or `ps` on macOS.
 - `--label` tags a machine on `create`. A machine takes at most 16 labels; a key is a name like a resource's, and a value up to 63 characters. A key that isn't a name is refused `Invalid`, naming it, before anything is sent.
 
+### Hold a machine through a block of work
+
+Run `clankerbox hold "$id"` in the foreground. It starts the existing machine if needed, prints the ID once you can use it and holds it until Ctrl-C. Use `--json` for the machine or `--env NAME` for a startup variable. An unfinished change returns `Busy`. A failed project hook leaves you a running machine to repair, not an automatic retry.
+
+Each caller gets its own hold, even between commands. Closing one doesn't release anyone else's or stop the VM. **A hold isn't a lock.** Stop, resize and delete can still interrupt everyone. The client renews every 30 seconds. If it disappears, its hold expires three minutes after the last confirmation by the server. A disconnect can interrupt work before the holder notices. On `HoldLost`, check what ran before acquiring again.
+
+Use `--request-id` to track a possible start with `operation lookup`. Joining a running machine creates no receipt. The request ID never deduplicates your work.
+
 ### Reach a service on the machine
 
 If the app listens on the guest’s `127.0.0.1:8080`, run:
@@ -444,7 +452,7 @@ Open `http://127.0.0.1:3000` on your computer. Omit `--local` to choose a free p
 
 ### Shared terminals
 
-Use `terminal run` instead of `exec` when a program should keep running after you disconnect. It runs in a PTY, so stdout and stderr share one stream and the terminal can echo input. A relative `--cwd` starts from the account’s home directory. Keep the machine ID, account (root by default) and terminal ID. A terminal doesn't keep the machine awake or preserve a process across a reboot.
+Use `terminal run` instead of `exec` when a program should keep running after you disconnect. It runs in a PTY, so stdout and stderr share one stream and the terminal can echo input. A relative `--cwd` starts from the account’s home directory. Keep the machine ID, account (root by default) and terminal ID. Running a terminal alone doesn't take a hold or preserve a process across a reboot.
 
 ```sh
 term=$(clankerbox terminal run "$id" --user admin -- sh -c 'read line; echo "got $line"; exit 17')
@@ -590,24 +598,27 @@ const program = Effect.gen(function* () {
     ...resources,
   });
 
-  const session = yield* NodeClient.session(connection, machine.id);
-  const file = { path: "/tmp/message", user: "admin" };
-  yield* NodeClient.writeFile(session, {
-    ...file,
-    data: new TextEncoder().encode("hello"),
-  });
-  yield* Console.log(
-    new TextDecoder().decode(yield* NodeClient.readFile(session, file))
-  );
+  yield* client.withMachine({ id: machine.id }, (held) =>
+    Effect.gen(function* () {
+      const session = yield* NodeClient.session(connection, held.id);
+      const file = { path: "/tmp/message", user: "admin" };
+      yield* NodeClient.writeFile(session, {
+        ...file,
+        data: new TextEncoder().encode("hello"),
+      });
+      yield* Console.log(
+        new TextDecoder().decode(yield* NodeClient.readFile(session, file))
+      );
 
-  const status = yield* NodeClient.exec(session, {
-    argv: ["uname", "-s"],
-    stdout: (bytes) => Console.log(Buffer.from(bytes).toString("base64")),
-    stderr: (bytes) => Console.error(Buffer.from(bytes).toString("base64")),
-  });
-  yield* Console.log(status);
+      const status = yield* NodeClient.exec(session, {
+        argv: ["uname", "-s"],
+        stdout: (bytes) => Console.log(Buffer.from(bytes).toString("base64")),
+        stderr: (bytes) => Console.error(Buffer.from(bytes).toString("base64")),
+      });
+      yield* Console.log(status);
+    })
+  );
 }).pipe(
-  Effect.scoped,
   Effect.catchTag("Capacity", (error) =>
     Console.error(`no room: ${error.message}`)
   )
@@ -620,6 +631,7 @@ program.pipe(
 );
 ```
 
+- `withMachine({ id, env, requestId }, use)` [holds the machine](#hold-a-machine-through-a-block-of-work) until the callback's scope closes, even during cleanup. Only `id` is required in the input. It always waits for a start, even with `noWait`. Check `startup` before relying on project services. Use a saved `requestId` to look up a possible start, not to repeat the callback. The lower-level `holdMachine` only reserves use: it doesn't wake the machine or check the VM.
 - Every action is a method named and typed as in the contract (`api.ts`), such as `client.stopMachine({ id })` or `client.listHosts()`, its input optional where each of its fields is, and fails with tagged errors (`errors.ts`); `retryable(error)` says whether to try again.
 - A typed `Unavailable` (HTTP 503) from the control plane means it neither recorded nor forwarded the request. For effect-actions calls it includes `Retry-After: 1`. The SDK reports `Unavailable` with `readOnly: true`, safe to retry. If the control plane sent a session request to a host but got no usable answer, it returns `Unconfirmed` (HTTP 503 without `Retry-After`). A lost session reply on either hop becomes `Unavailable` with `readOnly: false` in the SDK. The host may already have updated the guest, even though the request carried no user command. Don't retry automatically.
 - The client returns a machine operation for each lifecycle change (or `"absent"` when deleting a missing machine). It waits by default, returning the machine at completion under `machine` or failing with the operation’s error. `Client.make({ url, token }, { noWait: true })` skips the wait. A lost reply does not prove a mutation failed. Check the result before requesting more work.
@@ -663,6 +675,8 @@ const terminal =
   });
 const viewer = yield * NodeClient.attachTerminal(session, terminal, "watch");
 ```
+
+Both viewer modes take a separate hold on OPEN, including during startup for diagnosis. Wait for CLOSED before opening again. Drain frames to observe a detach promptly. If you stop reading, close the viewer's scope or it can keep renewing. Losing the hold ends that viewer, not the terminal. A raw session doesn't manage holds for you.
 
 Relay only `viewer.frames` and `viewer.write(frame)`, one binary [Clankermux v2 frame](https://github.com/gjermundgaraba/clankermux/blob/v0.11.0/PROTOCOL.md#attach) at a time in each direction, starting with the viewer's HELLO. Use a matching renderer (`ghostty-vt@1.1.0`); the SDK doesn't render. Close the viewer's Effect scope to detach. To reconnect, attach again with the same terminal reference. Only resume from an incarnation, offset and marker if the renderer still has that screen. A fresh snapshot can show a live terminal.
 

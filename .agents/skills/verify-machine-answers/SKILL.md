@@ -197,7 +197,9 @@ A pass covers this scope, and only it:
 - **One operation per accepted request.** A pending command becomes
   `ready` inside the same transition that writes the terminal row or removes
   it. `Answer` reads that result later. Request fingerprints, replay by ID,
-  expiry and a wait ending on an outage rest on tests.
+  expiry and a wait ending on an outage rest on tests. `Request` includes
+  a start admitted with a live hold. Refusing a stale hold changes neither row
+  nor operation. Reservation, renewal, expiry and revocation rest on tests.
 - **A step may begin over a cut link.** `Decide` records a make or a delete with
   the boot it last knew, where a loop reads the host first for the boot its `read`
   event carries, and rests when it can't. The model is the wider of the two.
