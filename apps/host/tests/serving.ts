@@ -1,5 +1,4 @@
-import { spawn } from "node:child_process";
-import { appendFileSync, openSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 
@@ -11,17 +10,15 @@ import { mkdir, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   Console,
   Context,
-  Duration,
   Effect,
   FileSystem,
   Layer,
   Logger,
   Queue,
-  Schedule,
   Schema,
   Stream,
 } from "effect";
-import type { Scope } from "effect";
+import type { Scope, Duration } from "effect";
 import {
   HttpClient,
   HttpClientRequest,
@@ -40,6 +37,7 @@ import { hostConfig } from "./support.ts";
 export const Fault = Schema.TaggedUnion({
   drift: { machine: Schema.String },
   "land-late": {},
+  "release-late": {},
   quota: { on: Schema.Boolean },
   "drop-answer": { call: Schema.Literals(["make", "delete"]) },
 });
@@ -57,11 +55,9 @@ export type Answer = typeof Answer.Type;
 
 const refused = (said: string): Answer => ({ took: false, said });
 
-const landsLateBy = Duration.seconds(5);
-
 export interface Faulted {
   readonly name: string;
-  readonly faults: Faults;
+  readonly faults: Omit<Faults, "dropAnswer"> & Partial<Faults>;
   readonly drift:
     | {
         readonly _tag: "by-name";
@@ -71,9 +67,10 @@ export interface Faulted {
   readonly sweeps: boolean;
 }
 
-export const taking =
-  (faulted: Faulted) =>
-  (fault: Fault): Effect.Effect<Answer> =>
+export const taking = (faulted: Faulted) => {
+  let release: Effect.Effect<boolean> | undefined;
+
+  return (fault: Fault): Effect.Effect<Answer> =>
     Fault.match(fault, {
       drift: ({ machine }) => {
         if (faulted.drift._tag === "never") {
@@ -92,32 +89,43 @@ export const taking =
             });
       },
       "land-late": () =>
-        faulted.sweeps
-          ? Effect.as(
-              Effect.flatMap(faulted.faults.landLate, (land) =>
-                Effect.forkDetach(Effect.delay(land, landsLateBy))
-              ),
-              {
-                took: true,
-                said: `${faulted.name} fails its next make and lands its machine ${Duration.format(landsLateBy)} later`,
-              }
-            )
-          : Effect.succeed(
-              refused(
-                `${faulted.name} marks nothing it makes, so no sweep would find a machine that landed late`
-              )
-            ),
+        Effect.gen(function* () {
+          if (!faulted.sweeps) {
+            return refused("this runtime never sweeps late machines");
+          }
+
+          if (release !== undefined) {
+            return refused("release the pending late make first");
+          }
+
+          release = yield* faulted.faults.landLate;
+
+          return { took: true, said: "next make lands only on release-late" };
+        }),
+      "release-late": () =>
+        Effect.gen(function* () {
+          if (release === undefined || !(yield* release)) {
+            return refused("no late make to release yet");
+          }
+
+          release = undefined;
+
+          return { took: true, said: "released late make" };
+        }),
       quota: ({ on }) =>
         Effect.as(faulted.faults.quota(on), {
           took: true,
           said: `${faulted.name} turned its quota ${on ? "on" : "off"}`,
         }),
       "drop-answer": ({ call }) =>
-        Effect.as(faulted.faults.dropAnswer(call), {
-          took: true,
-          said: `${faulted.name} drops its answer to the next ${call}`,
-        }),
+        faulted.faults.dropAnswer === undefined
+          ? Effect.succeed(refused("use boat to drop a provider reply"))
+          : Effect.as(faulted.faults.dropAnswer(call), {
+              took: true,
+              said: `${faulted.name} drops its answer to the next ${call}`,
+            }),
     });
+};
 
 const doorbell = Stream.callback<undefined>((queue) => {
   const ring = () => {
@@ -186,7 +194,7 @@ export const serveHost = <E, R>(
     yield* Effect.forkScoped(Stream.runForEach(doorbell, () => answered));
     yield* Console.log(`ready ${host.runtime} host ${id} at ${host.url}`);
     yield* published(url, host.url);
-    yield* write(pid, `${process.pid}\n`);
+    yield* published(pid, String(process.pid));
 
     return yield* Effect.never;
   });
@@ -208,7 +216,6 @@ const filesOf = (run: string) => {
     control: path.join(home, "control"),
     key: path.join(home, "key"),
     pid: path.join(run, "hosts", "boat-api.pid"),
-    log: path.join(run, "evidence", "boat-api.log"),
     calls: path.join(run, "evidence", "boat-calls.txt"),
     requests: path.join(run, "evidence", "boat-requests.jsonl"),
   };
@@ -272,53 +279,19 @@ const fakeApi = (run: string, keepsStoppedFor: Duration.Duration | undefined) =>
       )
     );
     yield* published(files.url, fake.url);
-    yield* write(files.pid, `${process.pid}\n`);
+    yield* published(files.pid, String(process.pid));
     yield* Console.log(`ready fake boat API at ${fake.url}`);
 
     return yield* Effect.never;
   });
 
-const alive = (pid: number) =>
-  Effect.sync(() => {
-    try {
-      process.kill(pid, 0);
-
-      return true;
-    } catch {
-      return false;
-    }
-  });
-
-const apiOf = (run: string, program: string) =>
+const apiOf = (run: string) =>
   Effect.gen(function* () {
     const files = filesOf(run);
     const fs = yield* FileSystem.FileSystem;
 
-    const running = (yield* fs.exists(files.pid))
-      ? yield* alive(Number((yield* fs.readFileString(files.pid)).trim()))
-      : false;
-
-    if (!running) {
-      yield* Effect.forEach([files.url, files.control], (file) =>
-        fs.remove(file, { force: true })
-      );
-
-      const log = openSync(files.log, "a");
-
-      spawn("vpx", [program, run, "--api"], {
-        detached: true,
-        stdio: ["ignore", log, log],
-      }).unref();
-    }
-
     const read = (file: string) =>
-      fs.readFileString(file).pipe(
-        Effect.map((text) => text.trim()),
-        Effect.retry({
-          schedule: Schedule.spaced(Duration.millis(250)),
-          times: 240,
-        })
-      );
+      Effect.map(fs.readFileString(file), (text) => text.trim());
 
     return {
       url: yield* read(files.url),
@@ -328,12 +301,7 @@ const apiOf = (run: string, program: string) =>
     };
   });
 
-const boatHost = (
-  run: string,
-  id: string,
-  program: string,
-  budget: string | undefined
-) =>
+const boatHost = (run: string, id: string, budget: string | undefined) =>
   serveHost(run, id, (socket) =>
     Effect.gen(function* () {
       if (budget !== undefined) {
@@ -342,7 +310,7 @@ const boatHost = (
         );
       }
 
-      const api = yield* apiOf(run, program);
+      const api = yield* apiOf(run);
       yield* mkdir(path.join(run, "runtimes", id));
 
       const config = hostConfig(
@@ -392,10 +360,7 @@ const boatHost = (
     })
   );
 
-export const serveBoat = (
-  program: string,
-  keepsStoppedFor?: Duration.Duration
-) => {
+export const serveBoat = (keepsStoppedFor?: Duration.Duration) => {
   const [runArg, second, , budget] = process.argv.slice(2);
 
   runServe(
@@ -410,7 +375,7 @@ export const serveBoat = (
 
       return yield* second === "--api"
         ? fakeApi(run, keepsStoppedFor)
-        : boatHost(run, second, program, budget);
+        : boatHost(run, second, budget);
     })
   );
 };

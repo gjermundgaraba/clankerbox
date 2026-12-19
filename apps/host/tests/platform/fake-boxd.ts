@@ -219,9 +219,7 @@ export const fakeBoxd = Effect.fnUntraced(function* (dir: string) {
             const later = late.next();
 
             if (later !== undefined) {
-              yield* Effect.promise(async () => {
-                await later(land);
-              });
+              later(land);
 
               return yield* new Internal({ message: "unconfirmed fork" });
             }
@@ -285,6 +283,8 @@ export const fakeBoxd = Effect.fnUntraced(function* (dir: string) {
     dropAnswer: (kind) =>
       Effect.sync(() => {
         dropping = kind;
+
+        return () => dropping === undefined;
       }),
     quota: (on) =>
       Effect.sync(() => {

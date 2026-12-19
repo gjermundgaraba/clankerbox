@@ -105,6 +105,8 @@ const serve = Effect.gen(function* () {
     stateDir: path.join(run, "server-state"),
     hosts,
     recheck: Duration.seconds(2),
+    idleStopSeconds:
+      process.env["CLANKERBOX_FAKE_SHORT_IDLE"] === "1" ? 15 : undefined,
     failedRowsLast: defaultFailedRowsLast,
   };
 

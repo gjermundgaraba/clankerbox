@@ -1,5 +1,4 @@
 import { once } from "node:events";
-import { createServer as createTcpServer } from "node:net";
 import path from "node:path";
 import { connect as connectTls } from "node:tls";
 
@@ -21,7 +20,6 @@ import {
   Logger,
   Option,
   Redacted,
-  Predicate,
   Schedule,
   Scope,
 } from "effect";
@@ -178,22 +176,6 @@ export const testHost = Effect.fnUntraced(function* (
 
 export const admitOn = (runtime: RuntimeInterface): Admission["admit"] =>
   runtime.admission?.admit ?? (() => Effect.die("the runtime admits"));
-
-export const freePort = Effect.callback<number>((resume) => {
-  const server = createTcpServer();
-
-  server.listen({ host: "127.0.0.1", port: 0 }, () => {
-    const found = server.address();
-
-    server.close(() => {
-      resume(
-        found === null || Predicate.isString(found)
-          ? Effect.die(`a free port was answered as ${String(found)}`)
-          : Effect.succeed(found.port)
-      );
-    });
-  });
-});
 
 const interval = Duration.millis(50);
 

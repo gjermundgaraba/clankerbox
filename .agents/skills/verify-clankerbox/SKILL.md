@@ -19,12 +19,16 @@ path, killed processes, and a place to drive the exact
 change you made. [`features/README.md`](features/README.md) maps each feature to
 its CI test and to the commands that drive it here.
 
-Linux or macOS, with `vp install` done.
+Linux or macOS, with `vp install` done. Unlike the published host, this run
+builds its guest. Install Rust with rustup for [the pinned toolchain and
+targets](../../../rust-toolchain.toml), and have `shasum` and `curl` available.
+The first build needs network access for uncached dependencies and Clankermux.
 
 ```sh
 S=.agents/skills/verify-clankerbox/scripts
 RUN=$($S/launch.sh)                  # or: $S/launch.sh tart, $S/launch.sh smolvm 8192 2, $S/launch.sh fixed:1,smolvm:1
 cb() { "$S/cb.sh" "$RUN" "$@"; }
+cb hosts --json
 cb snapshot build "$RUN/recipes/web.yaml"
 id=$(cb create --snapshot web --cpu 2 --memory-mib 4096 --disk-gib 80)
 cb get "$id" --json
@@ -37,8 +41,8 @@ $S/cleanup.sh "$RUN"
 it builds, builds the Rust guest and CLI, makes a fresh run directory under `$TMPDIR`,
 starts the hosts and the control plane in the background and waits until they
 serve. It prints the control plane's socket path on stderr and the run directory on
-stdout. A build that fails prints its log and the evidence directory, and a
-host or control plane that exits before it serves prints its log.
+stdout. On failure it stops the processes it started and prints the evidence
+directory on stderr. Check the logs there before launching another run.
 Each launch is a new run: runs never share a directory, a host's or the
 control plane's socket or evidence.
 
@@ -89,14 +93,17 @@ outlives its host as a real runtime's does) and `evidence/`.
 | `build.log`         | the build's output                                                    |
 | `server.log`        | the control plane's log, warnings included                            |
 | `host-<id>.log`     | that host's log                                                       |
-| `runtime-calls.txt` | one line per runtime call as it happens, such as `stop <id>`; `find <name>` each time the host searches its runtime for a machine whose handle it wasn't given |
+| `runtime-calls.txt` | on `smolvm`, `tart` and `fixed` only, one line per runtime call, such as `stop <id>`; `find <name>` each time the host searches its runtime for a machine whose handle it wasn't given |
 | `transcript.txt`    | each `cb.sh` command as a JSON argv, its output and `[exit N]`, and each fault |
 | `boat-calls.txt` | on `boat`, one line per call the fake API answers, `METHOD /path STATUS` with no body, and `dropped` where `drop-answer` lost the answer |
 | `boat-requests.jsonl` | on `boat`, the same calls, each with its JSON body, so a proof can show what reached the provider and what didn't |
 | `boat-api.log` | the fake API's own log                                         |
 
 Use the ID printed by `create`. The base is `macos` on tart and `ubuntu` on
-every other runtime. The recheck runs every 2 seconds. The optional budget is
+every other runtime. The recheck runs every 2 seconds. For the [idle-stop
+recipe](features/README.md#renewable-hold-and-idle-stop), set
+`CLANKERBOX_FAKE_SHORT_IDLE=1` on launch or server restart to shorten the
+idle interval from 30 minutes to 15 seconds. The optional budget is
 the RAM in MiB that a smolvm host refuses to pass.
 
 The server writes two snapshot recipes for the first runtime's base.
@@ -151,22 +158,24 @@ times out while it keeps its machines and steps, and `fault.sh <run> thaw-host
 `fault.sh <run> drift <id> <machine>` has a fixed or boat host's fake stop that
 running machine on its own, as `drift <machine>` in `runtime-calls.txt` on
 fixed; the next recheck that reads it finds it stopped, and the row rests
-`failed`, `unasked` `stopped`, until a `start`. Nothing is started again, so
-`runtime-calls.txt` shows no `start <machine>` until one is asked.
-`fault.sh <run> land-late <id>` has the host's fake fail its next make and
-make the machine anyway 5 seconds later, as `landed <machine>` on fixed. The
-failed make's undo searches for the machine well within that and finds nothing,
-so the row rests undone with its instance retired, and the host's sweep deletes
-the machine at the first recheck after it lands, logging `sweep: deleted machine <instance> (<handle>), which landed at fixed after its delete` in
-`host-<id>.log`, and `delete <instance>` in `runtime-calls.txt` on fixed.
+`failed`, `unasked` `stopped`, until a `start`. On fixed, expect no `start <machine>` until asked.
+
+`fault.sh <run> land-late <id>` arms a failed make on fixed or boat.
+After undo has missed the machine, use `fault.sh <run> release-late <id>`
+to land it. A second arm or release before a make is refused. Restarting a
+fixed host loses the pending make. Boat hosts share faults in the run's fake
+API, which survives a host restart. Use one host to tell which call took a fault.
+Distinguish a [sweep from ordinary undo](features/README.md#related-checks).
+
 `fault.sh <run> quota <id> on|off` has the host's fake refuse every make for
 want of room until it is off, which a create reads as `Capacity`.
-`fault.sh <run> drop-answer <id> make|delete` has the host's fake do its next
-make or delete and lose the answer, so the host finds or retries it.
+`fault.sh <run> drop-answer <id> make|delete` is for boat only. The fake
+API handles the next matching request, then drops the connection. The
+in-memory runtimes have no provider connection to cut.
 `fault.sh <run> setup-go` lets the `slow` recipe's build script finish. Each is written
 to the transcript.
 
-`drift`, `land-late`, `quota` and `drop-answer` ask the host itself: `fault.sh` writes
+`drift`, `land-late`, `release-late`, `quota` and `drop-answer` ask the host itself: `fault.sh` writes
 the fault to `hosts/<id>.fault`, sends the host `USR2`, and waits up to 10
 seconds for its answer, `hosts/<id>.fault.ok` or `hosts/<id>.fault.refused`. The
 host logs the answer as a `fault:` line in `host-<id>.log`, with its time, and
@@ -205,8 +214,8 @@ cb operation follow "$op" --json
 ```
 
 Both requests must identify one operation, even with no room for another builder.
-The host reports build progress on its next poll. Check for one make, save and
-builder deletion in the runtime calls. Check `operation get` again for
+The host reports build progress on its next poll. Check `runtime-calls.txt` for one `create <builder>`,
+`publish <copy>` and `delete <builder>`. Check `operation get` again for
 `cleanupPending: false`. The served tests in `apps/server/tests/snapshots.test.ts`
 count script executions and cut an acceptance reply. `apps/server/tests/crash.test.ts`
 also interrupts publication and cleanup.
@@ -217,7 +226,8 @@ A proof is the transcript of your commands, plus:
 
 - **a second read through the CLI**: `get --json` after a mutation,
   `snapshot get web --json` after a build;
-- **the runtime's side**: `evidence/runtime-calls.txt`;
+- **the runtime's side**: `evidence/runtime-calls.txt`, or on boat
+  `evidence/boat-calls.txt` and `evidence/boat-requests.jsonl`;
 - **errors by tag** in `--json`.
 
 Drive only the CLI, plus `fault.sh`. Don't call a host's routes or read the

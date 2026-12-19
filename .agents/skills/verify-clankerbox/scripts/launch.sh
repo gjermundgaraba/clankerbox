@@ -29,6 +29,24 @@ unset IFS
 
 run=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/verify-clankerbox.XXXXXX")" && pwd)
 evidence=$run/evidence
+unset starting
+cleanup=$(cd "$(dirname "$0")" && pwd)/cleanup.sh
+
+failed() {
+  status=$?
+  trap - EXIT INT HUP TERM
+  set +e
+  if [ -n "${starting:-}" ]; then
+    stop "$starting"
+  fi
+  "$cleanup" "$run" >&2 || echo "launch: check $run; evidence in $evidence" >&2
+  exit "$status"
+}
+
+trap failed EXIT
+trap 'exit 130' INT
+trap 'exit 129' HUP
+trap 'exit 143' TERM
 mkdir "$evidence" "$run/hosts"
 echo "${fleet%%:*}" >"$run/runtime"
 echo "$budget" >"$run/budget"
@@ -36,7 +54,6 @@ echo "$budget" >"$run/budget"
 fail() {
   echo "launch: $1; its log:" >&2
   cat "$2" >&2
-  echo "launch: evidence kept in $evidence" >&2
   exit 1
 }
 
@@ -49,6 +66,9 @@ IFS=,
 for entry in $fleet; do
   unset IFS
   runtime=${entry%%:*}
+  if [ "$runtime" = boat ] && [ ! -e "$run/hosts/boat-api.pid" ]; then
+    start "$run/hosts/boat-api.pid" "$evidence/boat-api.log" apps/host/tests/boat/serve.ts "$run" --api
+  fi
   started=0
   while [ "$started" -lt "${entry#*:}" ]; do
     started=$((started + 1))
@@ -62,3 +82,4 @@ done
 start_server
 echo "control plane at $(cat "$run/server.ready")" >&2
 echo "$run"
+trap - EXIT INT HUP TERM

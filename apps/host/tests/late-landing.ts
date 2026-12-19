@@ -1,39 +1,27 @@
 import { Effect } from "effect";
 
-interface Armed {
-  released: boolean;
-  land: (() => unknown) | undefined;
-}
-
 export const lateLandings = () => {
-  const armed: Armed[] = [];
+  const armed: Array<(land: () => unknown) => void> = [];
 
   return {
     arm: Effect.sync(() => {
-      const late: Armed = { released: false, land: undefined };
-
-      armed.push(late);
+      let pending: (() => unknown) | undefined;
+      armed.push((land) => {
+        pending = land;
+      });
 
       return Effect.promise(async () => {
-        const { land } = late;
+        if (pending === undefined) {
+          return false;
+        }
 
-        late.released = true;
-        late.land = undefined;
-        await land?.();
+        const land = pending;
+        pending = undefined;
+        await land();
+
+        return true;
       });
     }),
-    next: (): ((land: () => unknown) => Promise<void>) | undefined => {
-      const late = armed.shift();
-
-      return late === undefined
-        ? undefined
-        : async (land) => {
-            if (late.released) {
-              await land();
-            } else {
-              late.land = land;
-            }
-          };
-    },
+    next: () => armed.shift(),
   };
 };
