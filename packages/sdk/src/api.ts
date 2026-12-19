@@ -23,6 +23,7 @@ import {
   ListFilter,
   Machine,
   MachineOperation,
+  OperationEnv,
   OperationResult,
   ResizeRequest,
   SavedHooks,
@@ -69,6 +70,11 @@ const reading = [Invalid, NotFound, Internal] as const;
 
 const changing = [...reading, Busy, Conflict, Unsizable] as const;
 const machineId = Schema.Struct({ id: Name, requestId: RequestId });
+
+const leaving = Schema.Struct({
+  ...machineId.fields,
+  env: Schema.optionalKey(OperationEnv),
+});
 
 const creating = [
   Capacity,
@@ -119,7 +125,7 @@ export const Http = ActionHttp.make(
       error: changing,
       description:
         "Stop the machine and keep its disk. Processes may or may not survive a stop and start. Competing lifecycle changes are refused as Busy.",
-      input: machineId,
+      input: leaving,
       success: MachineOperation,
     }),
     Action.make("resizeMachine", {
@@ -135,14 +141,14 @@ export const Http = ActionHttp.make(
       error: changing,
       description:
         "Delete the machine and its disk. A competing lifecycle change returns Busy.",
-      input: machineId,
+      input: leaving,
       success: MachineOperation,
     }),
     Action.make("createSnapshot", {
       ...write,
       error: creating,
       description:
-        "Build from an operator base or a named snapshot. Run optional setup on a private machine, then publish its stopped disk under the name only on success.",
+        "Build from an operator base or a named snapshot. Run build and beforeSnapshot if supplied on a private machine, then publish its stopped disk under the name only on success.",
       input: Schema.Struct({ ...SnapshotRequest.fields, requestId: RequestId }),
       success: SnapshotOperation,
     }),
@@ -150,7 +156,7 @@ export const Http = ActionHttp.make(
       ...write,
       error: [Invalid, Conflict, Internal] as const,
       description:
-        "Replace a named set of commands for future boots. Management callers can read them. Never include secrets. Commands do not run yet.",
+        "Replace a named set of commands for future boots. Management callers can read them. Never include secrets. Only beforeStop and beforeDelete run, on a best-effort basis.",
       input: Schema.Struct({ ...Hooks.fields, requestId: RequestId }),
       success: SavedHooks,
     }),

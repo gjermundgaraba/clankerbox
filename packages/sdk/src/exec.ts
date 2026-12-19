@@ -1,15 +1,13 @@
 import { Duration, Effect, Schema, Stream } from "effect";
 
 import { endTimeout, replyTimeout } from "./api.ts";
-import { maxExecOptionsBytes } from "./guest-options.ts";
+import { maxExecOptionsBytes, variable } from "./guest-options.ts";
 import { frameMetadata, OperationInterrupted } from "./session.ts";
 import type { Operation, Session } from "./session.ts";
 
 const argument = Schema.String.check(
   Schema.makeFilter((text: string) => !text.includes("\0"))
 );
-
-const variable = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 
 const metadata = Schema.Struct({
   argv: Schema.NonEmptyArray(argument),

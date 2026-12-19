@@ -1,7 +1,7 @@
 import { Result, Schema } from "effect";
 
 import { Desired, HostError } from "./errors.ts";
-import { argument, maxExecOptionsBytes } from "./guest-options.ts";
+import { argument, maxExecOptionsBytes, variable } from "./guest-options.ts";
 import { HostId, Name, RequestId, RuntimeName } from "./ids.ts";
 import { isBareIPAddress } from "./reach.ts";
 import { Size, Sizes } from "./sizes.ts";
@@ -211,7 +211,8 @@ export const SnapshotOperation = Schema.Struct({
   step: Schema.Literals([
     "make",
     "preparation",
-    "setup",
+    "build",
+    "beforeSnapshot",
     "stop",
     "save",
     "publish",
@@ -350,21 +351,21 @@ export const Reading = Schema.Union([
 
 export type Reading = typeof Reading.Type;
 
-const command = Schema.optionalKey(
-  Schema.Struct({
-    argv: Schema.TupleWithRest(
-      Schema.Tuple([argument.check(Schema.isNonEmpty())]),
-      [argument]
-    ).check(
-      Schema.makeFilter(
-        (argv) =>
-          new TextEncoder().encode(JSON.stringify({ argv })).byteLength <=
-            maxExecOptionsBytes || "guest command options exceed 4 MiB"
-      )
-    ),
-    timeoutSeconds: Size,
-  })
-);
+export const HookCommand = Schema.Struct({
+  argv: Schema.TupleWithRest(
+    Schema.Tuple([argument.check(Schema.isNonEmpty())]),
+    [argument]
+  ).check(
+    Schema.makeFilter(
+      (argv) =>
+        new TextEncoder().encode(JSON.stringify({ argv })).byteLength <=
+          maxExecOptionsBytes || "guest command options exceed 4 MiB"
+    )
+  ),
+  timeoutSeconds: Size,
+});
+
+const command = Schema.optionalKey(HookCommand);
 
 /** Management callers can read these commands. Never include secrets. */
 export const HookCommands = Schema.Struct({
@@ -386,13 +387,35 @@ export const SavedHooks = Schema.Struct({ savedHooks: Name });
 
 export type SavedHooks = typeof SavedHooks.Type;
 
-/** Nothing logs the script: it can carry secrets. */
-export const Setup = Schema.Struct({
-  script: Schema.String,
+/** Passed only to the scripts or shutdown command for this operation. */
+export const OperationEnv = Schema.Record(Schema.String, argument).check(
+  Schema.makeFilter((env) =>
+    Object.keys(env).every(
+      (name) =>
+        name !== "CLANKERBOX_ROOT" &&
+        name !== "CLANKERBOX_EXEC" &&
+        variable.test(name)
+    )
+  )
+);
+
+export type OperationEnv = typeof OperationEnv.Type;
+
+/** Script text, not a file name. Defaults to 600 seconds for this script alone. */
+export const BuildScript = Schema.Struct({
+  script: argument,
   timeoutSeconds: Schema.optionalKey(Size),
 });
 
-export type Setup = typeof Setup.Type;
+export type BuildScript = typeof BuildScript.Type;
+
+export const Builder = Schema.Struct({
+  build: Schema.optionalKey(BuildScript),
+  beforeSnapshot: Schema.optionalKey(BuildScript),
+  env: Schema.optionalKey(OperationEnv),
+});
+
+export type Builder = typeof Builder.Type;
 
 export const SnapshotSource = Schema.Union([
   Schema.Struct({ ...base, platform: Platform }),
@@ -406,7 +429,7 @@ export const SnapshotRequest = Schema.Struct({
   name: Name,
   source: SnapshotSource,
   ...Sizes.fields,
-  setup: Schema.optionalKey(Setup),
+  ...Builder.fields,
 });
 
 export type SnapshotRequest = typeof SnapshotRequest.Type;
@@ -424,6 +447,7 @@ export type CreateRequest = typeof CreateRequest.Type;
 export const ResizeRequest = Schema.Struct({
   requestId: Schema.optionalKey(RequestId),
   id: Name,
+  env: Schema.optionalKey(OperationEnv),
   ...Sizes.fields,
 });
 

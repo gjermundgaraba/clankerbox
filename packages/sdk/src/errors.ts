@@ -1,5 +1,7 @@
 import { Effect, Match, Predicate, Record, Schema } from "effect";
 
+import { Size } from "./sizes.ts";
+
 const where = {
   requestId: Schema.optionalKey(Schema.String),
   operationId: Schema.optionalKey(Schema.String),
@@ -13,7 +15,7 @@ export type Where = {
 };
 
 /**
- * The request is malformed, or a config or setup file couldn't be read or doesn't hold what it
+ * The request is malformed, or a config or script file couldn't be read or doesn't hold what it
  * should: then `file` names it.
  */
 export class Invalid extends Schema.TaggedError<
@@ -143,7 +145,16 @@ export class Unsizable extends Schema.TaggedError<
   { httpApiStatus: 422 }
 ) {}
 
-/** A guest script failed. Setup failures never include the script or its output. */
+export const ScriptFailure = Schema.TaggedUnion({
+  refused: {},
+  deadline: { timeoutSeconds: Size },
+  exit: { status: Schema.Int },
+  unconfirmed: {},
+});
+
+export type ScriptFailure = typeof ScriptFailure.Type;
+
+/** A guest script failed. Build failures never include the script or its output. */
 export class ScriptFailed extends Schema.TaggedError<
   ScriptFailed,
   { readonly brand: unique symbol }
@@ -153,9 +164,29 @@ export class ScriptFailed extends Schema.TaggedError<
     message: Schema.String,
     ...where,
     script: Schema.String,
+    reason: Schema.optionalKey(ScriptFailure),
   },
   { httpApiStatus: 422 }
 ) {}
+
+export const scriptFailed = (
+  script: string,
+  reason: ScriptFailure
+): ScriptFailed =>
+  new ScriptFailed({
+    script,
+    reason,
+    message: Match.value(reason).pipe(
+      Match.tagsExhaustive({
+        refused: () => `${script}: the guest refused the command`,
+        deadline: ({ timeoutSeconds }) =>
+          `${script}: deadline of ${timeoutSeconds}s exceeded`,
+        exit: ({ status }) =>
+          `${script}: launcher exited with status ${status}`,
+        unconfirmed: () => `${script}: execution could not be confirmed`,
+      })
+    ),
+  });
 
 const guestGuidance = {
   identity: "guest identity mismatch; check the VM assigned to this machine",

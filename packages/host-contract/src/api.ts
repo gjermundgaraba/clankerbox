@@ -11,7 +11,9 @@ import {
   Missing,
   Name,
   Reading,
-  Setup,
+  Builder,
+  HookCommand,
+  OperationEnv,
   Size,
   Sizes,
   WrongState,
@@ -102,7 +104,12 @@ export type Source = typeof Source.Type;
 const otherMachinesOnHost = { machines: Schema.Array(MachineRef) };
 
 const hooked = {
-  hook: Schema.optionalKey(Schema.Struct({ timeoutSeconds: Size })),
+  hook: Schema.optionalKey(
+    Schema.Struct({
+      ...HookCommand.fields,
+      env: Schema.optionalKey(OperationEnv),
+    })
+  ),
 };
 
 export const Clone = Schema.Struct({
@@ -117,9 +124,7 @@ export const Step = Schema.Union([
   Schema.TaggedStruct("make", {
     machine: MachineRef,
     source: Source,
-    builder: Schema.optionalKey(
-      Schema.Struct({ setup: Schema.optionalKey(Setup) })
-    ),
+    builder: Schema.optionalKey(Builder),
     ...otherMachinesOnHost,
   }),
   Schema.TaggedStruct("start", {
@@ -162,11 +167,13 @@ export const Operation = Schema.Struct({
 
 export type Operation = typeof Operation.Type;
 
-export const defaultSetupTimeoutSeconds = 600;
+export const defaultBuildTimeoutSeconds = 600;
 
 export const Outcome = Schema.Struct({
   storage: Schema.optionalKey(Verified),
-  buildStep: Schema.optionalKey(Schema.Literals(["preparation", "setup"])),
+  buildStep: Schema.optionalKey(
+    Schema.Literals(["preparation", "build", "beforeSnapshot"])
+  ),
   handle: Schema.optionalKey(Handle),
   sizes: Schema.optionalKey(Sizes),
   prepared: Schema.optionalKey(Schema.Literal(true)),

@@ -9,3 +9,5 @@ export const argument = Schema.String.check(
       "an argument must be valid Unicode without NUL"
   )
 );
+
+export const variable = /^[A-Za-z_][A-Za-z0-9_]*$/u;
