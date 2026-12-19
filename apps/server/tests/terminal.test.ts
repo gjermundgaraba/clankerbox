@@ -259,9 +259,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(ending.pollUnsafe()).toBeUndefined();
         yield* sendTerminal(link, ref, Buffer.from("finish\n"));
         yield* Fiber.join(ending);
-        expect(
-          (yield* followTerminal(link, ref, { after: 0 })).exit
-        ).toBeUndefined();
+
+        // Why: macOS revokes the controlling terminal when its session leader exits, even with an open slave.
+        if (process.platform === "linux") {
+          expect(
+            (yield* followTerminal(link, ref, { after: 0 })).exit
+          ).toBeUndefined();
+        }
 
         const done = yield* followTerminal(link, ref, {
           after: 0,

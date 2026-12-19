@@ -114,7 +114,9 @@ jobs:
           vp test run tests/session.test.ts -t 'guest (files|forwarding)' --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/session.json"
           jq -e '.numPassedTests >= 2' "$RUNNER_TEMP/session.json"
           vp test run tests/terminal.test.ts --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/terminals.json"
-          jq -e '.numPassedTests > 0' "$RUNNER_TEMP/terminals.json"
+          jq -e '.numPassedTests >= 4' "$RUNNER_TEMP/terminals.json"
+          vp test run tests/crash.test.ts -t 'a committed launcher' --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/holds.json"
+          jq -e '.numPassedTests > 0' "$RUNNER_TEMP/holds.json"
           vp test run tests/machines.test.ts -t 'a labelled service survives' --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/startup.json"
           jq -e '.numPassedTests > 0' "$RUNNER_TEMP/startup.json"
 

@@ -138,7 +138,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const terminal = yield* Effect.scoped(
           Effect.flatMap(sessionAt(first.url, id), (connection) =>
             runTerminal(connection, {
-              argv: ["sh", "-ec", "read done; exit 16"],
+              argv: ["sh", "-ec", 'echo "$$"; read done; exit 16'],
               keepAwake: true,
             })
           )
@@ -159,24 +159,34 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(result.data).toHaveLength(0);
         expect(result.exit).toBeDefined();
-        expect(
-          yield* eventually(
-            second.store.commandHolds("", 2),
-            (page) => page.length === 1
-          )
-        ).toMatchObject([{ session: terminal.id }]);
+
+        const [held] = yield* eventually(
+          second.store.commandHolds("", 2),
+          (page) => page.length === 1
+        );
+
+        expect(held?.session).toBe(terminal.id);
+
+        const live = yield* eventually(
+          followTerminal(link, terminal, { after: 0 }),
+          ({ data }) => data.length > 0
+        );
+
+        expect(Buffer.from(live.data).toString().trim()).toBe(
+          String(held?.pid)
+        );
         expect(
           yield* Effect.flip(second.client.stopMachine({ id }))
         ).toMatchObject({ _tag: "Held" });
         yield* sendTerminal(link, terminal, Buffer.from("end\n"));
-        expect(
-          (yield* followTerminal(link, terminal, { after: 0, timeoutMs: 5000 }))
-            .exit
-        ).toStrictEqual({ code: 16 });
         yield* eventually(
           second.store.commandHolds("", 1),
           (page) => page.length === 0
         );
+        expect(
+          (yield* followTerminal(link, terminal, { after: 0, timeoutMs: 5000 }))
+            .exit
+        ).toStrictEqual({ code: 16 });
         yield* second.client.stopMachine({ id });
       })
   );
