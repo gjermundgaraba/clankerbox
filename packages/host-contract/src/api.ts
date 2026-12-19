@@ -87,9 +87,15 @@ export const CopyRef = Schema.Struct({
 
 export type CopyRef = typeof CopyRef.Type;
 
-export const MachineState = Machine.fields.state;
+export const MachineState = Schema.Literals([
+  ...Machine.fields.state.literals,
+  "restricted",
+]);
 
 export type MachineState = typeof MachineState.Type;
+
+export const powerOf = (state: MachineState) =>
+  state === "restricted" ? "running" : state;
 
 export const Source = Schema.Union([
   Schema.TaggedStruct("base", {
