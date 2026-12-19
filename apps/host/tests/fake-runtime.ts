@@ -41,7 +41,13 @@ import type { MarkedMachine } from "../src/platform/boat/tombstones.ts";
 import { budgeted, checkRamBudget } from "../src/platform/smolvm/admission.ts";
 import { traits as smolvm } from "../src/platform/smolvm/traits.ts";
 import { traits as tart } from "../src/platform/tart/traits.ts";
-import { Handle, missing, missingCopy, Runtime } from "../src/runtime.ts";
+import {
+  Handle,
+  missing,
+  missingCopy,
+  Runtime,
+  stateIn,
+} from "../src/runtime.ts";
 import type {
   Activation,
   Admission,
@@ -50,6 +56,7 @@ import type {
   MachineState,
   Made,
   Observed,
+  Ref,
   Interface,
   SharedCopies,
   RoomError,
@@ -87,7 +94,7 @@ export interface Preset {
   readonly admit:
     | ((
         activation: Activation,
-        observe: (machines: readonly Target[]) => Effect.Effect<Observed>,
+        observe: (machines: readonly Ref[]) => Effect.Effect<Observed>,
         ramBudgetMib: number | undefined
       ) => Effect.Effect<void, RoomError>)
     | undefined;
@@ -148,6 +155,7 @@ export const presets = {
 export type FakeRuntimeName = keyof typeof presets;
 
 export interface FakeOptions {
+  readonly observationLimit?: number;
   readonly shared?: boolean;
   readonly checkSize?: Interface["checkSize"];
   readonly dir: string;
@@ -613,19 +621,32 @@ export const fakeRuntime = (options: FakeOptions) => {
     record(`landed ${machine.name} ${machine.instance}`);
   };
 
-  const states = (refs: readonly Target[]): Effect.Effect<Observed> =>
+  const states = (
+    refs: readonly Ref[],
+    limit?: number
+  ): Effect.Effect<Observed> =>
     Effect.sync(() => {
       observed.push(refs.map(({ name }) => name));
 
       return new Map(
-        refs.map((machine) => [
-          machine.name,
-          machineOf(machine)?.state ?? "missing",
-        ])
+        refs.slice(0, limit).map((machine) => {
+          if (machine.handle === undefined && findFailures.has(machine.name)) {
+            return [machine.name, "unknown"];
+          }
+
+          const handle = machine.handle ?? kept(machine);
+
+          return [
+            machine.name,
+            handle === undefined
+              ? "missing"
+              : (machines.get(handle)?.state ?? "missing"),
+          ];
+        })
       );
     });
 
-  const observe = (refs: readonly Target[]) =>
+  const observe = (refs: readonly Ref[]) =>
     Effect.suspend(() => {
       const names = refs.map(({ name }) => name).toSorted();
 
@@ -652,7 +673,7 @@ export const fakeRuntime = (options: FakeOptions) => {
       const failure = observeFailures.shift();
 
       if (failure === undefined) {
-        return states(refs);
+        return states(refs, options.observationLimit);
       }
 
       if (failure === "hang") {
@@ -664,13 +685,15 @@ export const fakeRuntime = (options: FakeOptions) => {
         : Effect.fail(failure);
     });
 
-  const capacity = (held: readonly Held[]) =>
+  const capacity = (held: Held) =>
     call(
       "capacity",
       { name: "host" },
-      Effect.map(inUse(held, states), ({ running, unread }) =>
-        preset.capacity(running, unread, options.ramBudgetMib)
-      )
+      Effect.map(states(held.peers), (seen) => {
+        const { running, unread } = inUse(held, seen);
+
+        return preset.capacity(running, unread, options.ramBudgetMib);
+      })
     );
 
   const copyInto = (from: string, machine: Identity & Sizes) =>
@@ -851,6 +874,8 @@ export const fakeRuntime = (options: FakeOptions) => {
             ? Effect.void
             : missingCopy(traits.runtime, copy),
         observe,
+        guestState: (machine) =>
+          Effect.map(observe([machine]), (seen) => stateIn(seen, machine)),
         capacity,
         make: (machine, origin) => {
           const held = lateMakes.next();

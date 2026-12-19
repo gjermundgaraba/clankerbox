@@ -92,7 +92,7 @@ outlives its host as a real runtime's does) and `evidence/`.
 | `build.log`         | the build's output                                                    |
 | `server.log`        | the control plane's log, warnings included                            |
 | `host-<id>.log`     | that host's log                                                       |
-| `runtime-calls.txt` | on `smolvm`, `tart` and `fixed` only, one line per runtime call, such as `stop <id>`; `find <name>` each time the host searches its runtime for a machine whose handle it wasn't given |
+| `runtime-calls.txt` | on `smolvm`, `tart` and `fixed` only, one line per runtime call, such as `stop <id>`; `find <name>` when an operation searches for a machine without a handle, not during bulk status or capacity reads |
 | `transcript.txt`    | each `cb.sh` command as a JSON argv, its output and `[exit N]`, and each fault |
 | `boat-calls.txt` | on `boat`, one line per call the fake API answers, `METHOD /path STATUS` with no body, and `dropped` where `drop-answer` lost the answer |
 | `boat-requests.jsonl` | on `boat`, the same calls, each with its JSON body, so a proof can show what reached the provider and what didn't |

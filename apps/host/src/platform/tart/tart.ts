@@ -20,12 +20,14 @@ import {
   FileSystem,
   Layer,
   Option,
+  Result,
   Schedule,
   Schema,
 } from "effect";
 import type { Path, Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
+import { observation } from "../../observation.ts";
 import {
   lastLines,
   atLeast,
@@ -43,7 +45,7 @@ import type {
   Interface,
   Origin,
   MachineState,
-  Observed,
+  Ref,
   Sized,
   Sizes,
   Sizing,
@@ -93,19 +95,7 @@ const shrinkRefusal = "should be larger than the current disk size";
 // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMConfig.swift#L181
 const minimumRefusal = "at minimum (requested";
 
-class Unreadable extends Schema.TaggedError<
-  Unreadable,
-  { readonly brand: unique symbol }
->()("Unreadable", {
-  message: Schema.String,
-}) {}
-
-const unreadFails = <A>(
-  read: Effect.Effect<A, Internal | Unreadable>
-): Effect.Effect<A, Internal> =>
-  Effect.catchTag(read, "Unreadable", ({ message }) =>
-    Effect.fail(new Internal({ message }))
-  );
+type LockReader = (vm: string) => Effect.Effect<number, Internal>;
 
 const bootWait = Duration.minutes(3);
 
@@ -339,7 +329,7 @@ export const make = (
     const logOf = (vm: string) =>
       fs.readFileString(job(vm).log).pipe(Effect.orElseSucceed(() => ""));
 
-    const jobRead = (vm: string) =>
+    const jobOf = (vm: string) =>
       Effect.gen(function* () {
         const { target } = job(vm);
 
@@ -356,13 +346,11 @@ export const make = (
         return yield* Effect.mapError(
           Effect.fromResult(Launchd.parse(ran.stdout)),
           (unread) =>
-            new Unreadable({
+            new Internal({
               message: `launchctl print ${target} printed ${unread}, as a macOS other than ${Launchd.capturedOn}, which this release read launchd's jobs on, may: run a clankerbox release qualified on this macOS. It printed: ${lastLines(ran.stdout)}`,
             })
         );
       });
-
-    const jobOf = (vm: string) => unreadFails(jobRead(vm));
 
     const lockFiles = (vms: readonly string[]) =>
       Effect.gen(function* () {
@@ -374,12 +362,22 @@ export const make = (
           what
         );
 
-        const read = yield* Effect.mapError(
+        const failed = (why: string) =>
+          new Internal({ message: `${what}: ${why}` });
+
+        const locks = yield* Effect.mapError(
           Effect.fromResult(Locks.holders(paths, ran.stdout)),
-          (why) => new Internal({ message: `${what}: ${why}` })
+          failed
         );
 
-        return new Map(vms.map((vm, at) => [vm, read[at] ?? 0]));
+        return (vm: string) =>
+          Effect.mapError(
+            Effect.fromResult(
+              locks.get(home.runLock(vm)) ??
+                Result.fail(`no lock result for ${vm}`)
+            ),
+            failed
+          );
       });
 
     yield* Effect.mapError(
@@ -395,84 +393,120 @@ export const make = (
       (ran) => expect(ran, "ps")
     );
 
-    const onTheMac = Effect.map(processList, ({ stdout }) =>
-      tartRuns(stdout, settings.binary)
-    );
+    const processes = Effect.map(processList, ({ stdout }) => {
+      const runs = tartRuns(stdout, settings.binary);
+      const transfers = stdout.match(/ (?:clone|export|import) .+/gu) ?? [];
+
+      const idle = (vm: string, includeRuns = false) =>
+        (includeRuns && runs.some((process) => names(process, vm))) ||
+        transfers.some((command) => command.includes(vm))
+          ? Effect.fail(
+              new Internal({
+                message: `A Tart command using ${vm} is still running`,
+              })
+            )
+          : Effect.void;
+
+      return { runs, idle };
+    });
+
+    const inactive = (vm: string, includeRuns = false) =>
+      Effect.flatMap(processes, ({ idle }) => idle(vm, includeRuns));
 
     const runsWith = (vm: string, holder: number) =>
       holder === 0
-        ? Effect.map(jobRead(vm), (read) => read?._tag === "running")
+        ? Effect.map(jobOf(vm), (read) => read?._tag === "running")
         : Effect.succeed(true);
 
     // https://github.com/openai/tart/blob/2.42.0/Sources/tart/VMDirectory.swift#L52
-    const running = (vm: string) =>
-      unreadFails(
-        Effect.flatMap(lockFiles([vm]), (held) =>
-          runsWith(vm, held.get(vm) ?? 0)
-        )
+    const running = Effect.fnUntraced(function* (vm: string) {
+      const lock = yield* lockFiles([vm]);
+
+      return yield* runsWith(vm, yield* lock(vm));
+    });
+
+    const batch = observation(8);
+    const nameOf = (machine: Ref) => machine.handle ?? vmOf(machine);
+
+    const readState = Effect.fnUntraced(function* (
+      machine: Ref,
+      lock: LockReader,
+      idle?: (vm: string) => Effect.Effect<void, Internal>
+    ): Effect.fn.Return<MachineState, Internal> {
+      const vm = nameOf(machine);
+      const holder = yield* lock(vm);
+
+      if (machine.handle === undefined && idle !== undefined) {
+        yield* idle(vm);
+      }
+
+      if (!(yield* home.countsAsVm(vm))) {
+        return "missing";
+      }
+
+      return (yield* runsWith(vm, holder)) ? "running" : "stopped";
+    });
+
+    const state = (machine: Target) =>
+      Effect.flatMap(lockFiles([machine.handle]), (lock) =>
+        readState(machine, lock)
       );
 
-    const stateWith = (
-      vm: string,
-      holder: number
-    ): Effect.Effect<MachineState, Internal | Unreadable> =>
-      Effect.gen(function* () {
-        if (!(yield* home.countsAsVm(vm))) {
-          return "missing";
-        }
+    const states = (machines: readonly Ref[]) =>
+      batch(({ each, shared }) =>
+        Effect.gen(function* () {
+          if (machines.length === 0) {
+            return;
+          }
 
-        return (yield* runsWith(vm, holder)) ? "running" : "stopped";
-      });
+          const lock = yield* shared(lockFiles(machines.map(nameOf)));
 
-    const state = (vm: string) =>
-      unreadFails(
-        Effect.flatMap(lockFiles([vm]), (held) =>
-          stateWith(vm, held.get(vm) ?? 0)
-        )
+          const scan = machines.some(({ handle }) => handle === undefined)
+            ? yield* shared(processes)
+            : undefined;
+
+          yield* each(machines, (machine) =>
+            readState(machine, lock, scan?.idle)
+          );
+        })
       );
 
-    const states = (machines: readonly Target[]) =>
-      Effect.gen(function* () {
-        const held = yield* lockFiles(machines.map(({ handle }) => handle));
+    const counted = Effect.fnUntraced(function* (
+      { peers, booting }: Held,
+      mode: "admit" | "capacity"
+    ) {
+      const runs = new Set<string>(booting.map(nameOf));
 
-        const seen = yield* Effect.forEach(
-          machines,
-          (machine) =>
-            Effect.map(
-              stateWith(machine.handle, held.get(machine.handle) ?? 0).pipe(
-                Effect.catchTag("Unreadable", ({ message }) =>
-                  Effect.as(Effect.logWarning(message), "unknown" as const)
-                )
-              ),
-              (read) => [machine.name, read] as const
-            ),
-          { concurrency: "unbounded" }
-        );
+      const seen = yield* batch(({ each, shared }) =>
+        Effect.gen(function* () {
+          const ours = [...peers.map(nameOf), ...runs];
+          const lock = yield* shared(lockFiles(ours));
 
-        return new Map(seen) satisfies Observed;
-      });
+          for (const vm of ours) {
+            if ((yield* lock(vm)) !== 0) {
+              runs.add(vm);
+            }
+          }
 
-    const counted = (machines: readonly Held[]) =>
-      Effect.gen(function* () {
-        const ours = machines.map((each) => ({
-          booting: each._tag === "booting",
-          vm: each.machine.handle ?? vmOf(each.machine),
-        }));
+          const scan = yield* shared(processes);
 
-        const held = yield* lockFiles(ours.map(({ vm }) => vm));
-        const onMac = yield* onTheMac;
+          for (const process of scan.runs) {
+            runs.add(
+              ours.find((vm) => names(process, vm)) ??
+                `tart run pid ${process.pid}`
+            );
+          }
 
-        return new Set([
-          ...ours.flatMap(({ booting, vm }) =>
-            booting || (held.get(vm) ?? 0) !== 0 ? [vm] : []
-          ),
-          ...onMac.map(
-            (each) =>
-              ours.find(({ vm }) => names(each, vm))?.vm ??
-              `tart run pid ${each.pid}`
-          ),
-        ]);
-      });
+          if (mode === "capacity") {
+            yield* each(peers, (machine) =>
+              readState(machine, lock, scan.idle)
+            );
+          }
+        })
+      );
+
+      return { runs, seen };
+    });
 
     const ready = (machine: Target) => {
       const vm = machine.handle;
@@ -600,7 +634,7 @@ export const make = (
     const stop = (machine: Target) =>
       Effect.gen(function* () {
         const vm = machine.handle;
-        const observed = yield* state(vm);
+        const observed = yield* state(machine);
 
         if (observed !== "running") {
           return;
@@ -628,29 +662,6 @@ export const make = (
             }
           })
         );
-      });
-
-    const inactive = (vm: string, includeRuns = false) =>
-      Effect.gen(function* () {
-        const { stdout } = yield* processList;
-
-        if (
-          (includeRuns &&
-            tartRuns(stdout, settings.binary).some((process) =>
-              names(process, vm)
-            )) ||
-          stdout
-            .split("\n")
-            .some(
-              (line) =>
-                / (?:clone|export|import) .+/u.exec(line)?.[0].includes(vm) ===
-                true
-            )
-        ) {
-          return yield* new Internal({
-            message: `A Tart command using ${vm} is still running`,
-          });
-        }
       });
 
     const gone = (vm: string) =>
@@ -815,9 +826,9 @@ export const make = (
       version: reported,
       checkSize,
       admission: {
-        admit: Effect.fn("Tart.admit")(({ action, machine, machines }) =>
+        admit: Effect.fn("Tart.admit")(({ action, machine, held }) =>
           Effect.gen(function* () {
-            const runs = yield* counted(machines);
+            const { runs } = yield* counted(held, "admit");
 
             if (runs.size > vmLimit) {
               return yield* new Capacity({
@@ -849,25 +860,21 @@ export const make = (
       }),
       derivedCopyHandle: copyVm,
       checkCopy,
+      guestState: state,
       observe: Effect.fn("Tart.observe")(states),
-      capacity: Effect.fn("Tart.capacity")((machines) =>
-        Effect.gen(function* () {
-          const used = yield* inUse(machines, states);
+      capacity: Effect.fn("Tart.capacity")(function* (held) {
+        const { runs, seen } = yield* counted(held, "capacity");
+        const used = inUse(held, seen);
 
-          return [
-            {
-              resource: "runningVms" as const,
-              limit: vmLimit,
-              used: (yield* counted(machines)).size,
-            },
-            ...allotted(used.running, used.unread),
-          ];
-        })
-      ),
+        return [
+          { resource: "runningVms" as const, limit: vmLimit, used: runs.size },
+          ...allotted(used.running, used.unread),
+        ];
+      }),
       make: Effect.fn("Tart.make")(made),
       start: Effect.fn("Tart.start")((machine) =>
         Effect.gen(function* () {
-          const observed = yield* state(machine.handle);
+          const observed = yield* state(machine);
 
           if (observed === "missing") {
             return yield* missing(traits.runtime, machine);
@@ -895,7 +902,7 @@ export const make = (
       ),
 
       publish: Effect.fn("Tart.publish")(function* (machine, copy) {
-        const observed = yield* state(machine.handle);
+        const observed = yield* state(machine);
 
         if (observed === "missing") {
           return yield* missing(traits.runtime, machine);

@@ -20,6 +20,7 @@ import {
 import type { Path } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
+import { observation } from "../../observation.ts";
 import {
   atLeast,
   CannotStart,
@@ -29,7 +30,6 @@ import {
   missing,
   missingCopy,
   Runtime,
-  stateReadWait,
   timeoutFail,
 } from "../../runtime.ts";
 import type {
@@ -37,7 +37,7 @@ import type {
   Identity,
   Interface,
   MachineState,
-  Observed,
+  Ref,
   Sizes,
   SharedCopies,
   Target,
@@ -133,38 +133,6 @@ const observeConcurrency = 8;
 const exitWait = Duration.seconds(30);
 
 const exitPause = Duration.millis(500);
-
-const machineReadWait = Duration.subtract(stateReadWait, Duration.seconds(1));
-
-export const observeEach = (
-  machines: readonly Target[],
-  read: (machine: Target) => Effect.Effect<MachineState, Internal>
-): Effect.Effect<Observed> =>
-  Effect.flatMap(Semaphore.make(observeConcurrency), (turns) =>
-    Effect.forEach(
-      machines,
-      (machine) =>
-        turns.withPermit(read(machine)).pipe(
-          timeoutFail(
-            machineReadWait,
-            () =>
-              new Internal({
-                message: `no answer within ${Duration.format(machineReadWait)}`,
-              })
-          ),
-          Effect.catch((error): Effect.Effect<MachineState> =>
-            Effect.as(
-              Effect.logWarning(
-                `couldn't read ${machine.name}'s state: ${error.message}`
-              ),
-              "unknown" as const
-            )
-          ),
-          Effect.map((state) => [machine.name, state] as const)
-        ),
-      { concurrency: "unbounded" }
-    ).pipe(Effect.map((entries): Observed => new Map(entries)))
-  );
 
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/systemd_scope.rs#L469
 const scopeName = (native: string): string => `smolvm-vm-${native}.scope`;
@@ -536,13 +504,23 @@ export const make = (
         )
       );
 
-    const observe = (machines: readonly Target[]) =>
-      observeEach(machines, (machine) =>
-        Effect.map(statusWithDisks(machine.handle), seenAs)
-      );
+    const batch = observation(observeConcurrency);
 
-    const holdingRam = (machines: readonly Target[]) =>
-      observeEach(machines, (machine) => state(machine.handle));
+    const readState = (native: string) =>
+      Effect.map(statusWithDisks(native), seenAs);
+
+    const inspect =
+      (read: (native: string) => Effect.Effect<MachineState, Internal>) =>
+      (machines: readonly Ref[]) =>
+        batch(({ each }) =>
+          each(machines, (machine) =>
+            read(machine.handle ?? machineName(machine))
+          )
+        );
+
+    const observe = inspect(readState);
+
+    const holdingRam = inspect(state);
 
     const requireStopped = Effect.fnUntraced(function* (machine: Target) {
       const recorded = yield* status(machine.handle).pipe(
@@ -871,11 +849,14 @@ export const make = (
       }),
       derivedCopyHandle: copyName,
       checkCopy: (copy) => Effect.asVoid(packOf(copy)),
+      guestState: ({ handle }) => readState(handle),
       observe: Effect.fn("Smolvm.observe")(observe),
-      capacity: Effect.fn("Smolvm.capacity")((machines) =>
-        Effect.map(inUse(machines, holdingRam), ({ running, unread }) =>
-          budgeted(running, unread, settings.ramBudgetMib)
-        )
+      capacity: Effect.fn("Smolvm.capacity")((held) =>
+        Effect.map(holdingRam(held.peers), (states) => {
+          const { running, unread } = inUse(held, states);
+
+          return budgeted(running, unread, settings.ramBudgetMib);
+        })
       ),
       publish: Effect.fn("Smolvm.publish")(function* (machine, copy) {
         const handle = copyName(copy);

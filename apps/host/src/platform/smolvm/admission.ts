@@ -2,17 +2,20 @@ import { Capacity, formatMib } from "@gjermundgaraba/clankerbox-sdk";
 import type { Reading } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect } from "effect";
 
-import type { Activation, Observed, Target } from "../../runtime.ts";
+import type { Activation, Observed, Ref } from "../../runtime.ts";
 import { allotted, inUse } from "../../usage.ts";
 
 export const checkRamBudget = (
   budgetMib: number,
   activation: Activation,
-  observe: (machines: readonly Target[]) => Effect.Effect<Observed>,
+  observe: (machines: readonly Ref[]) => Effect.Effect<Observed>,
   heldMib: number
 ): Effect.Effect<void, Capacity> =>
   Effect.gen(function* () {
-    const { running, unread } = yield* inUse(activation.machines, observe);
+    const { running, unread } = inUse(
+      activation.held,
+      yield* observe(activation.held.peers)
+    );
 
     const total = [...running, ...unread].reduce(
       (sum, { memoryMiB }) => sum + memoryMiB,

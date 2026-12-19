@@ -1398,7 +1398,7 @@ const boatLimits = {
 };
 
 const scriptedBoat = (
-  answer: (route: string) => Response | undefined
+  answer: (route: string, params: URLSearchParams) => Response | undefined
 ): Effect.Effect<Scripted, never, Scope.Scope> =>
   Effect.gen(function* () {
     const dir = yield* scratch;
@@ -1415,7 +1415,7 @@ const scriptedBoat = (
 
         return HttpClientResponse.fromWeb(
           request,
-          answer(route) ??
+          answer(route, url.searchParams) ??
             (route === "GET /saved-snapshots/operator-base"
               ? Response.json({
                   snapshot: {
@@ -1595,7 +1595,7 @@ const throttle = (seconds: string) =>
   });
 
 it.effect(
-  "confirms page misses by ID without letting a stalled read hide healthy peers",
+  "confirms page misses and label matches by ID without letting a stalled read hide healthy peers",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1611,6 +1611,12 @@ it.effect(
         const replies = new Map([
           ["GET /sandboxes/stalled", throttle("30")],
           [
+            "GET /sandboxes/found",
+            Response.json({
+              sandbox: { ...safe, id: "found", monitoring: true },
+            }),
+          ],
+          [
             "GET /sandboxes/skipped",
             Response.json({
               sandbox: { ...safe, id: "skipped", state: "archived" },
@@ -1619,11 +1625,20 @@ it.effect(
           ["GET /sandboxes/wrong", Response.json({ sandbox: safe })],
         ]);
 
-        const { runtime } = yield* scriptedBoat((route) =>
-          route === "GET /sandboxes" ? pages.shift() : replies.get(route)
-        );
+        const { runtime } = yield* scriptedBoat((route, params) => {
+          if (route !== "GET /sandboxes") {
+            return replies.get(route);
+          }
 
-        const machines = [
+          const labels = params.getAll("label");
+
+          return labels.includes("cbx-host=boat") &&
+            labels.includes("cbx-instance=not-listed")
+            ? Response.json({ sandboxes: [{ ...safe, id: "found" }] })
+            : pages.shift();
+        });
+
+        const known = [
           "bx1",
           "later",
           "stalled",
@@ -1635,6 +1650,11 @@ it.effect(
           name: id,
           handle: Handle.make(id),
         }));
+
+        const machines = [
+          ...known,
+          { name: "unresolved", instance: "not-listed" },
+        ];
 
         const reading = yield* Effect.forkChild(
           runtime.observe(machines).pipe(inTime("boat"))
@@ -1653,6 +1673,7 @@ it.effect(
           skipped: "stopped",
           wrong: "unknown",
           gone: "missing",
+          unresolved: "restricted",
         });
       })
     )

@@ -17,10 +17,12 @@ import {
   Effect,
   Layer,
   RcMap,
+  Result,
   Schedule,
   Semaphore,
 } from "effect";
 
+import { observation } from "../../observation.ts";
 import {
   Handle,
   Runtime,
@@ -374,16 +376,11 @@ export const make = Effect.fnUntraced(function* (api: Api.Api, host: Host) {
   });
 
   const observed = Effect.fnUntraced(function* (
-    machine: Target,
+    claim: Claims.Claim,
+    id: string,
     listed?: Api.Vm
   ): Effect.fn.Return<MachineState, Internal> {
-    const claim = yield* claims.get(machine.instance);
-
-    if (claim?.vm !== machine.handle) {
-      return "unknown";
-    }
-
-    const vm = yield* held.read(claim, machine.handle, listed);
+    const vm = yield* held.read(claim, id, listed);
 
     if (vm === undefined) {
       return "missing";
@@ -397,6 +394,71 @@ export const make = Effect.fnUntraced(function* (api: Api.Api, host: Host) {
       ? "running"
       : "unknown";
   });
+
+  const guestState: Interface["guestState"] = Effect.fnUntraced(function* ({
+    instance,
+    handle,
+  }) {
+    const claim = yield* claims.get(instance);
+
+    return claim?.vm === handle ? yield* observed(claim, handle) : "unknown";
+  });
+
+  const batch = observation(4);
+
+  const observe: Interface["observe"] = (machines) =>
+    batch(({ seen, shared, each }) =>
+      Effect.gen(function* () {
+        const bound = [];
+
+        for (const { name, instance, handle } of machines) {
+          const result = yield* Effect.result(claims.get(instance));
+
+          if (Result.isFailure(result)) {
+            continue;
+          }
+
+          const claim = result.success;
+
+          if (
+            handle === undefined &&
+            (claim === undefined ||
+              claim.copy !== undefined ||
+              claim.source === null)
+          ) {
+            seen.set(name, "missing");
+          } else if (
+            claim?.vm !== undefined &&
+            (handle === undefined || handle === claim.vm)
+          ) {
+            bound.push({ name, instance, claim, id: claim.vm });
+          }
+        }
+
+        const inventory =
+          bound.length > 1
+            ? new Map((yield* shared(api.list)).map((vm) => [vm.id, vm]))
+            : undefined;
+
+        const omitted = [];
+
+        for (const machine of bound) {
+          const vm = inventory?.get(machine.id);
+
+          if (vm === undefined) {
+            omitted.push(machine);
+          } else {
+            const state = yield* observed(machine.claim, machine.id, vm).pipe(
+              Effect.orElseSucceed(() => "unknown" as const)
+            );
+
+            seen.set(machine.name, state);
+          }
+        }
+
+        yield* each(omitted, ({ claim, id }) => observed(claim, id));
+      })
+    );
 
   const runtime: Interface = {
     traits,
@@ -416,26 +478,8 @@ export const make = Effect.fnUntraced(function* (api: Api.Api, host: Host) {
     resize: (machine, to) => exclusive(machine, resize(machine, to)),
     sizes: (machine) => Effect.map(held.machine(machine), sizesOf),
     find: held.find,
-    observe: (machines) =>
-      Effect.gen(function* () {
-        const inventory =
-          machines.length > 1
-            ? new Map((yield* api.list).map((vm) => [vm.id, vm]))
-            : undefined;
-
-        return yield* Effect.map(
-          Effect.forEach(
-            machines,
-            (machine) =>
-              observed(machine, inventory?.get(machine.handle)).pipe(
-                Effect.orElseSucceed(() => "unknown" as const),
-                Effect.map((state) => [machine.name, state] as const)
-              ),
-            { concurrency: 4 }
-          ),
-          (entries) => new Map(entries)
-        );
-      }),
+    guestState,
+    observe,
     publish: (machine, copy) => exclusive(machine, publish(machine, copy)),
     delete: held.retire,
     deleteCopy: (copy) =>

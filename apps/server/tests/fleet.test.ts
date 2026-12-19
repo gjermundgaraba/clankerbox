@@ -2,9 +2,18 @@ import { cpSync, rmSync } from "node:fs";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
+import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import { Duration, Effect, Option } from "effect";
+import { HttpClient } from "effect/http";
+import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
+import * as Hosts from "../src/hosts.ts";
+import * as Machines from "../src/machines.ts";
+import { open } from "../src/platform/sqlite.ts";
+import { Store } from "../src/store.ts";
+import { facts } from "./chart-rows.ts";
 import {
   callsTo,
   clientOf,
@@ -247,6 +256,54 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect([...planned.host.fake.machines.keys()].toSorted()).toStrictEqual(
           [newer, old].toSorted()
         );
+      })
+  );
+});
+
+layer(NodeServices.layer)((it) => {
+  it.effect(
+    "an offline fleet shares a single host probe per sweep and bounds the burst when resting machines check on their own",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* open({ stateDir: yield* scratch });
+
+        for (let i = 0; i < 24; i += 1) {
+          yield* store.insertMachine({
+            ...facts({
+              name: `m${i}`,
+              instance: i.toString(16).padStart(32, "0"),
+              host: "old",
+            }),
+            state: "made.settled",
+          });
+        }
+
+        let probes = 0;
+
+        const http = HttpClient.make(() =>
+          Effect.suspend(() => {
+            probes += 1;
+
+            return Effect.never;
+          })
+        );
+
+        const hosts = yield* Hosts.make([
+          { id: "old", url: "https://old", token: hostToken, draining: false },
+        ]).pipe(Effect.provideService(HttpClient.HttpClient, http));
+
+        yield* Machines.make({
+          recheck: Duration.seconds(30),
+          failedRowsLast: Duration.hours(1),
+        }).pipe(
+          Effect.provideService(Hosts.Hosts, hosts),
+          Effect.provideService(Store, store),
+          Effect.forkScoped
+        );
+        yield* TestClock.adjust("89 seconds");
+        expect(probes).toBe(3);
+        yield* TestClock.adjust("23 seconds");
+        expect(probes).toBe(11);
       })
   );
 });

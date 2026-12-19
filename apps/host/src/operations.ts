@@ -1,6 +1,7 @@
 import { Measured } from "@clankerbox/host-contract";
 import type {
   HostSession,
+  hostActionsByName,
   Clone,
   CopyRef,
   CopyDestination,
@@ -67,7 +68,6 @@ import type {
   Booting,
   Handle,
   Held,
-  Observed,
   Origin,
   Sized,
   Target,
@@ -89,7 +89,10 @@ export interface Interface {
   >;
   readonly read: (
     machines: readonly Ref[]
-  ) => Effect.Effect<Observed, Internal>;
+  ) => Effect.Effect<
+    typeof hostActionsByName.readMachines.success.Type,
+    Internal
+  >;
   readonly sizes: (
     machine: Ref,
     knownDisk?: number,
@@ -375,34 +378,21 @@ export const make = (
         });
       });
 
-    const heldOf = (machine: MachineRef) =>
-      found(machine).pipe(
-        Effect.map((handle): Held[] =>
-          handle === undefined
-            ? []
-            : [{ _tag: "found", machine: sizedOf(machine, handle) }]
-        ),
-        Effect.orElseSucceed((): Held[] => [{ _tag: "unread", machine }])
-      );
+    const heldBy = (
+      machines: readonly MachineRef[],
+      candidate?: MachineRef
+    ): Held => {
+      const boots = new Map(booting);
 
-    const heldBy = (machines: readonly MachineRef[]) =>
-      Effect.suspend(() => {
-        const boots = new Map(booting);
+      if (candidate !== undefined) {
+        boots.set(candidate.name, candidate);
+      }
 
-        return Effect.map(
-          Effect.forEach(
-            machines.filter(({ name }) => !boots.has(name)),
-            heldOf,
-            { concurrency: "unbounded" }
-          ),
-          (held): readonly Held[] => [
-            ...held.flat(),
-            ...boots
-              .values()
-              .map((machine): Held => ({ _tag: "booting", machine })),
-          ]
-        );
-      });
+      return {
+        peers: machines.filter(({ name }) => !boots.has(name)),
+        booting: [...boots.values()],
+      };
+    };
 
     const room = Effect.fnUntraced(function* (
       action: Booting | "checkClone",
@@ -412,22 +402,17 @@ export const make = (
       const { admission } = runtime;
 
       if (admission !== undefined) {
-        yield* Effect.flatMap(
-          heldBy(machines.filter(({ name }) => name !== machine.name)),
-          (held) =>
-            admission.admit({
-              action,
-              machine,
-              machines: [
-                ...held.filter((other) => other.machine.name !== machine.name),
-                { _tag: "booting", machine },
-              ],
-            })
-        ).pipe(
-          inTime(
-            `${action} ${machine.name}: the ${traits.runtime} runtime's admission check`
-          )
-        );
+        yield* admission
+          .admit({
+            action,
+            machine,
+            held: heldBy(machines, machine),
+          })
+          .pipe(
+            inTime(
+              `${action} ${machine.name}: the ${traits.runtime} runtime's admission check`
+            )
+          );
       }
     });
 
@@ -488,12 +473,9 @@ export const make = (
 
     const stateNow = (machine: Target, what: string) =>
       Effect.gen(function* () {
-        const seen = stateIn(
-          yield* runtime
-            .observe([machine], "guest")
-            .pipe(inTime(`the ${traits.runtime} runtime`)),
-          machine
-        );
+        const seen = yield* runtime
+          .guestState(machine)
+          .pipe(inTime(`the ${traits.runtime} runtime`));
 
         if (seen === "restricted") {
           return yield* new Internal({ message: "Guest access is restricted" });
@@ -1180,62 +1162,18 @@ export const make = (
       )
     );
 
-    const observed = (targets: readonly Target[]) =>
-      targets.length === 0
-        ? Effect.succeed<Observed>(new Map())
-        : runtime
-            .observe(targets)
-            .pipe(inTime(`the ${traits.runtime} runtime`));
-
-    const readAlone = (machine: Ref) =>
-      Effect.flatMap(found(machine), (handle) =>
-        handle === undefined
-          ? Effect.succeed<MachineState>("missing")
-          : Effect.map(observed([targetOf(machine, handle)]), (seen) =>
-              stateIn(seen, machine)
-            )
-      ).pipe(
-        inTime(`the ${traits.runtime} runtime's read of ${machine.name}`),
-        Effect.catch((error) =>
-          Effect.as(
-            Effect.logWarning(`read ${machine.name}: ${error.message}`),
-            "unknown" as const
-          )
-        ),
-        Effect.map((seen) => [machine.name, seen] as const)
-      );
-
     const reading: Interface["read"] = (machines) =>
       surviving(
         `the ${traits.runtime} runtime's read`,
-        Effect.gen(function* () {
-          const [seen, alone] = yield* Effect.all(
-            [
-              observed(
-                machines.flatMap((machine) =>
-                  machine.handle === undefined
-                    ? []
-                    : [targetOf(machine, machine.handle)]
-                )
-              ),
-              Effect.forEach(
-                machines.filter(({ handle }) => handle === undefined),
-                readAlone,
-                { concurrency: "unbounded" }
-              ),
-            ],
-            { concurrency: "unbounded" }
-          );
-
-          const resolved = new Map(alone);
-
-          return new Map(
-            machines.map(({ name }) => [
-              name,
-              resolved.get(name) ?? stateIn(seen, { name }),
-            ])
-          );
-        })
+        runtime.observe(machines).pipe(
+          inTime(`the ${traits.runtime} runtime`),
+          Effect.map((seen) =>
+            machines.map((machine) => ({
+              name: machine.name,
+              state: stateIn(seen, machine),
+            }))
+          )
+        )
       );
 
     return {
@@ -1253,7 +1191,7 @@ export const make = (
           (target) => allocation(target, knownDisk, purpose)
         ),
       capacity: (machines) =>
-        Effect.flatMap(heldBy(machines), runtime.capacity).pipe(
+        Effect.suspend(() => runtime.capacity(heldBy(machines))).pipe(
           inTime(`the ${traits.runtime} runtime`)
         ),
       session,

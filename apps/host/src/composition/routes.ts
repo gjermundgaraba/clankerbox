@@ -7,7 +7,7 @@ import { Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { Operations } from "../operations.ts";
-import { Runtime, stateIn } from "../runtime.ts";
+import { Runtime } from "../runtime.ts";
 import type { HostSettings } from "../settings.ts";
 
 type Served = Pick<HostSettings, "id">;
@@ -38,13 +38,7 @@ const app = (config: Served) =>
           });
         },
         checkClone: operations.checkClone,
-        readMachines: ({ machines }) =>
-          Effect.map(operations.read(machines), (observed) =>
-            machines.map(({ name }) => ({
-              name,
-              state: stateIn(observed, { name }),
-            }))
-          ),
+        readMachines: ({ machines }) => operations.read(machines),
         readSizes: ({ target, knownDisk, purpose }) =>
           operations.sizes(target, knownDisk, purpose),
         readCapacity: ({ machines }) => operations.capacity(machines),
