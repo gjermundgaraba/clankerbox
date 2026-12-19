@@ -1,9 +1,11 @@
 use crate::{
-    command, mux,
-    worker::{self, Failure, INVALID, UNAVAILABLE, UNKNOWN, VERSION},
+    account::Account,
+    mux,
+    mux::read,
+    worker::{self, Failure, INVALID, UNAVAILABLE, UNKNOWN, USER},
 };
 use proto::{
-    FrameType as Kind, Header, Hello, Limits, Open, Request, Welcome, decode_object, encode_frame,
+    FrameType as Kind, Header, Limits, Open, Request, decode_object, encode_frame,
     encode_json_frame,
 };
 use serde::Deserialize;
@@ -16,15 +18,10 @@ use std::{
         fd::{AsFd, OwnedFd},
         unix::net::UnixStream as Socket,
     },
-    time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest},
-    net::{
-        UnixStream,
-        unix::pipe::{Receiver, Sender},
-    },
-    time::timeout,
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, Interest},
+    net::unix::pipe::{Receiver, Sender},
 };
 
 #[derive(Deserialize)]
@@ -38,13 +35,13 @@ enum Access {
 #[serde(untagged, deny_unknown_fields)]
 enum Options {
     Control {
-        #[serde(default, deserialize_with = "command::username")]
+        #[serde(default, deserialize_with = "crate::account::username")]
         user: Option<String>,
         method: String,
         params: Value,
     },
     Attach {
-        #[serde(default, deserialize_with = "command::username")]
+        #[serde(default, deserialize_with = "crate::account::username")]
         user: Option<String>,
         access: Access,
         session: String,
@@ -72,74 +69,26 @@ pub fn start() -> Result<(), Failure> {
         },
         Options::Attach { user, .. } => (user.take(), None),
     };
-    let socket = mux::connect(user, launch)?;
+    let account = Account::resolve(user).ok_or(USER)?;
+    let socket = mux::connect(&account, launch)?;
     exchange(socket, input, options)
-}
-
-async fn read(input: &mut (impl AsyncRead + Unpin)) -> Result<(Header, Vec<u8>), Failure> {
-    let mut header = [0; proto::HEADER_LEN];
-    input.read_exact(&mut header).await.map_err(|_| UNKNOWN)?;
-    let header = proto::parse_header(&header, Limits::default().max_frame).map_err(|_| INVALID)?;
-    if !header.frame_type.allowed_on(header.channel)
-        || (!header.frame_type.is_server()
-            && header.frame_type.is_json()
-            && u64::from(header.length) > Limits::default().control_body)
-    {
-        return Err(INVALID);
-    }
-    let mut body = vec![0; header.length as usize];
-    input.read_exact(&mut body).await.map_err(|_| UNKNOWN)?;
-    Ok((header, body))
-}
-
-async fn handshake(socket: &mut UnixStream, hello: Hello) -> Result<Welcome, Failure> {
-    socket
-        .write_all(&encode_json_frame(Kind::Hello, 0, &hello))
-        .await
-        .map_err(|_| UNAVAILABLE)?;
-    let (header, body) = read(socket).await.map_err(|_| UNAVAILABLE)?;
-    if header.frame_type != Kind::Welcome {
-        return Err(VERSION);
-    }
-    let welcome: Welcome = decode_object(&body).map_err(|_| VERSION)?;
-    if welcome.version != proto::VERSION
-        || welcome.server.version != include_str!("../clankermux.version").trim()
-    {
-        return Err(VERSION);
-    }
-    Ok(welcome)
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn exchange(socket: Socket, input: File, options: Options) -> Result<(), Failure> {
-    socket.set_nonblocking(true).map_err(|_| UNAVAILABLE)?;
-    let mut socket = UnixStream::from_std(socket).map_err(|_| UNAVAILABLE)?;
     let mut input = Receiver::from_file(input).map_err(|_| UNAVAILABLE)?;
     let mut output = Sender::from_owned_fd(pipe(io::stdout())?).map_err(|_| UNAVAILABLE)?;
     let hello = match &options {
-        Options::Control { .. } => Hello {
-            version: proto::VERSION,
-            client: proto::ClientPeer {
-                name: "clankerbox".into(),
-                version: crate::BUILD.into(),
-            },
-            engine: None,
-            capabilities: vec![],
-        },
+        Options::Control { .. } => None,
         Options::Attach { .. } => {
             let (header, body) = read(&mut input).await?;
             if header.frame_type != Kind::Hello {
                 return Err(INVALID);
             }
-            decode_object(&body).map_err(|_| INVALID)?
+            Some(decode_object(&body).map_err(|_| INVALID)?)
         }
     };
-    let mut welcome = timeout(
-        Duration::from_millis(Limits::default().hello_timeout),
-        handshake(&mut socket, hello),
-    )
-    .await
-    .map_err(|_| UNAVAILABLE)??;
+    let (mut socket, mut welcome) = mux::open(socket, hello).await?;
     match options {
         Options::Control { method, params, .. } => {
             let request = encode_json_frame(

@@ -1,5 +1,7 @@
 use crate::{
-    CHUNK, command, random_id,
+    CHUNK,
+    account::Account,
+    random_id,
     worker::{Failure, INVALID, IO, NOT_FILE, NOT_FOUND, PERMISSION, USER, frame},
 };
 use serde::Deserialize;
@@ -17,7 +19,7 @@ use std::{
 #[serde(deny_unknown_fields)]
 struct Options {
     path: String,
-    #[serde(default, deserialize_with = "command::username")]
+    #[serde(default, deserialize_with = "crate::account::username")]
     user: Option<String>,
 }
 
@@ -96,8 +98,8 @@ pub fn transfer(uploading: bool) -> Result<(), Failure> {
     if !path.is_absolute() || options.path.contains('\0') {
         return Err(INVALID);
     }
-    command::account(options.user, None)
-        .and_then(command::Account::enter)
+    Account::resolve(options.user)
+        .and_then(|account| account.enter())
         .ok_or(USER)?;
     if uploading {
         upload(path, &mut input, &mut buffer)
