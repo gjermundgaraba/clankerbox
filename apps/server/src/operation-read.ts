@@ -1,10 +1,10 @@
 import { NotFound } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
-import { Effect, Option } from "effect";
+import { Duration, Effect, Option } from "effect";
 
-import { hold } from "./driver.ts";
 import type { Interface as Hosts } from "./hosts.ts";
-import type { Interface as Store, Progress } from "./store.ts";
+import { readUntil } from "./store.ts";
+import type { Interface as Store } from "./store.ts";
 
 export const readOperation = Effect.fn("getOperation")(function* (
   store: Store,
@@ -12,36 +12,45 @@ export const readOperation = Effect.fn("getOperation")(function* (
   id: string,
   holdSeconds: number | undefined
 ) {
-  const command = store.findCommand(id);
-  const first = Option.getOrUndefined(yield* command)?.operation;
+  let build = false;
 
-  if (
-    first !== undefined &&
-    (holdSeconds === undefined || first.status !== "pending")
-  ) {
-    return first;
+  const read = Effect.gen(function* () {
+    if (!build) {
+      const command = yield* store.findCommand(id);
+
+      if (Option.isSome(command)) {
+        return command.value;
+      }
+
+      build = true;
+    }
+
+    return yield* Effect.fromOption(
+      yield* store.findSnapshotOperation(id),
+      () => new NotFound({ id, message: `no operation ${id}` })
+    );
+  });
+
+  if (holdSeconds === undefined) {
+    return (yield* read).operation;
   }
 
-  const read = Effect.flatMap(
-    first === undefined ? store.findSnapshotOperation(id) : command,
-    (found: Option.Option<Progress>) =>
-      Effect.fromOption(
-        found,
-        () => new NotFound({ id, message: `no operation ${id}` })
-      )
-  );
-
-  const { operation, host } = yield* hold(
+  const { operation, host } = yield* readUntil(
     store,
-    first === undefined ? "snapshotOperation" : "machine",
-    first?.machine.id ?? id,
     read,
-    ({ operation: { status } }) =>
-      status !== "pending" && status !== "building",
-    holdSeconds
+    ({ operation: found }, written) => {
+      if (found.status === "pending") {
+        return written("machine", found.machine.id);
+      }
+
+      return found.status === "building"
+        ? written("snapshotOperation", id)
+        : undefined;
+    },
+    Duration.seconds(holdSeconds)
   );
 
-  if (holdSeconds === undefined || host === undefined) {
+  if (host === undefined) {
     return operation;
   }
 

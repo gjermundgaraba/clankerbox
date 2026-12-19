@@ -1728,8 +1728,8 @@ layer(NodeServices.layer)((it) => {
               yield* store.insertMachine(row("web"));
               yield* beginning(store, operation("dev"));
 
-              const written = yield* store.watch("machine", "dev");
-              const heard = yield* Effect.forkChild(written);
+              const written = yield* store.watch;
+              const heard = yield* Effect.forkChild(written("machine", "dev"));
 
               yield* store.advance("machine", "web", (given) => ({
                 next: { ...given, state: "made.observing" },

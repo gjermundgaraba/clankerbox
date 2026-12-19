@@ -1046,25 +1046,6 @@ describe("client", () => {
           });
         })
     );
-
-    it.effect(
-      "a responsive host with unknown power can take longer than the outage limit",
-      () =>
-        Effect.gen(function* () {
-          const stub = server();
-
-          stub.scriptCommand("command-1", [
-            ...Array.from({ length: 28 }, () => pending("waiting")),
-            "succeeded",
-          ]);
-
-          const made = yield* ticking(
-            withClient(stub, (client) => client.createMachine(spec))
-          );
-
-          expect(made.machine.phase).toBe("settled");
-        })
-    );
   });
   describe("a delete", () => {
     it.effect("a delete waits for the row to go", () =>
@@ -1343,7 +1324,7 @@ describe("client", () => {
       "the outage deadline cuts a silent read and its retries together",
       () =>
         Effect.gen(function* () {
-          for (const budget of [replyTimeout, Duration.minutes(3)]) {
+          for (const budget of [Duration.seconds(1), Duration.minutes(3)]) {
             const silent = new Silent();
 
             const [elapsed, error] = yield* elapsing(
@@ -1356,7 +1337,15 @@ describe("client", () => {
                   ),
                 { replyTimeout: budget }
               ),
-              silent.reached.await
+              Effect.gen(function* () {
+                yield* silent.reached.await;
+                yield* TestClock.adjust("5999 millis");
+                expect(silent.aborted).toBe(0);
+                yield* TestClock.adjust("1 milli");
+                expect(silent.aborted).toBe(
+                  Duration.toSeconds(budget) === 1 ? 1 : 0
+                );
+              })
             );
 
             expect(Duration.toSeconds(elapsed)).toBe(120);

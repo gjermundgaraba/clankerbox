@@ -41,6 +41,7 @@ import {
   Cause,
   Context,
   DateTime,
+  Duration,
   Effect,
   Layer,
   Option,
@@ -48,7 +49,7 @@ import {
   Schedule,
   Stream,
 } from "effect";
-import type { Duration, Scope } from "effect";
+import type { Scope } from "effect";
 import type { Socket } from "effect/socket";
 
 import {
@@ -62,7 +63,7 @@ import type { BuildRequest } from "./builds.ts";
 import { advancing, applied } from "./chart.ts";
 import type { CopyRow } from "./copy-chart.ts";
 import { copyChart } from "./copy-chart.ts";
-import { driver, hold, recording } from "./driver.ts";
+import { driver, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
@@ -1044,17 +1045,13 @@ export const make = (
 
       const found = yield* readUntil(
         store,
-        "machine",
-        id,
         read,
-        ({ state }) =>
+        ({ state }, written) =>
           state === "made.stepping.startup" ||
           machineChart.activityOf(state) !== "follow"
-      ).pipe(
-        Effect.timeoutOrElse({
-          duration: readTimeout,
-          orElse: () => read,
-        })
+            ? undefined
+            : written("machine", id),
+        readTimeout
       );
 
       return yield* hosts
@@ -1188,14 +1185,19 @@ export const make = (
         })
       ),
       get: Effect.fn("Machines.get")(function* (id, holdSeconds) {
-        const found = yield* hold(
-          store,
-          "machine",
-          id,
-          row(id),
-          (current) => isResting(machineChart.phaseOf(current.state)),
-          holdSeconds
-        );
+        const read = row(id);
+
+        const found = yield* holdSeconds === undefined
+          ? read
+          : readUntil(
+              store,
+              read,
+              (current, written) =>
+                isResting(machineChart.phaseOf(current.state))
+                  ? undefined
+                  : written("machine", id),
+              Duration.seconds(holdSeconds)
+            );
 
         const seen = yield* stateOf(hosts, found);
 

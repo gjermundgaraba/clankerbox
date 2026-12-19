@@ -34,7 +34,7 @@ import type {
   SnapshotOperation,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Context, Effect, Schema, SchemaGetter } from "effect";
-import type { DateTime, Latch, Scope, Option } from "effect";
+import type { DateTime, Duration, Latch, Scope, Option } from "effect";
 
 import type { CopyRow } from "./copy-chart.ts";
 import type { Read, MachineRow } from "./machine-chart.ts";
@@ -311,11 +311,10 @@ export type CommandHold = typeof CommandHold.Type;
 
 type PromotionError = NotFound | Busy | HoldLost | Internal;
 
+type Watch = (resource: Watched, name: string) => Effect.Effect<void>;
+
 export interface Interface {
-  readonly watch: (
-    resource: Watched,
-    name: string
-  ) => Effect.Effect<Effect.Effect<void>, never, Scope.Scope>;
+  readonly watch: Effect.Effect<Watch, never, Scope.Scope>;
   readonly stopIdle: (
     newId: () => string
   ) => Effect.Effect<
@@ -469,20 +468,28 @@ export const forPending = (
 
 export const readUntil = <A, E>(
   store: Pick<Interface, "watch">,
-  resource: Watched,
-  name: string,
   read: Effect.Effect<A, E>,
-  done: (found: A) => boolean
-): Effect.Effect<A, E> =>
-  Effect.scoped(
+  waitFor: (found: A, written: Watch) => Effect.Effect<void> | undefined,
+  within?: Duration.Duration
+): Effect.Effect<A, E> => {
+  const wait = Effect.scoped(
     Effect.gen(function* () {
-      const written = yield* store.watch(resource, name);
+      const written = yield* store.watch;
 
-      const until = (found: A): Effect.Effect<A, E> =>
-        done(found)
-          ? Effect.succeed(found)
-          : Effect.flatMap(Effect.andThen(written, read), until);
+      for (;;) {
+        const found = yield* read;
+        const next = waitFor(found, written);
 
-      return yield* Effect.flatMap(read, until);
+        if (next === undefined) {
+          return found;
+        }
+
+        yield* next;
+      }
     })
   );
+
+  return within === undefined
+    ? wait
+    : Effect.timeoutOrElse(wait, { duration: within, orElse: () => read });
+};

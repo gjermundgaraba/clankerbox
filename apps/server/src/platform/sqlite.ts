@@ -1655,8 +1655,9 @@ export const open = (
 
     const store: Interface = {
       stopIdle,
-      watch: (resource, name) =>
-        Effect.map(PubSub.subscribe(written), (writes) =>
+      watch: Effect.map(
+        PubSub.subscribe(written),
+        (writes) => (resource, name) =>
           PubSub.take(writes).pipe(
             Effect.repeat({
               until: (write) =>
@@ -1664,7 +1665,7 @@ export const open = (
             }),
             Effect.asVoid
           )
-        ),
+      ),
       machines: sql("list machines", () =>
         selectMachines.all().map((raw) => rowOf(raw))
       ).pipe(Effect.withSpan("Store.machines")),
