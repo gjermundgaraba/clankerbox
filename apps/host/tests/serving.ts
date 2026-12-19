@@ -343,6 +343,7 @@ const boatHost = (
       }
 
       const api = yield* apiOf(run, program);
+      yield* mkdir(path.join(run, "runtimes", id));
 
       const config = hostConfig(
         path.join(run, "runtimes", id, "state"),
