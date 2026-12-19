@@ -95,11 +95,11 @@ Each line names where the code holds it and how to check it again.
   suite's disk findings.)
 - The codes `limit_reached`, `rate_limited`, `out_of_capacity` and
   `no_ready_machine` mean no room, and `machine_class_plan_required` a type
-  the plan no longer offers, each of which moves a create to the next host;
+  the plan no longer offers. Only a definitive refusal before any lost answer can move a create to another host.
   `IP_RATE_LIMIT_EXCEEDED`, `sandbox_starting`, `sandbox_stopping`,
   `save_in_progress` and `ssh_host_key_unavailable` are waited out by
   `Retry-After`, and so is a 429 with any other code or none, as the YAML
-  says every 429 carries `Retry-After`. The YAML lists a refusal of a resume
+  says every 429 carries `Retry-After`. A save retries only definite rate limits; a named snapshot delete must recheck ownership first. The YAML lists a refusal of a resume
   onto a type whose disk is smaller than the data, but the operator's account took
   a sandbox holding 85G of written data on `large` onto `small`, so the
   adapter maps no such refusal: one fails the resize `Internal` with boat's
@@ -122,7 +122,7 @@ Each line names where the code holds it and how to check it again.
   untaken sends in all, never provoked on the account. (`boat.ts`'s
   `retyped`; the fake's `loseRequest` and the resize tests.)
 - The states: `ready`, `idle` and `running` run; `archived` is stopped,
-  and `archiving` reads stopped, publication waiting for it to rest;
+  and `archiving` reads unknown, publication waiting for it to rest;
   `error`, a machine boat lost or failed to start, is unbilled, read as
   stopped, ends a stop at once, is resumed by a start, which the docs say
   recovers it and the fake models, a start that finds it still in error

@@ -11,6 +11,8 @@ const adapterPackages = [
 const adapterBecause =
   "an adapter imports the domain files, platform's shared process.ts and archives, its own subfolder and the runtime traits it states; never the host contract's API, composition/ or another adapter";
 
+const claimFiles = "apps/host/src/platform/{boat,boxd}/claims.ts";
+
 const runtimeImports = [
   "^\\./[a-z-]+\\.ts$",
   "^\\.\\./process\\.ts$",
@@ -256,7 +258,8 @@ export default config({
     {
       excludeFiles: [
         "apps/host/src/platform/archives/store.ts",
-        "apps/host/src/platform/boxd/{api,claims,exec,wire,protocol}.ts",
+        claimFiles,
+        "apps/host/src/platform/boxd/{api,exec,wire,protocol}.ts",
       ],
       files: ["apps/host/src/platform/*/*.ts"],
       rules: {
@@ -270,13 +273,13 @@ export default config({
       },
     },
     {
-      files: ["apps/host/src/platform/boxd/claims.ts"],
+      files: [claimFiles],
       rules: {
         "fence/allowed-imports": [
           "error",
           {
             allow: [...runtimeImports, "^node:sqlite$"],
-            because: "the Boxd claim store alone owns the host's SQLite file",
+            because: "only a runtime's claim store owns its SQLite file",
           },
         ],
       },

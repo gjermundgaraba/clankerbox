@@ -66,6 +66,7 @@ export class Busy extends Schema.TaggedError<
 >()("Busy", {
   message: Schema.String,
   wait: Schema.Duration,
+  rateLimited: Schema.Boolean,
 }) {}
 
 export class Unreadable extends Schema.TaggedError<
@@ -73,6 +74,7 @@ export class Unreadable extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("Unreadable", {
   message: Schema.String,
+  reason: Schema.optionalKey(Schema.Literal("sizeMismatch")),
 }) {}
 
 export class Refused extends Schema.TaggedError<
@@ -125,20 +127,6 @@ const retryAfter = (
 
 const tooManyRequests = 429;
 
-const askedToWait = (
-  call: string,
-  response: HttpClientResponse.HttpClientResponse,
-  why: string
-): Effect.Effect<never, Busy> =>
-  Effect.flatMap(retryAfter(response), (wait) =>
-    Effect.fail(
-      new Busy({
-        message: `${call} answered ${why}, which asks to be waited out`,
-        wait,
-      })
-    )
-  );
-
 export const apiKey = (
   file: string
 ): Effect.Effect<Redacted.Redacted, CannotStart, FileSystem.FileSystem> =>
@@ -158,7 +146,7 @@ export const apiKey = (
 
 const triesPerCall = 6;
 
-export type Repeats = "idempotent" | "once";
+export type Repeats = "idempotent" | "once" | "never";
 
 const backoff = Schedule.exponential(Duration.millis(250)).pipe(
   Schedule.modifyDelay(({ input, duration }) =>
@@ -170,8 +158,12 @@ const backoff = Schedule.exponential(Duration.millis(250)).pipe(
 
 export const askedAgain =
   (repeats: Repeats) =>
-  <A, E, R>(call: Effect.Effect<A, E, R>): Effect.Effect<A, E | Busy, R> =>
-    Effect.retry(call, {
+  <A, E, R>(call: Effect.Effect<A, E, R>): Effect.Effect<A, E | Busy, R> => {
+    if (repeats === "never") {
+      return call;
+    }
+
+    return Effect.retry(call, {
       while: (error) =>
         error instanceof Busy ||
         (repeats === "idempotent" && error instanceof Unanswered),
@@ -185,19 +177,28 @@ export const askedAgain =
             new Busy({
               message: `${busy.message}, still at the last of its ${triesPerCall} sends`,
               wait: busy.wait,
+              rateLimited: busy.rateLimited,
             })
           )
       )
     );
+  };
 
-const Envelope = Schema.Struct({
-  code: Schema.optionalKey(Schema.String),
-  error: Schema.optionalKey(
+const decodeCode = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
     Schema.Struct({
       code: Schema.optionalKey(Schema.String),
+      error: Schema.optionalKey(
+        Schema.Union([
+          Schema.String,
+          Schema.Struct({
+            code: Schema.optionalKey(Schema.String),
+          }),
+        ])
+      ),
     })
-  ),
-});
+  )
+);
 
 export const noRoom: ReadonlySet<string> = new Set([
   "limit_reached",
@@ -230,50 +231,53 @@ interface Answer<A> {
   readonly body: A;
 }
 
-const refusalOf = (status: number, body: unknown) => {
-  const envelope = Option.getOrUndefined(
-    Schema.decodeUnknownOption(Envelope)(body)
-  );
-
-  const code = envelope?.error?.code ?? envelope?.code ?? `http_${status}`;
-
-  return new Refused({
-    status,
-    code,
-    message: `boat answered HTTP ${status}${knownCodes.has(code) ? `: ${code}` : ""}`,
-  });
-};
-
 const refusal = (
   call: string,
   response: HttpClientResponse.HttpClientResponse
 ): Effect.Effect<never, Refused | Unanswered | Busy> =>
   Effect.gen(function* () {
     const { status } = response;
+    const body = yield* Effect.orElseSucceed(response.text, () => undefined);
+    const envelope = Option.getOrUndefined(decodeCode(body));
 
-    const refused = refusalOf(
-      status,
-      yield* Effect.orElseSucceed(response.json, () => undefined)
-    );
+    const nested = Schema.is(Schema.String)(envelope?.error)
+      ? undefined
+      : envelope?.error?.code;
 
-    if (status >= 500 && refused.code === `http_${status}`) {
+    const top = envelope?.code;
+
+    const code =
+      nested !== undefined && top !== undefined && top !== nested
+        ? undefined
+        : (nested ?? top);
+
+    if (status >= 500 && code === undefined) {
       return yield* new Unanswered({
         message: `${call}: HTTP ${status} with no answer of boat's, as a gateway gives`,
       });
     }
 
+    const asks = code !== undefined && asksToWait.has(code);
+
     if (
-      asksToWait.has(refused.code) ||
-      (status === tooManyRequests && !noRoom.has(refused.code))
+      asks ||
+      (status === tooManyRequests && (code === undefined || !noRoom.has(code)))
     ) {
-      return yield* askedToWait(
-        call,
-        response,
-        asksToWait.has(refused.code) ? refused.code : "HTTP 429"
-      );
+      const why = asks ? code : "HTTP 429";
+
+      return yield* new Busy({
+        message: `${call} answered ${why}, which asks to be waited out`,
+        wait: yield* retryAfter(response),
+        rateLimited:
+          status < 500 && (code === "IP_RATE_LIMIT_EXCEEDED" || body === ""),
+      });
     }
 
-    return yield* refused;
+    return yield* new Refused({
+      status,
+      code: code ?? `http_${status}`,
+      message: `boat answered HTTP ${status}${code !== undefined && knownCodes.has(code) ? `: ${code}` : ""}`,
+    });
   });
 
 export const sender =

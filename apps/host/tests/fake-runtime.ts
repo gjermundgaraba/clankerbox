@@ -35,6 +35,7 @@ import {
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import * as Claims from "../src/platform/boat/claims.ts";
 import { rented, SweepEvery } from "../src/platform/boat/tombstones.ts";
 import type { MarkedMachine } from "../src/platform/boat/tombstones.ts";
 import { budgeted, checkRamBudget } from "../src/platform/smolvm/admission.ts";
@@ -1142,7 +1143,7 @@ export const fakeRuntime = (options: FakeOptions) => {
       }
 
       return yield* rented(runtime, {
-        dir: options.dir,
+        claims: yield* Claims.make(options.dir, "fixed"),
         marked: Effect.sync(() => {
           record("marked machines");
 

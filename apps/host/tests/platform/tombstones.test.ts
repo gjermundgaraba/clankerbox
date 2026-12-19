@@ -1,18 +1,14 @@
+import { DatabaseSync } from "node:sqlite";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { Internal, RuntimeName } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import {
-  Deferred,
-  Effect,
-  Exit,
-  Fiber,
-  FileSystem,
-  PlatformError,
-} from "effect";
+import { Effect, Exit, FileSystem } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
+import * as Claims from "../../src/platform/boat/claims.ts";
 import { tombstoned } from "../../src/platform/boat/tombstones.ts";
 import type { MarkedMachine } from "../../src/platform/boat/tombstones.ts";
 import { Handle } from "../../src/runtime.ts";
@@ -30,7 +26,7 @@ const sizes = { cpu: 1, memoryMiB: 1024, diskGiB: 8 };
 const identity = (n: number) => ({ name: `m${n}`, instance: instance(n) });
 
 const account = (held: MarkedMachine[]) => {
-  const state = { lists: 0, failing: 0, made: 0 };
+  const state = { lists: 0, failing: 0 };
   const deleted: Handle[] = [];
 
   return {
@@ -44,12 +40,7 @@ const account = (held: MarkedMachine[]) => {
     }),
     runtime: {
       traits: { runtime: RuntimeName.make("fake") },
-      make: () =>
-        Effect.sync(() => {
-          state.made += 1;
-
-          return { handle: Handle.make("made"), sizes };
-        }),
+      make: () => Effect.succeed({ handle: Handle.make("made"), sizes }),
       delete: (target: Target & { handle: Handle }) =>
         Effect.suspend(() => {
           if (state.failing > 0) {
@@ -83,8 +74,8 @@ layer(NodeServices.layer)((it) => {
         const late = machine(2);
         const provider = account([kept, late]);
 
-        const { runtime, sweep } = yield* tombstoned(provider.runtime, {
-          dir: yield* scratch,
+        const { runtime, sweep } = tombstoned(provider.runtime, {
+          claims: yield* Claims.make(yield* scratch, "host"),
           marked: provider.marked,
         });
 
@@ -102,233 +93,124 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "buries only once the inner delete has answered, and a second burial changes nothing",
+    "imports shipped retirements and never forgets a delete after an empty sweep and restart",
     () =>
       Effect.gen(function* () {
-        const late = machine(2);
+        const dir = yield* scratch;
+        const fs = yield* FileSystem.FileSystem;
+        const old = `${dir}/tombstones.json`;
+        yield* fs.writeFileString(
+          old,
+          JSON.stringify([
+            { instance: instance(1), buriedAt: "2026-01-01T00:00:00.000Z" },
+          ])
+        );
+        const open = Claims.make(dir, "host");
         const provider = account([]);
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { runtime, sweep } = tombstoned(provider.runtime, {
+              claims: yield* open,
+              marked: provider.marked,
+            });
 
-        const { runtime, sweep } = yield* tombstoned(provider.runtime, {
-          dir: yield* scratch,
+            yield* runtime.delete({ ...identity(2), handle: undefined });
+            yield* TestClock.adjust("25 hours");
+            yield* sweep;
+          })
+        );
+        yield* fs.remove(`${dir}/initialized`, { recursive: true });
+        yield* fs.writeFileString(old, "must not import again");
+
+        const { runtime, sweep } = tombstoned(provider.runtime, {
+          claims: yield* open,
           marked: provider.marked,
         });
 
-        provider.state.failing = 1;
-
-        const failed = yield* Effect.exit(
-          runtime.delete({ ...identity(2), handle: late.handle })
-        );
-
-        const unburied = yield* Effect.exit(
-          runtime.make({ ...identity(2), ...sizes }, origin)
-        );
-
-        yield* runtime.delete({ ...identity(2), handle: undefined });
-        yield* TestClock.adjust("23 hours");
-        yield* runtime.delete({ ...identity(2), handle: undefined });
-        yield* TestClock.adjust("1 hour");
-        yield* sweep;
-
-        expect(Exit.isFailure(failed)).toBe(true);
-        expect(Exit.isSuccess(unburied)).toBe(true);
-        expect(
-          Exit.isSuccess(
-            yield* Effect.exit(
-              runtime.make({ ...identity(2), ...sizes }, origin)
+        for (const id of [1, 2]) {
+          expect(
+            yield* Effect.flip(
+              runtime.make({ ...identity(id), ...sizes }, origin)
             )
-          )
-        ).toBe(true);
-        expect(provider.state.made).toBe(2);
-      })
-  );
+          ).toMatchObject({ _tag: "Internal" });
+        }
 
-  it.effect(
-    "keeps a tombstone past its day while the latest sweep still listed its machine, and forgets it at the first whose list finds nothing",
-    () =>
-      Effect.gen(function* () {
-        const late = machine(2);
-        const provider = account([]);
-
-        const { runtime, sweep } = yield* tombstoned(provider.runtime, {
-          dir: yield* scratch,
-          marked: provider.marked,
-        });
-
-        const made = (n: number) =>
-          Effect.exit(runtime.make({ ...identity(n), ...sizes }, origin));
-
-        yield* runtime.delete({ ...identity(2), handle: undefined });
-        yield* TestClock.adjust("25 hours");
-
-        provider.held.push(late);
+        provider.held.push(machine(1), machine(2));
         provider.state.failing = 1;
         yield* sweep;
-
-        const whileFailing = yield* made(2);
-
         yield* sweep;
-
-        const onceDeleted = yield* made(2);
-
-        yield* sweep;
-
-        const listsOnceForgotten = provider.state.lists;
-
-        yield* sweep;
-
-        expect(Exit.isFailure(whileFailing)).toBe(true);
-        expect(Exit.isFailure(onceDeleted)).toBe(true);
         expect(provider.held).toStrictEqual([]);
-        expect(Exit.isSuccess(yield* made(2))).toBe(true);
-        expect(provider.state.lists).toBe(listsOnceForgotten);
       })
   );
 
   it.effect(
-    "answers a delete only once its tombstone is written, so a retry after a failed write writes it again",
+    "refuses incompatible saves intact, wrong owners and a lost or truncated store",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const dir = yield* scratch;
-        const provider = account([]);
-
-        const before = yield* tombstoned(provider.runtime, {
-          dir,
-          marked: provider.marked,
+        const open = Claims.make(dir, "host");
+        const saves = `${dir}/saves`;
+        yield* fs.makeDirectory(saves);
+        yield* fs.writeFileString(`${saves}/unresolved`, "pending");
+        expect(yield* Effect.scoped(Effect.flip(open))).toMatchObject({
+          _tag: "CannotStart",
         });
-
-        const deleted = () =>
-          Effect.exit(
-            before.runtime.delete({ ...identity(2), handle: undefined })
-          );
-
-        yield* fs.makeDirectory(`${dir}/tombstones.json.next`);
-
-        const unwritten = yield* deleted();
-
-        yield* fs.remove(`${dir}/tombstones.json.next`, { recursive: true });
-
-        const retried = yield* deleted();
-
-        const after = yield* tombstoned(provider.runtime, {
-          dir,
-          marked: provider.marked,
-        });
-
-        expect(Exit.isFailure(unwritten)).toBe(true);
-        expect(Exit.isSuccess(retried)).toBe(true);
-        expect(
-          Exit.isFailure(
-            yield* Effect.exit(
-              after.runtime.make({ ...identity(2), ...sizes }, origin)
-            )
-          )
-        ).toBe(true);
-        expect(provider.state.made).toBe(0);
+        expect(yield* fs.readFileString(`${saves}/unresolved`)).toBe("pending");
+        yield* fs.rename(`${saves}/unresolved`, `${dir}/aside`);
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* open;
+            yield* Effect.flip(open);
+          })
+        );
+        yield* Effect.scoped(Effect.flip(Claims.make(dir, "other")));
+        const file = `${dir}/boat.db`;
+        yield* fs.remove(file);
+        yield* Effect.scoped(Effect.flip(open));
+        yield* fs.writeFileString(file, "");
+        yield* Effect.scoped(Effect.flip(open));
       })
   );
 
   it.effect(
-    "a delete cut while it writes its tombstone leaves no write behind, so its retry answers and the instance stays buried",
+    "a failed write cannot acknowledge a retirement or short-circuit its retry",
     () =>
       Effect.gen(function* () {
-        const files = new Map<string, string>();
-        const reached = yield* Deferred.make<undefined>();
-        let landing: (() => void) | undefined;
-        let renames = 0;
-
-        const moved = (from: string, to: string) => {
-          const text = files.get(from);
-
-          if (text === undefined) {
-            return Effect.fail(
-              PlatformError.systemError({
-                _tag: "NotFound",
-                module: "FileSystem",
-                method: "rename",
-                pathOrDescriptor: from,
-              })
-            );
-          }
-
-          files.delete(from);
-          files.set(to, text);
-
-          return Effect.undefined;
-        };
-
-        const land = Effect.sync(() => {
-          const late = landing;
-
-          landing = undefined;
-          late?.();
-        });
-
-        const fs = FileSystem.makeNoop({
-          makeDirectory: () => Effect.void,
-          exists: (path) => Effect.sync(() => files.has(path)),
-          readFileString: (path) => Effect.sync(() => files.get(path) ?? ""),
-          writeFileString: (path, text) =>
-            Effect.andThen(
-              Effect.sync(() => files.set(path, text)),
-              land
-            ),
-          rename: (from, to) =>
-            Effect.suspend(() => {
-              renames += 1;
-
-              return renames === 1
-                ? Effect.callback<undefined, PlatformError.PlatformError>(
-                    (resume) => {
-                      landing = () => {
-                        resume(moved(from, to));
-                      };
-
-                      Deferred.doneUnsafe(reached, Effect.undefined);
-                    }
-                  )
-                : moved(from, to);
-            }),
-        });
-
+        const dir = yield* scratch;
+        const open = Claims.make(dir, "host");
         const provider = account([]);
+        yield* Effect.scoped(open);
+        yield* Effect.sync(() => {
+          using db = new DatabaseSync(`${dir}/boat.db`);
+          db.exec(`CREATE TRIGGER refuse BEFORE INSERT ON retired
+          WHEN NEW.instance='${instance(2)}' AND NOT EXISTS(SELECT 1 FROM retired)
+          BEGIN SELECT RAISE(ABORT,'test failure'); END`);
+        });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { runtime } = tombstoned(provider.runtime, {
+              claims: yield* open,
+              marked: provider.marked,
+            });
 
-        const kept = () =>
-          tombstoned(provider.runtime, {
-            dir: "/state",
-            marked: provider.marked,
-          }).pipe(Effect.provideService(FileSystem.FileSystem, fs));
+            const remove = (id: number) =>
+              runtime.delete({ ...identity(id), handle: undefined });
 
-        const { runtime } = yield* kept();
-
-        const deleted = () =>
-          runtime.delete({ ...identity(2), handle: undefined });
-
-        const deleting = yield* Effect.forkChild(deleted());
-
-        yield* Deferred.await(reached);
-
-        const retrying = yield* Effect.forkChild(
-          Effect.exit(Effect.andThen(Fiber.interrupt(deleting), deleted()))
+            expect(yield* Effect.flip(remove(2))).toMatchObject({
+              _tag: "Internal",
+            });
+            yield* remove(1);
+            yield* remove(2);
+          })
         );
 
-        yield* Fiber.await(retrying).pipe(
-          Effect.timeoutOption("100 millis"),
-          TestClock.withLive
-        );
-        yield* land;
+        const { runtime } = tombstoned(provider.runtime, {
+          claims: yield* open,
+          marked: provider.marked,
+        });
 
-        const retried = yield* Fiber.join(retrying);
-        const after = yield* kept();
-
-        expect(Exit.isSuccess(retried)).toBe(true);
-        expect(
-          Exit.isFailure(
-            yield* Effect.exit(
-              after.runtime.make({ ...identity(2), ...sizes }, origin)
-            )
-          )
-        ).toBe(true);
+        yield* Effect.flip(runtime.make({ ...identity(2), ...sizes }, origin));
       })
   );
 
@@ -338,8 +220,8 @@ layer(NodeServices.layer)((it) => {
       const provider = account([late]);
       let lists = 0;
 
-      const { runtime, sweep } = yield* tombstoned(provider.runtime, {
-        dir: yield* scratch,
+      const { runtime, sweep } = tombstoned(provider.runtime, {
+        claims: yield* Claims.make(yield* scratch, "host"),
         marked: Effect.suspend(() => {
           lists += 1;
 
@@ -356,38 +238,5 @@ layer(NodeServices.layer)((it) => {
       expect(Exit.isSuccess(died)).toBe(true);
       expect(provider.held).toStrictEqual([]);
     })
-  );
-
-  it.effect(
-    "keeps its tombstones across a restart, refusing a make of a buried instance and sweeping what lands of it",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
-        const late = machine(2);
-        const provider = account([]);
-
-        const before = yield* tombstoned(provider.runtime, {
-          dir,
-          marked: provider.marked,
-        });
-
-        yield* before.runtime.delete({ ...identity(2), handle: undefined });
-
-        const after = yield* tombstoned(provider.runtime, {
-          dir,
-          marked: provider.marked,
-        });
-
-        const remade = yield* Effect.exit(
-          after.runtime.make({ ...identity(2), ...sizes }, origin)
-        );
-
-        provider.held.push(late);
-        yield* after.sweep;
-
-        expect(Exit.isFailure(remade)).toBe(true);
-        expect(provider.state.made).toBe(0);
-        expect(provider.held).toStrictEqual([]);
-      })
   );
 });

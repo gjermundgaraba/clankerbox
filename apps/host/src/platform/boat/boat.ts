@@ -28,17 +28,18 @@ import {
   missing,
   notRunning,
   Runtime,
+  stateReadWait,
 } from "../../runtime.ts";
 import type {
   Identity,
   Interface,
   MachineState,
-  Observed,
   Target,
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
 import * as Api from "./api.ts";
 import type { Held, Sandbox, SshKey } from "./api.ts";
+import * as Claims from "./claims.ts";
 import {
   noRoom,
   KeyedApiUrl,
@@ -73,11 +74,6 @@ const snapshotPrefix = "cbx-";
 
 const denied = () =>
   new Internal({ message: "Boat could not confirm guest isolation" });
-
-const checkGuest = (sandbox: Sandbox | undefined) =>
-  sandbox !== undefined && Api.restricted(sandbox)
-    ? Effect.fail(denied())
-    : Effect.void;
 
 type Rested = Exclude<Held, "moving">;
 
@@ -135,11 +131,11 @@ const dropped = (machine: Pick<Target, "name">) =>
     machine: machine.name,
   });
 
-const isType = Schema.is(Api.BoatType);
-
 const pollEvery = Duration.millis(500);
 
 const listedWithin = Duration.seconds(5);
+
+const observeWithin = Duration.subtract(stateReadWait, Duration.seconds(1));
 
 const internal =
   (what: string) =>
@@ -157,8 +153,12 @@ const failure =
         })
       : internal(what)(error);
 
-const sandboxType = (sandbox: Sandbox | undefined) =>
-  sandbox !== undefined && isType(sandbox.type) ? sandbox.type : undefined;
+const checkGuest = (sandbox: Sandbox | undefined, requested?: Api.BoatType) =>
+  sandbox !== undefined && Api.restricted(sandbox)
+    ? Effect.fail(denied())
+    : Api.checkType(sandbox, requested).pipe(
+        Effect.mapError(internal("couldn't confirm the allocation"))
+      );
 
 const reading = (
   resource: string,
@@ -218,7 +218,7 @@ export const make = (
     );
 
     const offered = (limits.machineTypes ?? []).flatMap(({ type, available }) =>
-      available && isType(type) ? [type] : []
+      available && Api.isType(type) ? [type] : []
     );
 
     if (!Arr.isReadonlyArrayNonEmpty(offered)) {
@@ -228,8 +228,9 @@ export const make = (
       });
     }
 
-    const saved = yield* snapshots(api, `${host.stateDir}/boat/saves`);
-    const channel = yield* Ssh.make(`${host.stateDir}/boat`);
+    const channel = yield* Ssh.make(host.stateDir);
+    const claims = yield* Claims.make(`${host.stateDir}/boat`, host.id);
+    const saved = snapshots(api, claims);
     const pins = new Map<string, Pin>();
     const mark = { [hostLabel]: host.id };
 
@@ -240,8 +241,8 @@ export const make = (
           Effect.mapError(internal(`couldn't read machine ${machine.name}`))
         );
 
-    const guestRead = (machine: Target) =>
-      Effect.tap(read(machine), checkGuest);
+    const guestRead = (machine: Target, requested?: Api.BoatType) =>
+      Effect.tap(read(machine), (sandbox) => checkGuest(sandbox, requested));
 
     const rested = (machine: Target) =>
       untilRest(Effect.map(guestRead(machine), Api.heldOf), rests, pollEvery);
@@ -261,11 +262,17 @@ export const make = (
       return state;
     };
 
-    const authorize = (machine: Target) =>
+    const authorize = (machine: Target, requested?: Api.BoatType) =>
       Effect.gen(function* () {
         const answer = yield* api
-          .sshKey(machine.handle, channel.publicKey)
-          .pipe(Effect.mapError(unavailable));
+          .sshKey(machine.handle, channel.publicKey, requested)
+          .pipe(
+            Effect.mapError((error) =>
+              error._tag === "Unreadable" && error.reason === "sizeMismatch"
+                ? internal(`make ${machine.name}`)(error)
+                : unavailable()
+            )
+          );
 
         const endpoint = endpointOf(answer);
 
@@ -279,17 +286,19 @@ export const make = (
         return pin;
       });
 
-    const ready = (machine: Target, what: "make" | "start") =>
+    const ready = (machine: Target, requested?: Api.BoatType) =>
       Effect.gen(function* () {
+        const what = requested === undefined ? "start" : "make";
+
         const { held } = yield* untilRest(
-          Effect.map(guestRead(machine), restoringOf),
+          Effect.map(guestRead(machine, requested), restoringOf),
           restored,
           pollEvery
         );
 
         switch (held) {
           case "running": {
-            yield* authorize(machine);
+            yield* authorize(machine, requested);
 
             return;
           }
@@ -431,7 +440,7 @@ export const make = (
       sandboxes.flatMap((sandbox): MarkedMachine[] => {
         const instance = sandbox.labels?.[instanceLabel];
 
-        return instance === undefined
+        return instance === undefined || sandbox.labels?.[hostLabel] !== host.id
           ? []
           : [{ instance, handle: Handle.make(sandbox.id) }];
       })
@@ -497,7 +506,7 @@ export const make = (
           const sandbox = yield* read(machine);
           const held = Api.heldOf(sandbox);
 
-          const now = sandboxType(sandbox) ?? "unknown";
+          const now = Api.sandboxType(sandbox) ?? "unknown";
 
           if (sandbox !== undefined && Api.restricted(sandbox)) {
             if (resume === "none") {
@@ -643,34 +652,57 @@ export const make = (
           });
         }
       }),
-      observe: (machines, purpose) => {
+      observe: Effect.fnUntraced(function* (machines, purpose) {
         const [only] = machines;
 
         if (machines.length === 1 && only !== undefined) {
-          return (purpose === "guest" ? guestRead(only) : read(only)).pipe(
-            Effect.map(
-              (sandbox): Observed =>
-                new Map([[only.name, seenAs(only, sandbox)]])
-            )
-          );
+          const sandbox = yield* purpose === "guest"
+            ? guestRead(only)
+            : read(only);
+
+          return new Map([[only.name, seenAs(only, sandbox)]]);
         }
 
-        return api.sandboxes(mark).pipe(
-          Effect.mapError(internal("couldn't list this host's machines")),
-          Effect.map((sandboxes): Observed => {
-            const byId = new Map(
-              sandboxes.map((sandbox) => [sandbox.id, sandbox])
+        const seen = new Map<string, MachineState>();
+
+        yield* Effect.gen(function* () {
+          const sandboxes = yield* api
+            .sandboxes(mark)
+            .pipe(
+              Effect.mapError(internal("couldn't list this host's machines"))
             );
 
-            return new Map(
-              machines.map((machine) => [
-                machine.name,
-                seenAs(machine, byId.get(machine.handle)),
-              ])
-            );
-          })
-        );
-      },
+          const byId = new Map(
+            sandboxes.map((sandbox) => [sandbox.id, sandbox])
+          );
+
+          const skipped: Target[] = [];
+
+          for (const machine of machines) {
+            const sandbox = byId.get(machine.handle);
+
+            if (sandbox === undefined) {
+              skipped.push(machine);
+            } else {
+              seen.set(machine.name, seenAs(machine, sandbox));
+            }
+          }
+
+          yield* Effect.forEach(
+            skipped,
+            (machine) =>
+              read(machine).pipe(
+                Effect.map((sandbox) =>
+                  seen.set(machine.name, seenAs(machine, sandbox))
+                ),
+                Effect.ignore
+              ),
+            { concurrency: 4, discard: true }
+          );
+        }).pipe(Effect.timeoutOption(observeWithin));
+
+        return seen;
+      }),
 
       capacity: () => capacity,
       make: (machine, origin) =>
@@ -692,7 +724,7 @@ export const make = (
 
           const sandbox = yield* landed(machine, sent);
 
-          yield* checkGuest(sandbox);
+          yield* checkGuest(sandbox, type);
 
           if (
             sandbox.labels !== undefined &&
@@ -706,7 +738,7 @@ export const make = (
 
           const handle = Handle.make(sandbox.id);
           pins.delete(handle);
-          yield* ready({ ...machine, handle }, "make");
+          yield* ready({ ...machine, handle }, type);
 
           return { handle, sizes: sizesOf(type) };
         }).pipe(bounded(`make ${machine.name}`)),
@@ -755,13 +787,13 @@ export const make = (
               break;
             }
 
-            if (stopFirst) {
-              if (readAs[held] === "missing") {
-                return yield* held === "expired"
-                  ? dropped(machine)
-                  : missing(traits.runtime, machine);
-              }
+            if (readAs[held] === "missing") {
+              return yield* held === "expired"
+                ? dropped(machine)
+                : missing(traits.runtime, machine);
+            }
 
+            if (stopFirst) {
               return yield* internal(`start ${machine.name}`)(error);
             }
 
@@ -772,7 +804,7 @@ export const make = (
             }
           }
 
-          yield* ready(machine, "start");
+          yield* ready(machine);
         }).pipe(bounded(`start ${machine.name}`)),
       prepareRunning: (machine) =>
         pinRunning(machine).pipe(
@@ -805,7 +837,7 @@ export const make = (
         }).pipe(bounded(`resize ${machine.name}`)),
       sizes: Effect.fnUntraced(function* (machine) {
         const sandbox = yield* read(machine);
-        const type = sandboxType(sandbox);
+        const type = Api.sandboxType(sandbox);
 
         if (sandbox !== undefined && Api.restricted(sandbox)) {
           return {
@@ -835,7 +867,7 @@ export const make = (
     };
 
     return yield* rented(runtime, {
-      dir: `${host.stateDir}/boat`,
+      claims,
       marked: markedMachines,
     });
   });

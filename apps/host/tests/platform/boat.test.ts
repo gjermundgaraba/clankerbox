@@ -14,7 +14,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
 import { WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import type { Scope } from "effect";
 import {
   Cause,
   Context,
@@ -26,6 +25,7 @@ import {
   Layer,
   Redacted,
   Schedule,
+  Scope,
   Schema,
 } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -42,7 +42,13 @@ import {
   make,
 } from "../../src/platform/boat/boat.ts";
 import { SweepEvery } from "../../src/platform/boat/tombstones.ts";
-import { Handle, Runtime, stateIn } from "../../src/runtime.ts";
+import {
+  Handle,
+  inTime,
+  Runtime,
+  stateIn,
+  stateReadWait,
+} from "../../src/runtime.ts";
 import type { Interface, RuntimeError, Target } from "../../src/runtime.ts";
 import { fakeBoat, image } from "../fake-boat.ts";
 import type { FakeBoat, FakeBoatOptions } from "../fake-boat.ts";
@@ -67,7 +73,9 @@ const onFakeBoatOver = (
     const dir = yield* scratch;
     const boat = yield* fakeBoat({ ...options, dir });
 
-    const context = yield* Layer.build(
+    const scope = yield* Scope.fork(yield* Effect.scope);
+
+    const context = yield* Layer.buildWithScope(
       Layer.provide(
         boat.layer,
         Layer.mergeAll(
@@ -75,10 +83,16 @@ const onFakeBoatOver = (
           http,
           Layer.succeed(SweepEvery, Duration.millis(100))
         )
-      )
+      ),
+      scope
     );
 
-    return { boat, dir, runtime: Context.get(context, Runtime) };
+    return {
+      boat,
+      dir,
+      stop: Scope.close(scope, Exit.void),
+      runtime: Context.get(context, Runtime),
+    };
   }).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
 
 const onFakeBoatWith = (options: Omit<FakeBoatOptions, "dir">) =>
@@ -132,6 +146,7 @@ const onBoat = <A, E>(
   body: (fake: {
     readonly boat: FakeBoat;
     readonly dir: string;
+    readonly stop: Effect.Effect<void>;
     readonly runtime: Interface;
   }) => Effect.Effect<A, E, Scope.Scope>,
   options: Omit<FakeBoatOptions, "dir"> = {}
@@ -534,7 +549,7 @@ describe("the boat runtime over fake boat", () => {
   it.live(
     "only exact cleanup after restart removes a late save and preserves the disk a new machine boots with a key of its own",
     () =>
-      onBoat(({ boat, runtime }) =>
+      onBoat(({ boat, runtime, stop }) =>
         Effect.gen(function* () {
           const source = yield* made(runtime, "dev");
 
@@ -584,16 +599,19 @@ describe("the boat runtime over fake boat", () => {
           expect(boat.snapshots.size).toBe(2);
           expect(late.outcome.cleared).toBeUndefined();
 
+          yield* stop;
+
           const restarted = Context.get(
             yield* Layer.build(Layer.provide(boat.layer, services)),
             Runtime
           );
 
           const lost = { name: "late", instance: instanceOf("late") };
-          yield* restarted.deleteCopy({
-            ...lost,
-            handle: restarted.derivedCopyHandle(lost),
-          });
+          const target = { ...lost, handle: restarted.derivedCopyHandle(lost) };
+          expect(
+            yield* Effect.flip(restarted.deleteCopy(target))
+          ).toMatchObject({ _tag: "Internal" });
+          yield* restarted.deleteCopy({ ...target, unconfirmed: true });
           expect([...boat.snapshots.keys()]).toStrictEqual([handle]);
 
           const origin = {
@@ -670,7 +688,13 @@ describe("the boat runtime over fake boat", () => {
           expect(Date.now() - cutAt).toBeLessThan(1000);
 
           const lost = { name: "build", instance: instanceOf("build") };
-          const left = { ...lost, handle: runtime.derivedCopyHandle(lost) };
+
+          const left = {
+            ...lost,
+            handle: runtime.derivedCopyHandle(lost),
+            unconfirmed: true as const,
+          };
+
           const refused = yield* Effect.flip(runtime.deleteCopy(left));
 
           yield* runtime.deleteCopy(left).pipe(
@@ -974,22 +998,6 @@ describe("the boat runtime over fake boat", () => {
           });
           expect(single).toStrictEqual([`GET /sandboxes/${a.handle}`]);
           expect(several).toStrictEqual(["GET /sandboxes?"]);
-        })
-      ),
-    30_000
-  );
-
-  it.live(
-    "deletes its machine beside another host's marked snapshot whose status it can't read",
-    () =>
-      onBoat(({ boat, runtime }) =>
-        Effect.gen(function* () {
-          const machine = yield* made(runtime, "dev");
-
-          yield* boat.malformedSnapshot(`cbx-${instanceOf("elsewhere")}`);
-          yield* runtime.delete(machine);
-
-          expect(boat.sandboxes.has(machine.handle)).toBe(false);
         })
       ),
     30_000
@@ -1304,33 +1312,6 @@ describe("each boat goal from each state boat holds", () => {
   );
 });
 
-const stalled = (stalls: string) =>
-  HttpClient.make((request, url) => {
-    const route = `${request.method} ${url.pathname}`;
-
-    const reply = (body: unknown) =>
-      Effect.succeed(
-        HttpClientResponse.fromWeb(
-          request,
-          Response.json(body, { status: 200 })
-        )
-      );
-
-    if (route === stalls) {
-      return Effect.never;
-    }
-
-    if (route === "GET /api/v1/limits") {
-      return reply({
-        activeSandboxes: 0,
-        maxActiveSandboxes: 4,
-        machineTypes: [{ type: "small", available: true }],
-      });
-    }
-
-    return reply({ sandboxes: [], pageInfo: { nextCursor: null } });
-  });
-
 const pagesAtMost = 20;
 
 const paging = (cursors: ReadonlyArray<string | null>) => {
@@ -1399,47 +1380,6 @@ describe("boat's sandbox list", () => {
         expect(pages()).toBe(2);
       }
     })
-  );
-});
-
-describe("a boat request's bound", () => {
-  it.effect(
-    "ends a make whose create boat never answers, inside its step, failed",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const apiKeyFile = path.join(dir, "key");
-
-          writeFileSync(apiKeyFile, "fake\n", { mode: 0o600 });
-
-          const runtime = yield* make(
-            { apiKeyFile, api: "https://boat.test/api/v1" },
-            {
-              id: "boat",
-              stateDir: dir,
-            }
-          ).pipe(
-            Effect.provideService(
-              HttpClient.HttpClient,
-              stalled("POST /api/v1/sandboxes")
-            )
-          );
-
-          const making = yield* Effect.forkChild(made(runtime, "dev"));
-
-          yield* TestClock.adjust("10 minutes");
-
-          const ended = making.pollUnsafe();
-
-          expect(ended, "ended within 10 minutes").toBeDefined();
-          expect(
-            ended !== undefined &&
-              Exit.isFailure(ended) &&
-              Cause.squash(ended.cause)
-          ).toMatchObject({ _tag: "Internal" });
-        }).pipe(Effect.provide(NodeServices.layer))
-      )
   );
 });
 
@@ -1519,6 +1459,35 @@ const bx1 = {
   instance: "a".repeat(32),
   handle: Handle.make("bx1"),
 };
+
+it.effect(
+  "ends a make whose create boat never answers before the step deadline",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const dispatched = yield* Deferred.make<undefined>();
+
+        const { runtime } = yield* scriptedBoat((route) => {
+          if (route === "POST /sandboxes") {
+            Deferred.doneUnsafe(dispatched, Effect.undefined);
+
+            return new Response(new ReadableStream());
+          }
+
+          return route === "GET /sandboxes"
+            ? Response.json({ sandboxes: [] })
+            : undefined;
+        });
+
+        const making = yield* Effect.forkChild(made(runtime, "dev"));
+        yield* Deferred.await(dispatched);
+        yield* TestClock.adjust("4 minutes");
+        expect(failureOf(making.pollUnsafe())).toMatchObject({
+          _tag: "Internal",
+        });
+      })
+    )
+);
 
 describe("a boat make of sizes no type gives", () => {
   it.effect("is Unsizable, naming the types and the sizes asked", () =>
@@ -1619,6 +1588,76 @@ it.effect(
     )
 );
 
+const throttle = (seconds: string) =>
+  new Response(null, {
+    status: 429,
+    headers: { "retry-after": seconds },
+  });
+
+it.effect(
+  "confirms page misses by ID without letting a stalled read hide healthy peers",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const pages = [
+          throttle("3"),
+          Response.json({
+            sandboxes: [safe],
+            pageInfo: { nextCursor: "next" },
+          }),
+          Response.json({ sandboxes: [{ ...safe, id: "later" }] }),
+        ];
+
+        const replies = new Map([
+          ["GET /sandboxes/stalled", throttle("30")],
+          [
+            "GET /sandboxes/skipped",
+            Response.json({
+              sandbox: { ...safe, id: "skipped", state: "archived" },
+            }),
+          ],
+          ["GET /sandboxes/wrong", Response.json({ sandbox: safe })],
+        ]);
+
+        const { runtime } = yield* scriptedBoat((route) =>
+          route === "GET /sandboxes" ? pages.shift() : replies.get(route)
+        );
+
+        const machines = [
+          "bx1",
+          "later",
+          "stalled",
+          "skipped",
+          "wrong",
+          "gone",
+        ].map((id) => ({
+          ...bx1,
+          name: id,
+          handle: Handle.make(id),
+        }));
+
+        const reading = yield* Effect.forkChild(
+          runtime.observe(machines).pipe(inTime("boat"))
+        );
+
+        yield* TestClock.adjust(stateReadWait);
+        const seen = yield* Fiber.join(reading);
+        expect(
+          Object.fromEntries(
+            machines.map((machine) => [machine.name, stateIn(seen, machine)])
+          )
+        ).toStrictEqual({
+          later: "running",
+          bx1: "running",
+          stalled: "unknown",
+          skipped: "stopped",
+          wrong: "unknown",
+          gone: "missing",
+        });
+      })
+    )
+);
+
 describe("a boat step's bound", () => {
   it.effect(
     "ends a start whose every resume is lost while boat moves the sandbox for minutes, within 10 minutes, failed Internal",
@@ -1657,15 +1696,20 @@ const resumes = (asked: readonly string[]) =>
 
 describe("boat SSH authorization", () => {
   it.effect(
-    "never authorizes a make after a positive create or recovery record, even before boot",
+    "never authorizes a make after create or recovery shows a restriction or another size",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
-          for (const lost of [false, true]) {
+          for (const [lost, mismatch] of [
+            [false, { monitoring: true }],
+            [true, { monitoring: true }],
+            [false, { type: "default" }],
+            [true, { type: "default" }],
+          ] as const) {
             const sandbox = {
               id: "bx1",
               state: "provisioning",
-              monitoring: true,
+              ...mismatch,
             };
 
             const { runtime, asked } = yield* scriptedBoat((route) => {
@@ -1691,6 +1735,76 @@ describe("boat SSH authorization", () => {
           }
         })
       )
+  );
+
+  it.effect(
+    "a known size mismatch while hydrating or before any SSH key send fails make before setup",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const mismatch = { ...safe, type: "default" };
+
+          for (const [readings, allowed] of [
+            [[{ ...mismatch, hydrated: false }], 0],
+            [[safe, mismatch], 0],
+            [[safe, { ...mismatch, hydrated: false }], 0],
+            [[safe, safe, mismatch], 1],
+          ] as const) {
+            const reads = [...readings];
+
+            const { runtime, asked } = yield* scriptedBoat((route) => {
+              if (route === "POST /sandboxes") {
+                return Response.json({ sandbox: safe });
+              }
+
+              if (route === "GET /sandboxes/bx1") {
+                return Response.json({ sandbox: reads.shift() ?? safe });
+              }
+
+              return route === "POST /sandboxes/bx1/sshkey"
+                ? new Response(null, { status: 429 })
+                : undefined;
+            });
+
+            const ended = yield* endedWithin(made(runtime, "dev"), "1 minute");
+            expect(failureOf(ended)).toMatchObject({ _tag: "Internal" });
+            expect(
+              asked.filter((route) => route === "POST /sandboxes/bx1/sshkey")
+            ).toHaveLength(allowed);
+          }
+        })
+      )
+  );
+
+  it.effect("an omitted or unknown type keeps the requested size", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { runtime } = yield* scriptedBoat((route) => {
+          if (route === "POST /sandboxes/bx1/sshkey") {
+            return Response.json({
+              machineIp: "127.0.0.1",
+              hostKey: "ssh-ed25519 AAAA",
+            });
+          }
+
+          return route.includes("/sandboxes")
+            ? Response.json({
+                sandbox: {
+                  ...safe,
+                  type: route === "POST /sandboxes" ? undefined : "new",
+                },
+              })
+            : undefined;
+        });
+
+        const machine = yield* runtime.make(
+          { ...bx1, ...initialSizes },
+          { _tag: "image", image }
+        );
+
+        expect(machine.sizes).toStrictEqual(initialSizes);
+      })
+    )
   );
 
   it.effect(
@@ -1836,14 +1950,255 @@ describe("boat SSH authorization", () => {
   );
 });
 
-describe("a boat refusal that asks to be waited out", () => {
+describe("a reserved Boat save", () => {
+  const copy = { name: "build", instance: instanceOf("build") };
+  const name = `cbx-${copy.instance}`;
+  const target = { ...copy, handle: Handle.make(name) };
+  const uncertain = { ...target, unconfirmed: true as const };
+
+  const snapshot = {
+    name,
+    status: "ready",
+    snapshotId: "frozen",
+    sourceSandboxId: bx1.handle,
+  };
+
+  for (const [status, code, sends, cleanup] of [
+    [429, undefined, 6, "done"],
+    [429, "malformed", 1, "Conflict"],
+    [429, "IP_RATE_LIMIT_EXCEEDED", 6, "done"],
+    [429, "rate_limited", 1, "done"],
+    [409, "save_in_progress", 1, "Conflict"],
+    [429, "save_in_progress", 1, "Conflict"],
+    [503, "sandbox_starting", 1, "Conflict"],
+    [202, undefined, 1, "Conflict"],
+  ] as const) {
+    it.effect(
+      `HTTP ${status} ${code ?? "without JSON"}: ${sends} sends, cleanup ${cleanup}`,
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const sent = yield* Deferred.make<undefined>();
+
+            const { runtime, asked } = yield* scriptedBoat((route) => {
+              if (route === "POST /saved-snapshots") {
+                Deferred.doneUnsafe(sent, Effect.undefined);
+
+                if (code === undefined || code === "malformed") {
+                  return new Response(code === undefined ? null : "not JSON", {
+                    status,
+                  });
+                }
+
+                if (status === 409) {
+                  return Response.json(
+                    { code: "conflict", error: { code } },
+                    { status }
+                  );
+                }
+
+                return Response.json(
+                  status === 429
+                    ? { code, error: "rate or save" }
+                    : { error: { code } },
+                  { status }
+                );
+              }
+
+              return route === "GET /sandboxes/bx1"
+                ? sandboxIn("archived")
+                : undefined;
+            });
+
+            const publishing = yield* Effect.forkChild(
+              runtime.publish(bx1, copy)
+            );
+
+            yield* Deferred.await(sent);
+            yield* TestClock.adjust("1 minute");
+            expect(yield* Effect.flip(Fiber.join(publishing))).toMatchObject({
+              _tag: "Internal",
+            });
+            expect(
+              asked.filter((route) => route === "POST /saved-snapshots")
+            ).toHaveLength(sends);
+            expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(cleanup);
+          })
+        )
+    );
+  }
+
+  it.effect(
+    "never publishes or deletes a different ID after Boat identifies a save",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let sent = false;
+
+          const { runtime, asked } = yield* scriptedBoat((route) => {
+            if (route === "POST /saved-snapshots") {
+              sent = true;
+
+              return Response.json(
+                { snapshot: { ...snapshot, status: undefined } },
+                { status: 202 }
+              );
+            }
+
+            if (sent && route === `GET /saved-snapshots/${name}`) {
+              return Response.json({
+                snapshot: { ...snapshot, snapshotId: "different" },
+              });
+            }
+
+            return route === "GET /sandboxes/bx1"
+              ? sandboxIn("archived")
+              : undefined;
+          });
+
+          expect(yield* outcome(runtime.publish(bx1, copy))).toBe("Internal");
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Internal"
+          );
+          expect(asked).not.toContain(`DELETE /saved-snapshots/${name}`);
+        })
+      )
+  );
+
+  it.effect(
+    "an ID first reported after DELETE protects the replacement on retry",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const replies = [
+            undefined,
+            undefined,
+            { ...snapshot, snapshotId: undefined },
+            snapshot,
+            { ...snapshot, snapshotId: "different" },
+          ];
+
+          const { runtime, asked } = yield* scriptedBoat((route) => {
+            if (route === `GET /saved-snapshots/${name}`) {
+              const next = replies.shift();
+
+              return next === undefined
+                ? undefined
+                : Response.json({ snapshot: next });
+            }
+
+            if (route === "GET /sandboxes/bx1") {
+              return sandboxIn("archived");
+            }
+
+            return route.includes("/saved-snapshots")
+              ? Response.json({})
+              : undefined;
+          });
+
+          expect(yield* outcome(runtime.publish(bx1, copy))).toBe("Internal");
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Conflict"
+          );
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Internal"
+          );
+          expect(
+            asked.filter((route) => route.startsWith("DELETE"))
+          ).toHaveLength(1);
+        })
+      )
+  );
+
+  it.effect(
+    "remembers a late save's ID across a lost DELETE and never deletes its replacement",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sent = yield* Deferred.make<undefined>();
+          let found: typeof snapshot | undefined;
+
+          const { runtime, asked } = yield* scriptedBoat((route) => {
+            if (route === "POST /saved-snapshots") {
+              return Response.json({ code: "unknown" }, { status: 503 });
+            }
+
+            if (
+              route === `GET /saved-snapshots/${name}` &&
+              found !== undefined
+            ) {
+              return Response.json({ snapshot: found });
+            }
+
+            if (route === `DELETE /saved-snapshots/${name}`) {
+              if (found?.snapshotId !== snapshot.snapshotId) {
+                found = undefined;
+
+                return Response.json({});
+              }
+
+              Deferred.doneUnsafe(sent, Effect.undefined);
+              found = { ...snapshot, snapshotId: "replacement" };
+
+              return new Response(null, { status: 502 });
+            }
+
+            return route === "GET /sandboxes/bx1"
+              ? sandboxIn("archived")
+              : undefined;
+          });
+
+          yield* Effect.flip(runtime.publish(bx1, copy));
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Conflict"
+          );
+          found = { ...snapshot, status: "saving" };
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Conflict"
+          );
+          found = undefined;
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Conflict"
+          );
+          found = { ...snapshot, snapshotId: "other" };
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Internal"
+          );
+          found = { ...snapshot, sourceSandboxId: Handle.make("other") };
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Internal"
+          );
+          found = snapshot;
+
+          const deleting = yield* Effect.forkChild(
+            runtime.deleteCopy(uncertain)
+          );
+
+          yield* Deferred.await(sent);
+          yield* TestClock.adjust("1 minute");
+          expect(yield* outcome(Fiber.join(deleting))).toBe("Internal");
+          expect(found?.snapshotId).toBe("replacement");
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Internal"
+          );
+          found = undefined;
+          yield* runtime.deleteCopy(uncertain);
+          yield* runtime.deleteCopy(target);
+          found = snapshot;
+          yield* runtime.deleteCopy(uncertain);
+          expect(yield* outcome(runtime.deleteCopy(target))).toBe("Internal");
+          expect(
+            asked.filter((route) => route.startsWith("DELETE"))
+          ).toStrictEqual([`DELETE /saved-snapshots/${name}`]);
+        })
+      )
+  );
+
   it.effect(
     "a restricted builder prevents a save retry and frees its name for a fresh publication",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
-          const copy = { name: "build", instance: instanceOf("build") };
-          const name = `cbx-${copy.instance}`;
           const busy = yield* Deferred.make<undefined>();
           const sandbox = { ...safe, state: "archived", hydrated: false };
           let sends = 0;
@@ -1867,14 +2222,7 @@ describe("a boat refusal that asks to be waited out", () => {
             }
 
             if (route === `GET /saved-snapshots/${name}` && sends === 2) {
-              return Response.json({
-                snapshot: {
-                  name,
-                  status: "ready",
-                  snapshotId: "frozen",
-                  sourceSandboxId: bx1.handle,
-                },
-              });
+              return Response.json({ snapshot });
             }
 
             return undefined;
@@ -1893,7 +2241,9 @@ describe("a boat refusal that asks to be waited out", () => {
         })
       )
   );
+});
 
+describe("a boat refusal that asks to be waited out", () => {
   it.effect(
     "is a bare 429, waited as its Retry-After asks, and the call sent again once that wait ends",
     () =>
@@ -2122,6 +2472,35 @@ describe("a boat create boat says is in progress under its key", () => {
 });
 
 describe("a boat start whose answer is lost", () => {
+  it.effect(
+    "answers Missing without another resume when the disk is gone",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          for (const sandbox of [
+            undefined,
+            { ...safe, state: "cancelled" },
+            { ...safe, state: "archived", dataExpiredAt: "2026-01-01" },
+          ]) {
+            const { runtime, asked } = yield* scriptedBoat((route) => {
+              if (route === "POST /sandboxes/bx1/resume") {
+                return new Response(null, { status: 502 });
+              }
+
+              return route === "GET /sandboxes/bx1" && sandbox !== undefined
+                ? Response.json({ sandbox })
+                : undefined;
+            });
+
+            expect(yield* Effect.flip(runtime.start(bx1))).toMatchObject({
+              _tag: "Missing",
+            });
+            expect(resumes(asked)).toHaveLength(1);
+          }
+        })
+      )
+  );
+
   it.effect(
     "reads the sandbox until it rests, and sends no resume again once it runs",
     () =>
