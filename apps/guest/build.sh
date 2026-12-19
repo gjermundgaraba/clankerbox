@@ -6,13 +6,19 @@ version=$(<clankermux.version)
 release="https://github.com/gjermundgaraba/clankermux/releases/download/v$version"
 
 mkdir -p ../host/guests
-build() {
-  local target=$1 file="../host/guests/$2" sha=$3
-  cargo build --locked --release --target-dir target --target "$target"
-  cp "target/$target/release/clankerbox-guest" "$file.$$"
+package_binary() {
+  local file=$2
+  cp "$1" "$file.$$"
   shasum -a 256 "$file.$$" | cut -d ' ' -f 1 > "$file.sha256.$$"
   mv "$file.$$" "$file"
   mv "$file.sha256.$$" "$file.sha256"
+}
+
+build() {
+  local target=$1 file="../host/guests/$2" sha=$3
+  cargo build --locked --release --target-dir target --target "$target"
+  package_binary "target/$target/release/clankerbox-guest" "$file"
+  package_binary "target/$target/release/clankerbox-gate" "$file-gate"
 
   local mux="$file-clankermux"
   if [[ ! -f "$mux" ]] || ! echo "$sha  $mux" | shasum -a 256 -cs; then

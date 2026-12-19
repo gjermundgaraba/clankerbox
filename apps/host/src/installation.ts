@@ -10,12 +10,13 @@ export const launch = `exec "\${CLANKERBOX_ROOT-}${directory}/guest" "$@"`;
 export const programs = [
   { name: "guest", suffix: "" },
   { name: "clankermux", suffix: "-clankermux" },
+  { name: "gate", suffix: "-gate" },
 ] as const;
 
 const inventory = String.raw`
 use strict;
 chdir (($ENV{CLANKERBOX_ROOT} // "") . "${directory}") or die;
-my %mode = (guest => 0700, clankermux => 0755);
+my %mode = (guest => 0700, clankermux => 0755, gate => 0755);
 sub digest {
   my ($file, $name) = @_;
   my @stat = lstat $file;
@@ -109,7 +110,7 @@ my $guest = $staged{guest} // "guest";
 $nonce =~ /\A[0-9a-f]{32}\z/ or die;
 my $hello = qx(printf '%s\n' "$nonce" | ./$guest --run);
 die unless $hello eq "CBX1 $nonce $version $id $instance\n";
-for my $name (qw(clankermux guest)) {
+for my $name (qw(clankermux gate guest)) {
   next unless exists $staged{$name};
   rename $staged{$name}, $name or die;
 }

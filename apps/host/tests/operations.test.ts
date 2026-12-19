@@ -24,6 +24,7 @@ import {
   mkdir,
   remove,
   read,
+  readBytes,
   stat,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
@@ -1311,6 +1312,7 @@ const guestBuild = (build: string) =>
   ].join("\n");
 
 const older = guestBuild("0.48.0");
+const native = `${process.platform}-${process.arch}`;
 
 const oldGuest = Effect.gen(function* () {
   const before = yield* runner();
@@ -1319,6 +1321,8 @@ const oldGuest = Effect.gen(function* () {
   yield* identified(before);
 
   const guest = rootOf(before, "var/lib/clankerbox/guest");
+  const gate = rootOf(before, "var/lib/clankerbox/gate");
+  yield* remove(gate);
   const fs = yield* FileSystem.FileSystem;
   yield* fs.rename(guest, rootOf(before, "var/lib/clankerbox/native"));
   yield* write(guest, older);
@@ -1345,13 +1349,13 @@ const oldGuest = Effect.gen(function* () {
     Effect.updateService(Path.Path, (paths) => ({
       ...paths,
       fromFileUrl: (url) =>
-        url.pathname.endsWith("-clankermux")
-          ? paths.fromFileUrl(url)
-          : Effect.succeed(file),
+        path.basename(url.pathname) === native
+          ? Effect.succeed(file)
+          : paths.fromFileUrl(url),
     }))
   );
 
-  return { host, guest, current, file };
+  return { host, guest, gate, current, file };
 });
 
 const notRunning = [
@@ -1451,13 +1455,30 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "concurrent first sessions on an older guest upgrade before admission",
     () =>
       Effect.gen(function* () {
-        const { host, guest, current } = yield* oldGuest;
+        const { host, guest, gate, current } = yield* oldGuest;
+        const mux = rootOf(host, "var/lib/clankerbox/clankermux");
+        const previous = yield* stat(mux);
         const admission = refusedSession(host);
 
         expect(
           yield* Effect.all([admission, admission], { concurrency: 2 })
         ).toStrictEqual([refusedUpgrade, refusedUpgrade]);
         expect(yield* read(guest)).toBe(current);
+        expect((yield* stat(mux)).ino).toStrictEqual(previous.ino);
+        expect((yield* stat(gate)).mode & 0o7777).toBe(0o755);
+
+        const checksum = path.join(
+          import.meta.dirname,
+          "../guests",
+          `${native}-gate.sha256`
+        );
+
+        const hash = createHash("sha256").update(yield* readBytes(gate));
+        expect(hash.digest("hex")).toBe((yield* read(checksum)).trim());
+
+        yield* remove(gate);
+        expect(yield* admission).toStrictEqual(refusedUpgrade);
+        expect(yield* exists(gate)).toBe(false);
       })
   );
 
@@ -1533,7 +1554,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "start verifies the older guest and retries a failed update even without hooks",
     () =>
       Effect.gen(function* () {
-        const { host, guest, current, file } = yield* oldGuest;
+        const { host, guest, gate, current, file } = yield* oldGuest;
         yield* identified(host, "sibling-instance");
         expect((yield* finished(host, starting, 2)).error).toMatchObject({
           _tag: "GuestUnavailable",
@@ -1550,7 +1571,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* read(guest)).toBe(older);
 
         yield* write(file, current);
-        expect((yield* finished(host, starting, 4)).status).toBe("done");
+        yield* mkdir(gate);
+        expect((yield* finished(host, starting, 4)).error).toMatchObject({
+          _tag: "GuestUnavailable",
+        });
+        expect(yield* read(guest)).toBe(older);
+
+        yield* remove(gate);
+        expect((yield* finished(host, starting, 5)).status).toBe("done");
         expect(yield* read(guest)).toBe(current);
       })
   );
