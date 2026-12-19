@@ -434,7 +434,9 @@ clankerbox capacity
 
 Run `clankerbox hold "$id"` in the foreground. It starts the existing machine if needed, prints the ID once you can use it and holds it until Ctrl-C. Use `--json` for the machine or `--env NAME` for a startup variable. An unfinished change returns `Busy`. A failed project hook leaves you a running machine to repair, not an automatic retry.
 
-Each caller gets its own hold, even between commands. Closing one doesn't release anyone else's or stop the VM. **A hold isn't a lock.** Stop, resize and delete can still interrupt everyone. The client renews every 30 seconds. If it disappears, its hold expires three minutes after the last confirmation by the server. A disconnect can interrupt work before the holder notices. On `HoldLost`, check what ran before acquiring again.
+Each caller gets its own hold, even between commands. Closing one doesn't release anyone else's or stop the VM. **A hold isn't a lock.** Accepting a stop, resize or delete ends every hold on that machine, even if it is already stopped or at the requested size.
+
+The client renews every 30 seconds. If it disappears, its hold expires three minutes after the last confirmation by the server. A disconnect can interrupt work before the holder notices. On `HoldLost`, check what ran before acquiring again.
 
 Use `--request-id` to track a possible start with `operation lookup`. Joining a running machine creates no receipt. The request ID never deduplicates your work.
 
