@@ -20,7 +20,7 @@ clankerbox gives people and coding agents persistent development machines. Build
 | A guest cannot be verified | `GuestUnavailable` does not mean the disk is missing. Check the VM assignment (`identity`), [guest and host versions](#updating-existing-machines) (`version`), runtime access (`transport`) or guest startup and space for the update (`not-ready`). A failed start leaves the disk in place. Stop and delete still work without the guest, skipping any hook they cannot verify. |
 | A snapshot build fails | The last successful snapshot stays available. Follow the build by operation ID to distinguish its result from the current name. |
 | The host fails to make a VM | The control plane removes the VM, retrying on each recheck. A failed machine record remains for a day after removal unless you delete it sooner. |
-| A create fails after the host made the VM | Inspect the machine in the operation. Its disk stays available for recovery. A machine in a failed phase can still run and cost money. Stop or delete it explicitly. |
+| A create fails after the control plane records a successful make | ClankerBox does not automatically remove the VM. Inspect the machine in the operation. A machine in a failed phase can still run and cost money. Stop or delete it explicitly. |
 | A host has no room | The control plane looks for a host with access to the source and room for the requested size. It never queues a create. Only a definite capacity refusal before work begins permits another placement. After a terminal capacity failure, free resources and use a fresh request ID. |
 
 Machines stay on the host that made them. [Shared snapshots](#share-snapshots) let another host create new machines, not take over existing ones.
