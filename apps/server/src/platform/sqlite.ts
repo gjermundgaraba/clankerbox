@@ -397,6 +397,19 @@ const StoredCopy = snakeColumns({
   state: Schema.Literals(copyChart.leaves),
 });
 
+const diskOf = Schema.decodeUnknownSync(
+  snakeColumns(
+    Struct.pick(CopyFacts.fields, [
+      "createdAt",
+      "origin",
+      "platform",
+      "cpu",
+      "memoryMiB",
+      "diskGiB",
+    ])
+  )
+);
+
 const snapshotNameOf = Schema.decodeUnknownSync(
   Schema.Struct({
     name: Schema.String,
@@ -404,6 +417,16 @@ const snapshotNameOf = Schema.decodeUnknownSync(
     writer: Schema.NullOr(Schema.String),
   })
 );
+
+const snapshot = (raw: unknown): Snapshot => {
+  const { name, current, writer } = snapshotNameOf(raw);
+
+  return {
+    name,
+    ...(writer === null ? {} : { building: writer }),
+    ...(current === null ? {} : { current: diskOf(raw) }),
+  };
+};
 
 const hooksColumn = Schema.fromJsonString(HookCommands);
 const decodeHooks = Schema.decodeUnknownSync(hooksColumn);
@@ -778,7 +801,12 @@ export const open = (
       "UPDATE sequence SET last = last + 1 RETURNING last"
     );
 
-    const names = yield* prepare("SELECT * FROM snapshots ORDER BY name");
+    const summaries = `SELECT s.name, s.writer, c.name AS current,
+       c.created_at, c.origin, c.platform, c.cpu, c.memory_mib, c.disk_gib
+       FROM snapshots s LEFT JOIN copies c ON c.name=s.current AND c.state='ready'`;
+
+    const listSnapshots = yield* prepare(`${summaries} ORDER BY s.name`);
+    const findSnapshot = yield* prepare(`${summaries} WHERE s.name=?`);
 
     const selectName = yield* prepare("SELECT * FROM snapshots WHERE name=?");
 
@@ -1196,25 +1224,6 @@ export const open = (
       const raw = selectName.get(name);
 
       return raw === undefined ? undefined : snapshotNameOf(raw);
-    };
-
-    const snapshot = (raw: unknown): Snapshot => {
-      const { name, current, writer } = snapshotNameOf(raw);
-      const result = { name, ...(writer === null ? {} : { building: writer }) };
-
-      const disk =
-        current === null ? undefined : copyOf(selectCopy.get(current));
-
-      if (disk?.state !== "ready") {
-        return result;
-      }
-
-      const { createdAt, origin, platform, cpu, memoryMiB, diskGiB } = disk;
-
-      return {
-        ...result,
-        current: { createdAt, origin, platform, cpu, memoryMiB, diskGiB },
-      };
     };
 
     const work = (raw: unknown) => {
@@ -2006,14 +2015,10 @@ export const open = (
         })
       ),
       changed,
-      snapshots: sql("list snapshots", () =>
-        names.all().map((raw) => snapshot(raw))
-      ),
+      snapshots: sql("list snapshots", () => listSnapshots.all().map(snapshot)),
       findSnapshot: (name) =>
         sql("read snapshot", () =>
-          Option.map(Option.fromNullishOr(selectName.get(name)), (raw) =>
-            snapshot(raw)
-          )
+          Option.map(Option.fromNullishOr(findSnapshot.get(name)), snapshot)
         ),
       current: (name) =>
         sql("resolve snapshot", () => {

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { StatementSync } from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
@@ -28,7 +29,7 @@ import {
   Schedule,
 } from "effect";
 import { HttpClient } from "effect/http";
-import { expect } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 
 import { doubled, standard } from "./resources.ts";
 import {
@@ -240,9 +241,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a first build is visible but not clonable; deleting it revokes its save even when the name is reused before the report",
     () =>
       Effect.gen(function* () {
-        const { client, url, host, store } = yield* withClient({
-          recheck: Duration.millis(100),
-        });
+        const { client, url, host, store } = yield* withClient();
 
         const asking = yield* clientOf(url, { noWait: true });
         const saving = host.fake.holdNext("publish");
@@ -275,7 +274,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           origin: { type: "base", name: "ubuntu" },
           platform: "linux",
         });
-        expect(yield* client.listSnapshots()).toStrictEqual([current]);
+        {
+          using reads = vi.spyOn(StatementSync.prototype, "get");
+          expect(yield* client.listSnapshots()).toStrictEqual([current]);
+          expect(
+            reads.mock.results.some(
+              (result) =>
+                result.type === "return" && result.value?.["build"] === next.id
+            )
+          ).toBe(false);
+        }
+
         expect((yield* Effect.flip(client.createMachine(request)))._tag).toBe(
           "Unsizable"
         );
@@ -479,6 +488,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           JSON.stringify([first, refused, yield* client.listMachines()])
         ).not.toContain(disk.name);
         expect((yield* client.getSnapshot(named)).current).toBeUndefined();
+        expect(yield* client.listSnapshots()).toStrictEqual([{ name: "web" }]);
         yield* seed(client);
         yield* eventually(store.copies, (rows) => rows.length === 1);
         expect(callsTo(host, "deleteCopy")).toStrictEqual([
