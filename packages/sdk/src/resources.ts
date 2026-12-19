@@ -491,6 +491,7 @@ export const CreateRequest = Schema.Struct({
 export type CreateRequest = typeof CreateRequest.Type;
 
 export const ResizeRequest = Schema.Struct({
+  force: Schema.optionalKey(Schema.Boolean),
   requestId: Schema.optionalKey(RequestId),
   id: Name,
   env: Schema.optionalKey(StartupEnv),
