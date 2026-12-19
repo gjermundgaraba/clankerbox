@@ -648,18 +648,6 @@ export const make = (
         );
       });
 
-    const deleteVm = (vm: string) =>
-      Effect.gen(function* () {
-        const first = yield* tart(["delete", vm], `delete ${vm}`);
-
-        if (first.exitCode === 1) {
-          yield* forceStop(vm);
-          yield* call(["delete", vm], `delete ${vm}`, [0, 2]);
-        } else {
-          yield* expect(first, `tart delete ${vm}`, [0, 2]);
-        }
-      });
-
     const inactive = (vm: string, includeRuns = false) =>
       Effect.gen(function* () {
         const { stdout } = yield* processList;
@@ -683,12 +671,33 @@ export const make = (
         }
       });
 
-    const removed = (vm: string) =>
+    const gone = (vm: string) =>
+      Effect.andThen(inactive(vm, true), home.absent(home.directory(vm)));
+
+    const remove = Effect.fnUntraced(function* (
+      vm: string,
+      kind: "machine" | "copy"
+    ) {
+      if (yield* home.removable(vm)) {
+        yield* inactive(vm, kind === "copy");
+        const first = yield* tart(["delete", vm], `delete ${vm}`);
+
+        if (kind === "machine" && first.exitCode === 1) {
+          yield* forceStop(vm);
+          yield* call(["delete", vm], `delete ${vm}`, [0, 2]);
+        } else {
+          yield* expect(first, `tart delete ${vm}`, [0, 2]);
+        }
+      }
+
+      yield* gone(vm);
+    });
+
+    const removeMachine = (vm: string) =>
       Effect.gen(function* () {
         const { target, plist: file, log } = job(vm);
 
-        yield* inactive(vm);
-        yield* deleteVm(vm);
+        yield* remove(vm, "machine");
 
         yield* launchctl(["bootout", target], `bootout ${vm}`, [0, 3]);
 
@@ -914,7 +923,9 @@ export const make = (
       })),
       stop: Effect.fn("Tart.stop")(stop),
       delete: Effect.fn("Tart.delete")((machine) =>
-        machine.handle === undefined ? Effect.void : removed(machine.handle)
+        machine.handle === undefined
+          ? gone(vmOf(machine))
+          : removeMachine(machine.handle)
       ),
 
       publish: Effect.fn("Tart.publish")(function* (machine, copy) {
@@ -969,12 +980,7 @@ export const make = (
         );
       }),
       deleteCopy: Effect.fn("Tart.deleteCopy")((copy) =>
-        Effect.andThen(
-          inactive(copy.handle),
-          Effect.asVoid(
-            call(["delete", copy.handle], `delete ${copy.handle}`, [0, 2])
-          )
-        )
+        remove(copy.handle, "copy")
       ),
       exec: Effect.fn("Tart.exec")((machine, command) => {
         const vm = machine.handle;

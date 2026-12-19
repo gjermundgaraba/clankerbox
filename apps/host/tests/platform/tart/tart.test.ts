@@ -116,6 +116,27 @@ const operationsOn = (runtime: Interface) =>
     Effect.provideService(Runtime, runtime)
   );
 
+const finishOn =
+  (operations: Effect.Success<ReturnType<typeof operationsOn>>) =>
+  (
+    id: string,
+    sequence: number,
+    step: Extract<Step, { _tag: "make" | "remove" | "deleteCopy" }>
+  ) =>
+    Effect.andThen(
+      operations.run({
+        id,
+        boot: operations.boot,
+        scope:
+          step._tag === "deleteCopy"
+            ? { resource: "copy", name: step.copy.name }
+            : { resource: "machine", name: step.machine.name },
+        sequence,
+        step,
+      }),
+      eventually(operations.wait(id), ({ status }) => status !== "running")
+    );
+
 const calls = (mac: ScriptedMac) =>
   mac.spawner.calls
     .slice(1)
@@ -1063,7 +1084,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           `tart set ${vmOf(created)} --random-serial`,
           `tart exec ${vmOf(created)} true`,
           `tart delete ${snap}`,
-          `tart delete ${snap}`,
         ]);
         expect(mac.vms.has(snap)).toBe(false);
       })
@@ -1262,10 +1282,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* runtime.delete(machine);
 
-        expect(calls(mac)).toStrictEqual([
-          `tart delete ${vm}`,
-          `launchctl bootout gui/501/${vm}`,
-        ]);
+        expect(mac.jobs.has(vm)).toBe(false);
       })
   );
 
@@ -1846,18 +1863,23 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* runtime.make(lingering, fromImage("base"));
         yield* runtime.make(stuck, fromImage("base"));
-        mac.hooks.stop = () => ({ exitCode: 0 });
 
         const deleting = (machine: Sized, ends: boolean) =>
           Effect.gen(function* () {
             const before = calls(mac).length;
+            const stopping = yield* Latch.make();
+            mac.hooks.stop = () => {
+              stopping.openUnsafe();
+
+              return { exitCode: 0 };
+            };
 
             const fiber = yield* Effect.forkChild(
               Effect.exit(runtime.delete(machine))
             );
 
+            yield* stopping.await;
             yield* TestClock.adjust(Duration.seconds(5));
-            yield* Effect.yieldNow;
 
             const waited = fiber.pollUnsafe() === undefined;
 
@@ -1999,6 +2021,50 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
+    "removal needs an absent Tart directory and no surviving run, even without a handle",
+    () =>
+      Effect.gen(function* () {
+        const { mac, runtime } = yield* runtimeOn();
+        const ended = finishOn(yield* operationsOn(runtime));
+        const machine = machineOn("dev");
+        const { name, instance } = machine;
+        const undo = { _tag: "remove", machine: { name, instance } } as const;
+        const copy = snapOf();
+        const discard = { _tag: "deleteCopy", copy } as const;
+
+        for (const vm of [machine.handle, copy.handle]) {
+          mac.vms.set(vm, "stopped");
+          rmSync(path.join(mac.dirOf(vm), "config.json"));
+          writeFileSync(path.join(mac.dirOf(vm), "disk.img"), "private");
+        }
+
+        const disk = (vm: string) =>
+          readFileSync(path.join(mac.dirOf(vm), "disk.img"), "utf8");
+
+        expect((yield* ended("undo", 1, undo)).status).toBe("failed");
+        expect(
+          (yield* ended("delete", 2, { _tag: "remove", machine })).status
+        ).toBe("failed");
+        expect((yield* ended("discard", 1, discard)).status).toBe("failed");
+        expect(disk(machine.handle)).toBe("private");
+        expect(disk(copy.handle)).toBe("private");
+
+        mac.vms.delete(machine.handle);
+        mac.elsewhere.add({ name: "tart", args: `tart run ${machine.handle}` });
+        expect((yield* ended("busy", 3, undo)).status).toBe("failed");
+        mac.elsewhere.clear();
+        expect((yield* ended("gone", 4, undo)).status).toBe("done");
+
+        mac.vms.set(copy.handle, "stopped");
+        mac.hooks.delete = () => ({ exitCode: 0 });
+        expect((yield* ended("unconfirmed", 2, discard)).status).toBe("failed");
+        delete mac.hooks.delete;
+        expect((yield* ended("repaired", 3, discard)).status).toBe("done");
+        expect(existsSync(mac.dirOf(copy.handle))).toBe(false);
+      })
+  );
+
+  it.effect(
     "a failed admission clones nothing; undo confirms no pending clone when ps recovers",
     () =>
       Effect.gen(function* () {
@@ -2009,20 +2075,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         mac.hooks.ps = () => ({ exitCode: 1, stderr: "ps: fault\n" });
 
-        const ended = (id: string, sequence: number, step: Step) =>
-          Effect.andThen(
-            operations.run({
-              id,
-              boot: operations.boot,
-              scope: { resource: "machine", name: "dev" },
-              sequence,
-              step,
-            }),
-            eventually(
-              operations.wait(id),
-              ({ status }) => status !== "running"
-            )
-          );
+        const ended = finishOn(operations);
 
         const made = yield* ended("make", 1, {
           _tag: "make",
@@ -2077,20 +2130,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           mac.exited.set(label, 1);
         };
 
-        const ended = (id: string, sequence: number, step: Step) =>
-          Effect.andThen(
-            operations.run({
-              id,
-              boot: operations.boot,
-              scope: { resource: "machine", name: "dev" },
-              sequence,
-              step,
-            }),
-            eventually(
-              operations.wait(id),
-              ({ status }) => status !== "running"
-            )
-          );
+        const ended = finishOn(operations);
 
         const made = yield* ended("make", 1, {
           _tag: "make",

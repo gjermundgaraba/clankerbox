@@ -101,16 +101,14 @@ export const make = Effect.fnUntraced(function* (
     ).pipe(inTime("Tart import removal"), Effect.mapError(access));
 
     if (exitCode === 2) {
-      if (
-        yield* fs.exists(home.runLock(vm)).pipe(Effect.mapError(localError))
-      ) {
-        return yield* access();
-      }
+      yield* home.absent(home.runLock(vm)).pipe(Effect.mapError(access));
 
       yield* fs
         .remove(home.directory(vm), { recursive: true, force: true })
         .pipe(Effect.mapError(localError));
     }
+
+    yield* home.absent(home.directory(vm)).pipe(Effect.mapError(access));
   });
 
   const remove = (key: string) =>
