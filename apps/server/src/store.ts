@@ -143,7 +143,7 @@ const made = {
 };
 
 const StartupCursor = Schema.Struct({
-  remaining: Schema.Array(StartupHook).check(Schema.isNonEmpty()),
+  remaining: Schema.NonEmptyArray(StartupHook),
   reason: Schema.optionalKey(ScriptFailure),
 });
 

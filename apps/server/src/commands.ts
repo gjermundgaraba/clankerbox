@@ -5,13 +5,16 @@ import {
   Conflict,
   Missing,
   isResting,
+  startupHooks,
   Internal,
   NotFound,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
+  HookCommands,
   MachineOperation,
   StartupHook,
 } from "@gjermundgaraba/clankerbox-sdk";
+import { Array as Arr } from "effect";
 
 import { applied } from "./chart.ts";
 import { machineChart } from "./machine-chart.ts";
@@ -19,6 +22,28 @@ import type { MachineRow } from "./machine-chart.ts";
 import { machineOf } from "./machine-view.ts";
 import { notFound } from "./store.ts";
 import type { Submission } from "./store.ts";
+
+export const startupFor = (
+  commands: HookCommands,
+  prior: MachineRow | undefined
+): MachineRow["startup"] => {
+  const blocked =
+    prior?.startup?.remaining[0] === "initialize"
+      ? prior.startup.reason
+      : undefined;
+
+  const remaining = startupHooks.filter((name) =>
+    name === "initialize" && prior !== undefined
+      ? blocked !== undefined
+      : commands[name] !== undefined
+  );
+
+  if (!Arr.isArrayNonEmpty(remaining)) {
+    return undefined;
+  }
+
+  return blocked === undefined ? { remaining } : { remaining, reason: blocked };
+};
 
 export const commandOn = (
   { name, event }: Exclude<Submission, { command: "create" }>,

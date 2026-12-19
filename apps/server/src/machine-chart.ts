@@ -178,11 +178,16 @@ const checkpoint = ({
   }
 
   if (event.type === "reported" && event.status === "done") {
-    const remaining = startup.remaining.slice(1);
+    const [, next, ...rest] = startup.remaining;
 
     return {
       target: "#machine.made.observing",
-      context: { startup: remaining.length === 0 ? undefined : { remaining } },
+      context: {
+        startup:
+          next === undefined
+            ? undefined
+            : { remaining: [next, ...rest] as const },
+      },
     } as const;
   }
 

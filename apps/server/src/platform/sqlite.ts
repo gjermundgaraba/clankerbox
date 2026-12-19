@@ -10,7 +10,6 @@ import {
   Internal,
   HostError,
   HookCommands,
-  startupHooks,
   NotFound,
   SnapshotOperation,
   Transfer,
@@ -39,7 +38,7 @@ import type { Scope } from "effect";
 
 import { buildStep, previous, isBuild } from "../builds.ts";
 import { applied } from "../chart.ts";
-import { commandOn, outcomeOf } from "../commands.ts";
+import { commandOn, outcomeOf, startupFor } from "../commands.ts";
 import { copyChart } from "../copy-chart.ts";
 import type { MachineRow, Read } from "../machine-chart.ts";
 import { machineChart } from "../machine-chart.ts";
@@ -378,28 +377,6 @@ const startupOf = Schema.decodeUnknownSync(
   })
 );
 
-const startupFor = (
-  commands: HookCommands,
-  prior: MachineRow | undefined
-): Facts["startup"] => {
-  const blocked =
-    prior?.startup?.remaining[0] === "initialize"
-      ? prior.startup.reason
-      : undefined;
-
-  const remaining = startupHooks.filter((name) =>
-    name === "initialize" && prior !== undefined
-      ? blocked !== undefined
-      : commands[name] !== undefined
-  );
-
-  if (remaining.length === 0) {
-    return undefined;
-  }
-
-  return blocked === undefined ? { remaining } : { remaining, reason: blocked };
-};
-
 const errorColumn = Schema.fromJsonString(HostError);
 const encodeError = Schema.encodeSync(errorColumn);
 
@@ -677,11 +654,16 @@ export const open = (
        AND (hook_expires_at IS NULL OR hook_expires_at>?)`
     );
 
-    const hasHooks = yield* prepare("SELECT 1 FROM hook_sets WHERE name=?");
-
     const selectHooks = yield* prepare(
       "SELECT definition FROM hook_sets WHERE name=?"
     );
+
+    const hookDefinition = (name: string | undefined) =>
+      name === undefined
+        ? undefined
+        : Schema.decodeUnknownSync(Schema.UndefinedOr(Schema.String))(
+            selectHooks.get(name)?.["definition"]
+          );
 
     const activateHooks = yield* prepare(
       `INSERT INTO selected_hooks(machine,definition) VALUES(?,?)
@@ -864,29 +846,23 @@ export const open = (
       }
     };
 
-    const writeMachine = (next: MachineRow, prior?: MachineRow) => {
+    const writeMachine = (
+      next: MachineRow,
+      definition: string | undefined,
+      prior?: MachineRow
+    ) => {
       const write = prior === undefined ? insertMachine : updateMachine;
 
-      if (
-        next.hooks === undefined ||
-        (prior !== undefined && (prior.booting || !next.booting))
-      ) {
-        write.run(machineColumns(next));
-
-        return next;
-      }
-
-      const definition = Schema.decodeUnknownSync(Schema.String)(
-        selectHooks.get(next.hooks)?.["definition"]
-      );
-
-      const row = {
-        ...next,
-        startup: startupFor(decodeHooks(definition), prior),
-      };
+      const row =
+        definition === undefined
+          ? next
+          : { ...next, startup: startupFor(decodeHooks(definition), prior) };
 
       write.run(machineColumns(row));
-      activateHooks.run(row.name, definition);
+
+      if (definition !== undefined) {
+        activateHooks.run(row.name, definition);
+      }
 
       return row;
     };
@@ -895,7 +871,14 @@ export const open = (
       machine: {
         select: selectMachine,
         update: (next, afterCommit, begin, prior = next) => {
-          const row = writeMachine(next, prior);
+          const row = writeMachine(
+            next,
+            !prior.booting && next.booting
+              ? hookDefinition(next.hooks)
+              : undefined,
+            prior
+          );
+
           complete(row.name, row, afterCommit);
 
           if (row.hooks !== undefined) {
@@ -1219,7 +1202,11 @@ export const open = (
           });
     };
 
-    const insert = (row: MachineRow, read: Read | undefined) => {
+    const insert = (
+      row: MachineRow,
+      read: Read | undefined,
+      definition = hookDefinition(row.hooks)
+    ) => {
       const { source } = row;
 
       const { next, begin: first } =
@@ -1231,7 +1218,7 @@ export const open = (
         throw new Error("create removed its machine");
       }
 
-      const created = writeMachine(next);
+      const created = writeMachine(next, definition);
 
       if (source.type === "snapshot") {
         pin.run(row.name, source.copy);
@@ -1302,12 +1289,13 @@ export const open = (
             }
 
             const { hooks } = submission.row;
+            const definition = hookDefinition(hooks);
 
-            if (hooks !== undefined && hasHooks.get(hooks) === undefined) {
+            if (hooks !== undefined && definition === undefined) {
               return notFound("hooks", hooks);
             }
 
-            next = insert(submission.row, submission.read);
+            next = insert(submission.row, submission.read, definition);
             const { untried } = submission;
 
             if (untried !== undefined && untried.length > 0) {
@@ -1421,9 +1409,9 @@ export const open = (
       }),
       getHooks: Effect.fn("Store.getHooks")(function* (name) {
         const hooks = yield* sql("read hooks", () => {
-          const row = selectHooks.get(name);
+          const definition = hookDefinition(name);
 
-          return row === undefined ? undefined : decodeHooks(row["definition"]);
+          return definition === undefined ? undefined : decodeHooks(definition);
         });
 
         return hooks === undefined
