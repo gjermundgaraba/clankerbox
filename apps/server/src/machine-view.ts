@@ -61,6 +61,31 @@ export const phaseShown = (
   return seen === "unknown" && phase !== "failed" ? "waiting" : phase;
 };
 
+const startupOf = (
+  { startup, prepared, state, desired }: MachineRow,
+  seen: MachineState | undefined
+): Pick<Machine, "startup"> => {
+  const hook = startup?.remaining[0];
+
+  if (hook !== undefined) {
+    const reason = startup?.reason;
+
+    return {
+      startup:
+        reason === undefined
+          ? { _tag: "pending", hook }
+          : { _tag: "notReady", hook, reason },
+    };
+  }
+
+  return seen === "running" &&
+    desired === "running" &&
+    prepared &&
+    machineChart.phaseOf(state) === "settled"
+    ? { startup: { _tag: "ready" } }
+    : {};
+};
+
 export const machineOf = (found: MachineRow, seen?: MachineState): Machine => ({
   id: found.name,
   runtime: found.runtime,
@@ -73,6 +98,7 @@ export const machineOf = (found: MachineRow, seen?: MachineState): Machine => ({
   state: seen ?? "unknown",
   desired: desiredOf(found),
   phase: phaseShown(found, seen),
+  ...startupOf(found, seen),
   ...(found.hooks === undefined ? {} : { hooks: found.hooks }),
   ...(found.labels === undefined ? {} : { labels: found.labels }),
   ...(found.error === undefined ? {} : { error: found.error }),

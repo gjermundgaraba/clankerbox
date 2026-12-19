@@ -77,6 +77,7 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   undoneAt: undefined,
   labels: undefined,
   hooks: undefined,
+  startup: undefined,
   boots: 0,
   booting: false,
   unasked: undefined,
@@ -499,8 +500,16 @@ layer(NodeServices.layer)((it) => {
 
         yield* withStore(stateDir, (store) =>
           Effect.gen(function* () {
+            expect((yield* found(store, "dev")).startup).toStrictEqual({
+              remaining: ["start"],
+            });
             yield* finishing(store, held);
-            yield* advancing(store, machineChart)("dev", stopped);
+            expect(
+              yield* advancing(store, machineChart)("dev", stopped)
+            ).toMatchObject({
+              at: "written",
+              next: { startup: { remaining: ["ready"] } },
+            });
             yield* store.saveHooks({ name: hooks, requestId: "clear" });
           })
         );
@@ -511,6 +520,9 @@ layer(NodeServices.layer)((it) => {
             const advance = advancing(store, machineChart);
             yield* advance("dev", { type: "lost", error: failure });
             yield* advance("dev", { ...stopped, id: "retry" });
+            expect((yield* found(store, "dev")).startup).toStrictEqual({
+              remaining: ["ready"],
+            });
           })
         );
         expect(selected()).toStrictEqual(second);
@@ -689,7 +701,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  for (const id of [0, 0x63_62_78_7d]) {
+  for (const id of [0, 0x63_62_78_7e]) {
     it.effect(
       `a database with application ID ${id} is refused without erasing it`,
       () =>

@@ -4,7 +4,7 @@ import type {
   MachineRef,
   Step,
 } from "@clankerbox/host-contract";
-import type { Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Option } from "effect";
 
 import { effectiveBuild } from "./builds.ts";
@@ -94,6 +94,23 @@ export const machineStep = (
 ): Effect.Effect<Step, Internal | Unsendable> =>
   Effect.gen(function* () {
     const ref = refOf(found);
+
+    if (op.kind === "startup") {
+      const hook = found.startup?.remaining[0];
+
+      if (hook === undefined) {
+        return yield* new Internal({
+          message: `no startup hook due for ${found.name}`,
+        });
+      }
+
+      return {
+        _tag: "startup",
+        machine: ref,
+        hook,
+        command: yield* store.startupCommand(op, hook),
+      };
+    }
 
     const selected =
       found.hooks === undefined || op.kind === "make" || op.kind === "start"

@@ -2,12 +2,16 @@ import { sizeRefusal } from "@clankerbox/host-contract/traits";
 import {
   Busy,
   Capacity,
+  Conflict,
   Missing,
   isResting,
   Internal,
   NotFound,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { MachineOperation } from "@gjermundgaraba/clankerbox-sdk";
+import type {
+  MachineOperation,
+  StartupHook,
+} from "@gjermundgaraba/clankerbox-sdk";
 
 import { applied } from "./chart.ts";
 import { machineChart } from "./machine-chart.ts";
@@ -19,7 +23,8 @@ import type { Submission } from "./store.ts";
 export const commandOn = (
   { name, event }: Exclude<Submission, { command: "create" }>,
   row: MachineRow | undefined,
-  active: string | undefined
+  active: string | undefined,
+  selected: (hook: StartupHook) => boolean
 ) => {
   if (row === undefined || row.owner !== undefined) {
     return notFound("machine", name);
@@ -51,6 +56,28 @@ export const commandOn = (
       id: name,
       message: `machine ${name} is busy (${row.state}); inspect it before trying again`,
     });
+  }
+
+  if (event.type === "retry") {
+    if (
+      !row.prepared ||
+      row.desired !== "running" ||
+      (row.startup !== undefined && row.startup.reason === undefined)
+    ) {
+      return new Conflict({
+        id: name,
+        message: `machine ${name} must be running and prepared before retry; start it first`,
+      });
+    }
+
+    const hook = row.startup?.remaining[0];
+
+    if (hook !== undefined && !selected(hook)) {
+      return new Conflict({
+        id: name,
+        message: `restore ${hook} in hooks ${row.hooks}, then stop and start machine ${name} to select it before retrying`,
+      });
+    }
   }
 
   if (event.type === "resize") {
