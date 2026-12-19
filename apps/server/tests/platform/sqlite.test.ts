@@ -347,7 +347,7 @@ layer(NodeServices.layer)((it) => {
             yield* store.releaseHold(first);
             expect(yield* Effect.flip(store.promoteHold(second))).toMatchObject(
               {
-                _tag: "HoldLost",
+                _tag: "Busy",
               }
             );
             yield* store.endCommand(first);

@@ -1635,14 +1635,23 @@ export const open = (
             return row;
           }
 
+          if (row.instance !== instance) {
+            return holdLost(id);
+          }
+
           if (
-            row.instance !== instance ||
             insertCommandHold.run({
               ...commandHoldColumns(command),
               now: clock.currentTimeMillisUnsafe(),
             }).changes === 0
           ) {
-            return holdLost(id);
+            return live(id, holdId)
+              ? new Busy({
+                  id,
+                  message:
+                    "this terminal already has a command hold; the reservation was not consumed",
+                })
+              : holdLost(id);
           }
 
           releaseHold.run(holdId, id);

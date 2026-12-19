@@ -1,4 +1,4 @@
-import { Unconfirmed } from "@gjermundgaraba/clankerbox-sdk";
+import { Busy, Unconfirmed } from "@gjermundgaraba/clankerbox-sdk";
 import type { actionsByName, Declared } from "@gjermundgaraba/clankerbox-sdk";
 import {
   hostSessionWait,
@@ -109,6 +109,13 @@ export const terminalHolds = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       const answer = yield* Deferred.make<null, Failure>();
       const { holdId } = request;
+
+      if (pending.has(holdId)) {
+        return yield* new Busy({
+          id: request.id,
+          message: "this reservation is already being promoted",
+        });
+      }
 
       if (FiberMap.hasUnsafe(watching, holdId)) {
         return yield* holdLost(request.id);
