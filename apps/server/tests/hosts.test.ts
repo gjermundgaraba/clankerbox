@@ -1,13 +1,10 @@
-import type { Server } from "node:http";
-import { createServer } from "node:https";
-
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { startHost } from "@gjermundgaraba/clankerbox-host/testing";
 import { readTimeout, version } from "@gjermundgaraba/clankerbox-sdk";
 import { exec } from "@gjermundgaraba/clankerbox-sdk/node";
-import { testTls, hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   Deferred,
   Duration,
@@ -17,7 +14,6 @@ import {
   Layer,
   Logger,
   Result,
-  Schema,
 } from "effect";
 import { HttpClient } from "effect/http";
 import { expect } from "vite-plus/test";
@@ -34,6 +30,7 @@ import {
   restartedHost,
   running,
   stubHost,
+  tlsHost,
   stubInfo as info,
   withClient,
 } from "./support.ts";
@@ -135,59 +132,12 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 );
 
 const pageHost = (status: number) =>
-  Effect.acquireRelease(
-    Effect.callback<Server>((resume) => {
-      const server = createServer(testTls, (_incoming, response) => {
-        response.writeHead(status, { "content-type": "text/html" });
-        response.end(`<html><body>${status}</body></html>`);
-      });
-
-      server.listen({ host: "127.0.0.1", port: 0 }, () => {
-        resume(Effect.succeed(server));
-      });
-    }),
-    (server) =>
-      Effect.callback<undefined>((resume) => {
-        server.close(() => {
-          resume(Effect.undefined);
-        });
-      })
-  ).pipe(
-    Effect.map((server) => {
-      const { port } = Schema.decodeUnknownSync(
-        Schema.Struct({ port: Schema.Finite })
-      )(server.address(), { onExcessProperty: "ignore" });
-
-      return `https://127.0.0.1:${port}`;
-    })
-  );
+  tlsHost((_incoming, response) => {
+    response.writeHead(status, { "content-type": "text/html" });
+    response.end(`<html><body>${status}</body></html>`);
+  });
 
 const readStatuses = new Set<number>([400, 403, 503]);
-
-const silentHost = Effect.acquireRelease(
-  Effect.callback<Server>((resume) => {
-    const server = createServer(testTls, () => {});
-
-    server.listen({ host: "127.0.0.1", port: 0 }, () => {
-      resume(Effect.succeed(server));
-    });
-  }),
-  (server) =>
-    Effect.callback<undefined>((resume) => {
-      server.closeAllConnections();
-      server.close(() => {
-        resume(Effect.undefined);
-      });
-    })
-).pipe(
-  Effect.map((server) => {
-    const { port } = Schema.decodeUnknownSync(
-      Schema.Struct({ port: Schema.Finite })
-    )(server.address(), { onExcessProperty: "ignore" });
-
-    return `https://127.0.0.1:${port}`;
-  })
-);
 
 const listedAt = (url: string) =>
   Effect.gen(function* () {
@@ -511,7 +461,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
       "that doesn't answer is named unreachable in capacity within one read, and asked nothing more",
       () =>
         Effect.gen(function* () {
-          const url = yield* silentHost;
+          const url = yield* tlsHost(() => {});
 
           const served = yield* running({
             members: [{ id: "silent", url, token: hostToken, draining: false }],
