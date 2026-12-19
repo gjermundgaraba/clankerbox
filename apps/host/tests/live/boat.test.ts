@@ -10,7 +10,7 @@ import {
   scratch,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Context, Duration, Effect, FileSystem, Layer } from "effect";
+import { Context, Duration, Effect, FileSystem, Layer, Redacted } from "effect";
 import { Hex } from "effect/encoding";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
@@ -27,9 +27,10 @@ import { probe } from "../guest-session.ts";
 import { initialSizes, grownSizes } from "../sizes.ts";
 import { ended, endsACutCommand } from "./cut.ts";
 import { liveHostId } from "./marks.ts";
+import { liveMode } from "./mode.ts";
 import {
   ledgerOf,
-  listOnly,
+  ledgersIn,
   liveLedgers,
   namedOver,
   over,
@@ -42,7 +43,7 @@ import type { Found } from "./sweep.ts";
 
 const key = process.env["BOAT_API_KEY"];
 
-const live = process.env["CLANKERBOX_LIVE"] === "1" && key !== undefined;
+const live = liveMode !== "off" && key !== undefined;
 
 const evidence = process.env["CLANKERBOX_LIVE_EVIDENCE"];
 
@@ -119,9 +120,9 @@ const client = Effect.gen(function* () {
   };
 });
 
-const leftovers = (boat: Api.Api) =>
+const leftovers = (boat: Api.Api, ledgers = ledger.ledgers) =>
   sweepRead(
-    ledger.ledgers,
+    ledgers,
     Effect.map(
       Effect.all([boat.sandboxes({}), boat.savedSnapshots("cbx-")]),
       ([machines, copies]) => ({ machines, copies })
@@ -150,12 +151,8 @@ const swept = (boat: Api.Api) =>
     const before = yield* leftovers(boat);
 
     yield* finding(
-      `the sweep selects ${described(before.swept)}${listOnly ? ", and deletes none of it, as CLANKERBOX_LIVE_LIST_ONLY asks" : ""}; it lists, of other live runs, ${described(before.listed)}`
+      `the sweep selects ${described(before.swept)}; it lists, of other live runs, ${described(before.listed)}`
     );
-
-    if (listOnly) {
-      return before;
-    }
 
     for (let pass = 0; pass < 5; pass += 1) {
       const now = yield* leftovers(boat);
@@ -273,6 +270,31 @@ const sshAs = (
   });
 
 describe.runIf(live)("boat, against the real account", () => {
+  if (liveMode === "inventory") {
+    it.live("lists sweep candidates without changing them", () =>
+      Effect.gen(function* () {
+        const boat = yield* Api.make(
+          api,
+          Redacted.make(key?.trim() ?? ""),
+          environment
+        );
+
+        const { swept: candidates, listed } = yield* leftovers(boat, () =>
+          ledgersIn(liveLedgers)
+        );
+
+        expect(ledgersIn(liveLedgers).some(({ run }) => run === host)).toBe(
+          false
+        );
+        process.stdout.write(
+          `The next sweep would delete: ${described(candidates)}. Other live runs: ${described(listed)}.\n`
+        );
+      }).pipe(Effect.provide(NodeHttpClient.layerNodeHttp))
+    );
+
+    return;
+  }
+
   it.live(
     "answers as the planning probe found, and settles what it left open",
     () =>

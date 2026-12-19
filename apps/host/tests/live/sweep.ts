@@ -137,8 +137,6 @@ export const namedOver: ReadonlySet<string> = new Set(
   (process.env["CLANKERBOX_LIVE_OVER"] ?? "").split(",").filter(liveRun)
 );
 
-export const listOnly = process.env["CLANKERBOX_LIVE_LIST_ONLY"] === "1";
-
 const privateTo = (file: string, mends: string) => {
   const found = lstatSync(file);
   const mode = found.mode & 0o777;

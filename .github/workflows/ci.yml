@@ -60,6 +60,8 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before || 'HEAD^' }}
         run: node .github/stale-doc-names.ts "$BASE"
       - run: vp check
+      - run: node .github/boat-inventory.ts
+      - run: bash .github/test-npm.sh
       - run: vp run --filter '!.' --filter '!./apps/host' --fail-if-no-match test
       - run: vp run -r build
       - name: Check that the build left the tree clean
