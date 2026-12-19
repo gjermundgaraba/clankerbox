@@ -299,7 +299,11 @@ describe.runIf(live)("boat, against the real account", () => {
             for (let tries = 0; tries < 600; tries += 1) {
               const sandbox = yield* boat.sandbox(id);
 
-              if (sandbox !== undefined && states.has(sandbox.state)) {
+              if (
+                sandbox !== undefined &&
+                states.has(sandbox.state) &&
+                (sandbox.state === "archived" || sandbox.hydrated !== false)
+              ) {
                 return sandbox;
               }
 
