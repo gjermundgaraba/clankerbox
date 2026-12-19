@@ -311,7 +311,7 @@ export const make = (
     const booting = new Map<string, MachineRef>();
     const sessions = new Map<string, Set<ActiveSession>>();
 
-    const found = (machine: Ref, purpose?: "remove") =>
+    const found = (machine: Ref, purpose?: "remove" | "guest") =>
       machine.handle === undefined
         ? runtime
             .find(machine, purpose)
@@ -341,8 +341,8 @@ export const make = (
           );
     };
 
-    const machineTarget = <M extends Ref>(machine: M) =>
-      Effect.flatMap(found(machine), (handle) =>
+    const machineTarget = <M extends Ref>(machine: M, purpose?: "guest") =>
+      Effect.flatMap(found(machine, purpose), (handle) =>
         handle === undefined
           ? Effect.fail(missing(traits.runtime, machine))
           : Effect.succeed({ ...machine, handle })
@@ -488,10 +488,14 @@ export const make = (
       Effect.gen(function* () {
         const seen = stateIn(
           yield* runtime
-            .observe([machine])
+            .observe([machine], "guest")
             .pipe(inTime(`the ${traits.runtime} runtime`)),
           machine
         );
+
+        if (seen === "restricted") {
+          return yield* new Internal({ message: "Guest access is restricted" });
+        }
 
         if (seen === "unknown") {
           return yield* new Internal({
@@ -528,7 +532,7 @@ export const make = (
 
     const stoppedBuilder = (ref: MachineRef) =>
       Effect.gen(function* () {
-        const machine = yield* machineTarget(ref);
+        const machine = yield* machineTarget(ref, "guest");
         const seen = yield* stateNow(machine, "copied");
 
         if (seen === "missing") {
@@ -618,15 +622,27 @@ export const make = (
         inTime(
           `the ${traits.runtime} runtime's read of ${machine.name}'s sizes`
         ),
-        Effect.map(({ cpu, memoryMiB, diskGiB }) => ({
-          cpu,
-          memoryMiB,
-          ...(diskGiB === undefined ? {} : { diskGiB }),
+        Effect.map(({ cpu, memoryMiB, diskGiB, restriction }) => ({
+          sizes: {
+            cpu,
+            memoryMiB,
+            ...(diskGiB === undefined ? {} : { diskGiB }),
+          },
+          restriction,
         }))
       );
 
-    const allocation = (machine: Target, knownDisk?: number) =>
+    const checkedSizes = (machine: Target, knownDisk?: number) =>
       measurement(machine, knownDisk).pipe(
+        Effect.flatMap(({ sizes, restriction }) =>
+          restriction === undefined
+            ? Effect.succeed(sizes)
+            : Effect.fail(restriction)
+        )
+      );
+
+    const allocation = (machine: Target, knownDisk?: number) =>
+      checkedSizes(machine, knownDisk).pipe(
         Effect.filterOrFail(Schema.is(Sizes), () => unmeasured(machine))
       );
 
@@ -642,7 +658,7 @@ export const make = (
           return yield* refusal;
         }
 
-        const machine = yield* machineTarget(step.machine);
+        const machine = yield* machineTarget(step.machine, "guest");
         const seen = yield* stateNow(machine, "resized");
 
         if (seen === "missing") {
@@ -666,7 +682,7 @@ export const make = (
             step.hook,
             Effect.succeed(seen)
           );
-          yield* runtime.stop(machine);
+          yield* runtime.stop(machine, "resize");
           progress.outcome = { ...progress.outcome, stoppedForResize: true };
         }
 
@@ -674,23 +690,31 @@ export const make = (
 
         const given = Exit.isSuccess(result);
 
-        const outcome = yield* allocation(machine).pipe(
-          Effect.map((sizes) => ({ sizes })),
+        const { sizes, restriction } = yield* measurement(machine).pipe(
           Effect.catch((error) =>
             Effect.as(
               Effect.logWarning(
-                `resize ${name}: couldn't read its sizes back, so the host keeps ${given ? "those asked" : "those it had"}: ${error.message}`
+                `resize ${name}: couldn't read its sizes back: ${error.message}`
               ),
-              given
-                ? { sizes: to }
-                : { sizes: before, reservedMiB: to.memoryMiB }
+              { sizes: undefined, restriction: undefined }
             )
           )
         );
 
-        progress.outcome = { ...progress.outcome, ...outcome };
+        const fallback = given
+          ? { sizes: to }
+          : { sizes: before, reservedMiB: to.memoryMiB };
+
+        progress.outcome = {
+          ...progress.outcome,
+          ...(Schema.is(Sizes)(sizes) ? { sizes } : fallback),
+        };
 
         yield* result;
+
+        if (restriction !== undefined) {
+          return yield* restriction;
+        }
       });
 
     const made = (
@@ -781,7 +805,7 @@ export const make = (
       });
 
     const runningTarget = Effect.fnUntraced(function* (ref: MachineRef) {
-      const machine = yield* machineTarget(ref);
+      const machine = yield* machineTarget(ref, "guest");
       const seen = yield* stateNow(machine, "connected");
 
       if (seen === "missing") {
@@ -806,7 +830,7 @@ export const make = (
 
         case "start": {
           return Effect.gen(function* () {
-            const machine = yield* machineTarget(step.machine);
+            const machine = yield* machineTarget(step.machine, "guest");
             const seen = yield* stateNow(machine, "started");
 
             if (seen === "missing") {
@@ -817,7 +841,7 @@ export const make = (
               return yield* notRunning(machine, seen);
             }
 
-            const sizes = yield* measurement(machine).pipe(
+            const sizes = yield* checkedSizes(machine).pipe(
               Effect.filterOrFail(Schema.is(Measured), () =>
                 unmeasured(machine)
               )
@@ -1217,7 +1241,7 @@ export const make = (
       collect,
       read: reading,
       sizes: (machine, knownDisk) =>
-        Effect.flatMap(machineTarget(machine), (target) =>
+        Effect.flatMap(machineTarget(machine, "guest"), (target) =>
           allocation(target, knownDisk)
         ),
       capacity: (machines) =>

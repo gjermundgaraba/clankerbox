@@ -71,7 +71,13 @@ export const instanceLabel = "cbx-instance";
 
 const snapshotPrefix = "cbx-";
 
-const running = new Set(["ready", "idle", "running"]);
+const denied = () =>
+  new Internal({ message: "Boat could not confirm guest isolation" });
+
+const checkGuest = (sandbox: Sandbox | undefined) =>
+  sandbox !== undefined && Api.restricted(sandbox)
+    ? Effect.fail(denied())
+    : Effect.void;
 
 /**
  * `cancelled`, `error` and `expired` as https://docs.boat.dev/openapi/boat-v1.yaml's
@@ -102,14 +108,11 @@ const heldOf = (sandbox: Sandbox | undefined): Held => {
     return "expired";
   }
 
-  if (
-    sandbox.stop?.status === "pending" ||
-    sandbox.stop?.status === "failing"
-  ) {
+  if (Api.stopping(sandbox)) {
     return "moving";
   }
 
-  if (running.has(sandbox.state)) {
+  if (Api.running.has(sandbox.state)) {
     return "running";
   }
 
@@ -191,7 +194,7 @@ const internal =
   (what: string) =>
   (error: ApiError): Internal =>
     new Internal({
-      message: `boat ${what}: ${error._tag === "Refused" ? `${error.code}: ` : ""}${error.message}`,
+      message: `boat ${what}: ${error.message}`,
     });
 
 const failure =
@@ -199,18 +202,12 @@ const failure =
   (error: ApiError): Internal | Capacity =>
     error._tag === "Refused" && noRoom.has(error.code)
       ? new Capacity({
-          message: `boat refused ${what}: ${error.code}: ${error.message}`,
+          message: `boat refused ${what}: ${error.message}`,
         })
       : internal(what)(error);
 
-const sandboxType = (machine: Target, sandbox: Sandbox | undefined) =>
-  sandbox?.type !== undefined && isType(sandbox.type)
-    ? Effect.succeed(sandbox.type)
-    : Effect.fail(
-        new Internal({
-          message: `boat answered no machine type clankerbox knows for ${machine.name}: ${sandbox?.type ?? "none"}`,
-        })
-      );
+const sandboxType = (sandbox: Sandbox | undefined) =>
+  sandbox !== undefined && isType(sandbox.type) ? sandbox.type : undefined;
 
 const reading = (
   resource: string,
@@ -292,14 +289,19 @@ export const make = (
           Effect.mapError(internal(`couldn't read machine ${machine.name}`))
         );
 
-    const toward = <G extends Goal>(machine: Target, goal: G) =>
-      untilRest(Effect.map(read(machine), heldOf), endsAt(goal), pollEvery);
+    const guestRead = (machine: Target) =>
+      Effect.tap(read(machine), checkGuest);
 
     const rested = (machine: Target) =>
-      untilRest(Effect.map(read(machine), heldOf), rests, pollEvery);
+      untilRest(Effect.map(guestRead(machine), heldOf), rests, pollEvery);
 
     const seenAs = (machine: Target, sandbox: Sandbox | undefined) => {
-      const state = readAs[heldOf(sandbox)];
+      const power = readAs[heldOf(sandbox)];
+
+      const state =
+        power === "running" && sandbox !== undefined && Api.restricted(sandbox)
+          ? "restricted"
+          : power;
 
       if (state !== "running" || sandbox?.hydrated === false) {
         pins.delete(machine.handle);
@@ -329,7 +331,7 @@ export const make = (
     const ready = (machine: Target, what: "make" | "start") =>
       Effect.gen(function* () {
         const { held } = yield* untilRest(
-          Effect.map(read(machine), restoringOf),
+          Effect.map(guestRead(machine), restoringOf),
           restored,
           pollEvery
         );
@@ -365,12 +367,14 @@ export const make = (
         }
       });
 
-    const pinRunning = (machine: Target) =>
+    const pinRunning = (machine: Target, reuse = false) =>
       Effect.gen(function* () {
-        pins.delete(machine.handle);
+        if (!reuse) {
+          pins.delete(machine.handle);
+        }
 
         const { held } = yield* untilRest(
-          Effect.map(read(machine), restoringOf),
+          Effect.map(guestRead(machine), restoringOf),
           (found) => !hydrating(found),
           pollEvery
         );
@@ -385,24 +389,17 @@ export const make = (
           return yield* notRunning(machine, state);
         }
 
-        return yield* authorize(machine);
+        return pins.get(machine.handle) ?? (yield* authorize(machine));
       });
 
-    const freshPin = (machine: Target) =>
-      pinRunning(machine).pipe(
+    const pinForExec = (machine: Target, reuse: boolean) =>
+      pinRunning(machine, reuse).pipe(
         Effect.mapError(
           () => new Internal({ message: "Boat's SSH connection failed" })
         )
       );
 
-    const lastPin = (machine: Target) =>
-      Effect.suspend(() => {
-        const pin = pins.get(machine.handle);
-
-        return pin === undefined ? freshPin(machine) : Effect.succeed(pin);
-      });
-
-    const stopped = (machine: Target) =>
+    const stopped = (machine: Target, purpose?: "resize") =>
       Effect.gen(function* () {
         yield* api.stop(machine.handle).pipe(
           Effect.catchTag("Refused", (error) =>
@@ -411,7 +408,14 @@ export const make = (
           Effect.mapError(internal(`couldn't stop ${machine.name}`))
         );
 
-        yield* toward(machine, "stopped");
+        yield* untilRest(
+          Effect.map(
+            purpose === "resize" ? guestRead(machine) : read(machine),
+            heldOf
+          ),
+          endsAt("stopped"),
+          pollEvery
+        );
       });
 
     const typeFor = (sizes: Parameters<typeof typeOf>[1], name: string) => {
@@ -463,9 +467,13 @@ export const make = (
         }
       );
 
-    const searched = (machine: Identity) =>
+    const searched = (machine: Identity, purpose?: "guest" | "remove") =>
       Effect.map(api.sandboxes(labelsOf(machine)), (found) =>
-        found.find((sandbox) => heldOf(sandbox) !== "cancelled")
+        found.find(
+          (sandbox) =>
+            (purpose === "guest" && Api.restricted(sandbox)) ||
+            heldOf(sandbox) !== "cancelled"
+        )
       );
 
     const markedMachines = Effect.map(api.sandboxes(mark), (sandboxes) =>
@@ -479,7 +487,7 @@ export const make = (
     ).pipe(Effect.mapError(internal("couldn't list what this host marked")));
 
     const listed = (machine: Identity) =>
-      searched(machine).pipe(
+      searched(machine, "guest").pipe(
         Effect.repeat({
           until: (found) => found !== undefined,
           schedule: Schedule.spaced(pollEvery),
@@ -532,15 +540,32 @@ export const make = (
     ): Effect.Effect<void, Internal | Unsizable> =>
       Effect.gen(function* () {
         const untaken: string[] = [];
-        let taken = false;
+        let resume: "none" | "uncertain" | "accepted" | "restricted" = "none";
 
         while (true) {
           const sandbox = yield* read(machine);
           const held = heldOf(sandbox);
-          const now = sandbox?.type ?? "none";
+
+          const now = sandboxType(sandbox) ?? "unknown";
+
+          if (sandbox !== undefined && Api.restricted(sandbox)) {
+            if (resume === "none") {
+              return yield* denied();
+            }
+
+            resume = "restricted";
+          }
+
+          if (resume === "restricted" && held !== "moving") {
+            if (held === "running") {
+              yield* stopped(machine);
+            }
+
+            return yield* denied();
+          }
 
           if (
-            taken &&
+            resume === "accepted" &&
             (held === "running" || held === "stopped") &&
             now !== type
           ) {
@@ -579,7 +604,7 @@ export const make = (
             }
 
             case "running": {
-              yield* stopped(machine);
+              yield* stopped(machine, "resize");
               break;
             }
 
@@ -596,25 +621,24 @@ export const make = (
 
               pins.delete(machine.handle);
 
-              const unsent = yield* api.retype(machine.handle, type).pipe(
-                Effect.as(undefined),
+              const answer = yield* api.retype(machine.handle, type).pipe(
                 Effect.catchTags({
-                  Unanswered: () => Effect.succeed("its answer was lost"),
+                  Unanswered: () =>
+                    Effect.succeed({ reason: "its answer was lost" }),
                   Refused: (error) =>
                     error.code === "sandbox_running_stop_first"
-                      ? Effect.succeed(
-                          `boat refused it as running while it read archived, ${error.code}: ${error.message}`
-                        )
+                      ? Effect.succeed({ reason: "sandbox_running_stop_first" })
                       : Effect.fail(error),
                 }),
                 Effect.mapError(internal(`couldn't resize ${machine.name}`))
               );
 
-              taken = unsent === undefined;
-
-              if (unsent !== undefined) {
-                untaken.push(unsent);
+              if ("reason" in answer) {
+                resume = "uncertain";
+                untaken.push(answer.reason);
                 yield* Effect.sleep(pollEvery);
+              } else {
+                resume = answer.restricted ? "restricted" : "accepted";
               }
 
               break;
@@ -647,12 +671,15 @@ export const make = (
             })
           : undefined,
       admission: undefined,
-      find: (machine) =>
-        searched(machine).pipe(
+      find: (machine, purpose) =>
+        searched(machine, purpose).pipe(
+          Effect.mapError(internal(`couldn't search for ${machine.name}`)),
+          Effect.tap((sandbox) =>
+            purpose === "guest" ? checkGuest(sandbox) : Effect.void
+          ),
           Effect.map((sandbox) =>
             sandbox === undefined ? undefined : Handle.make(sandbox.id)
-          ),
-          Effect.mapError(internal(`couldn't search for ${machine.name}`))
+          )
         ),
       derivedCopyHandle: destination,
       checkCopy: Effect.fn("Boat.checkCopy")(function* (copy) {
@@ -665,16 +692,15 @@ export const make = (
           });
         }
       }),
-      observe: (machines) => {
+      observe: (machines, purpose) => {
         const [only] = machines;
 
         if (machines.length === 1 && only !== undefined) {
-          return api.sandbox(only.handle).pipe(
+          return (purpose === "guest" ? guestRead(only) : read(only)).pipe(
             Effect.map(
               (sandbox): Observed =>
                 new Map([[only.name, seenAs(only, sandbox)]])
-            ),
-            Effect.mapError(internal(`couldn't read ${only.name}`))
+            )
           );
         }
 
@@ -715,8 +741,19 @@ export const make = (
 
           const sandbox = yield* landed(machine, sent);
 
-          const handle = Handle.make(sandbox.id);
+          yield* checkGuest(sandbox);
 
+          if (
+            sandbox.labels !== undefined &&
+            (sandbox.labels[hostLabel] !== host.id ||
+              sandbox.labels[instanceLabel] !== machine.instance)
+          ) {
+            return yield* new Internal({
+              message: "Boat returned another sandbox",
+            });
+          }
+
+          const handle = Handle.make(sandbox.id);
           pins.delete(handle);
           yield* ready({ ...machine, handle }, "make");
 
@@ -730,8 +767,12 @@ export const make = (
             const answer = yield* Effect.result(api.resume(machine.handle));
 
             if (Result.isSuccess(answer)) {
+              if (answer.success.restricted) {
+                return yield* denied();
+              }
+
               yield* Effect.logInfo(
-                `start ${machine.name}: boat ${answer.success === "kept" ? "gave back the machine it kept" : "started a machine"}`
+                `start ${machine.name}: boat ${answer.success.kind === "kept" ? "gave back the machine it kept" : "started a machine"}`
               );
               break;
             }
@@ -749,7 +790,11 @@ export const make = (
               return yield* dropped(machine);
             }
 
-            if (error._tag !== "Unanswered") {
+            const stopFirst =
+              error._tag === "Refused" &&
+              error.code === "sandbox_running_stop_first";
+
+            if (error._tag !== "Unanswered" && !stopFirst) {
               return yield* failure(`start ${machine.name}`)(error);
             }
 
@@ -757,6 +802,16 @@ export const make = (
 
             if (held === "running") {
               break;
+            }
+
+            if (stopFirst) {
+              if (readAs[held] === "missing") {
+                return yield* held === "expired"
+                  ? dropped(machine)
+                  : missing(traits.runtime, machine);
+              }
+
+              return yield* internal(`start ${machine.name}`)(error);
             }
 
             if (attempt === triesAfterLoss) {
@@ -773,13 +828,18 @@ export const make = (
           Effect.asVoid,
           bounded(`prepare ${machine.name}`)
         ),
-      stop: (machine) => bounded(`stop ${machine.name}`)(stopped(machine)),
+      stop: (machine, purpose) =>
+        bounded(`stop ${machine.name}`)(stopped(machine, purpose)),
       delete: (machine) =>
         Effect.gen(function* () {
           yield* api
             .remove(machine.handle)
             .pipe(Effect.mapError(internal(`couldn't delete ${machine.name}`)));
-          yield* toward(machine, "gone");
+          yield* untilRest(
+            Effect.map(read(machine), heldOf),
+            endsAt("gone"),
+            pollEvery
+          );
         }).pipe(
           bounded(`delete ${machine.name}`),
           Effect.andThen(Effect.sync(() => pins.delete(machine.handle)))
@@ -792,15 +852,33 @@ export const make = (
 
           yield* retyped(machine, type);
         }).pipe(bounded(`resize ${machine.name}`)),
-      sizes: (machine) =>
-        Effect.flatMap(read(machine), (sandbox) =>
-          Effect.map(sandboxType(machine, sandbox), sizesOf)
-        ),
+      sizes: Effect.fnUntraced(function* (machine) {
+        const sandbox = yield* read(machine);
+        const type = sandboxType(sandbox);
+
+        if (sandbox !== undefined && Api.restricted(sandbox)) {
+          return {
+            ...(type === undefined ? {} : sizesOf(type)),
+            restriction: denied(),
+          };
+        }
+
+        if (type === undefined) {
+          return yield* new Internal({
+            message: `boat answered no machine type clankerbox knows for ${machine.name}`,
+          });
+        }
+
+        return sizesOf(type);
+      }),
       deleteCopy: saved.remove,
       exec: (machine, command) =>
         channel.exec(
           machine.handle,
-          { last: lastPin(machine), fresh: freshPin(machine) },
+          {
+            last: pinForExec(machine, true),
+            fresh: pinForExec(machine, false),
+          },
           command
         ),
     };

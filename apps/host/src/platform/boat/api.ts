@@ -1,8 +1,8 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import type { Redacted } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
-import { sender, Unanswered } from "./http.ts";
+import { sender, Unanswered, Unreadable } from "./http.ts";
 import type { ApiError, Repeats } from "./http.ts";
 
 export const BoatType = Schema.Literals([
@@ -26,9 +26,28 @@ export const Sandbox = Schema.Struct({
   labels: Schema.optionalKey(Labels),
   dataExpiredAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   hydrated: Schema.optionalKey(Schema.Boolean),
+  monitoring: Schema.optionalKey(Schema.Unknown),
+  holdsCreatorLogins: Schema.optionalKey(Schema.Unknown),
 });
 
 export type Sandbox = typeof Sandbox.Type;
+
+export const running: ReadonlySet<string> = new Set([
+  "ready",
+  "idle",
+  "running",
+]);
+
+export const stopping = (sandbox: Sandbox) =>
+  sandbox.stop?.status === "pending" || sandbox.stop?.status === "failing";
+
+export const restricted = (sandbox: Sandbox) =>
+  sandbox.monitoring === true ||
+  sandbox.holdsCreatorLogins === true ||
+  ((sandbox.dataExpiredAt ?? null) === null &&
+    !stopping(sandbox) &&
+    (running.has(sandbox.state) || sandbox.state === "archived") &&
+    (sandbox.monitoring !== false || sandbox.holdsCreatorLogins !== false));
 
 const Window = Schema.NullOr(
   Schema.Struct({ limit: Schema.Int, used: Schema.Int })
@@ -112,15 +131,33 @@ const keyed = (path: string, body: Body, idempotencyKey: string) =>
     HttpClientRequest.bodyJsonUnsafe({ ...body, ...sealed })
   );
 
-const resumed = ({ status }: { readonly status: number }) =>
-  status === 200 ? "kept" : "started";
+const resumeBody = Schema.decodeUnknownOption(
+  Schema.Struct({ sandbox: Schema.optionalKey(Schema.NullOr(Sandbox)) })
+);
+
+const resumed =
+  (id: string) =>
+  ({ status, body }: { readonly status: number; readonly body: unknown }) => {
+    const answer = resumeBody(body);
+    const sandbox = Option.getOrUndefined(answer)?.sandbox ?? undefined;
+
+    return {
+      kind: status === 200 ? "kept" : "started",
+      restricted:
+        Option.isNone(answer) ||
+        (sandbox !== undefined && (sandbox.id !== id || restricted(sandbox))),
+    };
+  };
 
 const resumeOf = (id: string, type: BoatType | undefined) =>
   HttpClientRequest.post(`/sandboxes/${id}/resume`).pipe(
-    HttpClientRequest.bodyJsonUnsafe(
-      type === undefined ? { ttlSeconds: null } : { ttlSeconds: null, type }
-    )
+    HttpClientRequest.bodyJsonUnsafe({ noEnv: true, ttlSeconds: null, type })
   );
+
+const unconfirmed = () =>
+  new Unreadable({
+    message: "Boat did not confirm sandbox isolation and state",
+  });
 
 export const make = (
   url: string,
@@ -135,8 +172,13 @@ export const make = (
     const done = <A>(
       request: HttpClientRequest.HttpClientRequest,
       decode: Schema.Decoder<A>,
-      repeats: Repeats = "idempotent"
-    ) => Effect.map(call(request, decode, repeats), ({ body }) => body);
+      repeats: Repeats = "idempotent",
+      beforeSend?: Effect.Effect<void, Unreadable>
+    ) =>
+      Effect.map(
+        call(request, decode, repeats, beforeSend),
+        ({ body }) => body
+      );
 
     const found = <A>(
       request: HttpClientRequest.HttpClientRequest,
@@ -188,6 +230,32 @@ export const make = (
         return sandboxes;
       });
 
+    const sandbox = (id: string) =>
+      found(HttpClientRequest.get(`/sandboxes/${id}`), One).pipe(
+        Effect.map((answer) => answer?.sandbox),
+        Effect.filterOrFail(
+          (box) => box === undefined || box.id === id,
+          () => new Unreadable({ message: "Boat returned another sandbox" })
+        )
+      );
+
+    const confirmed = (id: string, state: "running" | "archived") =>
+      sandbox(id).pipe(
+        Effect.mapError(unconfirmed),
+        Effect.filterOrFail(
+          (box) =>
+            box !== undefined &&
+            !restricted(box) &&
+            (box.dataExpiredAt ?? null) === null &&
+            !stopping(box) &&
+            (state === "archived"
+              ? box.state === "archived"
+              : running.has(box.state) && box.hydrated !== false),
+          unconfirmed
+        ),
+        Effect.asVoid
+      );
+
     return {
       limits: done(HttpClientRequest.get("/limits"), Limits),
       create: (body: Body, idempotencyKey: string) =>
@@ -201,21 +269,20 @@ export const make = (
             One,
             "once"
           ),
-          ({ sandbox }) => sandbox
+          (answer) => answer.sandbox
         ),
-      sandbox: (id: string) =>
-        Effect.map(
-          found(HttpClientRequest.get(`/sandboxes/${id}`), One),
-          (answer) => answer?.sandbox
-        ),
+      sandbox,
       sandboxes: list,
       resume: (id: string) =>
         Effect.map(
           call(resumeOf(id, undefined), Schema.Unknown, "once"),
-          resumed
+          resumed(id)
         ),
       retype: (id: string, type: BoatType) =>
-        Effect.map(call(resumeOf(id, type), Schema.Unknown, "once"), resumed),
+        Effect.map(
+          call(resumeOf(id, type), Schema.Unknown, "once"),
+          resumed(id)
+        ),
       stop: (id: string) =>
         Effect.asVoid(
           done(
@@ -242,7 +309,9 @@ export const make = (
           HttpClientRequest.post(`/sandboxes/${id}/sshkey`).pipe(
             HttpClientRequest.bodyJsonUnsafe({ key: publicKey })
           ),
-          SshKey
+          SshKey,
+          "idempotent",
+          confirmed(id, "running")
         ),
       save: (id: string, name: string) =>
         Effect.asVoid(
@@ -251,7 +320,8 @@ export const make = (
               HttpClientRequest.bodyJsonUnsafe({ sandboxId: id, name })
             ),
             Schema.Unknown,
-            "once"
+            "once",
+            confirmed(id, "archived")
           )
         ),
       saved: (name: string) =>

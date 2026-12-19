@@ -156,7 +156,8 @@ export const snapshots = Effect.fn("Boat.snapshots")(function* (
     yield* api.save(machine.handle, name).pipe(
       Effect.catchTag("Unanswered", () => Effect.void),
       Effect.tapError((error) =>
-        error._tag === "Refused" && error.status < 500
+        error._tag === "Unreadable" ||
+        (error._tag === "Refused" && error.status < 500)
           ? forget(name)
           : Effect.void
       ),

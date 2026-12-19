@@ -1,3 +1,4 @@
+import { powerOf } from "@clankerbox/host-contract";
 import type { Reading } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect } from "effect";
 
@@ -31,7 +32,7 @@ export const inUse = <E>(
     const read = yield* observe(found);
 
     const inState = (state: MachineState) =>
-      found.filter((machine) => stateIn(read, machine) === state);
+      found.filter((machine) => powerOf(stateIn(read, machine)) === state);
 
     const told = (tag: Exclude<Held["_tag"], "found">) =>
       machines.flatMap((held) => (held._tag === tag ? [held.machine] : []));
