@@ -25,11 +25,19 @@ pub struct Account {
 impl Account {
     pub fn resolve(user: Option<String>) -> Option<Self> {
         let name = user.map(|name| CString::new(name).unwrap());
+        Self::lookup(name, unsafe { libc::geteuid() })
+    }
+
+    pub fn by_uid(uid: libc::uid_t) -> Option<Self> {
+        Self::lookup(None, uid)
+    }
+
+    fn lookup(name: Option<CString>, requested: libc::uid_t) -> Option<Self> {
         unsafe {
             let uid = libc::geteuid();
             let account = match name {
                 Some(name) => libc::getpwnam(name.as_ptr()),
-                None => libc::getpwuid(uid),
+                None => libc::getpwuid(requested),
             }
             .as_ref()?;
             let username = CStr::from_ptr(account.pw_name).to_owned();

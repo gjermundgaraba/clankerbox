@@ -84,16 +84,23 @@ impl Watch {
     }
 
     fn exited(fd: &OwnedFd, timeout: i32) -> io::Result<bool> {
-        let mut event = libc::pollfd {
-            fd: fd.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        match unsafe { libc::poll(&mut event, 1, timeout) } {
+        let mut events = [
+            libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: libc::STDOUT_FILENO,
+                events: 0,
+                revents: 0,
+            },
+        ];
+        match unsafe { libc::poll(events.as_mut_ptr(), 2, timeout) } {
             -1 => Err(io::Error::last_os_error()),
             0 => Ok(false),
-            1 if event.revents & libc::POLLIN != 0 => Ok(true),
-            _ => Err(io::ErrorKind::InvalidData.into()),
+            _ if events[0].revents & libc::POLLIN != 0 => Ok(true),
+            _ => Err(io::ErrorKind::BrokenPipe.into()),
         }
     }
 
@@ -155,15 +162,26 @@ impl Watch {
             return Err(io::Error::last_os_error());
         }
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        let change = libc::kevent {
-            ident: pid as _,
-            filter: libc::EVFILT_PROC,
-            flags: libc::EV_ADD,
-            fflags: libc::NOTE_EXIT,
-            data: 0,
-            udata: null_mut(),
-        };
-        if unsafe { libc::kevent(fd.as_raw_fd(), &change, 1, null_mut(), 0, null()) } == -1 {
+        let changes = [
+            libc::kevent {
+                ident: pid as _,
+                filter: libc::EVFILT_PROC,
+                flags: libc::EV_ADD,
+                fflags: libc::NOTE_EXIT,
+                data: 0,
+                udata: null_mut(),
+            },
+            libc::kevent {
+                ident: libc::STDOUT_FILENO as _,
+                filter: libc::EVFILT_WRITE,
+                flags: libc::EV_ADD | libc::EV_CLEAR,
+                fflags: 0,
+                data: 0,
+                udata: null_mut(),
+            },
+        ];
+        if unsafe { libc::kevent(fd.as_raw_fd(), changes.as_ptr(), 2, null_mut(), 0, null()) } == -1
+        {
             return Err(io::Error::last_os_error());
         }
         // NOTE_EXIT only captures exits after registration.
@@ -172,10 +190,20 @@ impl Watch {
 
     pub fn wait(self) -> io::Result<()> {
         let mut event: libc::kevent = unsafe { std::mem::zeroed() };
-        match unsafe { libc::kevent(self.fd.as_raw_fd(), null(), 0, &mut event, 1, null()) } {
-            -1 => Err(io::Error::last_os_error()),
-            1 if event.flags & libc::EV_ERROR == 0 && event.fflags & libc::NOTE_EXIT != 0 => Ok(()),
-            _ => Err(io::ErrorKind::InvalidData.into()),
+        loop {
+            if unsafe { libc::kevent(self.fd.as_raw_fd(), null(), 0, &mut event, 1, null()) } == -1
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if event.flags & libc::EV_ERROR != 0 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if event.filter == libc::EVFILT_PROC && event.fflags & libc::NOTE_EXIT != 0 {
+                return Ok(());
+            }
+            if event.flags & libc::EV_EOF != 0 {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
         }
     }
 }

@@ -13,13 +13,16 @@ mod account;
 mod command;
 mod exec;
 mod file;
+mod gate;
 mod mux;
+mod process;
 mod script;
 mod session;
 mod supervisor;
 mod tcp;
 mod terminal;
 mod worker;
+pub use gate::run as run_gate;
 pub use session::{CHUNK, Cleanup, accept, finish, refuse, write};
 
 const MAX_IDENTITY: usize = 62;

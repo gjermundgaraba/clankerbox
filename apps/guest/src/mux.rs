@@ -77,7 +77,7 @@ fn program(params: &mut Value, home: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-fn base() -> PathBuf {
+pub fn base() -> PathBuf {
     let root = env::var_os("CLANKERBOX_ROOT").unwrap_or_default();
     Path::new("/").join(root).join("var/lib/clankerbox")
 }

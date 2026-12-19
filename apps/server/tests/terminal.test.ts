@@ -15,6 +15,11 @@ import {
   writeFile,
 } from "@gjermundgaraba/clankerbox-sdk/node";
 import type { Session, Terminal } from "@gjermundgaraba/clankerbox-sdk/node";
+import {
+  observeTerminal,
+  prepareTerminal,
+  watchTerminal,
+} from "@gjermundgaraba/clankerbox-sdk/terminal-hold";
 import { hello } from "@gjermundgaraba/clankermux/control";
 import {
   encodeFrame,
@@ -167,6 +172,93 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           expect(done.exit).toBeDefined();
           expect(done.data).toHaveLength(0);
         }
+      })
+  );
+
+  it.effect(
+    "preparation cannot launch a command after disconnect and a watch follows exec to leader exit before PTY drain",
+    () =>
+      Effect.gen(function* () {
+        const { connect } = yield* shippedMachine;
+        const link = yield* connect;
+
+        const account =
+          process.env["CLANKERBOX_LIVE"] === "1" ? { user: "admin" } : {};
+
+        const cut = yield* Effect.scoped(
+          prepareTerminal(link, {
+            ...account,
+            argv: ["sh", "-c", "echo ran"],
+          })
+        );
+
+        const aborted = yield* followTerminal(
+          link,
+          { ...account, id: cut.session },
+          { after: 0, timeoutMs: 5000 }
+        );
+
+        expect(aborted.data).toHaveLength(0);
+        expect(aborted.exit).toBeDefined();
+
+        const prepared = yield* prepareTerminal(link, {
+          ...account,
+          cwd: ".",
+          argv: [
+            "perl",
+            "-MCwd",
+            "-MPOSIX",
+            "-e",
+            [
+              'die unless Cwd::abs_path($ENV{HOME}) eq Cwd::getcwd() && -t STDIN && $ENV{VALUE} eq "set";',
+              '$|=1; print "$$:$<:$ENV{CLANKERMUX_SESSION}\n";',
+              "<STDIN>;",
+              '$SIG{HUP}="IGNORE";',
+              "pipe(my $reader, my $writer) or die;",
+              "if (!fork) { POSIX::setsid(); close $writer; sleep 2; exit }",
+              "close $writer; <$reader>;",
+              "exit 17;",
+            ].join(" "),
+          ],
+          env: {
+            VALUE: "set",
+            PATH: "/usr/bin:/bin",
+            CLANKERMUX_SESSION: "unused",
+          },
+        });
+
+        const ref = { ...account, id: prepared.session };
+        const observer = yield* connect;
+        const { identity, exited } = yield* watchTerminal(observer, prepared);
+        const ending = yield* Effect.forkChild(exited);
+        yield* prepared.dispatch;
+
+        const live = yield* eventually(
+          followTerminal(link, ref, { after: 0 }),
+          ({ data }) => data.length > 0
+        );
+
+        expect(Buffer.from(live.data).toString().trim()).toBe(
+          `${identity.pid}:${prepared.uid}:${ref.id}`
+        );
+        expect((yield* inspectTerminal(link, ref)).argv).toStrictEqual([
+          expect.stringMatching(/\/gate$/u),
+        ]);
+        yield* observeTerminal(observer, { ...identity, birth: "stale" });
+        expect(ending.pollUnsafe()).toBeUndefined();
+        yield* sendTerminal(link, ref, Buffer.from("finish\n"));
+        yield* Fiber.join(ending);
+        expect(
+          (yield* followTerminal(link, ref, { after: 0 })).exit
+        ).toBeUndefined();
+
+        const done = yield* followTerminal(link, ref, {
+          after: 0,
+          timeoutMs: 5000,
+        });
+
+        expect(done.exit).toStrictEqual({ code: 17 });
+        yield* observeTerminal(observer, identity);
       })
   );
 

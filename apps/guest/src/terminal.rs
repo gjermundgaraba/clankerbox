@@ -1,3 +1,5 @@
+mod held;
+
 use crate::{
     account::Account,
     mux,
@@ -48,6 +50,13 @@ enum Options {
     },
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Operation {
+    Terminal(Options),
+    Held(held::Request),
+}
+
 fn pipe(fd: impl AsFd) -> Result<OwnedFd, Failure> {
     fd.as_fd().try_clone_to_owned().map_err(|_| UNAVAILABLE)
 }
@@ -55,8 +64,11 @@ fn pipe(fd: impl AsFd) -> Result<OwnedFd, Failure> {
 pub fn start() -> Result<(), Failure> {
     let mut input = File::from(pipe(io::stdin())?);
     let mut buffer = vec![0; Limits::default().control_body as usize];
-    let mut options: Options =
-        decode_object(worker::frame(&mut input, &mut buffer)?).map_err(|_| INVALID)?;
+    let mut options =
+        match decode_object(worker::frame(&mut input, &mut buffer)?).map_err(|_| INVALID)? {
+            Operation::Terminal(options) => options,
+            Operation::Held(request) => return held::start(request, input),
+        };
     let (user, launch) = match &mut options {
         Options::Control {
             user,
@@ -91,26 +103,10 @@ async fn exchange(socket: Socket, input: File, options: Options) -> Result<(), F
     let (mut socket, mut welcome) = mux::open(socket, hello).await?;
     match options {
         Options::Control { method, params, .. } => {
-            let request = encode_json_frame(
-                Kind::Request,
-                0,
-                &Request {
-                    id: 1,
-                    method,
-                    params,
-                },
-            );
-            if request.len() - proto::HEADER_LEN > welcome.limits.control_body as usize {
-                return Err(INVALID);
-            }
-            socket.write_all(&request).await.map_err(|_| UNKNOWN)?;
-            let (header, body) = tokio::select! {
+            let body = tokio::select! {
                 _ = output.ready(Interest::ERROR) => return Err(UNKNOWN),
-                reply = read(&mut socket) => reply.map_err(|_| UNKNOWN)?,
+                reply = control(&mut socket, &welcome, method, params) => reply?,
             };
-            if header.channel != 0 || !matches!(header.frame_type, Kind::Reply | Kind::Error) {
-                return Err(UNKNOWN);
-            }
             output.write_all(&body).await.map_err(|_| UNKNOWN)
         }
         Options::Attach {
@@ -133,6 +129,32 @@ async fn exchange(socket: Socket, input: File, options: Options) -> Result<(), F
             }
         }
     }
+}
+
+async fn control(
+    socket: &mut tokio::net::UnixStream,
+    welcome: &proto::Welcome,
+    method: String,
+    params: Value,
+) -> Result<Vec<u8>, Failure> {
+    let request = encode_json_frame(
+        Kind::Request,
+        0,
+        &Request {
+            id: 1,
+            method,
+            params,
+        },
+    );
+    if request.len() - proto::HEADER_LEN > welcome.limits.control_body as usize {
+        return Err(INVALID);
+    }
+    socket.write_all(&request).await.map_err(|_| UNKNOWN)?;
+    let (header, body) = read(socket).await.map_err(|_| UNKNOWN)?;
+    if header.channel != 0 || !matches!(header.frame_type, Kind::Reply | Kind::Error) {
+        return Err(UNKNOWN);
+    }
+    Ok(body)
 }
 
 async fn relay(
