@@ -55,6 +55,7 @@ import { rotate, newIdentity, prepareBase, runBuild } from "./guest.ts";
 import {
   inTime,
   missing,
+  notRunning,
   Runtime,
   sizedBy,
   stateIn,
@@ -773,11 +774,7 @@ export const make = (
       }
 
       if (seen !== "running") {
-        return yield* new WrongState({
-          message: `machine ${machine.name} is ${seen}; start it first`,
-          machine: machine.name,
-          state: seen,
-        });
+        return yield* notRunning(machine, seen);
       }
 
       return machine;
@@ -801,19 +798,24 @@ export const make = (
               return yield* missing(traits.runtime, machine);
             }
 
+            if (seen === "stopped" && !step.wake) {
+              return yield* notRunning(machine, seen);
+            }
+
             const sizes = yield* allocation(machine);
             progress.outcome = { ...progress.outcome, sizes };
 
-            const admit =
-              seen === "running"
-                ? Effect.void
-                : admitted(
-                    "startMachine",
-                    { ...machine, ...sizes },
-                    step.machines
-                  );
+            const sized = { ...machine, ...sizes };
 
-            yield* Effect.scoped(Effect.andThen(admit, runtime.start(machine)));
+            yield* seen === "stopped"
+              ? Effect.scoped(
+                  Effect.andThen(
+                    admitted("startMachine", sized, step.machines),
+                    runtime.start(machine)
+                  )
+                )
+              : (runtime.prepareRunning?.(sized) ?? Effect.void);
+
             yield* settle(machine);
             yield* guest.verify(machine);
           });

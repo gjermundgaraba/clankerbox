@@ -155,6 +155,7 @@ export const machineStep = (
       case "start": {
         return {
           _tag: "start",
+          wake: found.booting,
           machine: ref,
           machines: yield* others(store, found),
         };

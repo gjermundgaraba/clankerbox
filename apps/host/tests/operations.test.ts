@@ -718,6 +718,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             host,
             {
               _tag: "start",
+              wake: true,
               machine: dev,
               machines: [other],
             },
@@ -727,6 +728,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             host,
             {
               _tag: "start",
+              wake: true,
               machine: other,
               machines: [dev],
             },
@@ -740,6 +742,33 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(host.fake.activations.map(({ action }) => action)).toStrictEqual(
           ["createMachine", "createMachine", "startMachine"]
         );
+      })
+  );
+
+  it.effect(
+    "verifying a running machine never wakes it if it stops after the host reads it",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* runner();
+        const machine = ref("dev");
+
+        yield* finished(host, makes("dev"));
+        const sizes = host.fake.holdNext("sizes");
+
+        const verifying = yield* Effect.forkChild(
+          finished(
+            host,
+            { _tag: "start", wake: false, machine, machines: [] },
+            2
+          )
+        );
+
+        yield* sizes.entered;
+        yield* host.fake.faults.drift(machine.instance);
+        yield* sizes.release;
+
+        expect((yield* Fiber.join(verifying)).status).toBe("failed");
+        expect(host.fake.machines.get("dev")?.state).toBe("stopped");
       })
   );
 
@@ -1188,6 +1217,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
 const starting: Step = {
   _tag: "start",
+  wake: true,
   machine: ref("dev"),
   machines: [],
 };
@@ -1326,7 +1356,7 @@ const hooked = (
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "start verifies the instance before setting the clock, without repeating reset or running a disk start script",
+    "start verifies the instance before setting the clock, without repeating reset",
     () =>
       Effect.gen(function* () {
         const host = yield* runner({
@@ -1349,11 +1379,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const events = rootOf(host, "events");
         const refuse = rootOf(host, "refuse");
 
-        yield* guestHook(
-          host,
-          "start",
-          'echo start >>"$CLANKERBOX_ROOT/events"'
-        );
         yield* guestHook(
           host,
           "new-identity",
@@ -1896,7 +1921,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           'cat "$CLANKERBOX_ROOT/var/lib/clankerbox/instance" >"$CLANKERBOX_ROOT/reset"',
           "builder"
         );
-        yield* guestHook(host, "start", "exit 1", "builder");
         yield* finished(host, { _tag: "stop", machine: ref("builder") }, 2);
         yield* finished(host, {
           _tag: "publish",
@@ -2157,6 +2181,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
       const refused = yield* finished(host, {
         _tag: "start",
+        wake: true,
         machine: ghost,
         machines: [],
       });
@@ -2250,6 +2275,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host,
           {
             _tag: "start",
+            wake: true,
             machine: dev,
             machines: [broken, gone],
           },
@@ -2285,6 +2311,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const started = yield* finished(host, {
           _tag: "start",
+          wake: true,
           machine: ref("broken"),
           machines: [],
         });

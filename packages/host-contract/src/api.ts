@@ -128,6 +128,7 @@ export const Step = Schema.Union([
     ...otherMachinesOnHost,
   }),
   Schema.TaggedStruct("start", {
+    wake: Schema.Boolean,
     machine: MachineRef,
     ...otherMachinesOnHost,
   }),
