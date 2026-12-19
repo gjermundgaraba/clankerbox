@@ -2,6 +2,8 @@ import { TransferFailed } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Schema } from "effect";
 import type { FileSystem } from "effect";
 
+import { failure, localError } from "../archives/archives.ts";
+
 const platform = "linux/amd64";
 export const sharedVersion = "1.37.7";
 export const compatibility = `smolvm:${sharedVersion}:${platform}`;
@@ -35,9 +37,15 @@ export const validatePack = (fs: FileSystem.FileSystem) =>
       const end = (yield* file.stat).size - BigInt(footerSize);
       const footer = Buffer.alloc(footerSize);
 
+      if (end < 0n) {
+        return yield* incompatible();
+      }
+
+      if ((yield* file.read(footer, { position: end })) !== footerSize) {
+        return yield* failure("access");
+      }
+
       if (
-        end < 0n ||
-        (yield* file.read(footer, { position: end })) !== footerSize ||
         footer.toString("utf8", 0, 8) !== "SMOLPACK" ||
         footer.readUInt32LE(8) !== 4
       ) {
@@ -59,11 +67,14 @@ export const validatePack = (fs: FileSystem.FileSystem) =>
       const json = Buffer.alloc(Number(size));
 
       if ((yield* file.read(json, { position: offset })) !== json.length) {
-        return yield* incompatible();
+        return yield* failure("access");
       }
 
       yield* manifest(json.toString());
     },
     Effect.scoped,
-    Effect.mapError(incompatible)
+    Effect.catchTags({
+      PlatformError: (error) => Effect.fail(localError(error)),
+      SchemaError: () => Effect.fail(incompatible()),
+    })
   );

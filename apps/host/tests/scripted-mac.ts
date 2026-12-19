@@ -44,6 +44,8 @@ const unpack = Schema.decodeSync(
 );
 
 interface Hooks {
+  macOS?: Reply;
+  hardware?: Reply;
   imported?: (vm: string) => void;
 
   kickstart?: (vm: string) => void;
@@ -558,14 +560,16 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
       }
 
       case "/usr/bin/sw_vers": {
-        return { stdout: "26.2\n" };
+        return hooks.macOS ?? { stdout: "26.2\n" };
       }
 
       case "/usr/bin/osascript": {
-        return {
-          stdout:
-            call.args.at(-1) === "bW9kZWw=" ? "supported\n" : "unsupported\n",
-        };
+        return (
+          hooks.hardware ?? {
+            stdout:
+              call.args.at(-1) === "bW9kZWw=" ? "supported\n" : "unsupported\n",
+          }
+        );
       }
 
       case tart: {

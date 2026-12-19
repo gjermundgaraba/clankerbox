@@ -46,6 +46,7 @@ layer(NodeServices.layer)((it) => {
         const fs = yield* FileSystem.FileSystem;
         const pack = path.join(yield* scratch, "machine.smolmachine");
         const validate = validatePack(fs);
+        expect((yield* Effect.flip(validate(pack))).reason).toBe("access");
         yield* fs.writeFile(pack, sidecar("linux/amd64", 4));
         yield* validate(pack);
 

@@ -211,7 +211,8 @@ export const cache = Effect.fnUntraced(function* <S extends Source>(
           const discard = cached
             ? Option.exists(
                 Exit.findErrorOption(exit),
-                (error) => error.reason !== "interrupted"
+                ({ reason }) =>
+                  reason === "integrity" || reason === "incompatible"
               )
             : Exit.isFailure(exit);
 

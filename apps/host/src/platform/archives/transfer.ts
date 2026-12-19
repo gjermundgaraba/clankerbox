@@ -34,8 +34,15 @@ const failures = {
 export const failure = (reason: TransferFailed["reason"]) =>
   new TransferFailed({ reason, message: failures[reason] });
 
-export const localError = (error: PlatformError.PlatformError) =>
-  failure(/ENOSPC|EDQUOT/u.test(error.message) ? "space" : "access");
+export const localError = (error: { readonly message: string }) =>
+  failure(
+    /ENOSPC|EDQUOT|no space left|disk full/iu.test(error.message)
+      ? "space"
+      : "access"
+  );
+
+export const cachedError = (error: PlatformError.PlatformError) =>
+  error.reason._tag === "NotFound" ? failure("integrity") : localError(error);
 
 export const bounded = timeoutFail("1 hour", () => failure("interrupted"));
 

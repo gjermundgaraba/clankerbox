@@ -16,6 +16,7 @@ import type { CannotStart, SharedCopies } from "../../runtime.ts";
 import { inTime } from "../../runtime.ts";
 import {
   bounded,
+  cachedError,
   failure,
   hash,
   localName,
@@ -144,11 +145,14 @@ export const make = Effect.fnUntraced(function* (
 
       const file = ready(key);
 
-      const entry = yield* fs
-        .readFileString(file)
-        .pipe(Effect.flatMap(readRecord), Effect.option);
+      const entry = yield* fs.readFileString(file).pipe(
+        Effect.flatMap(readRecord),
+        Effect.catchTag("SchemaError", () => Effect.undefined),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+        Effect.mapError(localError)
+      );
 
-      if (Option.isNone(entry)) {
+      if (entry === undefined) {
         yield* remove(key);
         continue;
       }
@@ -156,7 +160,7 @@ export const make = Effect.fnUntraced(function* (
       const { mtime } = yield* fs.stat(file).pipe(Effect.mapError(localError));
       idleEntries.push({
         key,
-        bytes: entry.value.bytes,
+        bytes: entry.bytes,
         time: Option.getOrUndefined(mtime)?.getTime() ?? 0,
       });
       files.delete(path.basename(file));
@@ -175,18 +179,29 @@ export const make = Effect.fnUntraced(function* (
   });
 
   const inspect = (vm: string) =>
-    call(["get", vm, "--format", "json"], `get ${vm}`).pipe(
-      Effect.mapError(integrity),
-      Effect.flatMap(({ stdout }) =>
-        Tvm.inspect(fs, home.directory(vm), stdout, release)
-      )
+    Tvm.inspect(
+      fs,
+      home.directory(vm),
+      call(["get", vm, "--format", "json"], `get ${vm}`).pipe(
+        Effect.mapError(localError),
+        Effect.map(({ stdout }) => stdout)
+      ),
+      release
     );
 
   const verify = Effect.fnUntraced(function* (
     vm: string,
     expected: Source["descriptor"]
   ) {
-    const actual = yield* inspect(vm).pipe(Effect.mapError(integrity));
+    const actual = yield* inspect(vm).pipe(
+      Effect.mapError((error) => {
+        if (error._tag === "PlatformError") {
+          return cachedError(error);
+        }
+
+        return error.reason === "incompatible" ? integrity() : error;
+      })
+    );
 
     if (!Equal.equals(actual, expected)) {
       return yield* integrity();
@@ -196,15 +211,7 @@ export const make = Effect.fnUntraced(function* (
   });
 
   const transfer = (action: "export" | "import", from: string, to: string) =>
-    call([action, from, to], action).pipe(
-      Effect.mapError(({ message }) => {
-        if (/ENOSPC|EDQUOT|no space left|disk full/iu.test(message)) {
-          return failure("space");
-        }
-
-        return action === "import" ? integrity() : access();
-      })
-    );
+    call([action, from, to], action).pipe(Effect.mapError(localError));
 
   const install = Effect.fnUntraced(function* (copy: Source, file: string) {
     const key = localName(copy);
@@ -227,7 +234,7 @@ export const make = Effect.fnUntraced(function* (
     const file = ready(key);
 
     if (
-      (yield* fs.readFileString(file).pipe(Effect.mapError(integrity))) !==
+      (yield* fs.readFileString(file).pipe(Effect.mapError(cachedError))) !==
       record(copy)
     ) {
       return yield* integrity();
@@ -264,7 +271,13 @@ export const make = Effect.fnUntraced(function* (
 
   const publish: SharedCopies["publish"] = Effect.fnUntraced(
     function* (machine, output, progress) {
-      const descriptor = yield* inspect(machine.handle).pipe(bounded);
+      const descriptor = yield* inspect(machine.handle).pipe(
+        Effect.catchTag("PlatformError", (error) =>
+          Effect.fail(localError(error))
+        ),
+        bounded
+      );
+
       yield* supported(descriptor.hardwareModel);
 
       const compatibility = yield* Tvm.encode(descriptor).pipe(
