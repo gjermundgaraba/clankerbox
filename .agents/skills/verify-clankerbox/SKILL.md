@@ -131,7 +131,8 @@ launch a new run. A control plane that is down answers `Unavailable`, exit 1.
   request ID from stderr or supplied with `--request-id`.
 - Under the fake, scripts and named hooks run **on this machine**, as you.
   Write only under `$CLANKERBOX_ROOT`, the fake guest's root. The fake
-  simulates the admin account for builds. Don't use it to prove privileges.
+  simulates the admin account for builds, including the fake Boat SSH
+  transport. Don't use it to prove privileges.
   Start with `$RUN/recipes/web/setup.sh`. Use synthetic values only: the
   transcript records CLI arguments and anything you print through exec.
 
@@ -249,7 +250,9 @@ The fake stands in for the VM, so this proves none of:
   `runtimes/<id>`, so a new machine can still use a published snapshot.
   On `boat` the fake API
   is its own process and outlives the host, so the restarted host finds its
-  machines there and each reads as it was, such as `running`.
+  machines there and each reads as it was, such as `running`. Keep the same
+  host ID and `runtimes/<id>/state` on restart: the Boat adapter needs the
+  local reservation to trust a saved snapshot even when the API returns 200.
 
 For paid Boxd and Boat checks, follow [Standing rules](../../../AGENTS.md#standing-rules).
 
