@@ -1,3 +1,4 @@
+use crate::script;
 use serde::{Deserialize, Deserializer};
 use std::{
     collections::BTreeMap,
@@ -7,10 +8,13 @@ use std::{
     io::{self, Read},
     os::{
         fd::AsFd,
-        unix::{ffi::OsStrExt, process::CommandExt},
+        unix::{
+            ffi::OsStrExt,
+            process::{CommandExt, ExitStatusExt},
+        },
     },
     path::PathBuf,
-    process::Command,
+    process::{Command, ExitCode},
 };
 
 pub const MARK: &str = "CLANKERBOX_EXEC";
@@ -20,6 +24,8 @@ pub const MAX_OPTIONS: usize = 4 * 1024 * 1024;
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Options {
     argv: Vec<String>,
+    #[serde(default, deserialize_with = "present")]
+    script_bytes: Option<u64>,
     #[serde(default, deserialize_with = "username")]
     user: Option<String>,
     #[serde(default)]
@@ -52,12 +58,16 @@ fn valid_name(name: &str) -> bool {
 }
 
 impl Options {
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
+    pub fn session(bytes: &[u8]) -> Option<Self> {
+        Self::decode(bytes).filter(|cmd| cmd.script_bytes.is_none())
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
             return None;
         }
         let cmd: Self = serde_json::from_slice(bytes).ok()?;
-        (!cmd.argv.is_empty()
+        (cmd.argv.is_empty() == cmd.script_bytes.is_some()
             && cmd.argv.iter().all(|s| !s.contains('\0'))
             && cmd.cwd.as_ref().is_none_or(|s| !s.contains('\0'))
             && cmd
@@ -70,18 +80,45 @@ impl Options {
         .then_some(cmd)
     }
 
-    pub fn read() -> Option<Self> {
-        let mut input = File::from(io::stdin().as_fd().try_clone_to_owned().ok()?);
-        let mut length = [0; 4];
-        input.read_exact(&mut length).ok()?;
-        let size = u32::from_be_bytes(length) as usize;
-        if !(1..=MAX_OPTIONS).contains(&size) {
-            return None;
+    fn command(self, script: Option<&str>) -> Result<Command, &'static str> {
+        let mut command = match script {
+            Some(text) => script::interpreter(text).ok_or("invalid")?,
+            None => {
+                let (program, args) = self.argv.split_first().ok_or("invalid")?;
+                let mut command = Command::new(program);
+                command.args(args);
+                command
+            }
+        };
+        command.env_clear();
+        let home = account(self.user, Some(&mut command))
+            .and_then(Account::enter)
+            .ok_or("user")?;
+        let cwd = self.cwd.map(PathBuf::from).or_else(|| script.map(|_| home));
+        if let Some(dir) = cwd {
+            env::set_current_dir(dir).map_err(|_| "cwd")?;
         }
-        let mut bytes = vec![0; size];
-        input.read_exact(&mut bytes).ok()?;
-        Self::decode(&bytes)
+        for key in ["PATH", "CLANKERBOX_ROOT", MARK] {
+            if let Some(value) = env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        command.envs(self.env);
+        Ok(command)
     }
+}
+
+fn read() -> Option<Vec<u8>> {
+    let mut input = File::from(io::stdin().as_fd().try_clone_to_owned().ok()?);
+    let mut length = [0; 4];
+    input.read_exact(&mut length).ok()?;
+    let size = u32::from_be_bytes(length) as usize;
+    if !(1..=MAX_OPTIONS).contains(&size) {
+        return None;
+    }
+    let mut bytes = vec![0; size];
+    input.read_exact(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 pub struct Account {
@@ -123,13 +160,13 @@ pub fn account(user: Option<String>, command: Option<&mut Command>) -> Option<Ac
 }
 
 impl Account {
-    pub fn enter(self) -> Option<()> {
+    pub fn enter(self) -> Option<PathBuf> {
         unsafe {
             (libc::geteuid() != 0
                 || (libc::initgroups(self.name.as_ptr(), self.group as _) == 0
                     && libc::setgid(self.group) == 0
                     && libc::setuid(self.uid) == 0))
-                .then_some(())
+                .then_some(self.home)
         }
     }
 }
@@ -140,32 +177,37 @@ pub fn end() -> Command {
     command
 }
 
-pub fn launch(options: Options, host: Option<(&str, File)>) -> &'static str {
-    let mut command = Command::new(&options.argv[0]);
-    command.env_clear().args(&options.argv[1..]);
-    if account(options.user, Some(&mut command))
-        .and_then(Account::enter)
-        .is_none()
-    {
-        return "user";
-    }
-    if options
-        .cwd
-        .is_some_and(|dir| env::set_current_dir(dir).is_err())
-    {
-        return "cwd";
-    }
-    for key in ["PATH", "CLANKERBOX_ROOT", MARK] {
-        if let Some(value) = env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    if let Some((mark, output)) = host {
-        command.env(MARK, mark).stderr(output);
-    }
-    match command.envs(options.env).exec().kind() {
+pub fn launch() -> &'static str {
+    let Some(options) = read().as_deref().and_then(Options::session) else {
+        return "invalid";
+    };
+    let mut command = match options.command(None) {
+        Ok(command) => command,
+        Err(reason) => return reason,
+    };
+    match command.exec().kind() {
         io::ErrorKind::NotFound => "not-found",
         io::ErrorKind::PermissionDenied => "permission",
         _ => "spawn",
     }
+}
+
+pub fn run(mark: &str, output: File) -> Option<ExitCode> {
+    let options = Options::decode(&read()?)?;
+    let root = env::var("CLANKERBOX_ROOT").unwrap_or_default();
+    if PathBuf::from(format!("{root}/var/run/clankerbox-ended/{mark}")).exists() {
+        return Some(ExitCode::from(143));
+    }
+    let source = options.script_bytes.map(script::read).transpose().ok()?;
+    let mut command = options.command(source.as_deref()).ok()?;
+    command.env(MARK, mark).stderr(output);
+    let status = match source {
+        Some(text) => script::run(command, text),
+        None => command.status(),
+    }
+    .ok()?;
+    let code = status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal))?;
+    Some(ExitCode::from(code as u8))
 }
