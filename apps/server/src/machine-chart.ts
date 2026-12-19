@@ -61,6 +61,7 @@ export interface NotDone {
 
 const events = {
   ask: types<{ readonly desired: Wish }>(),
+  retry: types<object>(),
   resize: types<{ readonly sizes: Sizes }>(),
   delete: types<object>(),
   read: types<Read>(),
@@ -85,7 +86,8 @@ export const wants = (
       return desired !== "deleted";
     }
 
-    case "start": {
+    case "start":
+    case "startup": {
       return desired === "running";
     }
 
@@ -100,18 +102,19 @@ export const wants = (
   }
 };
 
-const asked = ({ context, event }: On<"ask">) => ({
-  desired: event.desired,
-  error: undefined,
-  prepared: event.desired === "running" ? false : context.prepared,
-});
-
 const changes = {
-  ask: (args: On<"ask">) =>
+  ask: ({ event }: On<"ask">) =>
     ({
-      target: "#machine.made.observing",
-      context: asked(args),
+      target:
+        event.desired === "running"
+          ? "#machine.made.checkingStart"
+          : "#machine.made.observing",
+      context: { desired: event.desired, error: undefined },
     }) as const,
+  retry: {
+    target: "#machine.made.checkingRetry",
+    context: { error: undefined },
+  } as const,
   resize: ({ event }: On<"resize">) =>
     ({
       target: "#machine.made.observing",
@@ -157,99 +160,138 @@ const ended =
     } as const;
   };
 
-const decided = ({ context, event }: On<"read">) => {
-  const { desired, prepared, resize } = context;
-  const { seen } = event;
+const interrupted = ({ context: { startup } }: { context: Facts }) => ({
+  context: {
+    startup:
+      startup !== undefined && startup.reason === undefined
+        ? { ...startup, reason: { _tag: "refused" } as const }
+        : startup,
+  },
+});
 
-  if (seen === "unknown") {
-    return;
+const checkpoint = ({
+  context: { startup },
+  event,
+}: On<"reported" | "lost">) => {
+  if (startup === undefined) {
+    throw new Error("startup ended with no hook in flight");
   }
 
-  if (seen === "missing") {
+  if (event.type === "reported" && event.status === "done") {
+    const remaining = startup.remaining.slice(1);
+
     return {
-      target: "#machine.made.lost",
-      context: { resize: undefined, booting: false },
+      target: "#machine.made.observing",
+      context: { startup: remaining.length === 0 ? undefined : { remaining } },
     } as const;
   }
 
-  if (resize !== undefined) {
-    return {
-      target: "#machine.made.stepping.resizing",
-      context: { desired: seen === "stopped" ? "stopped" : desired },
-    } as const;
-  }
-
-  if (desired === "stopped") {
-    if (seen === "stopped") {
-      return { target: "#machine.made.settled" } as const;
-    }
-
-    return { target: "#machine.made.stepping.stopping" } as const;
-  }
-
-  if (seen !== "running" || !prepared) {
-    return seen === "stopped"
-      ? ({
-          target: "#machine.made.stepping.starting",
-          context: { booting: true },
-        } as const)
-      : ({ target: "#machine.made.stepping.starting" } as const);
-  }
-
-  return { target: "#machine.made.settled" } as const;
-};
-
-const noticed = (atRest: boolean) => (args: On<"read">) => {
-  const { context, event } = args;
-  const { seen, at } = event;
-  const next = decided(args);
-  const started = atRest && seen === "running" && context.desired !== "running";
-
-  const what: Unasked["what"] | undefined = (() => {
-    if (next?.target === "#machine.made.lost") {
-      return "lost";
-    }
-
-    if (started) {
-      return "started";
-    }
-
-    const wasRunning =
-      atRest || (context.prepared && context.resize === undefined);
-
-    return seen === "stopped" && context.desired === "running" && wasRunning
-      ? "stopped"
+  const reason =
+    event.type === "reported" &&
+    event.status === "failed" &&
+    event.error._tag === "ScriptFailed"
+      ? event.error.reason
       : undefined;
-  })();
 
-  const facts = {
-    ...(next !== undefined && "context" in next ? next.context : {}),
-    ...(started ? { boots: context.boots + 1 } : {}),
-    ...(what === undefined ? {} : { unasked: { what, at } }),
+  return {
+    target: "#machine.made.observing",
+    context: {
+      startup: { ...startup, reason: reason ?? { _tag: "unconfirmed" } },
+    },
+  } as const;
+};
+
+const readFrom =
+  (
+    from: "checkingStart" | "checkingRetry" | "observing" | "settled" | "lost"
+  ) =>
+  ({ context, event }: On<"read">) => {
+    const { desired, prepared, resize, startup } = context;
+    const { seen, at } = event;
+    const atRest = from === "settled" || from === "lost";
+
+    if (seen === "unknown") {
+      return;
+    }
+
+    if (seen === "missing") {
+      if (from === "lost") {
+        return;
+      }
+
+      return {
+        target: "#machine.made.lost",
+        context: {
+          resize: undefined,
+          booting: false,
+          unasked: { what: "lost", at },
+        },
+      } as const;
+    }
+
+    if (
+      seen === "stopped" &&
+      desired === "running" &&
+      (atRest ||
+        from === "checkingRetry" ||
+        (from === "observing" && prepared && resize === undefined))
+    ) {
+      return {
+        target: "#machine.made.failed",
+        context: {
+          unasked: { what: "stopped", at },
+          error: event.stoppedUnasked,
+        },
+      } as const;
+    }
+
+    if (resize !== undefined) {
+      return {
+        target: "#machine.made.stepping.resizing",
+        context: { desired: seen === "stopped" ? "stopped" : desired },
+      } as const;
+    }
+
+    if (desired === "stopped") {
+      if (seen === "stopped") {
+        return { target: "#machine.made.settled" } as const;
+      }
+
+      return {
+        target: "#machine.made.stepping.stopping" as const,
+        context: atRest
+          ? {
+              boots: context.boots + 1,
+              unasked: { what: "started" as const, at },
+            }
+          : {},
+      };
+    }
+
+    if (seen === "stopped") {
+      return {
+        target: "#machine.made.stepping.starting",
+        context: { booting: true, prepared: false },
+      } as const;
+    }
+
+    if (!prepared) {
+      return { target: "#machine.made.stepping.starting" } as const;
+    }
+
+    if (
+      startup !== undefined &&
+      (from === "checkingRetry" ||
+        (from === "observing" && startup.reason === undefined))
+    ) {
+      return {
+        target: "#machine.made.stepping.startup",
+        context: { startup: { remaining: startup.remaining } },
+      } as const;
+    }
+
+    return { target: "#machine.made.settled" } as const;
   };
-
-  if (what === "stopped") {
-    return {
-      target: "#machine.made.failed",
-      context: {
-        unasked: facts.unasked,
-        error: event.stoppedUnasked,
-      },
-    } as const;
-  }
-
-  if (next !== undefined) {
-    return { target: next.target, context: facts };
-  }
-
-  return what === undefined ? undefined : { context: facts };
-};
-
-const fromLost = (args: On<"read">) => {
-  const next = noticed(true)(args);
-
-  return next?.target === "#machine.made.lost" ? { target: next.target } : next;
-};
 
 export const machine = setup({
   schemas: {
@@ -306,19 +348,32 @@ export const machine = setup({
         delete: { target: "#machine.deleting.due" },
       },
       states: {
+        checkingStart: {
+          meta: { phase: "observing", activity: "read" },
+          on: { read: readFrom("checkingStart") },
+        },
+        checkingRetry: {
+          meta: { phase: "observing", activity: "read" },
+          on: { read: readFrom("checkingRetry") },
+        },
         observing: {
           meta: { phase: "observing", activity: "read" },
-          on: { read: noticed(false) },
+          on: { read: readFrom("observing") },
         },
         settled: {
           meta: { phase: "settled", activity: "recheck" },
-          on: { ...changes, read: noticed(true) },
+          on: { ...changes, read: readFrom("settled") },
         },
         lost: {
           meta: { phase: "lost", activity: "recheck" },
-          on: { ...changes, read: fromLost },
+          entry: interrupted,
+          on: { ...changes, read: readFrom("lost") },
         },
-        failed: { meta: { phase: "failed", activity: "none" }, on: changes },
+        failed: {
+          meta: { phase: "failed", activity: "none" },
+          entry: interrupted,
+          on: changes,
+        },
         stepping: {
           initial: "starting",
           on: {
@@ -345,6 +400,10 @@ export const machine = setup({
                   };
                 },
               },
+            },
+            startup: {
+              meta: { phase: "starting", step: "startup", activity: "follow" },
+              on: { reported: checkpoint, lost: checkpoint },
             },
             stopping: {
               meta: { phase: "stopping", step: "stop", activity: "follow" },
