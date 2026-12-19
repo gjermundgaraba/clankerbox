@@ -69,13 +69,6 @@ const condition = (
 
   if (
     phase === "settled" &&
-    (seen === "restricted" || found.error !== undefined)
-  ) {
-    return { phase: "failed", error: found.error ?? restricted(found.name) };
-  }
-
-  if (
-    phase === "settled" &&
     (seen === "running" || seen === "stopped") &&
     found.desired !== seen
   ) {
@@ -90,6 +83,16 @@ const condition = (
             : `${found.name} stopped unexpectedly. Start it to use the same disk, then check which processes survived`,
       }),
     };
+  }
+
+  if (phase === "settled" && seen === "restricted") {
+    return { phase: "failed", error: restricted(found.name) };
+  }
+
+  if (phase === "settled" && found.error !== undefined) {
+    return seen === "running"
+      ? { phase: "failed", error: found.error }
+      : { phase: "failed" };
   }
 
   return {

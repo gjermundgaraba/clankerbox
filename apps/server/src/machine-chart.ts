@@ -238,6 +238,7 @@ const readFrom =
         context: {
           resize: undefined,
           booting: false,
+          error: undefined,
           unasked: { what: "lost", at },
         },
       } as const;

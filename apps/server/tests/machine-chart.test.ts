@@ -928,6 +928,12 @@ const factsWritten: readonly Write[] = [
     { state: "made.lost", booting: false, unasked: { what: "lost", at } },
   ],
   [
+    "a lost disk no longer carries the last guest refusal",
+    rowAt("made.settled", { ...prepared, error: earlier }),
+    read("missing"),
+    { state: "made.lost", error: undefined, unasked: { what: "lost", at } },
+  ],
+  [
     "a lost machine read lost again keeps when it was first found lost",
     rowAt("made.lost", {
       boots: 2,

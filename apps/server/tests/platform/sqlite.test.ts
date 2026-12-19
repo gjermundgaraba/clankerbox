@@ -384,6 +384,8 @@ layer(NodeServices.layer)((it) => {
               row(id, { state: "made.settled", prepared: true })
             );
             const { holdId } = yield* store.holdMachine({ id });
+            yield* store.releaseHold({ id, holdId });
+            yield* TestClock.adjust("1 second");
             yield* join(store);
             const advance = advancing(store, machineChart);
             yield* advance(id, {
@@ -391,14 +393,13 @@ layer(NodeServices.layer)((it) => {
               type: "read",
               seen: "restricted",
             });
-            yield* store.releaseHold({ id, holdId });
             yield* TestClock.adjust("1 second");
             yield* advance(id, { ...runningRead, type: "read" });
             expect((yield* found(store, id)).error).toBeUndefined();
           })
         );
 
-        yield* TestClock.adjust("1799 seconds");
+        yield* TestClock.adjust("1798 seconds");
         yield* withStore(dir, (store) =>
           Effect.gen(function* () {
             const answer = yield* join(store);
