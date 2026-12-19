@@ -6,7 +6,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { Capacity, Internal, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
 import type { BuildScript, Machine } from "@gjermundgaraba/clankerbox-sdk";
-import { exec } from "@gjermundgaraba/clankerbox-sdk/node";
+import { exec, inspectTerminal } from "@gjermundgaraba/clankerbox-sdk/node";
 import {
   exists,
   read,
@@ -34,6 +34,12 @@ import {
   withClient,
   web,
 } from "./support.ts";
+
+const nodeHook = (script: string, ...args: string[]) =>
+  ({
+    argv: [process.execPath, "-e", script, ...args],
+    timeoutSeconds: 15,
+  }) as const;
 
 const installsStart = {
   script: [
@@ -347,6 +353,96 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* client.followOperation({ id: op.id })).toMatchObject({
           machine: { startup: { _tag: "ready" } },
         });
+      })
+  );
+
+  it.effect(
+    "a labelled service survives readiness repair and a warm resume",
+    () =>
+      Effect.gen(function* () {
+        const { client, fake, url } = yield* served();
+
+        yield* client.saveHooks({
+          name: "web",
+          initialize: nodeHook(
+            'require("node:fs").writeFileSync("api.cjs", process.argv[1])',
+            `
+              const fs = require("node:fs")
+              if (process.env.CBX_PASS || process.env.CLANKERBOX_EXEC) process.exit(1)
+              const api = require("node:http").createServer((_, res) => {
+                res.statusCode = fs.existsSync("repaired") ? 200 : 503
+                res.end(String(process.pid))
+              })
+              api.listen(0, "127.0.0.1", () => {
+                fs.writeFileSync("bound", String(api.address().port))
+                fs.renameSync("bound", "port")
+              })
+            `
+          ),
+          start: nodeHook(`
+            const mux = (...args) => require("node:child_process").execFileSync(
+              process.env.CLANKERBOX_ROOT + "/var/lib/clankerbox/clankermux", args, { encoding: "utf8" }
+            ).trim()
+            const live = JSON.parse(mux("--json", "list")).filter(
+              s => s.label === "project-api" && s.status === "running"
+            )
+            if (live.length > 1 || (live.length && !live[0].pid)) process.exit(1)
+            const id = live[0]?.id ?? mux("create", "--label", "project-api",
+              "--cwd", process.cwd(), "--", process.execPath, "api.cjs")
+            require("node:fs").appendFileSync("trace", id + "\\n")
+          `),
+          ready: nodeHook(`
+            import fs from "node:fs"
+            import { setTimeout } from "node:timers/promises"
+            while (!fs.existsSync("port")) await setTimeout(20)
+            const response = await fetch("http://127.0.0.1:" + fs.readFileSync("port", "utf8"))
+            if (response.status === 503) process.exit(23)
+            if (!response.ok) process.exit(1)
+            fs.appendFileSync("trace", await response.text() + "\\n")
+          `),
+        });
+
+        const { machine } = yield* client.createMachine({
+          ...request,
+          hooks: "web",
+          env: { CBX_PASS: "private" },
+        });
+
+        expect(machine.startup).toStrictEqual({
+          _tag: "notReady",
+          hook: "ready",
+          reason: { _tag: "exit", status: 23 },
+        });
+        const { id } = machine;
+        const trace = path.join(fake.root(id) ?? "", "home/admin/trace");
+        const terminal = { id: (yield* read(trace)).trim() };
+        const link = yield* sessionAt(url, id);
+        const { pid } = yield* inspectTerminal(link, terminal);
+        expect(pid).toBeDefined();
+        expect(
+          yield* exec(link, {
+            argv: [
+              "/bin/sh",
+              "-ec",
+              ': >"$CLANKERBOX_ROOT/home/admin/repaired"',
+            ],
+            stdout: () => Effect.void,
+            stderr: () => Effect.void,
+          })
+        ).toStrictEqual({ _tag: "Exited", code: 0 });
+
+        expect(
+          (yield* client.retryMachine({ id })).machine.startup
+        ).toStrictEqual({ _tag: "ready" });
+        turned(fake, id, "stopped");
+        expect(
+          (yield* client.startMachine({ id })).machine.startup
+        ).toStrictEqual({ _tag: "ready" });
+        expect(yield* read(trace)).toBe(`${terminal.id}\n${pid}\n`.repeat(2));
+        expect(
+          yield* inspectTerminal(yield* sessionAt(url, id), terminal)
+        ).toMatchObject({ label: "project-api", status: "running", pid });
+        yield* client.deleteMachine({ id });
       })
   );
 
