@@ -140,31 +140,37 @@ layer(NodeServices.layer)((it) => {
     })
   );
 
-  it.effect("Boxd requires a stopped base ID", () =>
-    Effect.gen(function* () {
-      const boxd = {
-        ...config,
-        bases: { ubuntu: "018f1aa6-9265-7a02-8da3-d09dd864fe07" },
-        runtime: {
-          boxd: {
-            apiKeyFile: "boxd-key",
-            organization: "org-example",
-            region: "fra",
+  it.effect(
+    "provider keys resolve beside the config and Boxd requires a stopped base ID",
+    () =>
+      Effect.gen(function* () {
+        const boxd = {
+          ...config,
+          bases: { ubuntu: "018f1aa6-9265-7a02-8da3-d09dd864fe07" },
+          runtime: {
+            boxd: {
+              apiKeyFile: "provider-key",
+              organization: "org-example",
+              region: "fra",
+            },
           },
-        },
-      };
+        };
 
-      const { file, loaded } = yield* load(boxd);
-      expect((yield* loaded).runtime).toMatchObject({
-        name: "boxd",
-        settings: { apiKeyFile: path.resolve(file, "../boxd-key") },
-      });
+        for (const runtime of [
+          boxd.runtime,
+          { boat: { apiKeyFile: "provider-key" } },
+        ]) {
+          const { file, loaded } = yield* load({ ...boxd, runtime });
+          expect((yield* loaded).runtime.settings).toMatchObject({
+            apiKeyFile: path.resolve(file, "../provider-key"),
+          });
+        }
 
-      const invalid = yield* load({ ...boxd, bases: { ubuntu: "ubuntu" } });
-      expect((yield* Effect.flip(invalid.loaded)).message).toContain(
-        "bases.ubuntu"
-      );
-    })
+        const invalid = yield* load({ ...boxd, bases: { ubuntu: "ubuntu" } });
+        expect((yield* Effect.flip(invalid.loaded)).message).toContain(
+          "bases.ubuntu"
+        );
+      })
   );
 
   it.effect("a tart host config names its tart binary", () =>

@@ -77,12 +77,11 @@ const save = Effect.fnUntraced(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
-  const existing = yield* fs.lstat(local).pipe(
-    Effect.catchIf(
-      (error) => error.reason._tag === "NotFound",
-      () => Effect.undefined
-    )
-  );
+  const existing = yield* fs
+    .lstat(local)
+    .pipe(
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined)
+    );
 
   if (existing && existing.type !== "File") {
     return yield* notFile(local);
@@ -127,6 +126,10 @@ const transfer =
   (options: Command.Command.Config.Infer<typeof uploadArgs>) =>
     Effect.gen(function* () {
       const config = yield* loadConfig(options.config);
+
+      const source =
+        direction === "upload" ? yield* read(options.local) : undefined;
+
       const link = yield* session(config.connection, options.machine);
 
       const file = {
@@ -134,11 +137,8 @@ const transfer =
         ...(Option.isSome(options.user) ? { user: options.user.value } : {}),
       };
 
-      if (direction === "upload") {
-        return yield* upload(link, {
-          ...file,
-          source: yield* read(options.local),
-        });
+      if (source) {
+        return yield* upload(link, { ...file, source });
       }
 
       yield* save(options.local, download(link, file));

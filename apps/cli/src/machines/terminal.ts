@@ -1,4 +1,3 @@
-import type { Invalid } from "@gjermundgaraba/clankerbox-sdk";
 import {
   followTerminal,
   inspectTerminal,
@@ -15,6 +14,7 @@ import { Base64 } from "effect/encoding";
 import {
   clientFlags,
   Exited,
+  fail,
   LocalProcess,
   machineArgument,
 } from "../command.ts";
@@ -41,11 +41,7 @@ const withMachine = <R>(
   options: Command.Command.Config.Infer<typeof machine>,
   action: (
     link: Session
-  ) => Effect.Effect<
-    void,
-    Invalid | Effect.Error<ReturnType<typeof runTerminal>>,
-    R
-  >
+  ) => Effect.Effect<void, Effect.Error<ReturnType<typeof runTerminal>>, R>
 ) =>
   Effect.gen(function* () {
     const config = yield* loadConfig(options.config);
@@ -89,19 +85,20 @@ export const runTerminalCommand = Command.make(
     ),
   },
   (options) =>
-    withMachine(options, (link) =>
-      Effect.gen(function* () {
-        const local = yield* LocalProcess;
-        const command = yield* program(options, local.env);
+    Effect.gen(function* () {
+      const local = yield* LocalProcess;
 
-        const { id } = yield* runTerminal(link, {
-          ...command,
-          keepAwake: options.keepAwake,
-        });
+      const command = yield* program(options, local.env).pipe(
+        Effect.catch(fail(false))
+      );
 
-        yield* Console.log(id);
-      })
-    )
+      yield* withMachine(options, (link) =>
+        Effect.flatMap(
+          runTerminal(link, { ...command, keepAwake: options.keepAwake }),
+          ({ id }) => Console.log(id)
+        )
+      );
+    })
 ).pipe(
   Command.withDescription(
     "Run a program in a detached terminal and print its ID. By default, take no hold.\n" +

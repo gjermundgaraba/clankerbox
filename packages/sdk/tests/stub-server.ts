@@ -1,5 +1,3 @@
-import { setTimeout as sleep } from "node:timers/promises";
-
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import {
@@ -44,11 +42,21 @@ import type {
   Snapshot,
 } from "../src/index.ts";
 
-export type Step<Row, Stage> = Stage | Partial<Row> | "gone" | "down" | "cut";
+type CommandStep =
+  | "cut"
+  | "down"
+  | "succeeded"
+  | { readonly status: "pending"; readonly machine: Pick<Machine, "phase"> }
+  | {
+      readonly status: "failed";
+      readonly error: NonNullable<MachineOperation["error"]>;
+      readonly machine: Partial<Machine>;
+    };
 
-type MachineStep = Step<Machine, Phase>;
+export const pending = (phase: Phase) =>
+  ({ status: "pending", machine: { phase } }) as const;
 
-export type BuildStep = Step<SnapshotOperation, SnapshotOperation["status"]>;
+type BuildStep = SnapshotOperation["status"] | Partial<SnapshotOperation>;
 
 export interface StubServerOptions {
   readonly bases?: readonly string[];
@@ -58,7 +66,10 @@ export interface StubServerOptions {
   readonly machines?: readonly Machine[];
   readonly snapshots?: readonly Snapshot[];
   readonly operations?: readonly SnapshotOperation[];
-  readonly savedCreate?: MachineOperation;
+  readonly replay?: {
+    readonly requestId: string;
+    readonly result: MachineOperation;
+  };
   readonly refuse?: {
     readonly [N in Client.ServerAction]?: Answered<N>;
   };
@@ -119,7 +130,7 @@ const nodeAnswerToARequestItsStopCut = 503;
 
 const atRest = (row: Machine): Machine => {
   if (row.desired === "deleted") {
-    return { ...row, phase: "settled" };
+    return { ...row, phase: "settled", state: "missing" };
   }
 
   return {
@@ -137,8 +148,6 @@ const nextStep = <S>(
 
   if (rest.length > 0) {
     scripts.set(id, rest);
-  } else if (step !== "down" && step !== "waiting") {
-    scripts.delete(id);
   }
 
   return step;
@@ -149,8 +158,6 @@ const noMachine = (id: string) =>
 
 const noSnapshot = (id: string) =>
   new NotFound({ message: `no snapshot ${id}`, id });
-
-const unfinished = (phase: Phase) => (isResting(phase) ? "failed" : "pending");
 
 export const stubServer = (options: StubServerOptions = {}) => {
   const bases = options.bases ?? ["ubuntu"];
@@ -163,7 +170,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
   const outputs = new Map<string, SnapshotInfo>();
   let nextMachine = 0;
   let nextOperation = 0;
-  const machineScripts = new Map<string, readonly MachineStep[]>();
+  const commandScripts = new Map<string, readonly CommandStep[]>();
   const buildScripts = new Map<string, readonly BuildStep[]>();
   const creates: CreateRequest[] = [];
   const calls: string[] = [];
@@ -172,6 +179,12 @@ export const stubServer = (options: StubServerOptions = {}) => {
   const holds: Array<number | undefined> = [];
   const reservations = new Set<string>();
   let replyLost: "down" | "cut" | undefined;
+
+  if (options.replay) {
+    const { requestId, result } = options.replay;
+    commands.set(result.id, result);
+    receipts.set(requestId, result.id);
+  }
 
   for (const held of options.machines ?? []) {
     machines.set(held.id, held);
@@ -232,53 +245,35 @@ export const stubServer = (options: StubServerOptions = {}) => {
     return row;
   };
 
-  const restingMachine = (row: Machine): Effect.Effect<Machine, NotFound> => {
-    if (row.phase !== "observing") {
-      return Effect.succeed(row);
-    }
-
-    if (row.desired === "deleted") {
-      machines.delete(row.id);
-
-      return Effect.fail(noMachine(row.id));
-    }
-
-    return Effect.succeed(writeMachine(atRest(row)));
-  };
-
-  const readMachine = (id: string): Effect.Effect<Machine, NotFound> => {
-    const step = nextStep(machineScripts, id);
-
-    return Effect.flatMap(find(id), (found) => {
-      if (step === undefined) {
-        return restingMachine(found);
+  const readCommand = (op: MachineOperation) =>
+    Effect.sync((): MachineOperation => {
+      if (op.status !== "pending") {
+        return op;
       }
 
-      if (step === "down" || step === "cut") {
+      const step = nextStep(commandScripts, op.id) ?? "succeeded";
+
+      if (step === "cut" || step === "down") {
         replyLost = step;
 
-        return Effect.succeed(found);
+        return op;
       }
 
-      if (step === "gone") {
-        machines.delete(id);
+      const result: MachineOperation =
+        step === "succeeded"
+          ? { ...op, status: step, machine: atRest(op.machine) }
+          : { ...op, ...step, machine: { ...op.machine, ...step.machine } };
 
-        return Effect.fail(noMachine(id));
+      commands.set(op.id, result);
+
+      if (op.command === "delete" && result.status === "succeeded") {
+        machines.delete(op.machine.id);
+      } else {
+        writeMachine(result.machine);
       }
 
-      if (step === "settled") {
-        return Effect.succeed(writeMachine(atRest(found)));
-      }
-
-      return Effect.succeed(
-        writeMachine(
-          Predicate.isString(step)
-            ? { ...found, phase: step }
-            : { ...found, ...step }
-        )
-      );
+      return result;
     });
-  };
 
   const readOperation = (
     id: string
@@ -287,14 +282,8 @@ export const stubServer = (options: StubServerOptions = {}) => {
       const found = operations.get(id);
       const step = nextStep(buildScripts, id) ?? "published";
 
-      if (found === undefined || step === "gone") {
+      if (found === undefined) {
         return yield* new NotFound({ message: `no operation ${id}`, id });
-      }
-
-      if (step === "down" || step === "cut") {
-        replyLost = step;
-
-        return found;
       }
 
       if (found.status !== "building") {
@@ -483,30 +472,12 @@ export const stubServer = (options: StubServerOptions = {}) => {
       );
     }
 
-    return Effect.map(
-      holding(
-        holdSeconds,
-        machines.get(op.machine.id),
-        readMachine(op.machine.id),
-        ({ phase }) => isResting(phase),
-        ({ phase }) => phase
-      ).pipe(
-        Effect.catchTag("NotFound", (error) =>
-          op.command === "delete"
-            ? Effect.succeed({
-                ...op.machine,
-                phase: "settled" as const,
-                state: "missing" as const,
-              })
-            : Effect.fail(error)
-        )
-      ),
-      (row): MachineOperation => ({
-        ...op,
-        machine: row,
-        status: row.phase === "settled" ? "succeeded" : unfinished(row.phase),
-        ...(row.error === undefined ? {} : { error: row.error }),
-      })
+    return holding(
+      holdSeconds,
+      op,
+      readCommand(op),
+      ({ status }) => status !== "pending",
+      ({ machine: row }) => row.phase
     );
   };
 
@@ -528,17 +499,24 @@ export const stubServer = (options: StubServerOptions = {}) => {
         holding(
           holdSeconds,
           machines.get(id),
-          readMachine(id),
+          find(id),
           ({ phase }) => isResting(phase),
           ({ phase }) => phase
         )
       ),
-    createMachine: ({ requestId, ...request }) =>
-      recording(
+    createMachine: ({ requestId, ...request }) => {
+      const receipt = receipts.get(requestId);
+
+      const saved = Predicate.isString(receipt)
+        ? commands.get(receipt)
+        : undefined;
+
+      return recording(
         "createMachine",
         "machine.create",
-        options.savedCreate === undefined
-          ? accepted(
+        saved
+          ? Effect.succeed(saved)
+          : accepted(
               "create",
               requestId,
               Effect.andThen(
@@ -546,8 +524,8 @@ export const stubServer = (options: StubServerOptions = {}) => {
                 recordCreate(request)
               )
             )
-          : Effect.succeed(options.savedCreate)
-      ),
+      );
+    },
     holdMachine: () =>
       recording(
         "holdMachine",
@@ -705,15 +683,13 @@ export const stubServer = (options: StubServerOptions = {}) => {
     authorizations,
     holds,
     reservations: () => [...reservations],
-    script: (id: string, steps: readonly MachineStep[]) => {
-      machineScripts.set(id, steps);
+    scriptCommand: (id: string, steps: readonly CommandStep[]) => {
+      commandScripts.set(id, steps);
     },
     scriptBuild: (id: string, steps: readonly BuildStep[]) => {
       buildScripts.set(id, steps);
     },
     held: () => [...machines.keys()],
-    row: (id: string) => machines.get(id),
-    routes,
     handler: async (
       request: Request,
       context?: Context.Context<never>
@@ -768,7 +744,6 @@ export type Endpoint =
   | "down"
   | Silent
   | Gateway
-  | { readonly slow: StubServer }
   | { readonly lost: StubServer };
 
 const requestUrl = (input: string | URL | Request): URL =>
@@ -812,12 +787,6 @@ const fetching = (
         status: endpoint.gateway,
         headers: { "content-type": "text/html" },
       });
-    }
-
-    if ("slow" in endpoint) {
-      await sleep(100);
-
-      return await endpoint.slow.handler(new Request(input, init), context);
     }
 
     if ("lost" in endpoint) {

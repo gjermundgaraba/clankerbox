@@ -2,11 +2,7 @@ import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, layer } from "@effect/vitest";
-import {
-  Capacity,
-  ScriptFailed,
-  Unsizable,
-} from "@gjermundgaraba/clankerbox-sdk";
+import { ScriptFailed, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
 import { ticking } from "@gjermundgaraba/clankerbox-sdk/testing/clock";
 import {
   scratch,
@@ -15,6 +11,7 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   machine,
+  pending,
   snapshot,
 } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
 import type { StubServer } from "@gjermundgaraba/clankerbox-sdk/testing/stub-server";
@@ -92,7 +89,13 @@ describe("commands", () => {
           );
 
           const stub = server({
-            machines: [machine("dev")],
+            machines: [
+              machine("start", { state: "stopped", desired: "stopped" }),
+              machine("retry", { phase: "failed" }),
+              machine("resize"),
+              machine("stop"),
+              machine("delete"),
+            ],
             snapshots: [snapshot("web")],
           });
 
@@ -118,11 +121,11 @@ describe("commands", () => {
           for (const command of [
             ["snapshot", "build", file],
             create,
-            ["start", "dev"],
-            ["retry", "dev"],
-            ["resize", "dev", ...sizes],
-            ["stop", "dev"],
-            ["delete", "dev"],
+            ["start", "start"],
+            ["retry", "retry"],
+            ["resize", "resize", ...sizes],
+            ["stop", "stop"],
+            ["delete", "delete"],
           ]) {
             for (const name of ["TOKEN=private-marker", "MISSING"]) {
               const invalid = yield* run(...command, "--env", name);
@@ -186,52 +189,17 @@ describe("commands", () => {
     );
 
     it.effect(
-      "a retryable error says so in --json, with where it was met",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-
-          const stub = server({ snapshots: [snapshot("web")] });
-
-          stub.script("m-1", [
-            {
-              phase: "failed",
-              state: "missing",
-              error: new Capacity({ message: "RAM budget is full" }),
-            },
-          ]);
-
-          const { code, stdout } = yield* cli(
-            [...create, "--json", "--config", config],
-            { server: stub }
-          );
-
-          expect(code).toBe(1);
-          expect(decodeJsonError(stdout).error).toMatchObject({
-            message: "RAM budget is full",
-            operationId: "command-1",
-            tag: "Capacity",
-            retryable: true,
-            action: "createMachine",
-            id: "m-1",
-            made: "m-1",
-          });
-        })
-    );
-
-    it.effect(
-      "a machine that rests failed fails the command that waited on it, with the row's error and what it made",
+      "a failed create reports the operation’s error and what it made",
       () =>
         Effect.gen(function* () {
           const dir = yield* scratch;
           const config = yield* writeConfig(dir);
           const stub = server({ snapshots: [snapshot("web")] });
 
-          stub.script("m-1", [
+          stub.scriptCommand("command-1", [
             {
-              phase: "failed",
-              state: "missing",
+              status: "failed",
+              machine: { phase: "failed", state: "missing" },
               error: new ScriptFailed({
                 message: "preparation exited 7",
                 script: "preparation",
@@ -268,7 +236,9 @@ describe("commands", () => {
           });
 
           const stub = server({ machines: [machine("dev")] });
-          stub.script("dev", [{ phase: "failed", error }]);
+          stub.scriptCommand("command-1", [
+            { status: "failed", machine: { phase: "settled" }, error },
+          ]);
           const failed = yield* cli(args, { server: stub });
 
           expect(refused.stderr).toContain("resize dev refused");
@@ -288,7 +258,7 @@ describe("commands", () => {
             machines: [machine("dev", { state: "unknown" })],
           });
 
-          stub.script("dev", ["waiting"]);
+          stub.scriptCommand("command-1", [pending("waiting")]);
 
           const { code, stdout } = yield* ticking(
             cli(["start", "dev", "--json", "--config", config], {
@@ -334,7 +304,11 @@ describe("commands", () => {
         Effect.gen(function* () {
           const dir = yield* scratch;
           const config = yield* writeConfig(dir);
-          const stub = server({ snapshots: [snapshot("web")] });
+
+          const stub = server({
+            machines: [machine("dev")],
+            snapshots: [snapshot("web")],
+          });
 
           const made = yield* cli(
             [...create, "--no-wait", "--json", "--config", config],
@@ -342,7 +316,7 @@ describe("commands", () => {
           );
 
           const removed = yield* cli(
-            ["delete", "m-1", "--no-wait", "--config", config],
+            ["delete", "dev", "--no-wait", "--config", config],
             { server: stub }
           );
 
@@ -413,9 +387,7 @@ describe("commands", () => {
           expect(stdout).toContain("ubuntu");
         })
     );
-  });
 
-  layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     it.effect(
       "--timeout stops the wait, says the request is saved, and exits 1",
       () =>
@@ -425,7 +397,7 @@ describe("commands", () => {
 
           const waiting = (...args: string[]) => {
             const stub = server({ snapshots: [snapshot("web")] });
-            stub.script("m-1", ["creating"]);
+            stub.scriptCommand("command-1", [pending("creating")]);
 
             return cli(
               [...create, "--timeout", "1s", "--config", config, ...args],
@@ -433,10 +405,8 @@ describe("commands", () => {
             );
           };
 
-          const [text, json] = yield* Effect.all(
-            [waiting(), waiting("--json")],
-            { concurrency: "unbounded" }
-          );
+          const text = yield* ticking(waiting(), "100 millis");
+          const json = yield* ticking(waiting("--json"), "100 millis");
 
           expect(text.code).toBe(1);
           expect(text.stderr).toContain("accepted");

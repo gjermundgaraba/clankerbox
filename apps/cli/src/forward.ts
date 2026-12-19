@@ -1,4 +1,4 @@
-import { Port } from "@gjermundgaraba/clankerbox-sdk";
+import { Name, Port } from "@gjermundgaraba/clankerbox-sdk";
 import type { Invalid } from "@gjermundgaraba/clankerbox-sdk";
 import { session } from "@gjermundgaraba/clankerbox-sdk/node";
 import type { Session } from "@gjermundgaraba/clankerbox-sdk/node";
@@ -26,7 +26,7 @@ export const forward = Command.make(
   "forward",
   {
     ...clientFlags,
-    machine: machineArgument,
+    machine: machineArgument.pipe(Argument.withSchema(Name)),
     guest: Argument.Int("guestport").pipe(Argument.withSchema(Port)),
     local: Flag.Int("local").pipe(
       Flag.withSchema(Port),

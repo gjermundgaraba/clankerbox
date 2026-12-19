@@ -89,7 +89,7 @@ const resolveFiles = (
     };
   }
 
-  if ("organization" in settings) {
+  if ("apiKeyFile" in settings) {
     return { ...settings, apiKeyFile: relative(settings.apiKeyFile) };
   }
 

@@ -192,24 +192,15 @@ describe("machines", () => {
           { server: server({ machines: [machine("dev")] }) }
         );
 
-        const document = yield* Schema.decodeEffect(
-          Schema.fromJsonString(
-            Schema.Struct({
-              machines: Schema.Array(
-                Schema.Struct({ id: Schema.String, createdAt: Schema.String })
-              ),
-            })
-          )
-        )(stdout, { onExcessProperty: "ignore" });
-
         expect(code).toBe(0);
         expect(JSON.parse(stdout)).toStrictEqual({
-          machines: [expect.objectContaining({ id: "dev" })],
+          machines: [
+            expect.objectContaining({
+              id: "dev",
+              createdAt: "2026-10-01T00:00:00.000Z",
+            }),
+          ],
         });
-        expect(document.machines.map(({ id }) => id)).toStrictEqual(["dev"]);
-        expect(document.machines[0]?.createdAt).toBe(
-          "2026-10-01T00:00:00.000Z"
-        );
       })
     );
 
@@ -232,7 +223,7 @@ describe("machines", () => {
     );
 
     it.effect(
-      "invalid create options and --force on create, start or retry fail before sending",
+      "invalid JSON-mode arguments fail before sending without exposing their values",
       () =>
         Effect.gen(function* () {
           const config = yield* writeConfig(yield* scratch);
@@ -240,6 +231,11 @@ describe("machines", () => {
 
           for (const args of [
             ["create", "--snapshot", "web@1", ...sizes],
+            ["create", "--snapshot", "web", "--cpu", "two", ...sizes.slice(2)],
+            ["start", "dev", "--request-id", "bad.id"],
+            ["operation", "lookup", "bad.id"],
+            ["forward", "bad.id", "80"],
+            ["stop", "dev", "--no-force=private-marker"],
             [...create, "--host", "linux"],
             [...create, "box"],
             ["create", "--snapshot", "web"],
@@ -247,11 +243,24 @@ describe("machines", () => {
             ["start", "dev", "--force"],
             ["retry", "dev", "--force"],
           ]) {
-            const result = yield* cli([...args, "--config", config], {
+            const result = yield* cli([...args, "--config", config, "--json"], {
               server: stub,
             });
 
             expect(result.code, args.join(" ")).toBe(1);
+            expect(result.stdout + result.stderr).not.toContain(
+              "private-marker"
+            );
+            expect(decodeJsonError(result.stdout).error).toMatchObject({
+              tag: "Invalid",
+              retryable: false,
+            });
+          }
+
+          for (const args of [["--json=false"], ["--", "printf", "--json"]]) {
+            const text = yield* cli(["exec", "dev", "--bad", ...args]);
+            expect(text.code).toBe(1);
+            expect(text.stderr).toContain("--bad");
           }
 
           expect(stub.calls).toStrictEqual([]);
@@ -376,23 +385,25 @@ describe("machines", () => {
     );
 
     it.effect(
-      "exec refuses a missing local variable without printing values",
+      "a missing local variable fails before a session without printing values",
       () =>
         Effect.gen(function* () {
-          const result = yield* cli([
-            "exec",
-            "dev",
-            "--env",
-            "TOKEN=secret",
-            "--env",
-            "MISSING",
-            "--",
-            "true",
-          ]);
+          for (const command of [["exec"], ["terminal", "run"]]) {
+            const result = yield* cli([
+              ...command,
+              "dev",
+              "--env",
+              "TOKEN=secret",
+              "--env",
+              "MISSING",
+              "--",
+              "true",
+            ]);
 
-          expect(result.code).toBe(1);
-          expect(result.stderr).toContain("--env");
-          expect(result.stderr).not.toContain("secret");
+            expect(result.code).toBe(1);
+            expect(result.stderr).toContain("--env");
+            expect(result.stderr).not.toContain("secret");
+          }
         })
     );
 

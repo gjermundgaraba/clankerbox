@@ -3,7 +3,6 @@ import { Result, Schema } from "effect";
 import { Desired, HostError, ScriptFailure } from "./errors.ts";
 import { argument, maxExecOptionsBytes, variable } from "./guest-options.ts";
 import { HostId, Name, RequestId, RuntimeName } from "./ids.ts";
-import { isBareIPAddress } from "./reach.ts";
 import { Size, Sizes } from "./sizes.ts";
 
 export const maxLabels = 16;
@@ -86,9 +85,12 @@ export const Port = Schema.Int.check(
   Schema.isBetween({ minimum: 1, maximum: 65_535 })
 );
 
+const decodeAddress = Schema.decodeUnknownResult(Schema.IpAddressFromString);
+
 export const IpAddress = Schema.String.check(
   Schema.makeFilter(
-    (address: string) => isBareIPAddress(address) || "an IP address"
+    (address: string) =>
+      Result.isSuccess(decodeAddress(address)) || "an IP address"
   )
 );
 

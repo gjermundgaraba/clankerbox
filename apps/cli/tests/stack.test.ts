@@ -700,7 +700,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect([holder.length, others.length]).toStrictEqual([1, 1]);
         expect(refused.code).toBe(1);
-        expect(decodeJsonError(refused.stdout).error.tag).toBe("Capacity");
+        const { error } = decodeJsonError(refused.stdout);
+        expect(error).toMatchObject({
+          tag: "Capacity",
+          terminal: true,
+          retryable: false,
+          action: "createMachine",
+        });
+        expect(error).toHaveProperty("made");
+        expect(error).toHaveProperty("operationId");
         expect(
           others.flatMap(({ fake }) =>
             fake.calls.filter((call) => call.startsWith("create "))
@@ -866,7 +874,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* fs.writeFile(path.join(dir, "input"), input);
         const sent = yield* upload("input");
         expect(sent.code, sent.stderr).toBe(0);
-        expect((yield* upload("-")).code).toBe(1);
+        const invalid = yield* call(["file", "upload", "absent", "-", remote]);
+        expect(invalid.code).toBe(1);
+        expect(invalid.stderr).toContain("regular file");
         expect(yield* download("-")).toStrictEqual({
           code: 0,
           stdout: input,
@@ -942,8 +952,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "terminal",
           "follow",
           ...target,
-          "--after",
-          "1",
           "--max-bytes",
           "7",
           "--timeout-ms",
@@ -951,9 +959,33 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ]);
 
         expect(result.code, result.stderr).toBe(0);
-        expect(JSON.parse(result.stdout.toString())).toMatchObject({
+
+        const tail = yield* decodeJson(
+          Schema.Struct({
+            data: Schema.String,
+            next: Schema.Natural,
+            exit: Schema.Struct({ code: Schema.Int }),
+          }),
+          result.stdout.toString()
+        );
+
+        expect(tail).toMatchObject({
           data: Buffer.from("t=1:æx").toString("base64"),
           exit: { code: 17 },
+        });
+
+        const end = yield* call([
+          "terminal",
+          "follow",
+          ...target,
+          "--after",
+          String(tail.next),
+        ]);
+
+        expect(JSON.parse(end.stdout.toString())).toMatchObject({
+          data: "",
+          next: tail.next,
+          gap: 0,
         });
       })
   );
