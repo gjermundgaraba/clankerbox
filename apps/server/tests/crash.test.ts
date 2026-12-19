@@ -1211,13 +1211,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a stopped read after losing the stop report requires verification on an external restart",
     () =>
       Effect.gen(function* () {
-        const { client, url, host } = yield* withClient();
+        const { client, url, host, dir } = yield* withClient();
         const asking = yield* clientOf(url, { noWait: true });
         yield* seed(client);
+        const file = path.join(dir, "runs");
 
-        const {
-          machine: { id },
-        } = yield* client.createMachine(request);
+        const id = yield* createHooked(client, {
+          name: "web",
+          start: marker(file, "start"),
+        });
 
         const { fake } = host;
         const stopping = fake.holdNext("stop");
@@ -1232,6 +1234,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* client.startMachine({ id });
         expect(fake.calls).toContain(`exec ${id}`);
         expect(fake.calls).not.toContain(`start ${id}`);
+        expect(yield* read(file)).toBe("start:\n");
       })
   );
 

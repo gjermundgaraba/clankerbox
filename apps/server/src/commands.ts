@@ -234,14 +234,6 @@ export const commandOn = (
     }
 
     if (event.type === "resize") {
-      if (sizes === undefined) {
-        return { refused: checkFailed(name, true), row };
-      }
-
-      if (row.reservedMiB !== undefined || !sameSizes(row, sizes)) {
-        current = { ...row, ...sizes, reservedMiB: undefined };
-      }
-
       if (read.seen === "stopped" && current.prepared) {
         const { next } = applied(
           machineChart,
@@ -255,6 +247,14 @@ export const commandOn = (
         }
 
         current = next.prepared ? { ...next, prepared: false } : next;
+      }
+
+      if (sizes === undefined) {
+        return { refused: checkFailed(name, true), row: current };
+      }
+
+      if (row.reservedMiB !== undefined || !sameSizes(row, sizes)) {
+        current = { ...current, ...sizes, reservedMiB: undefined };
       }
 
       if (sameSizes(sizes, event.sizes)) {

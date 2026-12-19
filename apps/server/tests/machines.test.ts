@@ -532,17 +532,29 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           (yield* client.retryMachine({ id })).machine.startup
         ).toStrictEqual(startup);
 
-        turned(fake, id, "stopped");
-        yield* client.resizeMachine({ id, ...standard });
-        turned(fake, id, "running");
-        fake.calls.length = 0;
-        expect(
-          yield* client.withMachine({ id }, (found) =>
-            Effect.succeed(found.startup)
-          )
-        ).toStrictEqual(startup);
-        expect(fake.calls).toContain(`exec ${id}`);
-        expect(fake.calls).not.toContain(`start ${id}`);
+        for (const measured of [false, true]) {
+          turned(fake, id, "stopped");
+          const resize = client.resizeMachine({ id, ...standard });
+
+          if (measured) {
+            yield* resize;
+          } else {
+            fake.failNext("sizes", new Internal({ message: "unreadable" }));
+            expect(yield* Effect.flip(resize)).toMatchObject({
+              _tag: "CheckFailed",
+            });
+          }
+
+          turned(fake, id, "running");
+          fake.calls.length = 0;
+          expect(
+            yield* client.withMachine({ id }, (found) =>
+              Effect.succeed(found.startup)
+            )
+          ).toStrictEqual(startup);
+          expect(fake.calls).toContain(`exec ${id}`);
+          expect(fake.calls).not.toContain(`start ${id}`);
+        }
 
         turned(fake, id, "stopped");
         expect(yield* Effect.flip(client.retryMachine({ id }))).toMatchObject({
@@ -628,6 +640,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           id: (yield* client.createMachine(request)).machine.id,
         });
 
+        const running = created.machine.id;
+        turned(fake, running, "restricted");
+        expect(
+          yield* Effect.flip(client.startMachine({ id: running }))
+        ).toMatchObject({ _tag: "WrongState" });
         fake.machines.clear();
 
         const listed = yield* client.listMachines();

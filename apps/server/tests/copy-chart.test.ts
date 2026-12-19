@@ -330,10 +330,20 @@ describe("the chart", () => {
     expect(go(ready, { ...vanished, host: "other" }).next).toBe(ready);
   });
 
-  it("every cleanup read leases deletion, never another publication", () => {
-    expect(
-      clearing.map((state) => go(rowAt(state), read).begin?.kind)
-    ).toStrictEqual(clearing.map(() => "deleteCopy"));
+  it("each publish and cleanup owns its copy, and a cleanup never republishes", () => {
+    for (const state of ["publishing.due", ...clearing] as const) {
+      const row = rowAt(state);
+      const { begin } = go(row, read);
+
+      expect(begin?.kind).toBe(
+        state === "publishing.due" ? "publish" : "deleteCopy"
+      );
+      expect(begin?.leases).toContainEqual({
+        resource: "copy",
+        name: row.name,
+        mode: "own",
+      });
+    }
   });
 });
 

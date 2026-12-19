@@ -834,14 +834,16 @@ export const make = (
           sizes:
             to === undefined
               ? Effect.void
-              : hosts.call(found.host, (api) =>
-                  api.readSizes({
-                    target: identityOf(found),
-                    ...(found.reservedMiB === undefined
-                      ? { knownDisk: found.diskGiB }
-                      : {}),
-                  })
-                ),
+              : hosts
+                  .call(found.host, (api) =>
+                    api.readSizes({
+                      target: identityOf(found),
+                      ...(found.reservedMiB === undefined
+                        ? { knownDisk: found.diskGiB }
+                        : {}),
+                    })
+                  )
+                  .pipe(Effect.orElseSucceed(() => undefined)),
         },
         { concurrency: "unbounded" }
       ).pipe(

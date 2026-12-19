@@ -3,7 +3,6 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
 import { Handle, MachineState } from "@clankerbox/host-contract";
-import type { Report } from "@clankerbox/host-contract";
 import { describe, expect, it } from "@effect/vitest";
 import { presets } from "@gjermundgaraba/clankerbox-host/testing";
 import { Desired, Internal, isResting } from "@gjermundgaraba/clankerbox-sdk";
@@ -18,6 +17,7 @@ import type {
   Leaf,
   MachineEvent,
   MachineRow,
+  Outcome,
   Wish,
 } from "../src/machine-chart.ts";
 import type { Facts, MachinePhase, OperationOn } from "../src/store.ts";
@@ -98,30 +98,14 @@ const read = (seen: MachineState): Extract<MachineEvent, { type: "read" }> => ({
   unexpectedState,
 });
 
-const reported = (
-  report: Report & { readonly status: "done" | "failed" | "cancelled" }
-): MachineEvent =>
-  report.status === "done"
-    ? { type: "reported", status: "done", outcome: report.outcome, at }
-    : {
-        type: "reported",
-        status: report.status,
-        outcome: report.outcome,
-        error: report.error ?? error,
-      };
-
 const report = (
   status: "done" | "failed" | "cancelled",
-  outcome: Report["outcome"] = {},
+  outcome: Outcome = {},
   why: Internal = error
-) =>
-  reported({
-    id: "op",
-    boot: "boot",
-    status,
-    outcome,
-    error: why,
-  });
+): MachineEvent =>
+  status === "done"
+    ? { type: "reported", status, outcome, at }
+    : { type: "reported", status, outcome, error: why };
 
 const done = report("done");
 

@@ -91,6 +91,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           expect(
             yield* restarted.getOperation({ id: pending.id })
           ).toMatchObject({
+            status: "pending",
             machine: { phase: "observing", ...machine },
           });
         })

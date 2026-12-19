@@ -180,9 +180,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* checking.listHosts()).toMatchObject([
           { id: host.id, state: "incompatible" },
         ]);
-        expect(
-          yield* checking.getOperation({ id, holdSeconds: 1 })
-        ).toMatchObject({ status: "building" });
+        expect(yield* checking.getOperation({ id })).toMatchObject({
+          status: "building",
+        });
         yield* misplaced.crash;
 
         const second = yield* plan.start();
