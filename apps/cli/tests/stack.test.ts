@@ -43,8 +43,10 @@ const setUp = (options?: Parameters<typeof withClient>[0]) =>
     const { dir, url } = served;
     const config = yield* writeConfig(dir, url);
 
-    const run = (args: readonly string[]) =>
-      cli([...args, "--config", config], { http });
+    const run = (
+      args: readonly string[],
+      env: Readonly<Record<string, string>> = {}
+    ) => cli([...args, "--config", config], { http, env });
 
     const build = seed(served.client);
 
@@ -271,12 +273,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "hooks save takes its name from the file and create shows only that name on the machine",
+    "create returns the ID despite a failed hook, shows why without exposing argv and allows a retry with fresh env",
     () =>
       Effect.gen(function* () {
         const { dir, run, build } = yield* setUp();
         const file = path.join(dir, "api.yml");
-        yield* write(file, "start: {argv: [service-up], timeoutSeconds: 30}\n");
+
+        const ready = {
+          argv: ["/bin/sh", "-c", 'test "$CHECK" = yes || exit 23'],
+          timeoutSeconds: 30,
+        };
+
+        yield* write(file, `ready: ${JSON.stringify(ready)}\n`);
 
         const saved = yield* run([
           "hooks",
@@ -294,17 +302,64 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const got = yield* run(["hooks", "get", "api", "--json"]);
         expect(JSON.parse(got.stdout)).toStrictEqual({
           name: "api",
-          start: { argv: ["service-up"], timeoutSeconds: 30 },
+          ready,
         });
 
         yield* build;
-        const made = yield* run([...create, "--hooks", "api"]);
+
+        const made = yield* run([
+          ...create,
+          "--hooks",
+          "api",
+          "--request-id",
+          "first",
+        ]);
+
         expect(made.code, made.stderr).toBe(0);
-        const detail = yield* run(["get", made.stdout]);
+        const id = made.stdout;
+        const detail = yield* run(["get", id]);
         expect(fieldsOf(detail.stdout)).toContainEqual(["HOOKS", "api"]);
         const listed = yield* run(["machines"]);
         expect(listed.stdout).toContain("api");
-        expect(detail.stdout + listed.stdout).not.toContain("service-up");
+        const first = yield* run(["operation", "lookup", "first"]);
+
+        for (const text of [
+          made.stderr,
+          detail.stdout,
+          listed.stdout,
+          first.stdout,
+        ]) {
+          expect(text).toMatch(/Not ready: ready.*23.*retry/u);
+          expect(text).not.toContain("$CHECK");
+        }
+
+        const retry = yield* run(
+          [
+            "retry",
+            id,
+            "--env",
+            "CHECK",
+            "--no-wait",
+            "--request-id",
+            "second",
+          ],
+          { CHECK: "yes" }
+        );
+
+        expect(retry.code, retry.stderr).toBe(0);
+
+        const followed = yield* run([
+          "operation",
+          "follow",
+          retry.stdout,
+          "--json",
+        ]);
+
+        expect(JSON.parse(followed.stdout)).toMatchObject({
+          command: "retry",
+          status: "succeeded",
+          machine: { id, startup: { _tag: "ready" } },
+        });
       })
   );
 

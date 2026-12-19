@@ -76,7 +76,7 @@ describe("commands", () => {
     );
 
     it.effect(
-      "build and shutdown --env send only named local variables, never inline values",
+      "build and machine --env send only named local variables, never inline values",
       () =>
         Effect.gen(function* () {
           const dir = yield* scratch;
@@ -86,7 +86,12 @@ describe("commands", () => {
             file,
             "source: {type: base, platform: linux, name: ubuntu}\ncpu: 2\nmemoryMiB: 2048\ndiskGiB: 10\n"
           );
-          const stub = server({ machines: [machine("dev")] });
+
+          const stub = server({
+            machines: [machine("dev")],
+            snapshots: [snapshot("web")],
+          });
+
           const sent: unknown[] = [];
 
           const endpoint: StubServer = {
@@ -108,6 +113,9 @@ describe("commands", () => {
 
           for (const command of [
             ["snapshot", "build", file],
+            create,
+            ["start", "dev"],
+            ["retry", "dev"],
             ["resize", "dev", ...sizes],
             ["stop", "dev"],
             ["delete", "dev"],

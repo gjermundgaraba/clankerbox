@@ -54,7 +54,7 @@ export const getHooks = Command.make(
 
 export const hooks = Command.make("hooks").pipe(
   Command.withDescription(
-    "Save and inspect named hook sets. Machines select shutdown commands at boot."
+    "Save and inspect named hook sets. Machines select startup and shutdown commands at boot."
   ),
   Command.withSubcommands([saveHooks, getHooks])
 );
