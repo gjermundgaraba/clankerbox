@@ -959,6 +959,18 @@ const factsWritten: readonly Write[] = [
     },
   ],
   [
+    "a restricted retry leaves the blocked hook available for a later retry",
+    rowAt("made.checkingRetry", { ...prepared, startup: blocked }),
+    read("restricted"),
+    { state: "made.settled", error: unexpectedState },
+  ],
+  [
+    "a restricted resize leaves no work for a later stop",
+    rowAt("made.observing", { ...prepared, resize: standard }),
+    read("restricted"),
+    { state: "made.failed", resize: undefined, error: unexpectedState },
+  ],
+  [
     "a retry consumes permission in the write that leases the hook",
     rowAt("made.checkingRetry", { ...prepared, startup: blocked }),
     read("running"),
