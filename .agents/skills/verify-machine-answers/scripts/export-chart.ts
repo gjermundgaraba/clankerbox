@@ -30,6 +30,7 @@ const wishes: readonly Wish[] = ["running", "stopped"];
 const kinds = [
   "make",
   "start",
+  "startup",
   "stop",
   "remove",
 ] as const satisfies ReadonlyArray<OperationOn<"machine">["kind"]>;
@@ -53,6 +54,7 @@ const failedLeaves = machineChart.leaves.filter((leaf) =>
 const events: ReadonlyArray<readonly [string, MachineEvent]> = [
   ["ask:running", { type: "ask", desired: "running" }],
   ["ask:stopped", { type: "ask", desired: "stopped" }],
+  ["retry", { type: "retry" }],
   ["delete", { type: "delete" }],
   ...(["running", "stopped", "missing", "unknown"] as const).map(
     (seen) =>
@@ -98,43 +100,79 @@ const bool = (value: boolean) => (value ? "TRUE" : "FALSE");
 
 const flag = (value: boolean) => (value ? "1" : "0");
 
-const entry = (
+const pending = { remaining: ["initialize"] } as const;
+const blocked = { ...pending, reason: { _tag: "unconfirmed" } } as const;
+
+const cursor = (startup: MachineRow["startup"]) => {
+  if (startup === undefined) {
+    return "none";
+  }
+
+  return startup.reason === undefined ? "pending" : "blocked";
+};
+
+const entriesFor = (
   state: Leaf,
   wish: Wish,
   prepared: boolean,
   failed: boolean,
   name: string,
   event: MachineEvent
-): string | undefined => {
+): readonly string[] => {
   const row: MachineRow = {
     ...facts({ desired: wish, prepared, error: failed ? error : undefined }),
     state,
   };
 
+  const {step} = machineChart.metaOf(state);
+
   const op =
-    machineChart.metaOf(state).step === undefined ? undefined : flight("stop");
+    step === undefined ? undefined : flight(step === "any" ? "stop" : step);
 
-  const { next } = applied(machineChart, row, event, op);
+  const key = `${state}|${desiredOf(row)}|${flag(prepared)}|${flag(failed)}|${name}`;
+  const cursors = step === "startup" ? [pending] : [undefined, pending, blocked];
+  let base: string | undefined;
 
-  const from = [state, desiredOf(row), prepared, failed] as const;
+  return cursors.flatMap((startup) => {
+    const { next } = applied(machineChart, { ...row, startup }, event, op);
 
-  const to =
-    next === "removed"
-      ? (["gone", "deleted", prepared, failed] as const)
-      : ([
-          next.state,
-          desiredOf(next),
-          next.prepared,
-          next.error !== undefined,
-        ] as const);
+    const from = [
+      state,
+      desiredOf(row),
+      prepared,
+      failed,
+      cursor(startup),
+    ] as const;
 
-  if (to.every((value, at) => value === from[at])) {
-    return undefined;
-  }
+    const to =
+      next === "removed"
+        ? (["gone", "deleted", prepared, failed, cursor(startup)] as const)
+        : ([
+            next.state,
+            desiredOf(next),
+            next.prepared,
+            next.error !== undefined,
+            cursor(next.startup),
+          ] as const);
 
-  const key = `${from[0]}|${from[1]}|${flag(prepared)}|${flag(failed)}|${name}`;
+    const value = `${string(to[0])}, ${string(to[1])}, ${bool(to[2])}, ${bool(to[3])}`;
+    const unchanged = to.every((field, at) => field === from[at]);
 
-  return `E(${string(key)}, ${string(to[0])}, ${string(to[1])}, ${bool(to[2])}, ${bool(to[3])})`;
+    if (startup === undefined && to[4] === from[4]) {
+      base = value;
+
+      return unchanged ? [] : [`E(${string(key)}, ${value})`];
+    }
+
+    if (
+      to[4] === from[4] &&
+      (base === value || (base === undefined && unchanged))
+    ) {
+      return [];
+    }
+
+    return [`S(${string(`${key}|${from[4]}`)}, ${value}, ${string(to[4])})`];
+  });
 };
 
 const entries = (): readonly string[] =>
@@ -143,18 +181,9 @@ const entries = (): readonly string[] =>
       (wish) =>
         [false, true].flatMap((prepared) =>
           [false, true].flatMap((failed) =>
-            events.flatMap(([name, event]) => {
-              const written = entry(
-                state,
-                wish,
-                prepared,
-                failed,
-                name,
-                event
-              );
-
-              return written === undefined ? [] : [written];
-            })
+            events.flatMap(([name, event]) =>
+              entriesFor(state, wish, prepared, failed, name, event)
+            )
           )
         )
     )
@@ -173,9 +202,11 @@ const wanted = (kind: OperationOn<"machine">["kind"]) =>
 export const chartModule = (): string => `---------------------------- MODULE Chart ----------------------------
 EXTENDS TLC
 
-E(k, state, desired, prepared, err) ==
+S(k, state, desired, prepared, err, startup) ==
   [k |-> k, v |-> [state |-> state, desired |-> desired, prepared |-> prepared,
-                   err |-> err]]
+                   err |-> err, startup |-> startup]]
+
+E(k, state, desired, prepared, err) == S(k, state, desired, prepared, err, "same")
 
 Entries == {
   ${entries().join(",\n  ")}

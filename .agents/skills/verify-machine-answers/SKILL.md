@@ -7,13 +7,15 @@ description: Model-check, with TLA+ and TLC, that a clankerbox machine request's
 
 ## What it proves
 
-**Property.** When the server records success for a create, start, stop
-or delete, the VM is what that request asked for. Only one command can be
-pending. A competing request gets `Busy`, not a turn in a queue. The client
-reads its own command's saved outcome even after another command has finished.
-A failed create leaves no VM
-behind, however late an old delivery arrives. An operation runs once, however
-often it is delivered. Every request gets an answer. All of that holds with the
+**Property.** When the server records success for a create, start, retry,
+stop or delete, the VM is what that request asked for. A running VM need
+not have passed project startup. Only a successful hook report advances
+startup. A failed or lost report blocks that hook until an explicit retry.
+Only one command can be pending. A competing request gets `Busy`, not a turn
+in a queue. The client reads its own command's saved outcome even after another
+command has finished. A failed create leaves no VM behind, however late an old
+delivery arrives. An operation runs at most once, however often it is
+delivered. Every request gets an answer. All of that holds with the
 control plane killed at any moment, the host restarted, the link cut, and
 deliveries lost, repeated or late, given the bounds below. On a runtime that
 stops a VM unasked, or lands a make after its undo looked for it, the recheck
@@ -22,7 +24,8 @@ late VM, by the tombstone its delete left.
 
 **Harm.** A user or agent told that a machine is stopped while it runs (or the
 reverse) acts on a lie. A create that a crash left half done must neither leak
-a VM nor run its scripts twice.
+a VM nor run its scripts twice. A retry must not authorize a second attempt
+after a crash or run a command with missing inputs.
 
 **Why tests can't settle it.** The row, the operation and the VM live in three
 places and change at different moments. A control plane can die between
@@ -41,7 +44,7 @@ it first. The export also gives the model the chart's words it reads by name:
 `Resting`, the phases a wait ends on; `FailedCreate`, the leaves of a failed
 create; and `Undone`. A rename of one fails `vp check` on `export-chart.ts`.
 
-TLC checks these invariants on every reachable state:
+TLC checks these invariants and properties within the bounds below:
 
 | Invariant            | In plain words                                                                                       |
 | -------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -51,16 +54,19 @@ TLC checks these invariants on every reachable state:
 | `RestConfirmed` | A settled machine entered rest on a host read, never a step report alone |
 | `NoOrphan`           | A failed create once undone, and a deleted machine, leave no VM but one that landed late             |
 | `Tombstoned`         | Once the row went or rests undone after the create, the host keeps a tombstone of its instance, across restarts |
-| `OnceOnly`           | Each operation runs once, however often it is delivered                                              |
+| `OnceOnly`           | Each operation runs at most once, however often it is delivered                                              |
 | `FailedSays`         | A row resting `failed` carries its error                                                             |
 | `OpIsState`          | An operation is in flight exactly while the row's leaf has a step                                    |
-| `AllAnswered`        | (temporal, in `MachineAnswers.cfg` and `Drifting.cfg`) every request is answered, given fair scheduling |
+| `OnePass` | In both startup configs, each command leases the selected hook at most once. No lease without a pending command and no pending hook at rest on a made machine. |
+| `Checkpoint` | In both startup configs, a fresh prepared running read leases the hook. Only its successful report clears the cursor. Failure or loss blocks it. Either way, read again before answering. |
+| `FirstDelivery` | In `Startup.cfg`, a resend after losing inputs carries a refusal. The first delivery accepted for that ID wins, even after collection. A refusal never launches the hook. |
+| `AllAnswered`        | (temporal, in `MachineAnswers.cfg`, both startup configs and `Drifting.cfg`) every request is answered, given fair scheduling |
 | `EventuallyNoOrphan` | (temporal, in `Drifting.cfg`) a VM whose row went or rests undone is deleted, by the runtime's sweep |
 | `RunsWhenWanted`     | (temporal, in `Drifting.cfg`) a machine wanted running runs, unless its row rests `lost`, or `failed` once a runtime call failed or its VM stopped by itself, which waits for a request to start it |
 
-Only `Drifting.cfg` sets `Drifts` and `LandsLate`. Elsewhere no VM drifts or
-lands late, so `RestTrue` and `NoOrphan` keep their whole strength there. Under
-`Drifting.cfg`, `AnswerTrue` excuses two answers, and only these, as the result
+Only `Drifting.cfg` and `RetryDrift.cfg` set `Drifts`, and only the first sets
+`LandsLate`. Elsewhere `RestTrue` and `NoOrphan` keep their whole strength.
+`AnswerTrue` excuses two answers, and only these, as the result
 is recorded from the row's phase and neither fault is in the row yet: an answer that
 the machine runs, to a request made before its VM drifted stopped, given before
 a read that saw the drift was decided; and an answer that the machine is gone,
@@ -71,7 +77,7 @@ VM, `late` is `LateSwept` and excuses nothing more.
 
 ```sh
 .agents/skills/verify-machine-answers/scripts/check.sh --quick   # two clients, about 1 min
-.agents/skills/verify-machine-answers/scripts/check.sh           # and every fault, and Drifting.cfg, about 10 min
+.agents/skills/verify-machine-answers/scripts/check.sh           # all six configs
 vpx .agents/skills/verify-machine-answers/scripts/breaks.ts      # every break below, or those named
 ```
 
@@ -88,9 +94,9 @@ the directory. Any other result keeps it and prints the paths of `tlc.out`, the
 full output, and of `trace.json`, the counterexample, when there is one; delete
 it once you have read them.
 
-Exit 0 is a pass, 12 a violated invariant, 13 a violated temporal property,
-which `tlc.out` names, and 11 a deadlock: a row no action can move. Anything
-else means the model or the tools are broken.
+Exit 0 is a pass, 12 a violated invariant, 13 a violated action or temporal
+property, which `tlc.out` names, and 11 a deadlock: a row no action can move.
+Anything else means the model or the tools are broken.
 
 ## Reading a trace
 
@@ -112,14 +118,28 @@ A pass covers this scope, and only it:
   say it prepared the machine, as a copy's does, so the row rests with no start;
   `CanSend` checks whether its inputs are still available.
 - **The table holds what the model holds of a row**: its leaf, wish, `prepared`
-  and whether it has an error, and a make's report that it prepared the
-  machine. A key it lacks is an event the chart leaves unhandled. `resize`,
+  and whether it has an error, one hook pending, blocked or complete, and
+  a make's report that it prepared the machine. An `S` entry overrides the
+  ordinary `E` entry for one cursor. Without either the row stays unchanged. `resize`,
   `ran`, a report's `fallback` and the rest of what a report
   tells rest on `machine-chart.test.ts`.
 - **`MachineAnswers.cfg`**: one client beside the creator, with one of each
   fault: a step or read that fails, a control plane crash, a partition, a host
   restart and a lost delivery, and nine operations. Every invariant and
   `AllAnswered` hold over every reachable state. A run takes about 5 minutes.
+- **`Startup.cfg`**: a prepared clone with one selected initializer and one
+  competing retry. Two step or read faults, one control plane crash, one host
+  restart, five operations. A read fault may briefly report a running VM missing:
+  the next read can see it running again, without authorizing another launch.
+  Delivery may be delayed or repeated. No partition, dropped delivery or drift.
+  A crash can lose the command's environment, not the pinned clone source.
+  A retry has its own inputs. `startup` and `inputsLost` distinguish executable
+  work and refusal on the wire under the **same** ID, boot and sequence. Both
+  may be in flight at once. All blocking reasons collapse to one state.
+- **`RetryDrift.cfg`**: the same prepared clone and initializer with two retry
+  callers, one step or read fault, one unasked stop and four operations.
+  No crashes or restarts, partitions or dropped deliveries. The other four
+  configs select no startup hooks.
 - **`TwoClients.cfg`**: two clients beside the creator, with a crash and a
   partition and no other fault, and seven operations. Every invariant holds over
   every reachable state. A run takes about 1 minute. `AllAnswered` is not
@@ -187,12 +207,12 @@ A pass says nothing of these, which rest on tests or on nothing:
 - **No clock.** The two minutes a wait reads on before `Unavailable`, a command's seven days, a failed
   row's day and a tombstone's day are out: the model's faults end,
   and its fairness answers every request.
-- **Drift and a late make only on `Drifting.cfg`,** without a crash, a
-  partition or a lost delivery, and each at most once.
+- **No crash, partition or lost delivery alongside drift or late make.**
+  Each happens at most once.
 - **The host's own rules beyond the fence:** the RAM budget, guest preparation and
-  what a runtime does to a VM inside a step. `OnceOnly` counts operations,
-  not hooks. Tests cover a fresh VM operation after a lost report: it must
-  not repeat the hook that an earlier operation may have run.
+  what a runtime does to a VM inside a step. `OnceOnly` counts launches per
+  operation, not effects of user scripts. Tests cover the concrete refusal
+  reason, hook order, selection changes across boots and the host's lock.
 
 ## Coverage and sync
 
@@ -203,11 +223,11 @@ Each model part stands for this code:
 | `Row`, `To`, `Chart.tla`         | `apps/server/src/chart.ts` `applied`; `machine-chart.ts`, the whole chart  |
 | `Phase`, `IsStep`                | `machine-chart.ts` `machineChart.phaseOf`, a leaf's `step`                 |
 | `Wants`                          | `machine-chart.ts` `wants`, for a cut and for a failure                    |
-| `Decide`                         | `machine-chart.ts` `read`; `machines.ts` `looking`; `store.advance`        |
+| `Decide`                         | `machine-chart.ts` `read`; `machines.ts` `looking`; `chart.ts` `advancing` discards a read if the leaf changed before the write |
 | `Create`                         | `apps/server/src/machines.ts` `plan`, `store.submit`, `store.acceptBuild`                |
-| `Request`                        | `machine-chart.ts` `ask`, `delete`; `commands.ts` `commandOn`; `store.submit` |
+| `Request`                        | `machine-chart.ts` `ask`, `retry`, `delete`; `commands.ts` `commandOn`; `store.submit` |
 | `Read`                           | `machine-view.ts` `stateOf`                                                |
-| `Send`, `Cut`                    | `apps/server/src/operations.ts` `poll`                                     |
+| `Send`, `Cut`, `Delivery` | `apps/server/src/operations.ts` `poll`, `steps.ts` `machineStep` |
 | `Collect`                        | `machine-chart.ts` `reported`, `lost`; `machines.ts` `following`; `operations.ts` `poll`, `collect`; `store.advance` |
 | `Deliver`, `Repeat`, `Lose`      | `apps/host/src/operations.ts` `run`, its boot and sequence fence           |
 | `HostStep`, `HostFail`           | `apps/host/src/operations.ts` `perform`, and `made` for a make, which may report it prepared |
@@ -257,6 +277,10 @@ change.
 | `skip-undo`: a failed make skips undoing and rests undone                      | chart | `MachineAnswers.cfg` | `Tombstoned`         |
 | `silent-failure`: failing a step records no error                              | chart | `MachineAnswers.cfg` | `FailedSays`         |
 | `report-enters-step`: a report enters a leaf with a step                       | chart | `TwoClients.cfg`     | `OpIsState`          |
+| `replay-startup`: observing a failed hook leases it again | chart | `Startup.cfg` | `OnePass` |
+| `lost-startup-succeeds`: a lost hook report clears the cursor | chart | `Startup.cfg` | `Checkpoint` |
+| `stale-retry`: a running read from before the retry leases the hook | model | `Startup.cfg` | `Checkpoint` |
+| `late-original-wins`: a late runnable delivery replaces an accepted refusal | model | `Startup.cfg` | `FirstDelivery` |
 | `no-fence`: the host accepts any delivery, with no sequence or boot fence      | model | `TwoClients.cfg`     | `OnceOnly`           |
 | `answers-unrested`: a client answers without waiting for rest                  | model | `TwoClients.cfg`     | `AnswerTrue`         |
 | `allow-overlap`: accept a second request while a command is pending | model | `TwoClients.cfg` | `OneCommand` |
@@ -284,14 +308,13 @@ and has it never see the VM.
 One break passes on purpose, and `breaks.ts` fails if it stops passing.
 
 `stop-keeps-prepared` leaves `prepared` set across a stop. It broke nothing here,
-as `ask` clears it for a start in the write that records the request, and the
-model's VM changes only under a step.
+as the stopped read that leases a wake clears it before the start, and the
+VM in that config changes only under a step.
 
-The chart has no generation. A write decides from the row as it stands, a request
-leaves rest in that write, and a VM changes only under an operation, so a read
-from before a request is still true of the VM when it is decided. No invariant
-needed more. A drift is the one change outside an operation, and `RestTrue`
-excuses it only until a read taken after it is decided.
+The chart has no generation. `Read` saves the leaf with the observation.
+A request takes the row out of rest, so `Decide` cannot use a resting read to
+answer that request. `RestTrue` excuses a drift only until a read taken after
+it is decided.
 
 Repeat this kind of break whenever you add an invariant. A check you haven't
 seen fail proves nothing.

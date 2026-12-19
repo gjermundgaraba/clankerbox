@@ -10,7 +10,7 @@ model=$scripts/../model
 vpx "$scripts/export-chart.ts"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/verify-machine-answers.XXXXXX")
-cp "$model/Chart.tla" "$model/MachineAnswers.tla" "$model/MachineAnswers.cfg" "$model/TwoClients.cfg" "$model/ThreeClients.cfg" "$model/Drifting.cfg" "$work/"
+cp "$model/"*.tla "$model/"*.cfg "$work/"
 
 status=0
 check() {
@@ -24,14 +24,11 @@ check() {
 }
 
 check TwoClients.cfg
-if [ "$status" -eq 0 ] && [ "${1:-}" != --quick ]; then
-  check MachineAnswers.cfg
-fi
-if [ "$status" -eq 0 ] && [ "${1:-}" != --quick ]; then
-  check ThreeClients.cfg
-fi
-if [ "$status" -eq 0 ] && [ "${1:-}" != --quick ]; then
-  check Drifting.cfg
+if [ "${1:-}" != --quick ]; then
+  for config in Startup.cfg RetryDrift.cfg MachineAnswers.cfg ThreeClients.cfg Drifting.cfg; do
+    [ "$status" -eq 0 ] || break
+    check "$config"
+  done
 fi
 if [ "$status" -eq 0 ]; then
   rm -rf "$work"

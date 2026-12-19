@@ -12,7 +12,11 @@ import path from "node:path";
 
 interface Break {
   readonly name: string;
-  readonly config: "TwoClients.cfg" | "MachineAnswers.cfg" | "Drifting.cfg";
+  readonly config:
+    | "TwoClients.cfg"
+    | "MachineAnswers.cfg"
+    | "Drifting.cfg"
+    | "Startup.cfg";
   readonly file: string;
   readonly edits: ReadonlyArray<readonly [find: string, put: string]>;
   readonly violated: string;
@@ -35,6 +39,7 @@ const copied = [
   `${skill}/model/MachineAnswers.cfg`,
   `${skill}/model/TwoClients.cfg`,
   `${skill}/model/Drifting.cfg`,
+  `${skill}/model/Startup.cfg`,
   `${skill}/scripts/export-chart.ts`,
 ];
 
@@ -45,12 +50,11 @@ const breaks: readonly Break[] = [
     file: chart,
     edits: [
       [
-        `  ask: (args: On<"ask">) =>
-    ({
-      target: "#machine.made.observing",
-      context: asked(args),
-    }) as const,`,
-        `  ask: (args: On<"ask">) => ({ context: asked(args) }),`,
+        `      target:
+        event.desired === "running"
+          ? "#machine.made.checkingStart"
+          : "#machine.made.observing",`,
+        "",
       ],
     ],
     violated: "RestTrue",
@@ -133,12 +137,12 @@ const breaks: readonly Break[] = [
     file: chart,
     edits: [
       [
-        `  if (seen === "unknown") {
-    return;
-  }`,
-        `  if (seen === "unknown") {
-    return { target: "#machine.made.settled" } as const;
-  }`,
+        `    if (seen === "unknown") {
+      return;
+    }`,
+        `    if (seen === "unknown") {
+      return { target: "#machine.made.settled" } as const;
+    }`,
       ],
     ],
     violated: "RestConfirmed",
@@ -172,6 +176,50 @@ const breaks: readonly Break[] = [
       ],
     ],
     violated: "nothing",
+  },
+  {
+    name: "replay-startup",
+    config: "Startup.cfg",
+    file: chart,
+    edits: [
+      [
+        `from === "observing" && startup.reason === undefined`,
+        `from === "observing"`,
+      ],
+    ],
+    violated: "OnePass",
+  },
+  {
+    name: "lost-startup-succeeds",
+    config: "Startup.cfg",
+    file: chart,
+    edits: [
+      [
+        `if (event.type === "reported" && event.status === "done") {`,
+        `if (event.type === "lost" || event.status === "done") {`,
+      ],
+    ],
+    violated: "Checkpoint",
+  },
+  {
+    name: "stale-retry",
+    config: "Startup.cfg",
+    file: answers,
+    edits: [[`IF read.state = row.state THEN "read:"`, `IF TRUE THEN "read:"`]],
+    violated: "Checkpoint",
+  },
+  {
+    name: "late-original-wins",
+    config: "Startup.cfg",
+    file: answers,
+    edits: [
+      [
+        `IF m.boot = hostBoot /\\ m.id > highestSeqThisBoot`,
+        `IF m.boot = hostBoot /\\ (m.id > highestSeqThisBoot
+              \\/ (m.kind = "startup" /\\ m.id = hostOperation.id /\\ hostOperation.kind = "inputsLost"))`,
+      ],
+    ],
+    violated: "FirstDelivery",
   },
   {
     name: "no-fence",
@@ -311,10 +359,9 @@ const breaks: readonly Break[] = [
     file: answers,
     edits: [
       [
-        `/\\ \\E v \\in (IF hostReachable THEN {vm} ELSE {"unknown"})`,
-        `/\\ \\E v \\in (IF hostReachable
-               THEN {IF Phase(row) = "settled" THEN row.desired ELSE vm}
-               ELSE {"unknown"})`,
+        `read' = [state |-> row.state, seen |-> v]`,
+        `read' = [state |-> row.state,
+                  seen |-> IF Phase(row) = "settled" THEN row.desired ELSE v]`,
       ],
     ],
     violated: "RunsWhenWanted",
@@ -325,15 +372,9 @@ const breaks: readonly Break[] = [
     file: chart,
     edits: [
       [
-        `  ask: (args: On<"ask">) =>
-    ({
-      target: "#machine.made.observing",
-      context: asked(args),
-    }) as const,`,
-        `  ask: (args: On<"ask">) =>
-    args.event.desired === args.context.desired
-      ? {}
-      : { target: "#machine.made.observing", context: asked(args) },`,
+        `  ask: ({ event }: On<"ask">) =>`,
+        `  ask: ({ context, event }: On<"ask">) =>
+    event.desired === context.desired ? {} :`,
       ],
     ],
     violated: "AnswerTrue",
@@ -344,12 +385,12 @@ const breaks: readonly Break[] = [
     file: chart,
     edits: [
       [
-        `  if (what === "stopped") {
-    return {
-      target: "#machine.made.failed",`,
-        `  if (what === "stopped") {
-    return {
-      target: "#machine.made.settled",`,
+        `        target: "#machine.made.failed",
+        context: {
+          unasked:`,
+        `        target: "#machine.made.settled",
+        context: {
+          unasked:`,
       ],
     ],
     violated: "RestTrue",
@@ -377,7 +418,7 @@ const verdicts = new Map<number | null, string>([
 
 const verdictOf = (status: number | null, output: string) => {
   const violated =
-    /(?:Invariant|Temporal property) (?<name>\w+) (?:is|was) violated/u.exec(
+    /(?:Invariant|Temporal property|Action property) (?<name>\w+) (?:is|was) violated/u.exec(
       output
     )?.groups;
 
