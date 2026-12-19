@@ -76,14 +76,15 @@ export const web: SnapshotRequest = {
 
 export const request = { snapshot: web.name, ...standard };
 
-export const leaveHook = (file: string, action: string) =>
+export const leaveHook = (file: string, action: string, expected = "private") =>
   ({
     argv: [
       "/bin/sh",
       "-ec",
-      'if [ -n "$CBX_LEAVE" ]; then echo "$0:env"; else echo "$0:"; fi >>"$1"',
+      'case "$CBX_LEAVE" in "") echo "$0:";; "$2") echo "$0:env";; *) echo "$0:wrong";; esac >>"$1"',
       action,
       file,
+      expected,
     ],
     timeoutSeconds: 30,
   }) as const;

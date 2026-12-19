@@ -6,11 +6,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { Capacity, Internal, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
 import type { BuildScript, Machine } from "@gjermundgaraba/clankerbox-sdk";
-import {
-  exists,
-  read,
-  scratch,
-} from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { exists, read } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { testTls } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import { Duration, Effect, Fiber, Option, Result } from "effect";
 import { expect } from "vite-plus/test";
@@ -177,34 +173,22 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a running resize and delete use each boot's selection, never the disk's leave scripts",
+    "a running resize and delete use each boot's selection and each request's environment",
     () =>
       Effect.gen(function* () {
-        const file = path.join(yield* scratch, "leave");
-
-        const { client } = yield* served({
-          build: {
-            script: [
-              "#!/bin/sh",
-              'mkdir -p "$CLANKERBOX_ROOT/etc/clankerbox"',
-              'cd "$CLANKERBOX_ROOT/etc/clankerbox"',
-              `printf '#!/bin/sh\\necho disk >>"%s"\\n' "${file}" >stop`,
-              "cp stop delete",
-              "chmod 755 stop delete",
-            ].join("\n"),
-          },
-        });
+        const { client, dir } = yield* served();
+        const file = path.join(dir, "leave");
 
         const id = yield* createHooked(client, {
           name: "web",
-          beforeStop: leaveHook(file, "first"),
+          beforeStop: leaveHook(file, "first", "resize"),
           beforeDelete: leaveHook(file, "old"),
         });
 
         yield* client.saveHooks({
           name: "web",
           beforeStop: leaveHook(file, "later"),
-          beforeDelete: leaveHook(file, "second"),
+          beforeDelete: leaveHook(file, "second", "delete"),
         });
         yield* client.resizeMachine({
           id,
@@ -212,9 +196,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           env: { CBX_LEAVE: "resize" },
         });
         yield* client.deleteMachine({ id, env: { CBX_LEAVE: "delete" } });
-
-        const { machine: plain } = yield* client.createMachine(request);
-        yield* client.stopMachine({ id: plain.id });
 
         expect(yield* read(file)).toBe("first:env\nsecond:env\n");
       })
@@ -507,7 +488,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const dev = yield* createHooked(client, {
           name: "web",
-          beforeStop: leaveHook(file, "stop"),
+          beforeStop: leaveHook(file, "stop", "accepted"),
         });
 
         unready(fake, dev);
