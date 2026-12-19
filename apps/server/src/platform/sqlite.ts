@@ -1336,7 +1336,7 @@ export const open = (
         return yield* Effect.fromResult(result);
       }),
       renewHold: Effect.fn("Store.renewHold")(function* ({ id, holdId }) {
-        const updated = yield* transaction(db, "renew hold", () => {
+        const updated = yield* sql("renew hold", () => {
           const now = clock.currentTimeMillisUnsafe();
 
           return extendHold.run(now + holdLifetime, holdId, id, now);

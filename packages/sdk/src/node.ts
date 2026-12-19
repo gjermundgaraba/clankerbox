@@ -136,13 +136,14 @@ export const session = Effect.fn("Client.session")(function* (
 ) {
   const transport = yield* Layer.build(http);
 
-  const client = yield* Effect.provideContext(
-    Client.make(connection),
-    transport
-  ).pipe(Effect.mapError((error) => located(error, { action: "session", id })));
+  const client = yield* Effect.cached(
+    Effect.provideContext(Client.make(connection), transport).pipe(
+      Effect.mapError((error) => located(error, { action: "holdMachine", id }))
+    )
+  );
 
   return yield* connected(
     Effect.provideContext(openSession(connection, id), transport),
-    reserve(client, id, true)
+    Effect.flatMap(client, (api) => reserve(api, id, true))
   );
 });
