@@ -306,7 +306,7 @@ clankerbox snapshot delete web
 
 Concurrent builds of one name share an operation when they resolve to the same source and request the same resources, scripts, environment and effective deadlines. Different inputs conflict. After publication or failure a fresh request starts a new build. If a build fails with `Capacity`, free up room and use a new request ID. The original ID still identifies the failed build.
 
-**If you lose the reply**, use `clankerbox operation lookup REQUEST_ID --json`. Before sending, `snapshot build`, `create`, `start`, `stop`, `resize` and `delete` print a fresh request ID to stderr unless you supply one with `--request-id`. Use a unique, non-secret ID. Each request gets its own receipt even when builds share an operation. The receipt identifies the original operation for seven days after it finishes. A missing receipt is not proof that nothing ran. Don't resubmit to find out.
+**If you lose the reply**, use `clankerbox operation lookup REQUEST_ID --json`. Before sending, `snapshot build`, `create`, `start`, `retry`, `stop`, `resize` and `delete` print a fresh request ID to stderr unless you supply one with `--request-id`. Use a unique, non-secret ID. Each request gets its own receipt even when builds share an operation. The receipt identifies the original operation for seven days after it finishes. A missing receipt is not proof that nothing ran. Don't resubmit to find out.
 
 For a build, `operation get` and `operation lookup` show the latest known step, the failed step and reason on failure, and outstanding cleanup separately. A timeout or disconnect ends only your wait. If the host loses the report of a script that may have run, check its effects before starting another build.
 
@@ -318,11 +318,12 @@ Publication is success. Cleanup can take longer and a builder can still cost mon
 
 ### Named machine hooks
 
-Only `beforeStop` and `beforeDelete` run from named sets. The other commands are saved for now. [Startup on the disk](#writing-a-build-script) still works.
-
 Choose hooks independently of the snapshot. For example, two machines cloned from `web` can use different services. Save the following as `api.yaml`:
 
 ```yaml
+initialize: { argv: [/usr/local/bin/init-workspace], timeoutSeconds: 90 }
+start: { argv: [/usr/local/bin/start-api], timeoutSeconds: 30 }
+ready: { argv: [/usr/local/bin/check-api], timeoutSeconds: 30 }
 beforeStop: { argv: [/usr/local/bin/flush], timeoutSeconds: 30 }
 beforeDelete: { argv: [/usr/local/bin/unregister], timeoutSeconds: 15 }
 ```
@@ -336,6 +337,49 @@ clankerbox create --snapshot web --cpu 2 --memory-mib 4096 --disk-gib 80 --hooks
 The file name without `.yaml` or `.yml` names the set. Each save replaces it. Omit any of `initialize`, `start`, `ready`, `beforeStop` and `beforeDelete`, or save `{}` to clear them all. Give each command an argument vector and a positive whole number of seconds. **Use only non-secret arguments.** Anyone with management access can read them. No build scripts or environment fields belong here.
 
 Omit `--hooks` for a machine without a set. Otherwise the name stays with the machine, even if you replace or delete the snapshot. The control plane selects the whole set when it commits the first make or a start from stopped. A later edit changes neither that boot’s startup and shutdown commands nor its disk. Starting an already running machine doesn't pick up edits. The next resume does.
+
+#### Startup and repair
+
+On a new machine, ClankerBox runs `initialize`, then `start`, then `ready` as `admin` from that account's home. Omitted commands count as successful. Later boots and resumes begin at `start`. Joining a running machine runs nothing. Put any waiting inside the command's deadline: ClankerBox checks its exit status once, not the service's ongoing health.
+
+**A usable machine need not be ready.** A failed command skips the rest. Create still prints the machine ID and succeeds. Check `startup` in `get --json` or on the operation's machine: `pending` names the current step, `notReady` names the failed hook and reason, and `ready` means startup finished on a running machine. Files, exec, terminals and forwarding remain available even during those commands. Don't use them to enforce isolation.
+
+```sh
+clankerbox get "$id" --json
+clankerbox exec "$id" --user admin -- /usr/local/bin/diagnose
+clankerbox retry "$id" --env TOKEN
+```
+
+Retry continues from the first unsuccessful command on that boot. If only `ready` failed, it won't restart services. A launcher exit status doesn't prove the script ran. After a timeout or an unconfirmed result, check for partial work or surviving processes before retrying. Make each command safe to repeat. Retry never wakes a machine.
+
+A failed `initialize` blocks startup even after a reboot. Fix the disk and retry, or save a corrected initializer and stop/start to select it before retrying. Removing it doesn't clear the failure: restore the command and select it on a new boot. After successful initialization, editing the set cannot trigger it again.
+
+Pass `--env NAME` once per variable to create, start, resize or retry. A running resize uses the same input for the old boot's cleanup and the new boot's startup. If the control plane loses supplied values before the host accepts a startup command, that command won't run with missing inputs. Retry with fresh values. `CLANKERMUX_SOCKET` is reserved on these four requests, including a resize while stopped.
+
+**Migrating from disk startup:** ClankerBox no longer runs `/etc/clankerbox/start`, even without a hook set. Select the set when creating the machine. Move service startup to its `start` command, adjust permissions and use `sudo` for work that needs root.
+
+#### Starting a service
+
+Before `start`, the guest checks or starts the bundled Clankermux supervisor for `admin`. All three commands receive its socket path. A `ready` check can run without a supervisor. A resume may keep live processes, so have the script look for its service before launching another. For example, with `jq` installed:
+
+```sh
+#!/bin/sh -e
+mux=/var/lib/clankerbox/clankermux
+sessions=$("$mux" --json list)
+case $(printf '%s' "$sessions" | jq -r '
+  [.[] | select(.label == "project-api" and (.status == "running" or .status == "draining"))]
+  | if length == 0 then "start"
+    elif length == 1 and .[0].status == "running" and .[0].pid then "reuse"
+    else "ambiguous" end') in
+  start) exec "$mux" create --label project-api --cwd /srv -- /srv/api ;;
+  reuse) exit 0 ;;
+  *) exit 1 ;;
+esac
+```
+
+Run the service in the foreground inside the PTY. Let `ready` check its endpoint. Labels aren't unique and a restored screen isn't a live process. This is a native labelled terminal, not an SDK run command: inspect by UUID and end it with the native CLI's `end -s UUID`. Keep secrets out of terminal output, which persists.
+
+#### Shutdown
 
 For a running machine, the host closes sessions and tries the selected command as root in the verified guest:
 
@@ -430,10 +474,7 @@ Before running build scripts, clankerbox prepares the guest as root:
 - on Tart, whose bases ship `admin`, it sets the clock and resolvers after verification on each boot (see Run a host);
 - it gives `admin` passwordless `sudo`.
 
-A script that needs root uses `sudo`. It may:
-
-- write `/etc/clankerbox/start`, run as root on creation and start, even if the machine already runs. Make it idempotent, daemonize what it launches and exit 0 once it's up;
-- write `/etc/clankerbox/new-identity`, run when a clone gets its new identity, to reset per-machine state of its own.
+A script that needs root uses `sudo`. To reset private disk state on each new clone, install `/etc/clankerbox/new-identity`. This runs as root during mandatory preparation, before access, with a 60-second limit and no caller inputs. Failure undoes the create. Use [named hooks](#named-machine-hooks) instead for project setup and services that you want to diagnose on a running machine.
 
 Keep credentials out of the disk: every machine and child snapshot gets a copy.
 
@@ -589,8 +630,8 @@ program.pipe(
 - `readFile` and `writeFile` take whole files in memory. For larger files, pass a byte stream to `NodeClient.upload(session, { path, user, source })` or consume the stream from `NodeClient.download(session, { path, user })`. A failed source never replaces the destination. Consume a download to the end to confirm success. Stopping early cancels that transfer, not the session.
 - `NodeClient.exec(session, options)` accepts an optional byte stream as `stdin`. It waits for each output callback to finish before consuming more. Keep the callbacks interruptible. `timeoutSeconds` includes output draining. The SDK allows another 30 s for cleanup and the reply, then interrupts the operation even if an output callback is stalled.
 - The result is `Exited` with `code`, `Signaled` with `signal`, `TimedOut` with `confirmed`, or `NotStarted` with `reason`. If you get `OperationInterrupted` instead, the outcome is unknown. Do not retry blindly.
-- Pass `env: { TOKEN: token }` to `createSnapshot`, `stopMachine`, `resizeMachine` or `deleteMachine`. It belongs to that operation alone.
-- To [configure hooks](#named-machine-hooks), use `client.saveHooks({ name: "api", beforeStop: { argv: ["flush"], timeoutSeconds: 30 } })` and `client.getHooks({ id: "api" })`. Pass `hooks: "api"` to `client.createMachine`. The SDK rejects unknown create fields, including `hook` and unrelated metadata, before sending the request. Machine reads show the name, not the commands.
+- Pass `env: { TOKEN: token }` to `createSnapshot`, `createMachine`, `startMachine`, `retryMachine`, `stopMachine`, `resizeMachine` or `deleteMachine`. It belongs to that operation alone.
+- To [configure hooks](#named-machine-hooks), use `client.saveHooks({ name: "api", beforeStop: { argv: ["flush"], timeoutSeconds: 30 } })` and `client.getHooks({ id: "api" })`. Pass `hooks: "api"` to `client.createMachine`. The SDK rejects unknown create fields, including `hook` and unrelated metadata, before sending the request. Machine reads show the name, not the commands. Check `machine.startup?._tag` separately from VM state. After diagnosing `notReady`, call `client.retryMachine({ id })`.
 - `client.listMachines()` lists every machine and takes `{ labels }` to filter by labels.
 
 ### Connect to a guest port

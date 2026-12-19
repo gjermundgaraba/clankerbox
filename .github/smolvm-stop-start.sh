@@ -77,11 +77,49 @@ cat > "$dir/build.sh" <<'SCRIPT'
 test "$(id -un)" = admin
 test "$PWD" = "$HOME"
 echo built > stage
+cat > api <<'PERL'
+use IO::Socket::INET;
+my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 8000, Listen => 1, ReuseAddr => 1) or die $!;
+while (my $client = $server->accept) {
+  while (<$client>) { last if /^\r?$/ }
+  print $client "HTTP/1.0 200 OK\r\n\r\napi-$$\n";
+  close $client;
+}
+PERL
+cat > start <<'PERL'
+use JSON::PP;
+my $mux = '/var/lib/clankerbox/clankermux';
+my $list = qx{$mux --json list};
+die if $?;
+my @live = grep { $_->{label} eq 'project-api' && $_->{status} =~ /^(running|draining)$/ } @{decode_json($list)};
+if (!@live) {
+  my $id = qx{$mux create --label project-api --cwd /home/admin -- perl api};
+  die if $?;
+  open my $file, '>', 'session' or die;
+  print $file $id;
+} else {
+  die unless @live == 1 && $live[0]->{status} eq 'running' && $live[0]->{pid};
+}
+exit 23 unless -e 'repaired';
+PERL
+cat > ready <<'PERL'
+use IO::Socket::INET;
+my $client;
+until ($client = IO::Socket::INET->new(PeerAddr => '127.0.0.1:8000')) { sleep 1 }
+print $client "GET / HTTP/1.0\r\n\r\n";
+my @lines = <$client>;
+die unless $lines[-1] =~ /^api-(\d+)$/;
+open my $file, '>', 'healthy' or die;
+print $file $1;
+PERL
 SCRIPT
 cat > "$dir/finish.sh" <<'SCRIPT'
 test "$(cat stage)" = built && echo finished > stage
 SCRIPT
 cat > "$dir/flush.yaml" <<'YAML'
+initialize: {argv: [/bin/sh, -ec, 'test "$(id -un)" = admin && test "$PWD" = /home/admin && mkdir initialized'], timeoutSeconds: 30}
+start: {argv: [perl, start], timeoutSeconds: 30}
+ready: {argv: [perl, ready], timeoutSeconds: 30}
 beforeStop: {argv: [/bin/sh, -c, 'echo stopped >> /home/admin/stage; sync'], timeoutSeconds: 30}
 YAML
 cb hooks save "$dir/flush.yaml"
@@ -104,8 +142,16 @@ wait_until_reclaimed() {
 
 cb snapshot build "$dir/web.yaml"
 original=$(native_copy)
-create() { cb create --snapshot web --hooks flush --cpu 2 --memory-mib 2048 --disk-gib 20 --json | jq -er .id; }
-first=$(create)
+create() { cb create --snapshot web "$@" --cpu 2 --memory-mib 2048 --disk-gib 20 --json | jq -er .id; }
+first=$(create --hooks flush)
+cb get "$first" --json | jq -e '.startup == {"_tag":"notReady", "hook":"start", "reason":{"_tag":"exit", "status":23}}'
+session=$(cb exec "$first" -- cat /home/admin/session)
+api_pid=$(cb terminal inspect "$first" "$session" --user admin | jq -er .pid)
+cb exec "$first" --user admin -- touch /home/admin/repaired
+cb retry "$first" --json | jq -e '.startup._tag == "ready"'
+test "$(cb exec "$first" -- cat /home/admin/session)" = "$session"
+test "$(cb exec "$first" -- cat /home/admin/healthy)" = "$api_pid"
+echo "Retry reused admin terminal $session and its HTTP service (PID $api_pid)"
 cb exec "$first" -- sh -c 'echo root-marker > /root/marker && mkdir -p /workspace && echo workspace-marker > /workspace/marker && sync'
 cb stop "$first"
 cb get "$first" --json | jq -e '.state == "stopped"'
@@ -124,7 +170,7 @@ stop "$server"
 start_server
 wait_until_host_listed_up
 
-cb start "$first"
+cb start "$first" --json | jq -e '.startup._tag == "ready"'
 test "$(cb exec "$first" -- cat /home/admin/stage)" = "$(printf 'finished\nstopped')"
 test "$(cb exec "$first" -- cat /root/marker /workspace/marker)" = "$(printf 'root-marker\nworkspace-marker')"
 stop "$host"
