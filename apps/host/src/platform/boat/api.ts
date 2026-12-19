@@ -32,6 +32,27 @@ export const Sandbox = Schema.Struct({
 
 export type Sandbox = typeof Sandbox.Type;
 
+export const isType = Schema.is(BoatType);
+
+export const sandboxType = (sandbox: Sandbox | undefined) =>
+  sandbox !== undefined && isType(sandbox.type) ? sandbox.type : undefined;
+
+export const checkType = (
+  sandbox: Sandbox | undefined,
+  requested?: BoatType
+) => {
+  const type = sandboxType(sandbox);
+
+  return requested !== undefined && type !== undefined && type !== requested
+    ? Effect.fail(
+        new Unreadable({
+          reason: "sizeMismatch",
+          message: `got ${type}, requested ${requested}`,
+        })
+      )
+    : Effect.void;
+};
+
 /**
  * `cancelled`, `error` and `expired` as https://docs.boat.dev/openapi/boat-v1.yaml's
  * `Sandbox.state` and `dataExpiredAt`, and https://docs.boat.dev/llms-full.txt's "A sandbox is in
@@ -300,9 +321,14 @@ export const make = (
         )
       );
 
-    const confirmed = (id: string, state: "running" | "stopped") =>
+    const confirmed = (
+      id: string,
+      state: "running" | "stopped",
+      requested?: BoatType
+    ) =>
       sandbox(id).pipe(
         Effect.mapError(unconfirmed),
+        Effect.tap((box) => checkType(box, requested)),
         Effect.filterOrFail(
           (box) =>
             box !== undefined && !restricted(box) && readyFor(box, state),
@@ -354,14 +380,14 @@ export const make = (
             Schema.Unknown
           )
         ),
-      sshKey: (id: string, publicKey: string) =>
+      sshKey: (id: string, publicKey: string, requested?: BoatType) =>
         done(
           HttpClientRequest.post(`/sandboxes/${id}/sshkey`).pipe(
             HttpClientRequest.bodyJsonUnsafe({ key: publicKey })
           ),
           SshKey,
           "idempotent",
-          confirmed(id, "running")
+          confirmed(id, "running", requested)
         ),
       save: (id: string, name: string) =>
         Effect.andThen(

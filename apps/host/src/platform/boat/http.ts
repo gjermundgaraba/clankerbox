@@ -74,6 +74,7 @@ export class Unreadable extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("Unreadable", {
   message: Schema.String,
+  reason: Schema.optionalKey(Schema.Literal("sizeMismatch")),
 }) {}
 
 export class Refused extends Schema.TaggedError<
