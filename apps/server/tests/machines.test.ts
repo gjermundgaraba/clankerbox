@@ -6,7 +6,13 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { Capacity, Internal, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
 import type { BuildScript, Machine } from "@gjermundgaraba/clankerbox-sdk";
-import { exists, read } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { exec } from "@gjermundgaraba/clankerbox-sdk/node";
+import {
+  exists,
+  read,
+  scratch,
+  write,
+} from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { testTls } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import { Duration, Effect, Fiber, Option, Result } from "effect";
 import { expect } from "vite-plus/test";
@@ -14,10 +20,12 @@ import { expect } from "vite-plus/test";
 import { standard, doubled } from "./resources.ts";
 import {
   at,
+  awaitFile,
   clientOf,
   createHooked,
   eventually,
   leaveHook,
+  marker,
   pause,
   request,
   seed,
@@ -147,7 +155,7 @@ const lostResize = Effect.gen(function* () {
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "a create from a snapshot runs no build, then preparation, and answers once the machine runs as asked",
+    "a clone gets its own identity without repeating the build or running a disk start script",
     () =>
       Effect.gen(function* () {
         const { client, fake } = yield* served({ build: installsStart });
@@ -167,7 +175,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(
           yield* read(path.join(root, "var/lib/clankerbox/machine-id"))
         ).toBe(`${made.id}\n`);
-        expect(yield* read(path.join(root, "starts"))).toBe("start\n");
+        expect(made.startup).toStrictEqual({ _tag: "ready" });
+        yield* client.stopMachine({ id: made.id });
+        yield* client.startMachine({ id: made.id });
+        expect(yield* exists(path.join(root, "starts"))).toBe(false);
         expect(yield* read(path.join(root, "builds"))).toBe("build\n");
       })
   );
@@ -187,17 +198,19 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* client.saveHooks({
           name: "web",
+          initialize: marker(file, "too-late"),
+          start: marker(file, "new"),
           beforeStop: leaveHook(file, "later"),
           beforeDelete: leaveHook(file, "second", "delete"),
         });
         yield* client.resizeMachine({
           id,
           ...doubled,
-          env: { CBX_LEAVE: "resize" },
+          env: { CBX_LEAVE: "resize", CBX_PASS: "resize" },
         });
         yield* client.deleteMachine({ id, env: { CBX_LEAVE: "delete" } });
 
-        expect(yield* read(file)).toBe("first:env\nsecond:env\n");
+        expect(yield* read(file)).toBe("first:env\nnew:resize\nsecond:env\n");
       })
   );
 
@@ -230,83 +243,180 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  for (const hook of ["new-identity", "start"]) {
-    it.effect(`undo after a failed ${hook} hook skips beforeDelete`, () =>
+  it.effect(
+    "reset denies sessions even while running; failure undoes the clone without beforeDelete",
+    () =>
       Effect.gen(function* () {
-        const file = `$CLANKERBOX_ROOT/etc/clankerbox/${hook}`;
+        const dir = yield* scratch;
+        const entered = path.join(dir, "reset");
+        const release = path.join(dir, "go");
 
-        const { client, row, dir } = yield* served({
+        const { client, asking, row, url } = yield* served({
           build: {
             script: [
               "#!/bin/sh",
               'mkdir -p "$CLANKERBOX_ROOT/etc/clankerbox"',
-              `printf '#!/bin/sh\\nexit 1\\n' >"${file}"`,
-              `chmod 755 "${file}"`,
+              'cd "$CLANKERBOX_ROOT/etc/clankerbox"',
+              "cat >new-identity <<'EOF'",
+              "#!/bin/sh",
+              `: >"${entered}"`,
+              `while [ ! -e "${release}" ]; do sleep 0.05; done`,
+              "exit 1",
+              "EOF",
+              "chmod 755 new-identity",
             ].join("\n"),
           },
         });
 
         const left = path.join(dir, "deleted");
-        const hooks = "web";
         yield* client.saveHooks({
-          name: hooks,
+          name: "web",
           beforeDelete: leaveHook(left, "delete"),
         });
-
-        const dev = failedId(
-          yield* Effect.flip(client.createMachine({ ...request, hooks }))
-        );
-
-        yield* eventually(row(dev), ({ state }) => state === "undone");
-
+        const op = yield* asking.createMachine({ ...request, hooks: "web" });
+        const { id } = op.machine;
+        yield* awaitFile(entered);
+        expect((yield* client.getMachine({ id })).state).toBe("running");
+        expect(yield* Effect.flip(sessionAt(url, id))).toMatchObject({
+          _tag: "NotMade",
+        });
+        expect(yield* Effect.flip(sessionAt(url, "other"))).toMatchObject({
+          _tag: "NotFound",
+        });
+        yield* write(release, "");
+        expect(
+          yield* Effect.flip(client.followOperation({ id: op.id }))
+        ).toMatchObject({
+          _tag: "ScriptFailed",
+          script: "preparation",
+        });
+        yield* eventually(row(id), ({ state }) => state === "undone");
         expect(yield* exists(left)).toBe(false);
-      })
-    );
-  }
-
-  it.effect(
-    "a start of a machine that already runs prepares it again, admitting nothing",
-    () =>
-      Effect.gen(function* () {
-        const { client, fake } = yield* served({ build: installsStart });
-
-        const {
-          machine: { id: dev },
-        } = yield* client.createMachine(request);
-
-        fake.calls.length = 0;
-
-        const { machine: started } = yield* client.startMachine({ id: dev });
-
-        expect(at(started)).toStrictEqual(["running", "running", "settled"]);
-        expect(fake.calls).not.toContain(`admit ${dev}`);
-        expect(yield* read(path.join(fake.root(dev) ?? "", "starts"))).toBe(
-          "start\nstart\n"
-        );
       })
   );
 
-  it.effect("a stopped machine runs its start hook again before deletion", () =>
-    Effect.gen(function* () {
-      const { client, fake, rows } = yield* served({ build: installsStart });
+  it.effect(
+    "diagnostic exec can unblock initialize and ready while the create is still pending",
+    () =>
+      Effect.gen(function* () {
+        const { client, asking, dir, url } = yield* served();
 
-      const {
-        machine: { id: dev },
-      } = yield* client.createMachine(request);
+        const hold = (hook: string) =>
+          marker(
+            path.join(dir, hook),
+            hook,
+            'while [ ! -e "$1.go" ]; do sleep 0.05; done'
+          );
 
-      const { machine: stopped } = yield* client.stopMachine({ id: dev });
-      const { machine: started } = yield* client.startMachine({ id: dev });
+        yield* client.saveHooks({
+          name: "web",
+          initialize: hold("initialize"),
+          ready: hold("ready"),
+        });
+        const op = yield* asking.createMachine({ ...request, hooks: "web" });
+        const { id } = op.machine;
 
-      expect(yield* read(path.join(fake.root(dev) ?? "", "starts"))).toBe(
-        "start\nstart\n"
-      );
-      yield* client.deleteMachine({ id: dev });
+        for (const hook of ["initialize", "ready"]) {
+          const file = path.join(dir, hook);
+          yield* awaitFile(file);
+          expect(yield* client.getMachine({ id })).toMatchObject({
+            state: "running",
+            phase: "starting",
+            startup: { _tag: "pending", hook },
+          });
+          expect((yield* client.getOperation({ id: op.id })).status).toBe(
+            "pending"
+          );
 
-      expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
-      expect(at(started)).toStrictEqual(["running", "running", "settled"]);
-      expect(yield* rows).toStrictEqual([]);
-      expect(fake.machines.size).toBe(0);
-    })
+          const session = yield* sessionAt(url, id).pipe(
+            Effect.timeout("5 seconds")
+          );
+
+          expect(
+            yield* exec(session, {
+              argv: ["/bin/sh", "-ec", ': >"$0.go"', file],
+              stdout: () => Effect.void,
+              stderr: () => Effect.void,
+            })
+          ).toStrictEqual({ _tag: "Exited", code: 0 });
+        }
+
+        expect(yield* client.followOperation({ id: op.id })).toMatchObject({
+          machine: { startup: { _tag: "ready" } },
+        });
+      })
+  );
+
+  it.effect(
+    "a failed initializer blocks later boots, even when removed; retry uses only the current boot's selection",
+    () =>
+      Effect.gen(function* () {
+        const { client, fake, dir } = yield* served();
+        const file = path.join(dir, "runs");
+        const name = "web";
+        yield* client.saveHooks({
+          name,
+          initialize: marker(file, "old", "exit 23"),
+          start: marker(file, "too-early"),
+        });
+
+        const { machine } = yield* client.createMachine({
+          ...request,
+          hooks: name,
+          env: { CBX_PASS: "first" },
+        });
+
+        const { id, startup } = machine;
+        expect(startup).toStrictEqual({
+          _tag: "notReady",
+          hook: "initialize",
+          reason: { _tag: "exit", status: 23 },
+        });
+        yield* client.saveHooks({ name, ready: marker(file, "too-early") });
+        fake.calls.length = 0;
+        expect(
+          (yield* client.startMachine({ id })).machine.startup
+        ).toStrictEqual(startup);
+        expect(fake.calls).toStrictEqual([]);
+        expect(
+          (yield* client.retryMachine({ id })).machine.startup
+        ).toStrictEqual(startup);
+
+        turned(fake, id, "stopped");
+        expect(yield* Effect.flip(client.retryMachine({ id }))).toMatchObject({
+          _tag: "WrongState",
+        });
+        expect(
+          (yield* client.startMachine({ id })).machine.startup
+        ).toStrictEqual(startup);
+        expect(yield* Effect.flip(client.retryMachine({ id }))).toMatchObject({
+          _tag: "Conflict",
+        });
+
+        yield* client.saveHooks({
+          name,
+          initialize: marker(file, "fixed"),
+          start: marker(file, "start"),
+          ready: marker(file, "ready"),
+        });
+        yield* client.stopMachine({ id });
+        expect(
+          (yield* client.startMachine({ id })).machine.startup
+        ).toStrictEqual(startup);
+
+        const fixed = yield* client.retryMachine({
+          id,
+          env: { CBX_PASS: "repair" },
+        });
+
+        expect(fixed.machine.startup).toStrictEqual({ _tag: "ready" });
+        yield* client.retryMachine({ id });
+        yield* client.stopMachine({ id });
+        yield* client.startMachine({ id, env: { CBX_PASS: "resume" } });
+        expect(yield* read(file)).toBe(
+          "old:first\nold:\nfixed:repair\nstart:repair\nready:repair\nstart:resume\nready:resume\n"
+        );
+      })
   );
 
   it.effect("a stop of a machine that is already stopped calls nothing", () =>
@@ -544,7 +654,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { asking, fake, machine, rests } = yield* served({
-          build: installsStart,
           recheck: Duration.millis(200),
         });
 
@@ -1123,33 +1232,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "opening a session in a machine being made is NotMade at once, and in none NotFound",
-    () =>
-      Effect.gen(function* () {
-        const { asking, fake, url } = yield* served();
-        const { entered, release } = fake.holdNext("create");
-
-        const {
-          machine: { id: dev },
-        } = yield* asking.createMachine(request);
-
-        yield* entered;
-
-        const making = yield* Effect.flip(sessionAt(url, dev));
-
-        const none = yield* Effect.flip(sessionAt(url, "other"));
-
-        const calls = [...fake.calls];
-
-        yield* release;
-
-        expect(making._tag).toBe("NotMade");
-        expect(none._tag).toBe("NotFound");
-        expect(calls).toStrictEqual([`admit ${dev}`, `create ${dev}`]);
-      })
-  );
-
-  it.effect(
     "labels go on a machine at its make, show on it, and pick it out of a list",
     () =>
       Effect.gen(function* () {
@@ -1411,32 +1493,39 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a reading of a machine that a request changed while it read is dropped, not acted on",
+    "a stale running read cannot satisfy a new start, nor can power-on alone after losing the host",
     () =>
       Effect.gen(function* () {
-        const { asking, client, fake, rests } = yield* served({
+        const { asking, client, fake, host } = yield* served({
           recheck: Duration.millis(200),
         });
 
         const {
-          machine: { id: dev },
+          machine: { id },
         } = yield* client.createMachine(request);
 
-        for (const held of fake.machines.values()) {
-          held.state = "stopped";
-        }
+        const sweep = fake.holdNextObserve();
+        yield* sweep.entered;
+        const stale = fake.holdNextObserve();
+        yield* stale.entered;
+        turned(fake, id, "stopped");
 
-        const { entered, release } = fake.holdNextObserve();
-
-        yield* entered;
-        yield* asking.stopMachine({ id: dev });
-        fake.calls.length = 0;
-        yield* release;
-
-        const stopped = yield* rests(dev);
-
-        expect(at(stopped)).toStrictEqual(["stopped", "stopped", "settled"]);
-        expect(fake.calls).toStrictEqual([]);
+        const checking = fake.holdNext("exec");
+        const wake = yield* asking.startMachine({ id });
+        yield* stale.release;
+        yield* sweep.release;
+        yield* checking.entered;
+        expect(fake.machines.get(id)?.state).toBe("running");
+        const verifying = fake.holdNext("exec");
+        yield* restartedHost(host);
+        yield* verifying.entered;
+        expect((yield* client.getOperation({ id: wake.id })).status).toBe(
+          "pending"
+        );
+        yield* verifying.release;
+        expect(yield* client.followOperation({ id: wake.id })).toMatchObject({
+          machine: { state: "running", boots: 2, startup: { _tag: "ready" } },
+        });
       })
   );
 

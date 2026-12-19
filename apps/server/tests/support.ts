@@ -30,6 +30,7 @@ import {
   Duration,
   Effect,
   Exit,
+  FileSystem,
   Layer,
   Logger,
   Schema,
@@ -75,6 +76,23 @@ export const web: SnapshotRequest = {
 };
 
 export const request = { snapshot: web.name, ...standard };
+
+export const awaitFile = (file: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    eventually(fs.exists(file), Boolean)
+  );
+
+export const marker = (file: string, label: string, then = ":") =>
+  ({
+    argv: [
+      "/bin/sh",
+      "-ec",
+      `echo "$0:$CBX_PASS" >>"$1"; ${then}`,
+      label,
+      file,
+    ],
+    timeoutSeconds: 30,
+  }) as const;
 
 export const leaveHook = (file: string, action: string, expected = "private") =>
   ({
