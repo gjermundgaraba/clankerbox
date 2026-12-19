@@ -262,6 +262,12 @@ const breaks: readonly Break[] = [
     "Fresh"
   ),
   holdBreak(
+    "missing-denied",
+    `seen = "missing" THEN "lost"`,
+    `seen = "missing" /\\ ~row.err THEN "lost"`,
+    "ViewTrue"
+  ),
+  holdBreak(
     "reverse-settled",
     `THEN "failed" ELSE Phase(row)`,
     `THEN "settled" ELSE Phase(row)`,
@@ -406,18 +412,19 @@ const breaks: readonly Break[] = [
     ],
     violated: "OpIsState",
   },
-  {
-    name: "stop-keeps-prepared",
-    config: "MachineAnswers.cfg",
-    file: chart,
-    edits: [
-      [
-        `on: { reported: ended({ prepared: false }) },`,
-        `on: { reported: ended({}) },`,
-      ],
-    ],
-    violated: "nothing",
-  },
+  modelBreak(chart, "Holds.cfg")(
+    "stop-keeps-prepared",
+    `context: { prepared: false },`,
+    `context: {},`,
+    "RepairRequired"
+  ),
+  modelBreak(chart, "Holds.cfg")(
+    "drift-keeps-prepared",
+    `prepared: false,
+          unasked:`,
+    `unasked:`,
+    "RepairRequired"
+  ),
   {
     name: "repair-wakes",
     config: "Drifting.cfg",
@@ -591,10 +598,10 @@ const breaks: readonly Break[] = [
   /\\ hostKeepsTombstone' = FALSE`,
       ],
       [
-        `                 hostReachable, vm, deliveries, cancelsInFlight, vmChangesPerOp,
+        `                 hostReachable, vm, deliveries, vmChangesPerOp,
                  hostKeepsTombstone, requests, nextOp>>
   /\\ UNCHANGED <<faults, crashes, partitions, drops, drift>>`,
-        `                 hostReachable, vm, deliveries, cancelsInFlight, vmChangesPerOp,
+        `                 hostReachable, vm, deliveries, vmChangesPerOp,
                  requests, nextOp>>
   /\\ UNCHANGED <<faults, crashes, partitions, drops, drift>>`,
       ],
@@ -635,9 +642,11 @@ const breaks: readonly Break[] = [
       [
         `        target: "#machine.made.failed",
         context: {
+          prepared: false,
           unasked:`,
         `        target: "#machine.made.settled",
         context: {
+          prepared: false,
           unasked:`,
       ],
     ],
@@ -680,10 +689,9 @@ const run = (taken: Break) => {
     cpSync(path.join(root, file), path.join(tree, file));
   }
 
-  symlinkSync(
-    path.join(root, "apps/server/node_modules"),
-    path.join(tree, "apps/server/node_modules")
-  );
+  for (const dependency of ["apps/server/node_modules", "packages"]) {
+    symlinkSync(path.join(root, dependency), path.join(tree, dependency));
+  }
 
   writeFileSync(
     path.join(tree, taken.file),
@@ -723,6 +731,12 @@ const asked = process.argv.slice(2);
 const chosen = breaks.filter(
   ({ name }) => asked.length === 0 || asked.includes(name)
 );
+
+const unknown = asked.filter((key) => !chosen.some(({ name }) => name === key));
+
+if (chosen.length === 0 || unknown.length > 0) {
+  throw new Error(`No such break: ${JSON.stringify(unknown)}`);
+}
 
 const missed = chosen.filter((taken) => {
   const verdict = run(taken);

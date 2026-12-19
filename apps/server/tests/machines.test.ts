@@ -1,4 +1,3 @@
-import { createServer as createHttpServer } from "node:https";
 import path from "node:path";
 
 import type { MachineState } from "@clankerbox/host-contract";
@@ -17,7 +16,6 @@ import {
   scratch,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { testTls } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import { Duration, Effect, Exit, Fiber, Option, Result } from "effect";
 import { expect } from "vite-plus/test";
 
@@ -35,6 +33,7 @@ import {
   seed,
   sessionAt,
   restartedHost,
+  tlsHost,
   withClient,
   web,
 } from "./support.ts";
@@ -533,6 +532,30 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           (yield* client.retryMachine({ id })).machine.startup
         ).toStrictEqual(startup);
 
+        for (const measured of [false, true]) {
+          turned(fake, id, "stopped");
+          const resize = client.resizeMachine({ id, ...standard });
+
+          if (measured) {
+            yield* resize;
+          } else {
+            fake.failNext("sizes", new Internal({ message: "unreadable" }));
+            expect(yield* Effect.flip(resize)).toMatchObject({
+              _tag: "CheckFailed",
+            });
+          }
+
+          turned(fake, id, "running");
+          fake.calls.length = 0;
+          expect(
+            yield* client.withMachine({ id }, (found) =>
+              Effect.succeed(found.startup)
+            )
+          ).toStrictEqual(startup);
+          expect(fake.calls).toContain(`exec ${id}`);
+          expect(fake.calls).not.toContain(`start ${id}`);
+        }
+
         turned(fake, id, "stopped");
         expect(yield* Effect.flip(client.retryMachine({ id }))).toMatchObject({
           _tag: "WrongState",
@@ -578,7 +601,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         machine: { id: dev },
       } = yield* client.createMachine(request);
 
-      yield* client.stopMachine({ id: dev });
+      turned(fake, dev, "stopped");
       fake.calls.length = 0;
 
       const { holdId } = yield* client.holdMachine({ id: dev });
@@ -599,28 +622,50 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
       expect(at(again)).toStrictEqual(["stopped", "stopped", "settled"]);
       expect(fake.calls).toStrictEqual([]);
+      turned(fake, dev, "running");
       yield* client.startMachine({ id: dev, holdId });
+      expect(fake.calls).toContain(`exec ${dev}`);
+      expect(fake.calls).not.toContain(`start ${dev}`);
     })
   );
 
-  it.effect("a machine's state is read from the runtime every time", () =>
-    Effect.gen(function* () {
-      const { client, fake, machine } = yield* served();
+  it.effect(
+    "get and list show loss before the sweep without changing saved outcomes",
+    () =>
+      Effect.gen(function* () {
+        const { client, fake, machine } = yield* served();
+        const created = yield* client.createMachine(request);
 
-      const {
-        machine: { id: dev },
-      } = yield* client.createMachine(request);
+        const stopped = yield* client.stopMachine({
+          id: (yield* client.createMachine(request)).machine.id,
+        });
 
-      fake.machines.clear();
+        const running = created.machine.id;
+        turned(fake, running, "restricted");
+        expect(
+          yield* Effect.flip(client.startMachine({ id: running }))
+        ).toMatchObject({ _tag: "WrongState" });
+        fake.machines.clear();
 
-      const got = yield* machine(dev);
-      const listed = yield* client.listMachines();
+        const listed = yield* client.listMachines();
 
-      expect(got.state).toBe("missing");
-      expect(listed.map(({ id, state }) => [id, state])).toStrictEqual([
-        [dev, "missing"],
-      ]);
-    })
+        for (const saved of [created, stopped]) {
+          const { id } = saved.machine;
+
+          const lost = {
+            id,
+            state: "missing",
+            phase: "lost",
+            desired: saved.machine.desired,
+          };
+
+          expect(yield* machine(id)).toMatchObject(lost);
+          expect(listed).toContainEqual(expect.objectContaining(lost));
+          expect(yield* client.getOperation({ id: saved.id })).toStrictEqual(
+            saved
+          );
+        }
+      })
   );
 
   it.effect(
@@ -1642,16 +1687,25 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { client, fake, rests } = yield* served();
         const { release, entered } = fake.holdNext("create");
 
-        const caller = yield* Effect.forkChild(client.createMachine(request));
+        const requestId = "interrupted";
+
+        const caller = yield* Effect.forkChild(
+          client.createMachine({ ...request, requestId })
+        );
 
         yield* entered;
-        const dev = (yield* client.listMachines())[0]!.id;
         yield* Fiber.interrupt(caller);
+        expect(Exit.hasInterrupts(yield* Fiber.await(caller))).toBe(true);
         yield* release;
 
+        const { id: dev } = (yield* client.listMachines())[0]!;
         const settled = yield* rests(dev);
 
         expect(at(settled)).toStrictEqual(["running", "running", "settled"]);
+        expect(yield* client.lookupRequest({ requestId })).toMatchObject({
+          status: "succeeded",
+          machine: { id: dev, phase: "settled" },
+        });
         expect(fake.calls).toContain(`exec ${dev}`);
       })
   );
@@ -2035,39 +2089,23 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* host.dispose;
 
-        const asked = { count: 0 };
+        const answered = yield* Effect.scoped(
+          Effect.gen(function* () {
+            let count = 0;
 
-        const standIn = yield* Effect.acquireRelease(
-          Effect.callback<ReturnType<typeof createHttpServer>>((resume) => {
-            const server = createHttpServer(testTls, (_request, response) => {
-              asked.count += 1;
-              response.writeHead(503).end();
-            });
+            yield* tlsHost(
+              (_request, response) => {
+                count += 1;
+                response.writeHead(503).end();
+              },
+              Number(new URL(host.url).port)
+            );
+            yield* asking.deleteMachine({ id: dev });
+            yield* Effect.sleep(Duration.millis(500));
 
-            server.listen(Number(new URL(host.url).port), "127.0.0.1", () => {
-              resume(Effect.succeed(server));
-            });
-          }),
-          (server) =>
-            Effect.callback<undefined>((resume) => {
-              server.closeAllConnections();
-              server.close(() => {
-                resume(Effect.undefined);
-              });
-            })
+            return count;
+          })
         );
-
-        yield* asking.deleteMachine({ id: dev });
-        yield* Effect.sleep(Duration.millis(500));
-
-        const answered = asked.count;
-
-        yield* Effect.callback<undefined>((resume) => {
-          standIn.closeAllConnections();
-          standIn.close(() => {
-            resume(Effect.undefined);
-          });
-        });
 
         yield* restartedHost(host);
         yield* eventually(rows, (left) => left.length === 0);
@@ -2277,30 +2315,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "needs 8G of RAM, and 4G of the host's 16G budget is free"
         );
       })
-  );
-
-  it.effect("a capacity read that fails names the host unreachable", () =>
-    Effect.gen(function* () {
-      const { client, fake } = yield* served({
-        runtime: { runtime: { ramBudgetMib: 16_384 } },
-      });
-
-      fake.failNext(
-        "capacity",
-        new Internal({ message: "tart list exited 1" })
-      );
-
-      expect(yield* client.getCapacity()).toStrictEqual({
-        usage: [],
-        unreported: [
-          {
-            host: "smolvm",
-            state: "unreachable",
-            problem: "tart list exited 1",
-          },
-        ],
-      });
-    })
   );
 
   it.effect(

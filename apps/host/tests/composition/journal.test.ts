@@ -38,8 +38,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         async () =>
           await Promise.all(
             [
-              { path: "/host/noSuchAction", method: "POST" },
-              { path: "/host/readHost", method: "GET" },
+              { path: "/members/smolvm/host/noSuchAction", method: "POST" },
+              { path: "/members/smolvm/host/readHost", method: "GET" },
             ].map(async ({ path, method }) => {
               const response = await fetch(`${url}${path}`, {
                 method,

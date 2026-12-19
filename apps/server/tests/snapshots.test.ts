@@ -2,6 +2,7 @@ import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
+import { testHost } from "@gjermundgaraba/clankerbox-host/testing";
 import { Client, Internal, newRequestId } from "@gjermundgaraba/clankerbox-sdk";
 import type { SnapshotRequest } from "@gjermundgaraba/clankerbox-sdk";
 import { http } from "@gjermundgaraba/clankerbox-sdk/node";
@@ -12,7 +13,10 @@ import {
   readDirectory,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import {
+  callerToken,
+  hostToken,
+} from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   Duration,
   Deferred,
@@ -37,6 +41,7 @@ import {
   restartedHost,
   seed,
   sessionAt,
+  started,
   web,
   withClient,
 } from "./support.ts";
@@ -150,6 +155,36 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
         yield* Fiber.interrupt(lost);
         yield* first.crash;
+
+        const wrong = yield* testHost({ id: "other" });
+
+        const misplaced = yield* started(
+          {
+            ...plan.settings,
+            hosts: [
+              {
+                id: host.id,
+                url: wrong.url,
+                token: hostToken,
+                draining: false,
+              },
+            ],
+            callers: undefined,
+          },
+          0,
+          undefined
+        );
+
+        yield* Effect.addFinalizer(() => misplaced.crash);
+        const checking = yield* clientOf(misplaced.url);
+        expect(yield* checking.listHosts()).toMatchObject([
+          { id: host.id, state: "incompatible" },
+        ]);
+        expect(yield* checking.getOperation({ id })).toMatchObject({
+          status: "building",
+        });
+        yield* misplaced.crash;
+
         const second = yield* plan.start();
         yield* Effect.addFinalizer(() => second.crash);
         const asking = yield* clientOf(second.url, { noWait: true });

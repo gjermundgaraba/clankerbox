@@ -1,12 +1,10 @@
-import type { Server } from "node:http";
-import { createServer } from "node:https";
-
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
+import { startHost } from "@gjermundgaraba/clankerbox-host/testing";
 import { readTimeout, version } from "@gjermundgaraba/clankerbox-sdk";
 import { exec } from "@gjermundgaraba/clankerbox-sdk/node";
-import { testTls, hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   Deferred,
   Duration,
@@ -16,7 +14,6 @@ import {
   Layer,
   Logger,
   Result,
-  Schema,
 } from "effect";
 import { HttpClient } from "effect/http";
 import { expect } from "vite-plus/test";
@@ -33,6 +30,7 @@ import {
   restartedHost,
   running,
   stubHost,
+  tlsHost,
   stubInfo as info,
   withClient,
 } from "./support.ts";
@@ -121,7 +119,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
             lines.filter((line) => /^\w+ host flaky /u.test(line))
           ).toStrictEqual([
             expect.stringMatching(
-              /^Warn host flaky didn't answer as the host contract says: .+ \(.*200 POST https:\/\/127\.0\.0\.1:\d+\/session\)\)$/u
+              /^Warn host flaky didn't answer as the host contract says: .+ \(.*200 POST https:\/\/127\.0\.0\.1:\d+\/members\/flaky\/session\)\)$/u
             ),
             "Info host flaky answers again",
             expect.stringMatching(
@@ -134,59 +132,12 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 );
 
 const pageHost = (status: number) =>
-  Effect.acquireRelease(
-    Effect.callback<Server>((resume) => {
-      const server = createServer(testTls, (_incoming, response) => {
-        response.writeHead(status, { "content-type": "text/html" });
-        response.end(`<html><body>${status}</body></html>`);
-      });
+  tlsHost((_incoming, response) => {
+    response.writeHead(status, { "content-type": "text/html" });
+    response.end(`<html><body>${status}</body></html>`);
+  });
 
-      server.listen({ host: "127.0.0.1", port: 0 }, () => {
-        resume(Effect.succeed(server));
-      });
-    }),
-    (server) =>
-      Effect.callback<undefined>((resume) => {
-        server.close(() => {
-          resume(Effect.undefined);
-        });
-      })
-  ).pipe(
-    Effect.map((server) => {
-      const { port } = Schema.decodeUnknownSync(
-        Schema.Struct({ port: Schema.Finite })
-      )(server.address(), { onExcessProperty: "ignore" });
-
-      return `https://127.0.0.1:${port}`;
-    })
-  );
-
-const readStatuses = new Set<number>([400, 503]);
-
-const silentHost = Effect.acquireRelease(
-  Effect.callback<Server>((resume) => {
-    const server = createServer(testTls, () => {});
-
-    server.listen({ host: "127.0.0.1", port: 0 }, () => {
-      resume(Effect.succeed(server));
-    });
-  }),
-  (server) =>
-    Effect.callback<undefined>((resume) => {
-      server.closeAllConnections();
-      server.close(() => {
-        resume(Effect.undefined);
-      });
-    })
-).pipe(
-  Effect.map((server) => {
-    const { port } = Schema.decodeUnknownSync(
-      Schema.Struct({ port: Schema.Finite })
-    )(server.address(), { onExcessProperty: "ignore" });
-
-    return `https://127.0.0.1:${port}`;
-  })
-);
+const readStatuses = new Set<number>([400, 403, 503]);
 
 const listedAt = (url: string) =>
   Effect.gen(function* () {
@@ -250,7 +201,12 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           const refused = yield* Effect.gen(function* () {
             const hosts = yield* Hosts.make([
-              { id: "old", url, token: hostToken, draining: false },
+              {
+                id: "old",
+                url: `${url}/mount/?query#fragment`,
+                token: hostToken,
+                draining: false,
+              },
             ]);
 
             yield* hosts.reachAll;
@@ -262,7 +218,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           expect(refused._tag).toBe("Unsent");
           expect(refused.message).toContain("0.39.4");
-          expect(asked).toStrictEqual(["/host/readHost"]);
+          expect(asked).toStrictEqual(["/mount/members/old/host/readHost"]);
         })
     );
 
@@ -282,16 +238,25 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
             const before = hosts.known("old");
 
-            answer = { ...info, version: "0.39.4" };
+            answer = { ...info, id: "other" };
 
-            yield* hosts.reachAll;
+            expect((yield* hosts.reachAll).map(listed)).toMatchObject([
+              { state: "incompatible" },
+            ]);
 
-            return {
-              known: [before?.id, hosts.known("old")],
-              refused: yield* Effect.flip(
-                hosts.call("old", (api) => api.readCapacity({ machines: [] }))
-              ),
-            };
+            const after = hosts.known("old");
+
+            const failure = yield* Effect.flip(
+              hosts.call("old", (api) => api.readCapacity({ machines: [] }))
+            );
+
+            answer = info;
+            yield* hosts.read("old");
+            yield* hosts.call("old", (api) =>
+              api.readCapacity({ machines: [] })
+            );
+
+            return { known: [before?.id, after], refused: failure };
           }).pipe(Effect.provide(NodeHttpClient.layerNodeHttp));
 
           expect(known).toStrictEqual(["old", undefined]);
@@ -300,10 +265,37 @@ layer(NodeServices.layer, { excludeTestServices: true })(
     );
 
     it.effect(
+      "an endpoint replaced after a good probe refuses the first session before dispatch",
+      () =>
+        Effect.gen(function* () {
+          const { client, host, url, dir } = yield* withClient();
+          yield* seed(client);
+
+          const {
+            machine: { id },
+          } = yield* client.createMachine(request);
+
+          yield* host.dispose;
+          yield* startHost(`${dir}/other`, {
+            id: "other",
+            port: Number(new URL(host.url).port),
+          });
+
+          expect(yield* Effect.flip(sessionAt(url, id))).toMatchObject({
+            _tag: "Unavailable",
+            readOnly: true,
+          });
+          expect(yield* client.listHosts()).toMatchObject([
+            { id: host.id, state: "incompatible" },
+          ]);
+        })
+    );
+
+    it.effect(
       "that answers with a page is unreachable by ID and status, never by URL, and the session open is unconfirmed",
       () =>
         Effect.gen(function* () {
-          for (const status of [400, 404, 500, 503] as const) {
+          for (const status of [400, 403, 404, 500, 503] as const) {
             const url = yield* pageHost(status);
 
             const served = yield* running({
@@ -469,7 +461,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
       "that doesn't answer is named unreachable in capacity within one read, and asked nothing more",
       () =>
         Effect.gen(function* () {
-          const url = yield* silentHost;
+          const url = yield* tlsHost(() => {});
 
           const served = yield* running({
             members: [{ id: "silent", url, token: hostToken, draining: false }],

@@ -38,7 +38,7 @@ import type {
   OperationOn,
   ProbeResult,
 } from "../../src/store.ts";
-import { failure, freshBoot, when } from "../chart-rows.ts";
+import { copyFacts, facts, failure, freshBoot, when } from "../chart-rows.ts";
 import { standard, expanded } from "../resources.ts";
 
 const withStore = <A, E>(
@@ -60,49 +60,20 @@ const opening = (stateDir: string) =>
 const stateIn = Effect.map(scratch, (dir) => path.join(dir, "state"));
 
 const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
+  ...facts(),
   name,
   instance: "0123456789abcdef0123456789abcdef",
   createdAt: DateTime.makeUnsafe("2026-10-04T12:00:00Z"),
-  runtime: presets.smolvm.traits.runtime,
-  platform: "linux",
-  cpu: 1,
-  memoryMiB: 1024,
-  diskGiB: 10,
-  host: "linux",
-  handle: undefined,
-  desired: "running",
   state: "making.due",
-  prepared: false,
-  error: undefined,
-  resize: undefined,
-  reservedMiB: undefined,
-  source: { type: "base", name: "ubuntu", binding: "digest" },
-  owner: undefined,
-  undoneAt: undefined,
-  labels: undefined,
-  hooks: undefined,
-  startup: undefined,
-  boots: 0,
-  revision: 0,
-  booting: false,
-  unasked: undefined,
   ...fields,
 });
 
 const copy = (name: string, fields?: Partial<CopyRow>): CopyRow => ({
+  ...copyFacts(),
   name,
   instance: "fedcba9876543210fedcba9876543210",
   createdAt: DateTime.makeUnsafe("2026-10-04T13:00:00Z"),
-  machine: "dev",
-  host: "linux",
-  handle: undefined,
-  origin: { type: "base", name: "ubuntu" },
-  platform: "linux",
-  cpu: 1,
-  memoryMiB: 1024,
-  diskGiB: 10,
   state: "publishing.due",
-  error: undefined,
   build: name,
   ...fields,
 });
@@ -227,6 +198,51 @@ const runningRead = {
   at: when,
   unexpectedState: failure,
 } as const;
+
+const observation = (id: string) =>
+  ({ ...runningRead, type: "read", id }) as const;
+
+const done = {
+  type: "reported",
+  status: "done",
+  outcome: {},
+  at: when,
+} as const;
+
+const stored = (
+  store: Interface,
+  resource: Operation["resource"],
+  name: string
+) =>
+  Effect.fnUntraced(function* (
+    state: MachineRow["state"] | CopyRow["state"] | "removed",
+    step?: Pick<Operation, "id" | "kind" | "sequence"> & {
+      readonly to?: typeof standard;
+    }
+  ) {
+    const record =
+      resource === "machine"
+        ? Option.getOrUndefined(yield* store.findMachine(name))
+        : Option.getOrUndefined(yield* store.findCopy(name));
+
+    expect(record?.state ?? "removed").toBe(state);
+
+    const openStep = Option.getOrUndefined(
+      yield* store.operationOn(resource, name)
+    );
+
+    if (step === undefined) {
+      expect(openStep).toBeUndefined();
+    } else {
+      expect(openStep).toMatchObject({
+        ...step,
+        resource,
+        name,
+        host: "linux",
+        boot: "boot",
+      });
+    }
+  });
 
 const stop = (
   store: Interface,
@@ -1704,35 +1720,6 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect("a finish frees the leases and writes the row, in one write", () =>
-    Effect.gen(function* () {
-      const stateDir = yield* stateIn;
-
-      const [operations, after, again] = yield* withStore(stateDir, (store) =>
-        Effect.gen(function* () {
-          yield* store.insertMachine(row("dev"));
-          yield* beginning(store, operation("dev"));
-          yield* store.advance("machine", "dev", (given) => ({
-            next: { ...given, state: "made.observing", prepared: true },
-            finish: true,
-          }));
-
-          return [
-            yield* store.operationOn("machine", "dev"),
-            yield* found(store, "dev"),
-            yield* beginning(store, operation("dev")),
-          ] as const;
-        })
-      );
-
-      expect(operations).toStrictEqual(Option.none());
-      expect(after).toStrictEqual(
-        row("dev", { state: "made.observing", prepared: true, revision: 1 })
-      );
-      expect(again.at).toBe("written");
-    })
-  );
-
   it.effect(
     "a watch hears a finish that leaves the row as it was, and neither another row's write nor an advance that writes nothing",
     () =>
@@ -1778,143 +1765,174 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a resize leaves the row when it begins, and its operation keeps it through a restart",
+    "the machine and its open step agree from initial submission through recovery and resize",
     () =>
       Effect.gen(function* () {
-        const stateDir = yield* stateIn;
+        const dir = yield* stateIn;
+        const handle = Handle.make("vm");
+        const make = { kind: "make", id: "first", sequence: 1 } as const;
 
-        const left = yield* withStore(stateDir, (store) =>
+        yield* withStore(dir, (store) =>
           Effect.gen(function* () {
-            yield* store.insertMachine(row("dev", { resize: standard }));
-            yield* store.advance("machine", "dev", (given) => ({
-              next: { ...given, resize: undefined },
-              begin: {
-                ...operation("dev"),
-                kind: "resize",
-                to: standard,
+            yield* store.saveHooks({
+              name: "api",
+              requestId: "hooks",
+              ready: { argv: ["ready"], timeoutSeconds: 5 },
+            });
+            yield* store.submit(
+              { id: "create", requestId: "create", original: "input" },
+              {
+                command: "create",
+                row: row("dev", { hooks: "api" }),
+                read: observation("first"),
               },
-              finish: false,
-            }));
-
-            return yield* found(store, "dev");
+              () => Effect.die("unexpected probe")
+            );
+            yield* stored(store, "machine", "dev")("making.sent", make);
+            yield* advancing(store, machineChart)("dev", {
+              type: "ran",
+              handle,
+            });
           })
         );
 
-        const resizing = yield* withStore(stateDir, (store) =>
-          store.operationOn("machine", "dev")
-        );
-
-        expect(left.resize).toBeUndefined();
-        expect(Option.getOrUndefined(resizing)).toMatchObject({
-          kind: "resize",
-          to: standard,
-        });
-      })
-  );
-
-  it.effect(
-    "a machine goes with its operation, a copy with its own, and a kept row stays as it is",
-    () =>
-      Effect.gen(function* () {
-        const stateDir = yield* stateIn;
-
-        const [machines, copies, operations] = yield* withStore(
-          stateDir,
-          (store) =>
-            Effect.gen(function* () {
-              yield* store.insertMachine(row("dev"));
-              yield* store.insertMachine(row("kept"));
-              yield* insertCopy(store, copy("snap"));
-
-              yield* beginning(store, operation("dev"));
-
-              const keeping = yield* begun(store, operation("kept"));
-
-              yield* beginningCopy(store, {
-                ...operation("snap", {
-                  leases: [{ resource: "copy", name: "snap", mode: "own" }],
-                }),
-                resource: "copy",
-                kind: "deleteCopy",
-              });
-
-              yield* store.advance("machine", "dev", () => ({
-                next: "removed",
-                finish: true,
-              }));
-              yield* finishing(store, keeping);
-              yield* store.advance("copy", "snap", () => ({
-                next: "removed",
-                finish: true,
-              }));
-
-              return [
-                yield* store.machines,
-                yield* store.copies,
-                [
-                  yield* store.operationOn("machine", "dev"),
-                  yield* store.operationOn("machine", "kept"),
-                  yield* store.operationOn("copy", "snap"),
-                ],
-              ] as const;
-            })
-        );
-
-        expect(machines).toStrictEqual([row("kept")]);
-        expect(copies).toStrictEqual([]);
-        expect(operations).toStrictEqual([
-          Option.none(),
-          Option.none(),
-          Option.none(),
-        ]);
-      })
-  );
-
-  it.effect(
-    "a publication's end is decided from the row as it stands, so a delete asked meanwhile stands",
-    () =>
-      Effect.gen(function* () {
-        const stateDir = yield* stateIn;
-
-        const [kept, written] = yield* withStore(stateDir, (store) =>
+        yield* withStore(dir, (store) =>
           Effect.gen(function* () {
-            const told = advancing(store, copyChart);
+            const advance = advancing(store, machineChart);
+            const expectDev = stored(store, "machine", "dev");
 
-            yield* store.insertMachine(row(copy("snap").machine));
-            yield* Effect.forEach(
-              ["deleted", "snap"],
-              (name) =>
-                Effect.andThen(
-                  insertCopy(store, copy(name)),
-                  told(name, {
-                    type: "read",
-                    boot: freshBoot("boot-1"),
-                    id: name,
-                  })
-                ),
-              { discard: true }
-            );
-
-            yield* told("deleted", { type: "delete" });
-            yield* Effect.forEach(
-              ["deleted", "snap"],
-              (name) =>
-                told(name, {
-                  type: "reported",
-                  status: "done",
-                }),
-              { discard: true }
-            );
-
-            return [
-              yield* store.findCopy("deleted"),
-              yield* store.findCopy("snap"),
-            ] as const;
+            yield* expectDev("making.sent", make);
+            expect((yield* found(store, "dev")).handle).toBe(handle);
+            yield* advance("dev", done);
+            yield* expectDev("made.observing");
+            yield* advance("dev", observation("verify"));
+            yield* expectDev("made.stepping.starting", {
+              kind: "start",
+              id: "verify",
+              sequence: 2,
+            });
+            yield* advance("dev", done);
+            yield* expectDev("made.observing");
+            yield* advance("dev", observation("hook"));
+            yield* expectDev("made.stepping.startup", {
+              kind: "startup",
+              id: "hook",
+              sequence: 3,
+            });
+            yield* advance("dev", { type: "lost", error: failure });
+            yield* expectDev("made.observing");
+            yield* advance("dev", observation("settle"));
+            yield* expectDev("made.settled");
+            yield* advance("dev", { type: "resize", sizes: standard });
+            yield* advance("dev", observation("grow"));
           })
         );
 
-        expect(Option.getOrThrow(kept).state).toBe("deleting.due");
-        expect(Option.getOrThrow(written).state).toBe("ready");
+        yield* withStore(dir, (store) =>
+          Effect.gen(function* () {
+            const expectDev = stored(store, "machine", "dev");
+            yield* expectDev("made.stepping.resizing", {
+              kind: "resize",
+              id: "grow",
+              sequence: 4,
+              to: standard,
+            });
+            expect((yield* found(store, "dev")).resize).toBeUndefined();
+            yield* advancing(store, machineChart)("dev", {
+              type: "reported",
+              status: "failed",
+              error: failure,
+              outcome: {},
+            });
+            yield* expectDev("made.failed");
+          })
+        );
+      })
+  );
+
+  it.effect(
+    "publishers share the builder until their reports, even while draining; copy deletion leaves it free",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* open({ stateDir: yield* stateIn });
+        const machine = advancing(store, machineChart);
+        const disk = advancing(store, copyChart);
+        const expectDev = stored(store, "machine", "dev");
+        const expectDeleted = stored(store, "copy", "deleted");
+        const expectKept = stored(store, "copy", "kept");
+
+        const publication = {
+          kind: "publish",
+          id: "saving",
+          sequence: 1,
+        } as const;
+
+        yield* store.insertMachine(
+          row("dev", { state: "made.observing", desired: "stopped" })
+        );
+        yield* store.insertMachine(row("other"));
+        yield* insertCopy(store, copy("deleted"));
+        yield* insertCopy(store, copy("kept"));
+        yield* disk("deleted", observation("saving"));
+        yield* expectDeleted("publishing.sent", publication);
+        yield* disk("kept", observation("second"));
+        yield* expectKept("publishing.sent", {
+          kind: "publish",
+          id: "second",
+          sequence: 2,
+        });
+        yield* disk("deleted", { type: "delete" });
+        yield* expectDeleted("deleting.draining", publication);
+        yield* disk("kept", {
+          type: "reported",
+          status: "done",
+          handle: { _tag: "local", value: Handle.make("saved") },
+        });
+        yield* expectKept("ready");
+
+        expect(yield* machine("dev", observation("refused"))).toMatchObject({
+          at: "busy",
+          by: publication,
+        });
+        yield* expectDev("made.observing");
+        yield* disk("deleted", {
+          type: "reported",
+          status: "done",
+          handle: { _tag: "local", value: Handle.make("older") },
+        });
+        yield* expectDeleted("deleting.due");
+        yield* disk("deleted", observation("erase"));
+        yield* expectDeleted("deleting.sent", {
+          kind: "deleteCopy",
+          id: "erase",
+          sequence: 3,
+        });
+        const stopping = { kind: "stop", id: "halt", sequence: 4 } as const;
+        yield* machine("dev", observation("halt"));
+        yield* expectDev("made.stepping.stopping", stopping);
+        yield* disk("deleted", { type: "reported", status: "done" });
+        yield* expectDeleted("removed");
+
+        yield* insertCopy(store, copy("late"));
+        expect(yield* disk("late", observation("refused"))).toMatchObject({
+          at: "busy",
+          by: stopping,
+        });
+        yield* stored(store, "copy", "late")("publishing.due");
+        yield* machine("dev", { type: "delete" });
+        yield* expectDev("deleting.draining", stopping);
+        yield* machine("dev", done);
+        yield* expectDev("deleting.due");
+        yield* machine("dev", observation("remove"));
+        yield* expectDev("deleting.sent", {
+          kind: "remove",
+          id: "remove",
+          sequence: 5,
+        });
+        yield* machine("dev", done);
+        yield* expectDev("removed");
+        yield* expectKept("ready");
+        expect(yield* store.machines).toStrictEqual([row("other")]);
       })
   );
 

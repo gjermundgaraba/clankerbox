@@ -1,9 +1,9 @@
 ------------------------------- MODULE Holds -------------------------------
 EXTENDS MachineAnswers
 
-VARIABLES holds, commands, revision, readAt, probe
+VARIABLES holds, commands, revision, readAt, probe, reversedAt
 usage == <<holds, commands>>
-all == <<vars, usage, revision, readAt, probe>>
+all == <<vars, usage, revision, readAt, probe, reversedAt>>
 
 Empty == Idle @@ [force |-> FALSE]
 NoProbe == [at |-> 0, seen |-> None, force |-> FALSE]
@@ -21,6 +21,7 @@ HeldInit ==
   /\ holds = [i \in Tokens |-> "new"]
   /\ commands = {}
   /\ revision = 1
+  /\ reversedAt = 0
   /\ readAt = 0
   /\ probe = NoProbe
 
@@ -65,7 +66,7 @@ Accept(k, q, noop) ==
 Submit(k, d, force, sample) ==
   /\ planeUp
   /\ UNCHANGED <<planeUp, inputsAvailable, read, knownHostBoot, hostReachable,
-                 deliveries, cancelsInFlight, nextOp, hostVars, worldVars>>
+                 deliveries, nextOp, hostVars, worldVars>>
   /\ LET q == [Empty EXCEPT !.d = d, !.pc = "wait", !.pre = drift, !.force = force]
          checking == sample.at # 0
          needsProbe == d = "stopped" /\ Live # {} /\ ~checking
@@ -96,11 +97,13 @@ Arrive ==
      /\ Submit(Creator, "stopped", probe.force, probe)
 
 Reverse ==
-  /\ AtRest /\ revision = 1 /\ drift = None /\ vm = "stopped"
+  /\ vm = "stopped" /\ reversedAt = 0
+  /\ \/ AtRest /\ row.desired = "stopped"
+     \/ row.state = "made.failed" /\ drift = DriftRead
   /\ read = NoRead /\ probe = NoProbe
   /\ vm' = "running" /\ drift' = "reversed"
   /\ UNCHANGED <<row, planeUp, inputsAvailable, read, knownHostBoot, hostReachable,
-                 hostBoot, highestSeqThisBoot, hostOperation, deliveries, cancelsInFlight,
+                 hostBoot, highestSeqThisBoot, hostOperation, deliveries,
                  vmChangesPerOp, requests, nextOp, faults, crashes, partitions, restarts,
                  drops, late, hostKeepsTombstone, usage, probe>>
 
@@ -110,7 +113,7 @@ Apply ==
         \/ (AtRest /\ row.desired = "stopped" /\ read.seen \in {"running", "restricted"} /\ Live # {})
      THEN /\ read' = NoRead
           /\ UNCHANGED <<row, planeUp, inputsAvailable, knownHostBoot, hostReachable,
-                         deliveries, cancelsInFlight, requests, nextOp, hostVars, worldVars>>
+                         deliveries, requests, nextOp, hostVars, worldVars>>
      ELSE Decide
 
 Drive ==
@@ -125,6 +128,7 @@ Drive ==
 
 Track ==
   /\ revision' = IF row' = row THEN revision ELSE revision + 1
+  /\ reversedAt' = IF drift # "reversed" /\ drift' = "reversed" THEN revision ELSE reversedAt
   /\ readAt' = IF read' = NoRead THEN 0 ELSE IF read = NoRead THEN revision ELSE readAt
 
 FairDriver ==
@@ -143,21 +147,23 @@ HeldSpec ==
   /\ HeldInit /\ [][HeldNext]_all
   /\ FairDriver
 
-Reversed == drift = "reversed" /\ revision = 1 /\ row.desired = "stopped" /\ vm = "running"
+Reversed == reversedAt = revision /\ row.desired = "stopped" /\ vm = "running"
 
 HeldRestTrue == RestTrue \/ Reversed
 
 Shown(seen) ==
-  IF AtRest /\ (seen = "restricted" \/ row.err \/ (seen \in {"stopped", "running"} /\ seen # row.desired))
+  IF AtRest /\ seen = "missing" THEN "lost"
+  ELSE IF AtRest /\ (seen = "restricted" \/ row.err \/ (seen \in {"stopped", "running"} /\ seen # row.desired))
   THEN "failed" ELSE Phase(row)
 
 Ready(seen) ==
   AtRest /\ row.prepared /\ row.desired = "running" /\ row.startup = None /\ ~row.err /\ seen = "running"
 
 ViewTrue ==
-  \A seen \in Observations :
-    /\ Shown(seen) = "settled" /\ vm \in {"stopped", "running"} => row.desired = vm
-    /\ AtRest /\ (seen = "restricted" \/ row.err) => Shown(seen) = "failed" /\ ~Ready(seen)
+  /\ AtRest => Shown("missing") = "lost" /\ ~Ready("missing")
+  /\ \A seen \in Observations :
+       /\ Shown(seen) = "settled" /\ vm \in {"stopped", "running"} => row.desired = vm
+       /\ AtRest /\ (seen = "restricted" \/ row.err) => Shown(seen) = "failed" /\ ~Ready(seen)
 
 StrictSuccess ==
   \A k \in Everyone : requests[k].res = "ok" => Matches(requests[k].d, requests[k].vmAt)
@@ -203,6 +209,11 @@ Fresh ==
            /\ requests'[Creator] # requests[Creator] =>
                 requests'[Creator].res \in {"conflict", "notFound", "busy"}
     ]_all
+
+RepairRequired ==
+  [][ reversedAt # 0 /\ row.state = "made.checkingStart" /\ readAt = revision
+      /\ read.seen = "running" /\ read' = NoRead /\ planeUp' =>
+        row'.op.kind = "start" /\ ~row'.booting /\ Delivery(row').kind = "repair" ]_all
 
 HeldWake == [][WakeAllowed \/ Reverse]_all
 

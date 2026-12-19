@@ -19,7 +19,7 @@ const unreachableWait = Duration.seconds(1);
 
 export type Heard = Exclude<Polled, { readonly at: "unreachable" }>;
 
-type Turned = "again" | "rest" | "over";
+type Turned = "again" | "rest" | "retry" | "over";
 
 export interface Resource<
   R extends { readonly state: string },
@@ -178,7 +178,9 @@ const turn = <
 
     switch (resource.chart.activityOf(found.state)) {
       case "read": {
-        return yield* looked(resource, found, latch, undefined);
+        const result = yield* looked(resource, found, latch, undefined);
+
+        return result === "rest" ? ("retry" as const) : result;
       }
 
       case "follow": {
@@ -309,19 +311,24 @@ export const driver = <
                 Effect.logError(
                   `${resource.chart.resource} ${name}'s loop failed, and runs again at the next recheck:\n${Cause.pretty(cause)}`
                 ),
-                "rest" as const
+                "retry" as const
               )
             )
           );
 
           rechecked = false;
 
-          if (at === "rest") {
+          if (at === "rest" || at === "retry") {
             loop.sweepAtRest = sweepAtTurnStart;
 
             const timedOut =
               loop.pendingSweep <= loop.sweepAtRest &&
-              Option.isNone(yield* Effect.timeoutOption(latch.await, rest));
+              Option.isNone(
+                yield* Effect.timeoutOption(
+                  latch.await,
+                  at === "rest" ? rest : recheck
+                )
+              );
 
             rechecked = timedOut || loop.pendingSweep > loop.sweepAtRest;
           } else if (at === "over" && (yield* leaving(name, loop))) {

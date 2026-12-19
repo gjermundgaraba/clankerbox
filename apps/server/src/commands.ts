@@ -234,12 +234,27 @@ export const commandOn = (
     }
 
     if (event.type === "resize") {
+      if (read.seen === "stopped" && current.prepared) {
+        const { next } = applied(
+          machineChart,
+          current,
+          { ...read, type: "read" },
+          undefined
+        );
+
+        if (next === "removed") {
+          throw new Error("a stopped resize probe removed its machine");
+        }
+
+        current = next.prepared ? { ...next, prepared: false } : next;
+      }
+
       if (sizes === undefined) {
-        return { refused: checkFailed(name, true), row };
+        return { refused: checkFailed(name, true), row: current };
       }
 
       if (row.reservedMiB !== undefined || !sameSizes(row, sizes)) {
-        current = { ...row, ...sizes, reservedMiB: undefined };
+        current = { ...current, ...sizes, reservedMiB: undefined };
       }
 
       if (sameSizes(sizes, event.sizes)) {

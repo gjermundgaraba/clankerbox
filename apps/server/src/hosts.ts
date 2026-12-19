@@ -1,6 +1,7 @@
 import {
   HostHttp,
   HostSession,
+  memberPath,
   stoppingStatus,
 } from "@clankerbox/host-contract";
 import type { HostInfo } from "@clankerbox/host-contract";
@@ -48,7 +49,10 @@ const probeConcurrency = 8;
 
 const hostApi = (member: Member) =>
   Effect.gen(function* () {
-    const options = yield* Client.transport(member, "host");
+    const transport = yield* Client.transport(member, "host");
+    const url = new URL(transport.baseUrl);
+    url.pathname = url.pathname.replace(/\/$/u, "") + memberPath(member.id);
+    const options = { ...transport, baseUrl: url.origin + url.pathname };
 
     return {
       ...(yield* ActionHttp.client(HostHttp, options)),
@@ -154,6 +158,13 @@ const replied = (host: string, reason: Reply) =>
     : `host ${host} didn't answer as the host contract says: ${unexpected(reason)}`;
 
 const unusable = (host: string, error: unknown): Unreachable => {
+  if (Schema.is(Action.Forbidden)(error)) {
+    return new Unsent({
+      host,
+      message: `host ${host} refused the call: ${error.message}`,
+    });
+  }
+
   if (Schema.isSchemaError(error)) {
     return new Incompatible({
       host,
@@ -239,7 +250,7 @@ export const make = (
     );
 
     const infos = new Map<string, HostInfo>();
-    const incompatibles = new Map<string, Incompatible>();
+    const refusals = new Map<string, Unsent>();
     const unanswered = new Set<string>();
 
     const answered = (host: string) =>
@@ -249,8 +260,15 @@ export const make = (
           : Effect.void
       );
 
-    const unanswering = ({ host, message, logOnly }: Unreachable) =>
+    const unanswering = (error: Unreachable) =>
       Effect.suspend(() => {
+        const { host, message, logOnly } = error;
+
+        if (error._tag !== "Unanswered") {
+          refusals.set(host, new Unsent({ host, message }));
+          infos.delete(host);
+        }
+
         const line =
           logOnly === undefined ? message : `${message} (${logOnly})`;
 
@@ -296,7 +314,7 @@ export const make = (
 
     const call: Interface["call"] = (host, run, within) =>
       Effect.suspend(() => {
-        const refused = incompatibles.get(host);
+        const refused = refusals.get(host);
 
         return refused === undefined
           ? reaching(host, run, within).pipe(
@@ -305,7 +323,7 @@ export const make = (
                 isHostError(error) ? answered(host) : unanswering(error)
               )
             )
-          : Effect.fail(new Unsent({ host, message: refused.message }));
+          : Effect.fail(refused);
       });
 
     const read = (host: string, sizes?: Sizes) =>
@@ -313,11 +331,14 @@ export const make = (
         const info = yield* reaching(host, (api) =>
           api.readHost(sizes === undefined ? {} : { sizes })
         ).pipe(
-          Effect.catchTag("Invalid", ({ message }) =>
+          Effect.catchTag(["Invalid", "Unsent"], ({ _tag, message }) =>
             Effect.fail(
               new Incompatible({
                 host,
-                message: `host ${host} refused the read: ${message}`,
+                message:
+                  _tag === "Unsent"
+                    ? message
+                    : `host ${host} refused the read: ${message}`,
               })
             )
           )
@@ -331,7 +352,7 @@ export const make = (
         }
 
         if (info.id !== host) {
-          return yield* new Unanswered({
+          return yield* new Incompatible({
             host,
             message: `host ${host} calls itself ${info.id}; its entry in the config must use that ID`,
           });
@@ -343,18 +364,11 @@ export const make = (
         return { ...info, boot: freshBoot(info.boot) };
       }).pipe(
         Effect.tap(() => {
-          incompatibles.delete(host);
+          refusals.delete(host);
 
           return answered(host);
         }),
-        Effect.tapError((error) => {
-          if (error._tag === "Incompatible") {
-            incompatibles.set(host, error);
-            infos.delete(host);
-          }
-
-          return unanswering(error);
-        })
+        Effect.tapError(unanswering)
       );
 
     const reachAll = (sizes?: Sizes) =>

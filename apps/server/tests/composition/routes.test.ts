@@ -15,7 +15,7 @@ import {
   postTo,
 } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
-import { Effect, Exit, Fiber, Layer, Redacted, Schema } from "effect";
+import { Effect, Layer, Redacted, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { expect } from "vite-plus/test";
 
@@ -246,16 +246,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "invalid machine and builder inputs make nothing and never echo private values",
+    "invalid builder inputs make nothing and never echo private values",
     () =>
       Effect.gen(function* () {
         const { url, hosts, store } = yield* running();
         const calls = [...hosts[0]!.fake.calls];
-
-        const tooLong = yield* post(url, "createMachine", {
-          ...spec,
-          snapshot: "a".repeat(64),
-        });
 
         const marker = "invalid-env-12ab";
 
@@ -267,8 +262,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(invalid.status).toBe(400);
         expect(invalid.body).not.toContain(marker);
-        expect(tooLong.status).toBe(400);
-        expect(tooLong.body).toContain('"_tag":"InvalidInput"');
         expect(yield* store.machines).toStrictEqual([]);
         expect(hosts[0]!.fake.calls).toStrictEqual(calls);
       })
@@ -391,34 +384,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     })
   );
 
-  it.effect(
-    "a create whose client goes away still finishes and records its outcome",
-    () =>
-      Effect.gen(function* () {
-        const { url, hosts, store } = yield* running();
-        const [host] = hosts;
-        const client = yield* clientOf(url);
-        yield* seed(client);
-        const { release, entered } = host!.fake.holdNext("create");
-
-        const sent = yield* Effect.forkChild(client.createMachine(spec));
-
-        yield* entered;
-        yield* Fiber.interrupt(sent);
-
-        expect(Exit.hasInterrupts(yield* Fiber.await(sent))).toBe(true);
-
-        yield* release;
-
-        const [row] = yield* eventually(
-          store.machines,
-          ([machine]) => machine?.state === "made.settled"
-        );
-
-        expect(row?.state).toBe("made.settled");
-        expect(host!.fake.calls).toContain(`exec ${row?.name}`);
-      })
-  );
   it.effect(
     "with tokens, every action refuses a missing or invalid bearer token with 401, as does a session upgrade",
     () =>

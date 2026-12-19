@@ -47,11 +47,10 @@ clients. Each chart transition is a lookup, `Row(row, event, op)`, in
 `model/Chart.tla`,
 a table `scripts/export-chart.ts` generates by walking every leaf, wish, flag and
 abstract event through the real chart, `apps/server/src/machine-chart.ts`, with
-`applied`. So the chart TLC checks is the chart that compiles. A stale table
-fails `apps/server/tests/machine-chart.test.ts`, with no Java. `check.sh` exports
-it first. The export also gives the model the chart's words it reads by name:
-`Resting`, the phases a wait ends on; `FailedCreate`, the leaves of a failed
-create; and `Undone`. A rename of one fails `vp check` on `export-chart.ts`.
+`applied`. The export includes the SDK's resting phases (`Phase` and
+`isResting`), the leaves of a failed create and the undone leaf. The model
+uses the real chart transitions for those inputs, but **constructs** the
+corresponding operations. It does not check the store writes.
 
 TLC checks these invariants and properties within the bounds below:
 
@@ -88,7 +87,8 @@ In `Holds.cfg`, TLC also checks:
 | `Frozen` | A bound request keeps its input and result through replay, competing deliveries and restart. |
 | `Fresh` | No stale probe admits work. No stale read changes the row or leases a step. |
 | `HeldWake` | The same rule as `AuthorizedWake` for every transition except the external power-on itself. |
-| `HeldRestTrue`, `ViewTrue` | Only actual external drift can explain a mismatch at rest. An unexpected power change never shows settled. At rest, a restricted observation or a stored error shows failure, never ready. |
+| `HeldRestTrue`, `ViewTrue` | Only actual external drift can explain a mismatch at rest. An unexpected power change never shows settled. A missing sample shows lost even after a denial. Otherwise a restricted observation or a stored error at rest shows failure, never ready. |
+| `RepairRequired` | After an external power-on, a fresh unrestricted running read for a start leases repair, without wake permission. |
 | `Corrected` | After the last hold ends, fair recovery, reads and host steps correct an unexpected power-on unless another hold, change of intent or terminal failure intervenes. |
 
 In `IdleStop.cfg`, TLC checks `OneCommand`, `CommandRows`, `NoHeldLease`,
@@ -111,13 +111,20 @@ VM, `late` is `LateSwept` and excuses nothing more.
 ## Run it
 
 Use `--quick` for a two-client check in about a minute. Omit it for a full run.
-Pass break names to `breaks.ts` to run only those cases.
+Pass break names to `breaks.ts` to run only those cases. It rejects any
+unknown name before running a case. Omit names to run them all.
 
 ```sh
 .agents/skills/verify-machine-answers/scripts/check.sh --quick
 .agents/skills/verify-machine-answers/scripts/check.sh
 vpx .agents/skills/verify-machine-answers/scripts/breaks.ts
 ```
+
+`check.sh` exports to scratch and rejects a stale `model/Chart.tla` before
+starting TLC. The table test in `apps/server/tests/machine-chart.test.ts`
+checks the same file without Java. For an intended change, regenerate with
+`vpx .agents/skills/verify-machine-answers/scripts/export-chart.ts` and inspect
+the diff before rerunning.
 
 `check.sh` and `breaks.ts` run TLC through `scripts/tlc.sh`, which holds its
 flags. It needs Java 11 or later on `PATH` and `curl`, and downloads
@@ -210,14 +217,16 @@ A pass covers this scope, and only it:
   promotion, a late regular release and an inconclusive observation leave
   the state unchanged. Check process identity, exit during handoff,
   dispatch and conflicts on the same terminal in tests.
-- **One drift in `Holds.cfg`**: the VM can power on unexpectedly at initial
-  rest, before any sample, or stop unasked at rest, even after a running
-  sweep. In the latter order, a held stop can settle from a newer observation
-  in one write, back at the same leaf. After release, the older sweep must
-  not lease a stop. A revision fences intervening writes, not external
-  changes between a final host sample and its commit. The model excludes
-  those changes during a probe or accepted command. It models the boot
-  count and stop lease as one decision, not the counter itself.
+- **External power in `Holds.cfg`**: one unasked stop at rest, even after a
+  running sweep, and one external power-on before a sample. The power-on
+  can follow initial stopped rest, a committed stop (including a held probe
+  that settles in one write) or a recorded unexpected stop. The old sweep
+  must not lease a stop after release. The model excludes power changes
+  during a probe or accepted command. A revision fences intervening writes,
+  not external changes between a final sample and its commit. The model
+  checks permission to wake, not the boot counter. `ViewTrue` also projects a
+  hypothetical missing sample at each settled row, including after a denial;
+  it does not simulate an external disappearance.
 - **`IdleStop.cfg`**: one running settlement, two tokens as in `Holds.cfg`
   and one competing start that checks the running VM without restarting it.
   One crash and one possible stop failure, no drift or host restart. The
@@ -249,10 +258,9 @@ A pass covers this scope, and only it:
   environment values lost in a control plane crash cannot be sent after it. A working machine can
   still use its pinned snapshot. `Crash` checks both, and once the input is
   lost a restart cannot bring it back.
-- **The runtime changes the VM only in steps**, each change atomic. A step cut
-  short may make its change or not, and reports `cancelled` only once it ended,
-  which is what Tart's and smolvm's masked stops give. Only `Drifting.cfg`,
-  `RetryDrift.cfg` and `Holds.cfg` allow an unasked stop. A host restart leaves the VM where it is.
+- **The runtime changes the VM only in steps**, each change atomic.
+  Only `Drifting.cfg`, `RetryDrift.cfg` and `Holds.cfg` allow an unasked stop.
+  A host restart leaves the VM where it is.
   The model calls a `start` delivery with `wake: false` a `repair`: if the VM
   has stopped, the host refuses. After a lost report a fresh stopped read can
   lease a wake.
@@ -279,7 +287,7 @@ A pass covers this scope, and only it:
   one scope here. A fence per scope is the same for one machine.
 - **Only a definite failure moves a row.** The move to another host on
   `Capacity` is out; the model's create has one host.
-- **One operation per accepted request.** A pending command becomes
+- **One result per accepted request.** A pending command becomes
   `ready` inside the same transition that writes the terminal row or removes
   it. `Answer` reads that result later. Concrete fingerprints, SQL, receipt
   and hold lifetimes and a wait ending on an outage rest on tests.
@@ -293,6 +301,11 @@ A pass covers this scope, and only it:
 
 A pass says nothing of these, which rest on tests or on nothing:
 
+- **The store, polling and cancellation.** Check the actual SQL writes,
+  lease acquisition and release, host addressing, response identity and
+  terminal results on resend in tests. `Collect` abstracts the matching
+  result and its commit. Competing commands cannot cut a step short here.
+  Cancellation during builder discard belongs to served tests.
 - **One store and one control plane.** A second control plane over the same
   hosts, a wiped store and a restored backup are out. See README's leftovers.
 - **One machine, one host, one instance.** Snapshot builds and
@@ -316,9 +329,8 @@ Each model part stands for this code:
 
 | Model                            | Code                                                                       |
 | -------------------------------- | -------------------------------------------------------------------------- |
-| `Row`, `To`, `Chart.tla`         | `apps/server/src/chart.ts` `applied`; `machine-chart.ts`, the whole chart  |
-| `Phase`, `IsStep`                | `machine-chart.ts` `machineChart.phaseOf`, a leaf's `step`                 |
-| `Wants`                          | `machine-chart.ts` `wants`, for a cut and for a failure                    |
+| `Row`, `To`, `Chart.tla`         | `apps/server/src/chart.ts` `applied`; `machine-chart.ts`, the exported inputs  |
+| `Phase`, `IsStep`                | `machine-chart.ts` `machineChart.metaOf`, a leaf's `step`                 |
 | `Decide`, `Apply` | `machine-chart.ts` read transition and the store's revision and hold checks before leasing a step |
 | `Hold`, `Release`, `Submit`, `Accept`, `Refuse` | `commands.ts` and `platform/sqlite.ts` reservation and command admission, receipts and held stop probe |
 | `Promote`, `ConfirmExit` | `platform/sqlite.ts` reservation consumption and command release |
@@ -328,24 +340,27 @@ Each model part stands for this code:
 | `Create`                         | `apps/server/src/machines.ts` `plan`, `store.submit`, `store.acceptBuild`                |
 | `Request`                        | `machine-chart.ts` `ask`, `retry`, `delete`; `commands.ts` `admission`, `commandOn`; `store.submit` |
 | `Read`, `Observations` | `machine-view.ts` `stateOf`                                                |
-| `Send`, `Cut`, `Delivery` | `apps/server/src/operations.ts` `poll`, `steps.ts` `machineStep` |
+| `Send`, `Delivery` | `apps/server/src/operations.ts` `poll`, `steps.ts` `machineStep` |
 | `Collect`                        | `machine-chart.ts` `reported`, `lost`; `machines.ts` `following`; `operations.ts` `poll`, `collect`; `store.advance` |
 | `Deliver`, `Repeat`, `Lose`      | `apps/host/src/operations.ts` `run`, its boot and sequence fence           |
 | `HostStep`, `HostFail`           | `apps/host/src/operations.ts` `perform`, and `made` for a make, which may report it prepared |
-| `HostCancel`                     | `apps/host/src/operations.ts` `cancel`, `ended`                            |
 | `HostRestart`                    | a new process: `Operations.boot`, empty `entries` and `scopes`             |
 | `Crash`, `Revive`                | a new process: the database stays, private inputs go; `machines.ts` start-up     |
-| `Drift`                          | a provider stopping a machine unasked; the fake runtime's `drift` hook     |
+| `Drift`, `Reverse` | external changes of power |
 | `LandLate`                       | a provider making a machine whose answer was lost; the fake's `landLate` hook |
 | `hostKeepsTombstone`, `AdapterTombstoneSweep` | boat's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/boat/tombstones.ts` and the permanent keys in `apps/host/src/platform/boat/claims.ts` |
 | `Outcome`, `Complete` | `commands.ts` `outcomeOf` and `platform/sqlite.ts` `complete` |
 | `Answer` | `packages/sdk/src/client.ts` `follow`, `finished` |
 
-A change to the chart needs no change here: rerun `check.sh`, which exports it.
-When any other covered function changes, update the matching action so the model
-still describes the code, then rerun. Move the sync commit forward only after you have
-read the changed code against the model at that commit. A passing check alone
-doesn't move it.
+Compare the source against the last model edit, including local changes:
+
+```sh
+base=$(git log -1 --format=%H -- .agents/skills/verify-machine-answers/model)
+git diff "$base" -- apps/server/src apps/host/src/operations.ts packages/sdk/src
+```
+
+Review changes against the table. Update affected actions and bounds and
+report anything left unverified. A green run alone cannot establish sync.
 
 ## Reading a failure
 
@@ -427,6 +442,9 @@ change.
 | `passive-stop-held`: a passive lease ignores a live hold | model | `Holds.cfg` | `NoHeldLease` |
 | `stale-passive`: compare only the leaf on a delayed read | model | `Holds.cfg` | `Fresh` |
 | `stale-probe`: allow a stale running probe | model | `Holds.cfg` | `Fresh` |
+| `stop-keeps-prepared`: a stopped settlement reuses preparation | chart | `Holds.cfg` | `RepairRequired` |
+| `drift-keeps-prepared`: an unexpected stopped read keeps preparation | chart | `Holds.cfg` | `RepairRequired` |
+| `missing-denied`: a stored denial masks missing power | model | `Holds.cfg` | `ViewTrue` |
 | `reverse-settled`: show unexpected power-on as settled | model | `Holds.cfg` | `ViewTrue` |
 | `ignore-reverse`: never correct a power-on | model | `Holds.cfg` | `Corrected` |
 | `guess-stopped`: accept a failed check as stopped | model | `Holds.cfg` | `StrictSuccess` |
@@ -443,11 +461,9 @@ A break of the chart's `read` that rests a stopped machine settled fails
 `RestTrue` before any liveness, so `drift-ignored` keeps the recheck turning
 and has it never see the VM.
 
-One break passes on purpose, and `breaks.ts` fails if it stops passing.
-
-`stop-keeps-prepared` leaves `prepared` set across a stop. It broke nothing here,
-as the stopped read that leases a wake clears it before the start, and the
-VM in that config changes only under a step.
+`stop-keeps-prepared` breaks the stopped **read**, not the stop report.
+A held probe can settle without a report. If power returns externally,
+a conditional start must verify the new boot before it can succeed.
 
 Only `Holds.cfg` admits a request that stays at rest. There and in
 `IdleStop.cfg`, `Apply` also checks the revision. Unchanged sweeps

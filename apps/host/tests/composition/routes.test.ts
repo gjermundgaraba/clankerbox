@@ -32,7 +32,13 @@ import { expect } from "vite-plus/test";
 import { image as boatImage } from "../fake-boat.ts";
 import { startBoatHost } from "../rented.ts";
 import { initialSizes } from "../sizes.ts";
-import { testHost as serve, image, presets } from "../support.ts";
+import { testHost, image, presets } from "../support.ts";
+
+const serve = (options?: Parameters<typeof testHost>[0]) =>
+  Effect.map(testHost(options), (host) => ({
+    ...host,
+    url: `${host.url}/members/${host.id}`,
+  }));
 
 const authorized = { authorization: `Bearer ${Redacted.value(hostToken)}` };
 
@@ -405,7 +411,23 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           },
         ];
 
+        const { origin } = new URL(url);
+        const wrong = `${origin}/members/other`;
+
         for (const { name } of routes) {
+          expect((yield* post(origin, name, bodies[name])).status, name).toBe(
+            404
+          );
+          expect((yield* post(wrong, name, bodies[name])).status, name).toBe(
+            403
+          );
+          expect(
+            (yield* post(wrong, name, bodies[name], {
+              [versionHeader]: version,
+            })).status,
+            name
+          ).toBe(401);
+
           for (const { headers, says } of refusals) {
             const answer = yield* post(url, name, bodies[name], headers);
 
@@ -586,10 +608,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const host = yield* startBoatHost(yield* scratch);
         const { fake } = host;
+        const url = `${host.url}/members/boat`;
 
-        yield* deliver(host.url, made("op-1", 1, boatImage));
+        yield* deliver(url, made("op-1", 1, boatImage));
 
-        const { handle } = (yield* ended(host.url, "op-1")).outcome;
+        const { handle } = (yield* ended(url, "op-1")).outcome;
 
         const machine = {
           ...dev,
@@ -598,21 +621,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const stop = { _tag: "stop", machine } as const;
 
-        yield* deliver(host.url, onDev("op-2", 2, stop));
-        yield* ended(host.url, "op-2");
+        yield* deliver(url, onDev("op-2", 2, stop));
+        yield* ended(url, "op-2");
 
         yield* deliver(
-          host.url,
+          url,
           onDev("op-3", 3, { _tag: "start", wake: true, machine, machines: [] })
         );
         yield* host.resumed;
-        yield* deliver(host.url, onDev("op-4", 4, stop));
+        yield* deliver(url, onDev("op-4", 4, stop));
 
-        const held = yield* finished(host.url, "op-3");
+        const held = yield* finished(url, "op-3");
 
         yield* host.settle;
 
-        const stopped = yield* ended(host.url, "op-4");
+        const stopped = yield* ended(url, "op-4");
 
         expect([held.status, stopped.status]).toStrictEqual([
           "running",

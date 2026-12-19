@@ -1,11 +1,7 @@
 import { writeFileSync } from "node:fs";
 
 import { applied } from "../../../../apps/server/src/chart.ts";
-import {
-  desiredOf,
-  machineChart,
-  wants,
-} from "../../../../apps/server/src/machine-chart.ts";
+import { desiredOf, machineChart } from "../../../../apps/server/src/machine-chart.ts";
 import type {
   Leaf,
   MachineEvent,
@@ -13,10 +9,6 @@ import type {
   Stage,
   Wish,
 } from "../../../../apps/server/src/machine-chart.ts";
-import type {
-  MachinePhase,
-  OperationOn,
-} from "../../../../apps/server/src/store.ts";
 import {
   facts,
   failure,
@@ -24,24 +16,11 @@ import {
   freshBoot,
   when,
 } from "../../../../apps/server/tests/chart-rows.ts";
+import { isResting, Phase } from "../../../../packages/sdk/src/resources.ts";
 
 const wishes: readonly Wish[] = ["running", "stopped"];
 
-const kinds = [
-  "make",
-  "start",
-  "startup",
-  "stop",
-  "remove",
-] as const satisfies ReadonlyArray<OperationOn<"machine">["kind"]>;
-
 const error = failure;
-
-const resting = [
-  "settled",
-  "failed",
-  "lost",
-] as const satisfies readonly MachinePhase[];
 
 const failedCreate = ["undoing", "undone"] as const satisfies readonly Stage[];
 
@@ -86,10 +65,6 @@ const events: ReadonlyArray<readonly [string, MachineEvent]> = [
   [
     "reported:failed",
     { type: "reported", status: "failed", outcome: {}, error },
-  ],
-  [
-    "reported:cancelled",
-    { type: "reported", status: "cancelled", outcome: {}, error },
   ],
   ["lost", { type: "lost", error }],
 ];
@@ -208,11 +183,6 @@ const set = (values: readonly string[]) => `{${values.map(string).join(", ")}}`;
 const table = (rows: ReadonlyArray<readonly [string, string]>) =>
   rows.map(([key, value]) => `${string(key)} :> ${value}`).join(" @@\n  ");
 
-const wanted = (kind: OperationOn<"machine">["kind"]) =>
-  set(
-    [...wishes, "deleted" as const].filter((desired) => wants(kind, desired))
-  );
-
 export const chartModule = (): string => `---------------------------- MODULE Chart ----------------------------
 EXTENDS TLC
 
@@ -246,10 +216,7 @@ StepOf ==
     ])
   )}
 
-Wanted ==
-  ${table(kinds.map((kind) => [kind, wanted(kind)]))}
-
-Resting == ${set(resting)}
+Resting == ${set(Phase.literals.filter(isResting))}
 
 FailedCreate == ${set(failedLeaves)}
 

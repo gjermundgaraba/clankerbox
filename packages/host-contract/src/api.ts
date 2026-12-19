@@ -232,6 +232,8 @@ const read = { caller: Action.Anyone, readOnly: true } as const;
 
 const write = { caller: Action.Anyone, readOnly: false } as const;
 
+export const memberPath = (id: string) => `/members/${id}`;
+
 export const HostHttp = ActionHttp.make(
   [
     Action.make("readHost", {
@@ -330,6 +332,7 @@ export type HostAction = keyof typeof hostActionsByName;
 export const HostSession = {
   input: Schema.Struct({ machine: MachineRef }),
   error: Schema.Union([
+    Action.Forbidden,
     Invalid,
     Missing,
     GuestUnavailable,

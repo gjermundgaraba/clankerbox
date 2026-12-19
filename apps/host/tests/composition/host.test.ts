@@ -62,7 +62,7 @@ const running = (host: TestHost, name = "dev", digit = "1") =>
   });
 
 const requestHead = (action: string, length: number) =>
-  `POST /host/${action} HTTP/1.1\r\nhost: host\r\ncontent-type: application/json\r\nauthorization: Bearer ${Redacted.value(hostToken)}\r\n${versionHeader}: ${version}\r\ncontent-length: ${length}\r\n\r\n`;
+  `POST /members/smolvm/host/${action} HTTP/1.1\r\nhost: host\r\ncontent-type: application/json\r\nauthorization: Bearer ${Redacted.value(hostToken)}\r\n${versionHeader}: ${version}\r\ncontent-length: ${length}\r\n\r\n`;
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
@@ -114,13 +114,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         host.fake.calls.length = 0;
 
+        const url = `${host.url}/members/smolvm`;
+
         const post = postTo("host", {
           [versionHeader]: version,
           authorization: `Bearer ${Redacted.value(hostToken)}`,
         });
 
         const answered = (action: string, body: unknown) =>
-          Effect.timed(post(host.url, action, body)).pipe(
+          Effect.timed(post(url, action, body)).pipe(
             Effect.map(([took, { status }]) => ({
               action,
               status,
@@ -128,7 +130,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             }))
           );
 
-        const command = yield* runningCommand(host.url, dev, "");
+        const command = yield* runningCommand(url, dev, "");
         const stopping = yield* Effect.forkChild(Effect.timed(host.dispose));
 
         expect(yield* Effect.flip(Fiber.join(command))).toMatchObject({
@@ -197,7 +199,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         unsent.socket.write(`${requestHead("readHost", 100_000)}{"padding":"`);
 
         yield* held.entered;
-        const partway = "POST /host/readHost HTTP/1.1\r\nhost: host\r\n";
+
+        const partway =
+          "POST /members/smolvm/host/readHost HTTP/1.1\r\nhost: host\r\n";
 
         partial.socket.write(partway);
         reading.socket.write(partway);

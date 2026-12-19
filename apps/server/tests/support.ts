@@ -1,4 +1,4 @@
-import type { Server } from "node:http";
+import type { RequestListener, Server } from "node:http";
 import { createServer } from "node:https";
 import path from "node:path";
 
@@ -27,13 +27,13 @@ import {
 import {
   Context,
   Redacted,
+  Schema,
   Duration,
   Effect,
   Exit,
   FileSystem,
   Layer,
   Logger,
-  Schema,
   Scope,
 } from "effect";
 import { HttpServer } from "effect/http";
@@ -367,39 +367,45 @@ export const stubInfo = {
   boot: "b00t",
 };
 
-export const stubHost = (
-  status: number,
-  body: unknown,
-  asked: string[] = [],
-  answer: () => unknown = () => body
-) =>
+export const tlsHost = (respond: RequestListener, port = 0) =>
   Effect.acquireRelease(
     Effect.callback<Server>((resume) => {
-      const server = createServer(testTls, (incoming, response) => {
-        asked.push(incoming.url ?? "");
-        response.writeHead(status, { "content-type": "application/json" });
+      const server = createServer(testTls, respond);
 
-        response.end(
-          JSON.stringify(incoming.url === "/host/readHost" ? answer() : [])
-        );
-      });
-
-      server.listen({ host: "127.0.0.1", port: 0 }, () => {
+      server.listen({ host: "127.0.0.1", port }, () => {
         resume(Effect.succeed(server));
       });
     }),
     (server) =>
       Effect.callback<undefined>((resume) => {
+        server.closeAllConnections();
         server.close(() => {
           resume(Effect.undefined);
         });
       })
   ).pipe(
     Effect.map((server) => {
-      const { port } = Schema.decodeUnknownSync(
+      const address = Schema.decodeUnknownSync(
         Schema.Struct({ port: Schema.Finite })
       )(server.address(), { onExcessProperty: "ignore" });
 
-      return `https://127.0.0.1:${port}`;
+      return `https://127.0.0.1:${address.port}`;
     })
   );
+
+export const stubHost = (
+  status: number,
+  body: unknown,
+  asked: string[] = [],
+  answer: () => unknown = () => body
+) =>
+  tlsHost((incoming, response) => {
+    asked.push(incoming.url ?? "");
+    response.writeHead(status, { "content-type": "application/json" });
+
+    response.end(
+      JSON.stringify(
+        incoming.url?.endsWith("/host/readHost") === true ? answer() : []
+      )
+    );
+  });

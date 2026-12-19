@@ -2,9 +2,14 @@ import { presets } from "@gjermundgaraba/clankerbox-host/testing";
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { Brand, DateTime } from "effect";
 
+import type { CopyRow } from "../src/copy-chart.ts";
 import type { FreshBoot } from "../src/hosts.ts";
+import type { MachineRow } from "../src/machine-chart.ts";
 import type { CopyFacts, Facts, OperationOn } from "../src/store.ts";
 import { standard } from "./resources.ts";
+
+export const leafOf = (next: MachineRow | CopyRow | "removed") =>
+  next === "removed" ? "removed" : next.state;
 
 export const freshBoot = Brand.nominal<FreshBoot>();
 
