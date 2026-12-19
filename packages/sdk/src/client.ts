@@ -145,7 +145,7 @@ export interface Options {
    * How long a mutation or followOperation may take, its reply and its wait for its machine or build to
    * rest together, unbounded by default, as a snapshot build can take hours. One that outlasts it
    * fails `Unavailable`: one whose reply hadn't come may have run, and one whose wait it cut is saved
-   * and still acts on the server. Individual reads do not use this limit.
+   * and still acts on the server. The limit applies to each hold request separately, never to the callback or individual reads.
    */
   readonly timeout?: Duration.Duration | undefined;
   /** Base time to wait for a reply, `replyTimeout` by default, before adding a read hold. */
@@ -629,7 +629,12 @@ export const make = (
       );
     };
 
-    const holdBudget = { timeout: Duration.min(reply, replyTimeout) };
+    const holdBudget = {
+      timeout: Duration.min(
+        replyTimeout,
+        Duration.min(reply, timeout ?? reply)
+      ),
+    };
 
     const usage: Pick<
       Interface,

@@ -165,14 +165,19 @@ describe("client", () => {
         Effect.gen(function* () {
           const silent = new Silent();
 
+          const timeout = Duration.millis(50);
+
           const error = yield* elapsing(
-            replyTimeout,
-            withClient(silent, (client) =>
-              Effect.flip(
-                client.withMachine({ id: "dev" }, () =>
-                  Effect.die("unexpected work")
-                )
-              )
+            timeout,
+            withClient(
+              silent,
+              (client) =>
+                Effect.flip(
+                  client.withMachine({ id: "dev" }, () =>
+                    Effect.die("unexpected work")
+                  )
+                ),
+              { timeout }
             ),
             silent.reached
           );
@@ -188,7 +193,7 @@ describe("client", () => {
     );
 
     it.effect(
-      "a short outage is survivable but losing the hold during cleanup defeats success",
+      "nested blocks release only their hold, including on work failure and hold loss in cleanup",
       () =>
         Effect.gen(function* () {
           const dev = machine("dev", { startup: { _tag: "ready" } });
@@ -201,13 +206,23 @@ describe("client", () => {
           const connect = (to: Endpoint) =>
             endpoints.set(new URL(url).origin, to);
 
-          let cleaned = false;
-
           const run = Effect.gen(function* () {
             const client = yield* Client.make({ url, token: callerToken });
 
             return yield* client.withMachine({ id: dev.id }, () =>
               Effect.gen(function* () {
+                const outer = stub.reservations();
+                expect(outer).toHaveLength(1);
+                yield* Effect.flip(
+                  client.withMachine({ id: dev.id }, () =>
+                    Effect.gen(function* () {
+                      expect(stub.reservations()).toHaveLength(2);
+
+                      return yield* Effect.fail("work failed");
+                    })
+                  )
+                );
+                expect(stub.reservations()).toStrictEqual(outer);
                 connect("down");
                 yield* Effect.sleep("80 seconds");
                 connect(stub);
@@ -216,7 +231,7 @@ describe("client", () => {
                   Effect.gen(function* () {
                     connect("down");
                     yield* Effect.sleep("4 minutes");
-                    cleaned = true;
+                    connect(stub);
                   })
                 );
               })
@@ -225,7 +240,7 @@ describe("client", () => {
 
           const result = yield* ticking(Effect.flip(run), "5 seconds");
           expect(result).toMatchObject({ _tag: "HoldLost", id: "dev" });
-          expect(cleaned).toBe(true);
+          expect(stub.reservations()).toStrictEqual([]);
         })
     );
   });
