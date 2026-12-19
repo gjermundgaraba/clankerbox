@@ -68,6 +68,36 @@ const holdBreak = modelBreak(holds, "Holds.cfg");
 const idleBreak = modelBreak(idle, "IdleStop.cfg");
 
 const breaks: readonly Break[] = [
+  modelBreak(answers, "IdleStop.cfg")(
+    "restricted-success",
+    ` \\/ (Phase(r) = "settled" /\\ r.err)`,
+    "",
+    "Guarded"
+  ),
+  modelBreak(chart, "Startup.cfg")(
+    "restricted-launch",
+    `seen === "restricted" &&`,
+    `seen === "restricted" && startup === undefined &&`,
+    "Guarded"
+  ),
+  modelBreak(chart, "IdleStop.cfg")(
+    "restricted-stuck",
+    `if (seen === "unknown")`,
+    `if (seen === "unknown" || (seen === "restricted" && desired === "stopped"))`,
+    "Guarded"
+  ),
+  holdBreak(
+    "restricted-ready",
+    `~row.err /\\ seen = "running"`,
+    `~row.err /\\ seen \\in {"running", "restricted"}`,
+    "ViewTrue"
+  ),
+  holdBreak(
+    "restricted-unknown",
+    `sample.seen = "unknown"`,
+    `sample.seen \\in {"unknown", "restricted"}`,
+    "ForceOnly"
+  ),
   idleBreak(
     "idle-early",
     `due = 0 /\\ Live = {}`,
@@ -197,8 +227,8 @@ const breaks: readonly Break[] = [
   ),
   holdBreak(
     "passive-stop-command",
-    `read.seen = "running" /\\ Live # {}`,
-    `read.seen = "running" /\\ Renewable # {}`,
+    `read.seen \\in {"running", "restricted"} /\\ Live # {}`,
+    `read.seen \\in {"running", "restricted"} /\\ Renewable # {}`,
     "NoHeldLease"
   ),
   holdBreak(
@@ -215,8 +245,8 @@ const breaks: readonly Break[] = [
   ),
   holdBreak(
     "passive-stop-held",
-    `read.seen = "running" /\\ Live # {}`,
-    `read.seen = "running" /\\ FALSE`,
+    `read.seen \\in {"running", "restricted"} /\\ Live # {}`,
+    `read.seen \\in {"running", "restricted"} /\\ FALSE`,
     "NoHeldLease"
   ),
   holdBreak(
@@ -239,8 +269,8 @@ const breaks: readonly Break[] = [
   ),
   holdBreak(
     "ignore-reverse",
-    `read.seen = "running" /\\ Live # {}`,
-    `read.seen = "running"`,
+    `read.seen \\in {"running", "restricted"} /\\ Live # {}`,
+    `read.seen \\in {"running", "restricted"}`,
     "Corrected"
   ),
   holdBreak(

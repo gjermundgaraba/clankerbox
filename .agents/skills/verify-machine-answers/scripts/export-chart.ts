@@ -56,7 +56,7 @@ const events: ReadonlyArray<readonly [string, MachineEvent]> = [
   ["ask:stopped", { type: "ask", desired: "stopped" }],
   ["retry", { type: "retry" }],
   ["delete", { type: "delete" }],
-  ...(["running", "stopped", "missing", "unknown"] as const).map(
+  ...(["running", "restricted", "stopped", "missing", "unknown"] as const).map(
     (seen) =>
       [
         `read:${seen}`,

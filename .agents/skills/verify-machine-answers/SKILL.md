@@ -9,7 +9,9 @@ description: Model-check, with TLA+ and TLC, that a clankerbox machine request's
 
 **Property.** When the server records success for a create, start, retry,
 stop or delete, the VM is what that request asked for. A running VM need
-not have passed project startup. Only a successful hook report advances
+not permit guest access or have passed project startup. A restricted read
+still proves power for a stop, but cannot authorize guest work or complete
+a running request successfully. Only a successful hook report advances
 startup. A failed or lost report blocks that hook until an explicit retry.
 Only one lifecycle command can be pending. A competing request gets `Busy`,
 not a turn in a queue. The client reads its own saved outcome even after
@@ -65,8 +67,9 @@ TLC checks these invariants and properties within the bounds below:
 | `FailedSays`         | A row resting `failed` carries its error                                                             |
 | `OpIsState`          | An operation is in flight exactly while the row's leaf has a step                                    |
 | `AuthorizedWake` | In `Drifting.cfg`, only a stopped read grants permission to wake. A lost report preserves it; a terminal report ends it. A repair may not power on a VM that stopped before the host acted. |
+| `Guarded` | A restricted read leases no start or hook. A pending stop proceeds. A denied join or retry on a prepared machine fails without losing settlement or the hook cursor. A safe recheck clears the row error. |
 | `OnePass` | In both startup configs, each command leases the selected hook at most once. No lease without a pending command and no pending hook at rest on a made machine. |
-| `Checkpoint` | In both startup configs, a fresh prepared running read leases the hook. Only its successful report clears the cursor. Failure or loss blocks it. Either way, read again before answering. |
+| `Checkpoint` | In both startup configs, a fresh running read permitting guest work on a prepared VM leases the hook. Only its successful report clears the cursor. Failure or loss blocks it. Either way, read again before answering. |
 | `FirstDelivery` | In `Startup.cfg`, a resend after losing inputs carries a refusal. The first delivery accepted for that ID wins, even after collection. A refusal never launches the hook. |
 | `AllAnswered`        | (temporal, in `MachineAnswers.cfg`, both startup configs and `Drifting.cfg`) every request is answered, given fair scheduling |
 | `EventuallyNoOrphan` | (temporal, in `Drifting.cfg`) a VM whose row went or rests undone is deleted, by the runtime's sweep |
@@ -77,7 +80,7 @@ In `Holds.cfg`, TLC also checks:
 | Invariant | In plain words |
 | --- | --- |
 | `StrictSuccess` | Every success, including a completed no-op before the client reads it, matches the VM at commit. No drift exceptions. |
-| `ForceOnly` | Force cannot bypass a busy machine. Only a forced change may displace holds, and then all of them. An ordinary held stop cannot wait for release to gain admission. |
+| `ForceOnly` | Force cannot bypass a busy machine. Only a forced change may displace holds, and then all of them. An ordinary held stop cannot wait for release to gain admission. A restricted probe counts as running, even under force. |
 | `Conversion` | Promotion needs a live reservation and no lifecycle work in progress. The same tokens protect the machine before and after the write. |
 | `CommandRows` | Each consumed reservation has exactly one command row until its process is confirmed gone or a forced change is accepted. |
 | `ConditionalWake`, `NoResurrection` | The start needs its own unconsumed live token at admission. An ended token stays ended. |
@@ -85,7 +88,7 @@ In `Holds.cfg`, TLC also checks:
 | `Frozen` | A bound request keeps its input and result through replay, competing deliveries and restart. |
 | `Fresh` | No stale probe admits work. No stale read changes the row or leases a step. |
 | `HeldWake` | The same rule as `AuthorizedWake` for every transition except the external power-on itself. |
-| `HeldRestTrue`, `ViewTrue` | Only actual external drift can explain a mismatch at rest. A live read of an unexpected power change never shows settled. |
+| `HeldRestTrue`, `ViewTrue` | Only actual external drift can explain a mismatch at rest. An unexpected power change never shows settled. At rest, a restricted observation or a stored error shows failure, never ready. |
 | `Corrected` | After the last hold ends, fair recovery, reads and host steps correct an unexpected power-on unless another hold, change of intent or terminal failure intervenes. |
 
 In `IdleStop.cfg`, TLC checks `OneCommand`, `CommandRows`, `NoHeldLease`,
@@ -163,6 +166,12 @@ A pass covers this scope, and only it:
   pending or blocked hook and `booting`. Without either entry the row stays
   unchanged. `resize`, `ran`, a report's `fallback` and the rest of what a report
   tells rest on `machine-chart.test.ts`.
+- **`Restricts` in `Drifting.cfg`, both startup configs, `Holds.cfg` and
+  `IdleStop.cfg`**: every observation of a running VM can independently deny
+  guest work, even indefinitely. This is not a power change or a read fault.
+  A decision uses the observation it commits, not one lost in a crash. Provider
+  metadata and the host's checks inside a step rest on tests. The model
+  cannot rule out a change between a check and use.
 - **`MachineAnswers.cfg`**: one client beside the creator, with one of each
   fault: a step or read that fails, a control plane crash, a partition, a host
   restart and a lost delivery, and nine operations. Every invariant and
@@ -316,10 +325,10 @@ Each model part stands for this code:
 | `Promote`, `ConfirmExit` | `platform/sqlite.ts` reservation consumption and command release |
 | `Refresh`, `Tick` | `platform/sqlite.ts` idle forecast on hold changes and the passage of time, independent of expired-row cleanup |
 | `Sweep`, `Record` | `platform/sqlite.ts` due selection and accepted command write, `commands.ts` ordinary stop admission |
-| `Shown` | `machine-view.ts` projection of a live observation |
+| `Shown`, `Ready` | `machine-view.ts` projection of a live observation |
 | `Create`                         | `apps/server/src/machines.ts` `plan`, `store.submit`, `store.acceptBuild`                |
 | `Request`                        | `machine-chart.ts` `ask`, `retry`, `delete`; `commands.ts` `admission`, `commandOn`; `store.submit` |
-| `Read`                           | `machine-view.ts` `stateOf`                                                |
+| `Read`, `Observations` | `machine-view.ts` `stateOf`                                                |
 | `Send`, `Cut`, `Delivery` | `apps/server/src/operations.ts` `poll`, `steps.ts` `machineStep` |
 | `Collect`                        | `machine-chart.ts` `reported`, `lost`; `machines.ts` `following`; `operations.ts` `poll`, `collect`; `store.advance` |
 | `Deliver`, `Repeat`, `Lose`      | `apps/host/src/operations.ts` `run`, its boot and sequence fence           |
@@ -387,6 +396,11 @@ change.
 | `drift-ignored`: the recheck of a settled row reads the row, not the VM        | model | `Drifting.cfg`       | `RunsWhenWanted`     |
 | `repeated-ask-rests`: a request for what a row already wants keeps its rest    | chart | `Drifting.cfg`       | `AnswerTrue`         |
 | `drift-rests`: a VM seen stopped without a request still reads `settled`        | chart | `Drifting.cfg`       | `RestTrue`           |
+| `restricted-success`: save success for a denied join because the row settled | model | `IdleStop.cfg` | `Guarded` |
+| `restricted-launch`: let a restricted read launch startup | chart | `Startup.cfg` | `Guarded` |
+| `restricted-stuck`: make a stop wait for guest permission | chart | `IdleStop.cfg` | `Guarded` |
+| `restricted-ready`: show a restricted guest as ready | model | `Holds.cfg` | `ViewTrue` |
+| `restricted-unknown`: refuse a forced stop for lack of guest access | model | `Holds.cfg` | `ForceOnly` |
 | `idle-early`: admit one tick too soon | model | `IdleStop.cfg` | `IdleOnly` |
 | `idle-through-command`: treat no deadline as due and check only reservations | model | `IdleStop.cfg` | `IdleOnly` |
 | `idle-force`: make the internal stop forced | model | `IdleStop.cfg` | `IdleOnly` |
