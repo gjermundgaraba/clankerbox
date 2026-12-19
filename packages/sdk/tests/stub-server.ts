@@ -540,6 +540,23 @@ export const stubServer = (options: StubServerOptions = {}) => {
             )
           : Effect.succeed(options.savedCreate)
       ),
+    holdMachine: () =>
+      recording(
+        "holdMachine",
+        "machine.hold",
+        Effect.sync(() => ({
+          holdId: globalThis.crypto.randomUUID(),
+          lifetimeSeconds: 180,
+        }))
+      ),
+    renewHold: () =>
+      recording(
+        "renewHold",
+        "hold.renew",
+        Effect.succeed({ lifetimeSeconds: 180 })
+      ),
+    releaseHold: () =>
+      recording("releaseHold", "hold.release", Effect.succeed(null)),
     startMachine: ({ id, requestId }) =>
       recording(
         "startMachine",
