@@ -86,7 +86,12 @@ type Request<N extends keyof typeof actionsByName> =
   (typeof actionsByName)[N]["input"]["Type"];
 
 type Change<
-  N extends "startMachine" | "stopMachine" | "resizeMachine" | "deleteMachine",
+  N extends
+    | "startMachine"
+    | "retryMachine"
+    | "stopMachine"
+    | "resizeMachine"
+    | "deleteMachine",
 > = (input: Request<N>) => Effect.Effect<MachineOperation, Declared<N>>;
 
 export interface Interface {
@@ -110,6 +115,7 @@ export interface Interface {
     id: string
   ) => Effect.Effect<void, NotFound | Internal>;
   readonly start: Change<"startMachine">;
+  readonly retry: Change<"retryMachine">;
   readonly stop: Change<"stopMachine">;
   readonly resize: Change<"resizeMachine">;
   readonly delete: Change<"deleteMachine">;
@@ -660,20 +666,24 @@ export const make = (
             ? (swept?.seen ?? (yield* stateOf(hosts, found)))
             : "unknown";
 
-        return yield* applying(name, {
-          type: "read",
-          seen,
-          boot: info.boot,
-          id: newId(),
-          at: yield* DateTime.now,
-          stoppedUnasked:
-            found.owner === undefined
-              ? stoppedUnasked(name)
-              : new Internal({
-                  message:
-                    "the builder stopped unexpectedly before saving; build again",
-                }),
-        });
+        return yield* applying(
+          name,
+          {
+            type: "read",
+            seen,
+            boot: info.boot,
+            id: newId(),
+            at: yield* DateTime.now,
+            stoppedUnasked:
+              found.owner === undefined
+                ? stoppedUnasked(name)
+                : new Internal({
+                    message:
+                      "the builder stopped unexpectedly before saving; build again",
+                  }),
+          },
+          found.state
+        );
       });
 
     const { drive, beginSweep, rechecking } = yield* driver(
@@ -767,6 +777,7 @@ export const make = (
         desired: "running",
         state: "making.due",
         prepared: false,
+        startup: undefined,
         error: undefined,
         resize: undefined,
         reservedMiB: undefined,
@@ -807,6 +818,7 @@ export const make = (
       snapshot,
       labels,
       hooks,
+      env,
       ...sizes
     }: Request<"createMachine">) {
       const original = store.fingerprint(
@@ -818,6 +830,7 @@ export const make = (
           sizes.diskGiB,
           hooks,
           labels === undefined ? null : sortedPairs(labels),
+          sortedPairs(env ?? {}),
         ])
       );
 
@@ -855,6 +868,7 @@ export const make = (
         row: created,
         read: first,
         untried,
+        ...(env === undefined ? {} : { env }),
       });
     });
 
@@ -952,7 +966,9 @@ export const make = (
         "machine",
         id,
         read,
-        ({ state }) => machineChart.activityOf(state) !== "follow"
+        ({ state }) =>
+          state === "made.stepping.startup" ||
+          machineChart.activityOf(state) !== "follow"
       ).pipe(
         Effect.timeoutOrElse({
           duration: readTimeout,
@@ -976,9 +992,12 @@ export const make = (
     });
 
     const change = (
-      command: "start" | "stop" | "resize" | "delete",
+      command: "start" | "stop" | "resize" | "delete" | "retry",
       { id: name, requestId, env }: Request<"stopMachine">,
-      event: Extract<MachineEvent, { type: "ask" | "delete" | "resize" }>
+      event: Extract<
+        MachineEvent,
+        { type: "ask" | "delete" | "resize" | "retry" }
+      >
     ) =>
       submit(
         requestId,
@@ -1076,6 +1095,7 @@ export const make = (
       makeBuilder,
       start: (input) =>
         change("start", input, { type: "ask", desired: "running" }),
+      retry: (input) => change("retry", input, { type: "retry" }),
       stop: (input) =>
         change("stop", input, { type: "ask", desired: "stopped" }),
       resize: ({ cpu, memoryMiB, diskGiB, ...input }) =>

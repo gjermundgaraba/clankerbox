@@ -24,6 +24,7 @@ const app = Action.implement(
       getMachine: ({ id, holdSeconds }) => machines.get(id, holdSeconds),
       createMachine: (request) => machines.create(request),
       startMachine: machines.start,
+      retryMachine: machines.retry,
       stopMachine: machines.stop,
       resizeMachine: machines.resize,
       deleteMachine: machines.delete,
