@@ -121,8 +121,7 @@ Each: what Tart does, where, and what of ours depends on it.
   `runGarbageCollection` in Root.swift). It doesn't require a stopped source,
   only a stacked one must be stopped ("must be stopped before cloning"). Ours:
   publish only from a stopped builder. A running VM's disk is crash-consistent
-  at best. A make whose boot Apple refuses fails `Capacity` and leaves its
-  clone to the make's undo, which removes it before the create moves.
+  at best.
 - Clone regenerates a colliding MAC, checking one Tart home only
   (`hasVMsWithMACAddress`, Commands/Clone.swift;
   `hasRunningMACCollision`, Commands/Run.swift). Ours: no `--random-mac`;
@@ -143,9 +142,10 @@ Each: what Tart does, where, and what of ours depends on it.
   `Unsizable`, and `searchPath` holds `/usr/sbin`, where `diskutil` is. The
   pinned base's disk is ASIF with a 140 GB capacity, which `diskutil` reports
   as 140000002048 bytes, so `--disk-size 140`, 130 GiB rounded up, is refused
-  as a shrink too, and a `diskGiB` below 131 is `Unsizable`; the file holds
-  about 90 GB of it. Growing it one GB took 12.5 s on a VM, and `tart`, in
-  `tart.ts`, runs a command under no deadline, so a `set` waits it out.
+  as a shrink. The host accepts 130 GiB: it omits `--disk-size`
+  when the GB from `tart get` convert to the requested GiB. A smaller
+  request fails `Unsizable`. The file holds about 90 GB. Growing it one GB
+  took 12.5 s on a VM.
 - `tart set` saves `--cpu` and `--memory` (MiB) to the VM's config before it
   resizes its disk (`run`, Commands/Set.swift), so a disk refusal leaves them
   set, and a `--disk-size` of a raw disk's own size changes nothing, where an
@@ -179,7 +179,7 @@ Each: what Tart does, where, and what of ours depends on it.
 - `tart get` opens local VMs only (`VMStorageLocal().open`,
   Commands/Get.swift), not an OCI reference, and `tart list` reports no
   OS (`VMInfo`, Commands/List.swift). Ours: no check of `diskGiB` against the
-  base before the create; Tart's refusal at `tart set` is the check.
+  base before cloning. The host checks the local clone instead.
 
 **State, stop and capacity**
 
@@ -298,10 +298,13 @@ Each: what Tart does, where, and what of ours depends on it.
   the same home's VMs only. Ours: `vmLimit`; `admit` and `capacity` count the
   machines the host is booting or whose lock a process holds, and every other
   `tart run` process on the Mac, of any Tart home or user (`tartRuns`, over
-  `ps -axo pid=,ucomm=,args=`), so the operator's own VMs count; a Linux VM a Tart runs counts too, which Apple
-  doesn't, and a macOS VM another program runs doesn't, which the kernel then
-  refuses; `limitRefusal` reads that refusal from the job's log as
-  `Capacity`.
+  `ps -axo pid=,ucomm=,args=`). That includes the operator's own VMs and
+  Linux VMs Apple doesn't count, but misses macOS VMs run by other programs.
+  Admission refuses a third VM with `Capacity` before cloning. If Apple
+  refuses the boot instead, `limitRefusal` in the job log
+  means `Capacity` except after cloning a shared snapshot. There the host
+  returns `Internal` so the create won't move to another Mac. Free a slot
+  and retry with a fresh request ID.
 
 **Softnet and the network**
 

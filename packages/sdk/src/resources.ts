@@ -59,8 +59,8 @@ export const labelledWith = (
  * machine and it can only be deleted. `waiting` is no rest: the
  * control plane can't read the machine's host, so it tells nothing of a request, which stays saved
  * and acts when it can, and a wait reads on through it as through an outage. `creating` makes the machine
- * from a snapshot, and a machine whose create fails is deleted, its row kept `failed` to say
- * why. `starting` covers VM startup, preparation and project startup.
+ * from a snapshot. A failed make is undone (see `isUndone`). A failure after a successful
+ * make can leave the machine running. `starting` covers VM startup, preparation and project startup.
  */
 export const Phase = Schema.Literals([
   "observing",
@@ -173,7 +173,11 @@ export const Machine = Schema.Struct({
 
 export type Machine = typeof Machine.Type;
 
-/** A create that failed and was undone: its row stays until a delete. */
+/**
+ * A create that failed and was undone. By default the machine record expires one day
+ * after undo unless deleted sooner. `getOperation` returns the saved outcome for
+ * seven days after completion.
+ */
 export const isUndone = ({
   phase,
   state,

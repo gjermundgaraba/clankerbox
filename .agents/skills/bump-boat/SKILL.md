@@ -121,24 +121,22 @@ Each line names where the code holds it and how to check it again.
   `sandbox_running_stop_first` while it reads the sandbox archived, three
   untaken sends in all, never provoked on the account. (`boat.ts`'s
   `retyped`; the fake's `loseRequest` and the resize tests.)
-- The states: `ready`, `idle` and `running` run; `archived` is stopped,
-  and `archiving` reads unknown, publication waiting for it to rest;
-  `error`, a machine boat lost or failed to start, is unbilled, read as
-  stopped, ends a stop at once, is resumed by a start, which the docs say
-  recovers it and the fake models, a start that finds it still in error
-  failing `Internal`, and refuses publication `WrongState` with the
-  state `error`; `cancelled`, a create boat
-  found no machine for, is read once and then answers 404, so a make that
-  meets it answers `Capacity` and a start `Missing`, as a 404 does; a set
-  `dataExpiredAt`, data boat deleted 14 days into a stop, reads missing,
-  whatever the state, and a start or publication is `Missing`, as
-  the YAML says a resume answers 409 `snapshot_data_expired`;
-  the rest are on their way. None of `error`, `cancelled` and an expiry was
-  met on the operator's account: the YAML's `Sandbox.state` and
-  `dataExpiredAt` and the docs' "A sandbox is in error" say so. (`api.ts`'s
-  `heldOf` and `boat.ts`'s `readAs` and `ends`, one table each run through; the fake's
-  `fail`, `cancel`, `vanish`, `archiveSlowly` and `expire`, and the test of
-  each goal from each state.)
+- Check power in the order `heldOf` uses (`api.ts`). If `dataExpiredAt` is set,
+  the disk is missing regardless of state. Otherwise a `stop.status` of
+  `pending` or `failing` takes precedence over the sandbox state. Both
+  mean `moving`, which reads `unknown`, as does `archiving`. Publication
+  waits for the transition to end. Then check the state:
+  - `ready`, `idle` and `running` run; `archived` is stopped. Unrecognized
+    states are `moving`.
+  - `error` reads stopped and ends a stop. Publication fails `WrongState`.
+    Boat says a resume can recover the sandbox. A start that ends in
+    `error` fails `Internal`.
+  - `cancelled` reads missing. Boat found no machine for the create. A make
+    that sees `cancelled` fails `Capacity`; a start fails `Missing`. A 404
+    alone doesn't prove a capacity refusal.
+  - Check `readAs` and `ends` in `boat.ts` against each goal in the fake.
+    The cases for error, cancellation and expiry come from the YAML and
+    docs, not observations on the operator's account.
 - Each request is bounded by `answerWithin` in `platform/boat/http.ts`: 30
   seconds for a read, a minute for a change. A request unanswered by then is
   one whose answer was lost. A provider call runs whole, `bounded` there

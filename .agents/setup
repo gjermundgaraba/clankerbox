@@ -36,19 +36,7 @@ install_vp() {
   fi
 }
 
-# The orb ships Docker with its units disabled. One user owns the orb,
-# and the processes Amp starts don't carry the docker group, so the socket is open to all.
-docker_socket() {
-  local dropin=/etc/systemd/system/docker.socket.d/orb.conf
-  if [[ ! -f "$dropin" ]]; then
-    sudo mkdir -p "$(dirname "$dropin")"
-    printf '[Socket]\nSocketMode=0666\n' | sudo tee "$dropin" >/dev/null
-    sudo systemctl daemon-reload
-  fi
-}
-
 step "apt packages" apt_packages
-step "Docker socket" docker_socket
 step "Vite+ $vp_version or newer" install_vp
 # The installer adds this to the login profiles, which this running script never reads.
 . "$HOME/.config/vite-plus/env"
