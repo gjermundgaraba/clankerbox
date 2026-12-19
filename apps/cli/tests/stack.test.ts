@@ -114,6 +114,14 @@ const machineCli = Effect.gen(function* () {
   return { run, call, spawn, id, input, dir };
 });
 
+const firstLine = (child: ChildProcessSpawner.ChildProcessHandle) =>
+  child.stdout.pipe(
+    Stream.decodeText,
+    Stream.splitLines,
+    Stream.runHead,
+    Effect.map(Option.getOrThrow)
+  );
+
 const twoHosts = { hosts: [{ id: "alpha" }, { id: "beta" }] };
 
 const buildScript = `#!/bin/sh
@@ -269,6 +277,42 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           stderr: "clankerbox: no machines to list",
         });
         expect(hosts[0]?.fake.machines.size).toBe(0);
+      })
+  );
+
+  it.effect(
+    "hold prints the running machine and waits for Ctrl-C, leaving the start available for lookup",
+    () =>
+      Effect.gen(function* () {
+        const { id, run, spawn } = yield* machineCli;
+        const stopped = yield* run(["stop", id]);
+        expect(stopped.code, stopped.stderr).toBe(0);
+
+        const child = yield* spawn([
+          "hold",
+          id,
+          "--json",
+          "--request-id",
+          "wake",
+        ]);
+
+        expect(
+          yield* decodeJson(MachineJson, yield* firstLine(child))
+        ).toMatchObject({
+          id,
+          state: "running",
+          phase: "settled",
+        });
+
+        yield* child.kill({ killSignal: "SIGINT" });
+        expect(yield* child.exitCode).toBe(130);
+
+        const receipt = yield* run(["operation", "lookup", "wake", "--json"]);
+        expect(JSON.parse(receipt.stdout)).toMatchObject({
+          command: "start",
+          status: "succeeded",
+          machine: { id },
+        });
       })
   );
 
@@ -749,13 +793,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "--json",
         ]);
 
-        const line = Option.getOrThrow(
-          yield* child.stdout.pipe(
-            Stream.decodeText,
-            Stream.splitLines,
-            Stream.runHead
-          )
-        );
+        const line = yield* firstLine(child);
 
         const local = yield* decodeJson(
           Schema.Struct({

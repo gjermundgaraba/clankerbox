@@ -47,6 +47,12 @@ export class Conflict extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("Conflict", { message: Schema.String, ...where }, { httpApiStatus: 409 }) {}
 
+/** The SDK can no longer confirm uninterrupted ownership of a machine hold. */
+export class HoldLost extends Schema.TaggedError<
+  HoldLost,
+  { readonly brand: unique symbol }
+>()("HoldLost", { message: Schema.String, ...where }, { httpApiStatus: 409 }) {}
+
 /** What the operator asked a machine to be. */
 export const Desired = Schema.Literals(["running", "stopped", "deleted"]);
 
@@ -305,7 +311,7 @@ export const HostError = Schema.Union(hostErrors);
 
 export type HostError = typeof HostError.Type;
 
-export const clankerboxErrors = [...hostErrors, Busy] as const;
+export const clankerboxErrors = [...hostErrors, Busy, HoldLost] as const;
 
 /**
  * What a client's call fails with: what the control plane answers or the client discovers waiting. Each carries, where known: `action`, which the client sets; `id`, the resource the
@@ -340,6 +346,7 @@ export const retryable = (error: ClankerboxError): boolean =>
       NotFound: () => false,
       Conflict: () => false,
       Busy: () => false,
+      HoldLost: () => false,
       NotOffered: () => false,
       NotBuilt: () => false,
       NotMade: () => false,

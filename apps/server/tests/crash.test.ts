@@ -440,11 +440,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         fake.calls.length = 0;
 
+        const { holdId } = yield* client.holdMachine({ id: dev });
         const deleting = fake.holdNext("delete");
 
         const requestId = "erase";
         const deletingOp = yield* asking.deleteMachine({ id: dev, requestId });
         yield* deleting.entered;
+        expect(
+          yield* Effect.flip(client.renewHold({ id: dev, holdId }))
+        ).toMatchObject({ _tag: "HoldLost" });
         expect(
           yield* Effect.flip(asking.startMachine({ id: dev }))
         ).toMatchObject({ _tag: "Busy" });
@@ -540,7 +544,30 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* client.stopMachine({ id: other });
         fake.calls.length = 0;
 
+        const first = yield* client.holdMachine({ id: dev });
+        const { holdId } = yield* client.holdMachine({ id: dev });
+
         const second = yield* restart;
+
+        const release = second.client.releaseHold({
+          id: dev,
+          holdId: first.holdId,
+        });
+
+        yield* release;
+        yield* release;
+        expect(
+          yield* Effect.flip(
+            second.client.renewHold({ id: dev, holdId: first.holdId })
+          )
+        ).toMatchObject({ _tag: "HoldLost" });
+        expect(
+          yield* Effect.flip(second.client.startMachine({ id: other, holdId }))
+        ).toMatchObject({ _tag: "HoldLost" });
+        yield* second.client.releaseHold({ id: other, holdId });
+        expect(
+          yield* second.client.renewHold({ id: dev, holdId })
+        ).toStrictEqual({ lifetimeSeconds: 180 });
 
         yield* second.rests(dev);
         yield* second.rests(other);

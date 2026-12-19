@@ -18,6 +18,8 @@ import {
 import type { Scope } from "effect";
 import type { Socket } from "effect/socket";
 
+import { Invalid } from "./errors.ts";
+import type { reserve } from "./holds.ts";
 import { Port } from "./resources.ts";
 import { attach, pump } from "./session-http.ts";
 
@@ -55,6 +57,8 @@ export class InputBusy extends Data.TaggedError("InputBusy")<Identity> {}
 
 export class InputClosed extends Data.TaggedError("InputClosed")<Identity> {}
 
+const streamEnded = Symbol("streamEnded");
+
 type Failure =
   | OperationInterrupted
   | OperationCancelled
@@ -67,6 +71,7 @@ type Failure =
  * Cancellation abandons unread output and does not confirm process exit.
  */
 export interface Operation {
+  readonly [streamEnded]: Effect.Effect<void>;
   readonly id: number;
   readonly accepted: Effect.Effect<void, Failure>;
   readonly write: (
@@ -82,17 +87,21 @@ export interface Operation {
  * Ending input still allows reading and vice versa. Await result after both
  * ends for a clean close, not confirmation the peer acted on the bytes.
  */
-export type TcpConnection = Omit<Operation, "accepted">;
+export type TcpConnection = Omit<Operation, "accepted" | typeof streamEnded>;
 
 type AdmissionError = SessionClosed | SessionBusy | InvalidOperation;
 
+export const reserveViewer = Symbol("reserveViewer");
+
 /** A stream holds a slot until its output is drained or its scope closes. */
 export interface Session {
+  readonly [reserveViewer]: ReturnType<typeof reserve>;
   readonly closed: Effect.Effect<void>;
   /** Dial a TCP port on the guest's IPv4 loopback. */
   readonly connect: (
     port: number
   ) => Effect.Effect<TcpConnection, AdmissionError | Failure, Scope.Scope>;
+  /** Raw operations do not infer attachment holds. Hold the machine explicitly. */
   readonly open: (
     kind: string,
     traffic?: "bulk" | "interactive"
@@ -122,6 +131,9 @@ export const exchange = Effect.fnUntraced(function* <E>(
   yield* write(request);
 
   return {
+    id: op.id,
+    cancel: op.cancel,
+    ended: op[streamEnded],
     write,
     end: op.end.pipe(
       Effect.catchTag("InputClosed", () => Effect.void),
@@ -139,6 +151,7 @@ const operation = Effect.fnUntraced(function* (
   release: () => void
 ): Effect.fn.Return<Operation, never, Scope.Scope> {
   let request: ClientHttp2Stream | undefined = stream;
+  const ended = yield* Latch.make();
   const drained = yield* Deferred.make<undefined>();
   const accepted = yield* Deferred.make<undefined, Failure>();
   const outcome = yield* Deferred.make<undefined, Failure>();
@@ -163,6 +176,7 @@ const operation = Effect.fnUntraced(function* (
       finish();
     }
 
+    ended.openUnsafe();
     Deferred.doneUnsafe(outcome, answer);
     Deferred.doneUnsafe(accepted, answer);
     readable.openUnsafe();
@@ -183,6 +197,9 @@ const operation = Effect.fnUntraced(function* (
   };
 
   request.on("error", lost);
+  request.once("aborted", () => {
+    ended.openUnsafe();
+  });
   request.once("end", tcp ? wake : lost);
   request.once("close", () => {
     if (
@@ -343,6 +360,7 @@ const operation = Effect.fnUntraced(function* (
 
   return {
     id,
+    [streamEnded]: ended.await,
     accepted: Deferred.await(accepted),
     result,
     cancel,
@@ -358,7 +376,7 @@ const validKind = Schema.is(
 
 const validPort = Schema.is(Port);
 
-type Operations = Omit<Session, "closed">;
+type Operations = Pick<Session, "open" | "connect">;
 
 const operations = (client: ClientHttp2Session): Operations => {
   let active = 0;
@@ -521,7 +539,10 @@ const runSession = Effect.fnUntraced(function* <E>(
 }, Effect.scoped);
 
 export const session = Effect.fnUntraced(function* <E>(
-  open: Effect.Effect<Socket.Socket, E, Scope.Scope>
+  open: Effect.Effect<Socket.Socket, E, Scope.Scope>,
+  viewer: Session[typeof reserveViewer] = Effect.fail(
+    new Invalid({ message: "viewer holds require a control plane session" })
+  )
 ): Effect.fn.Return<Session, E | SessionClosed, Scope.Scope> {
   const ready = yield* Deferred.make<Operations, E | SessionClosed>();
 
@@ -534,5 +555,9 @@ export const session = Effect.fnUntraced(function* <E>(
     Effect.onError(() => Fiber.interrupt(worker))
   );
 
-  return { ...link, closed: Effect.asVoid(Fiber.await(worker)) };
+  return {
+    ...link,
+    [reserveViewer]: viewer,
+    closed: Effect.asVoid(Fiber.await(worker)),
+  };
 });

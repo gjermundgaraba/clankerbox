@@ -6,6 +6,7 @@ import {
   Busy,
   Capacity,
   Conflict,
+  HoldLost,
   Internal,
   Invalid,
   NotBuilt,
@@ -77,6 +78,10 @@ const starting = Schema.Struct({
   env: Schema.optionalKey(StartupEnv),
 });
 
+const holdId = Schema.String.check(Schema.isUUID());
+const heldMachine = Schema.Struct({ id: Name, holdId });
+const lifetimeSeconds = Schema.Int.check(Schema.isGreaterThan(0));
+
 const leaving = Schema.Struct({
   ...machineId,
   env: Schema.optionalKey(OperationEnv),
@@ -118,12 +123,40 @@ export const Http = ActionHttp.make(
       input: Schema.Struct({ ...CreateRequest.fields, requestId: RequestId }),
       success: MachineOperation,
     }),
+    Action.make("holdMachine", {
+      ...write,
+      error: [...reading, Busy] as const,
+      description:
+        "Reserve use without waking. Use withMachine to wake and renew through a block of work.",
+      input: Schema.Struct({
+        id: Name,
+        viewer: Schema.optionalKey(Schema.Boolean),
+      }),
+      success: Schema.Struct({ holdId, lifetimeSeconds }),
+    }),
+    Action.make("renewHold", {
+      ...write,
+      error: [...listing, HoldLost] as const,
+      description: "Extend this hold only if it is still live.",
+      input: heldMachine,
+      success: Schema.Struct({ lifetimeSeconds }),
+    }),
+    Action.make("releaseHold", {
+      ...write,
+      error: listing,
+      description: "Release this hold. An absent hold is already released.",
+      input: heldMachine,
+      success: Schema.Null,
+    }),
     Action.make("startMachine", {
       ...write,
-      error: changing,
+      error: [...changing, HoldLost] as const,
       description:
         "Start the machine if stopped. Joining a running machine does not repeat project startup.",
-      input: starting,
+      input: Schema.Struct({
+        ...starting.fields,
+        holdId: Schema.optionalKey(holdId),
+      }),
       success: MachineOperation,
     }),
     Action.make("retryMachine", {

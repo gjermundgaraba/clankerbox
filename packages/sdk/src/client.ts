@@ -11,7 +11,9 @@ import {
   Schedule,
   Redacted,
   Schema,
+  Struct,
 } from "effect";
+import type { Scope } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 
 import {
@@ -24,10 +26,12 @@ import type { Declared } from "./api.ts";
 import { describeIssues } from "./describe.ts";
 import { Internal, Invalid, located, Unavailable } from "./errors.ts";
 import type { ClankerboxError } from "./errors.ts";
+import { withMachine } from "./holds.ts";
 import { newRequestId } from "./ids.ts";
 import { version, versionHeader } from "./release.ts";
 import { secretKind } from "./resources.ts";
 import type {
+  Machine,
   TokenKind,
   OperationResult,
   MachineOperation,
@@ -141,7 +145,7 @@ export interface Options {
    * How long a mutation or followOperation may take, its reply and its wait for its machine or build to
    * rest together, unbounded by default, as a snapshot build can take hours. One that outlasts it
    * fails `Unavailable`: one whose reply hadn't come may have run, and one whose wait it cut is saved
-   * and still acts on the server. Individual reads do not use this limit.
+   * and still acts on the server. The limit applies to each hold request separately, never to the callback or individual reads.
    */
   readonly timeout?: Duration.Duration | undefined;
   /** Base time to wait for a reply, `replyTimeout` by default, before adding a read hold. */
@@ -175,7 +179,7 @@ type Payload<N extends ServerAction> = N extends Submissions | "saveHooks"
 /**
  * To recover a lost reply with lookupRequest, pass a saved newRequestId() as requestId
  * on a build, lifecycle change or hook save. Otherwise the SDK generates one and reports
- * it on a lost reply. Mutations are never retried.
+ * it on a lost reply. Only renewal of a live hold retries automatically.
  * Unless noWait, a build or lifecycle change waits on its own operation, not the
  * resource's current state. A failed operation fails the wait with its error.
  * Project startup failure is a successful operation with `machine.startup._tag` of `notReady`.
@@ -194,6 +198,15 @@ export type Interface = {
     N extends Submissions | "deleteSnapshot" ? ClankerboxError : ErrorOf<N>
   >;
 } & {
+  /**
+   * Hold through acquisition and the callback's scope, always waiting for startup.
+   * A request ID identifies only a possible start. It never deduplicates the
+   * callback. Check effects before repeating work after losing a hold.
+   */
+  readonly withMachine: <A, E, R>(
+    input: Omit<Payload<"startMachine">, "holdId">,
+    use: (machine: Machine) => Effect.Effect<A, E, R>
+  ) => Effect.Effect<A, E | ClankerboxError, Exclude<R, Scope.Scope>>;
   /** Wait for an operation by ID even with noWait. */
   readonly followOperation: (input: {
     readonly id: string;
@@ -220,6 +233,13 @@ const strictInput = <A>(action: {
       )
     );
 };
+
+const decodeAcquisition = strictInput({
+  name: "startMachine",
+  input: Schema.Struct(
+    Struct.omit(actions.startMachine.input.fields, ["holdId"])
+  ),
+});
 
 const decodeSaveHooks = strictInput(actions.saveHooks);
 const decodeGetHooks = strictInput(actions.getHooks);
@@ -254,8 +274,19 @@ interface CallContext {
 const causeDetail = (error: HttpClientError.HttpClientError): string =>
   error.cause instanceof Error ? error.cause.message : error.message;
 
-const checkResource = (subject: string | undefined) =>
-  subject === undefined ? "list machines to check" : `read ${subject} to see`;
+const checkResource = (action: ServerAction, subject: string | undefined) => {
+  if (action === "holdMachine") {
+    return "no work began; an unused hold may remain until it expires";
+  }
+
+  if (action === "releaseHold" || action === "renewHold") {
+    return "the hold may expire; check any work before continuing";
+  }
+
+  return subject === undefined
+    ? "list machines to check"
+    : `read ${subject} to see`;
+};
 
 const unanswered = (context: CallContext, detail: string): Unavailable =>
   context.readOnly
@@ -489,7 +520,7 @@ export const make = (
           check:
             "requestId" in input
               ? `look up request ${input.requestId}`
-              : checkResource(subject),
+              : checkResource(name, subject),
         });
       });
 
@@ -563,7 +594,10 @@ export const make = (
       );
     };
 
-    const submission = <N extends Submissions>(action: N) => {
+    const submission = <N extends Submissions>(
+      action: N,
+      skipWait = noWait
+    ) => {
       const validate = strictInput<Input<N>>(actions[action]);
 
       const matches = (op: OperationResult): op is Success<N> =>
@@ -577,7 +611,7 @@ export const make = (
 
             return send(action, checked, subject, { deadline }).pipe(
               Effect.filterOrElse(
-                () => noWait,
+                () => skipWait,
                 (recorded) =>
                   follow(recorded, action, deadline).pipe(
                     Effect.filterOrFail(
@@ -595,12 +629,40 @@ export const make = (
       );
     };
 
+    const holdBudget = {
+      timeout: Duration.min(
+        replyTimeout,
+        Duration.min(reply, timeout ?? reply)
+      ),
+    };
+
+    const usage: Pick<
+      Interface,
+      "getMachine" | "holdMachine" | "renewHold" | "releaseHold"
+    > = {
+      getMachine: (input) => send("getMachine", input, input.id),
+      holdMachine: (input) => send("holdMachine", input, input.id, holdBudget),
+      renewHold: (input) => send("renewHold", input, input.id, holdBudget),
+      releaseHold: (input) => send("releaseHold", input, input.id, holdBudget),
+    };
+
+    const acquire = withMachine({
+      ...usage,
+      startMachine: submission("startMachine", false),
+    });
+
     return {
+      ...usage,
+      withMachine: (input, use) =>
+        Effect.gen(function* () {
+          const request = yield* decodeAcquisition(identified(input));
+
+          return yield* acquire(request, use);
+        }),
       listHosts: (input) => send("listHosts", input ?? {}),
       getCapacity: (input) => send("getCapacity", input ?? {}),
       listSnapshots: (input) => send("listSnapshots", input ?? {}),
       listMachines: (input) => send("listMachines", input ?? {}),
-      getMachine: (input) => send("getMachine", input, input.id),
       getSnapshot: (input) => send("getSnapshot", input, input.id),
       getHooks: (input) =>
         Effect.flatMap(decodeGetHooks(input), (request) =>

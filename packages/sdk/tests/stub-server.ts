@@ -170,6 +170,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
   const versions: Array<string | null> = [];
   const authorizations: Array<string | null> = [];
   const holds: Array<number | undefined> = [];
+  const reservations = new Set<string>();
   let replyLost: "down" | "cut" | undefined;
 
   for (const held of options.machines ?? []) {
@@ -540,6 +541,33 @@ export const stubServer = (options: StubServerOptions = {}) => {
             )
           : Effect.succeed(options.savedCreate)
       ),
+    holdMachine: () =>
+      recording(
+        "holdMachine",
+        "machine.hold",
+        Effect.sync(() => {
+          const holdId = globalThis.crypto.randomUUID();
+          reservations.add(holdId);
+
+          return { holdId, lifetimeSeconds: 180 };
+        })
+      ),
+    renewHold: () =>
+      recording(
+        "renewHold",
+        "hold.renew",
+        Effect.succeed({ lifetimeSeconds: 180 })
+      ),
+    releaseHold: ({ holdId }) =>
+      recording(
+        "releaseHold",
+        "hold.release",
+        Effect.sync(() => {
+          reservations.delete(holdId);
+
+          return null;
+        })
+      ),
     startMachine: ({ id, requestId }) =>
       recording(
         "startMachine",
@@ -675,6 +703,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
     versions,
     authorizations,
     holds,
+    reservations: () => [...reservations],
     script: (id: string, steps: readonly MachineStep[]) => {
       machineScripts.set(id, steps);
     },

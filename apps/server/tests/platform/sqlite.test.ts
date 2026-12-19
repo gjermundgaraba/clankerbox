@@ -18,6 +18,7 @@ import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
 import { advancing } from "../../src/chart.ts";
+import { holdLost } from "../../src/commands.ts";
 import { copyChart } from "../../src/copy-chart.ts";
 import type { CopyRow } from "../../src/copy-chart.ts";
 import { machineChart } from "../../src/machine-chart.ts";
@@ -221,6 +222,66 @@ const settle = (store: Interface) =>
   }));
 
 layer(NodeServices.layer)((it) => {
+  it.effect(
+    "expiry prevents a late renewal or wake before pruning, and a renewed hold survives the sweep",
+    () =>
+      Effect.gen(function* () {
+        const stateDir = yield* stateIn;
+        const id = "dev";
+
+        const kept = yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* store.insertMachine(row(id, { state: "made.settled" }));
+            const reserve = store.holdMachine({ id });
+            const { holdId } = yield* reserve;
+            const renewed = yield* reserve;
+
+            for (let n = 0; n < 64; n += 1) {
+              yield* reserve;
+            }
+
+            yield* TestClock.adjust("179 seconds");
+            yield* store.renewHold({ id, holdId: renewed.holdId });
+            yield* TestClock.adjust("1 second");
+            expect(
+              yield* Effect.flip(store.renewHold({ id, holdId }))
+            ).toMatchObject({ _tag: "HoldLost", id });
+
+            const wake = store.submit(
+              { id: "wake", requestId: "wake", original: "wake" },
+              {
+                command: "start",
+                name: id,
+                event: { type: "ask", desired: "running" },
+                hold: { holdId, lost: () => holdLost(id) },
+              }
+            );
+
+            expect(yield* Effect.flip(wake)).toMatchObject({
+              _tag: "HoldLost",
+            });
+
+            yield* store.expire(yield* DateTime.now);
+
+            return renewed.holdId;
+          })
+        );
+
+        const db = new DatabaseSync(path.join(stateDir, databaseFile));
+
+        try {
+          expect(
+            db
+              .prepare("SELECT id FROM holds")
+              .all()
+              .map((item) => item["id"])
+          ).toStrictEqual([kept]);
+        } finally {
+          db.close();
+        }
+      })
+  );
+
   it.effect(
     "a command survives restart and deletion for seven days after completion, not submission",
     () =>
@@ -701,7 +762,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  for (const id of [0, 0x63_62_78_7e]) {
+  for (const id of [0, 0x63_62_78_7f]) {
     it.effect(
       `a database with application ID ${id} is refused without erasing it`,
       () =>

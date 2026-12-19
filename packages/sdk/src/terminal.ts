@@ -1,10 +1,16 @@
-import { parseFrame, StreamFramer } from "@gjermundgaraba/clankermux/proto";
+import {
+  FrameType,
+  KEEPS_ATTACHMENT,
+  parseFrame,
+  StreamFramer,
+} from "@gjermundgaraba/clankermux/proto";
 import type * as Mux from "@gjermundgaraba/clankermux/proto";
-import { Data, Effect, Schema, Stream } from "effect";
+import { Data, Effect, Exit, Schema, Scope, Semaphore, Stream } from "effect";
 
+import type { HoldLost } from "./errors.ts";
 import { argument } from "./guest-options.ts";
 import { frameMetadata } from "./session-http.ts";
-import { exchange } from "./session.ts";
+import { exchange, InputBusy, reserveViewer } from "./session.ts";
 import type { Session } from "./session.ts";
 
 const maxFrame = 1_048_576;
@@ -346,8 +352,27 @@ export const inspectTerminal = Effect.fn("Client.inspectTerminal")(function* (
   );
 });
 
+const decodeChannelError = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Struct({ code: muxReason }))
+);
+
+const endsAttachment = Effect.fnUntraced(function* (frame: Mux.Frame) {
+  const { type, channel } = frame.header;
+
+  if (type === FrameType.Error && channel !== 0) {
+    const { code } = yield* decodeChannelError(
+      new TextDecoder().decode(frame.payload)
+    );
+
+    return !KEEPS_ATTACHMENT.includes(code);
+  }
+
+  return type === FrameType.Closed;
+});
+
 /** Exchange one complete Clankermux frame at a time, starting with the viewer's HELLO.
- * Consume frames while writing. Closing this scope detaches the viewer, not the PTY.
+ * Each OPEN holds the machine until detach. Drain frames while writing.
+ * Closing this scope or losing the hold detaches this viewer, not the PTY.
  */
 export const attachTerminal = Effect.fn("Client.attachTerminal")(function* (
   machine: Session,
@@ -362,22 +387,108 @@ export const attachTerminal = Effect.fn("Client.attachTerminal")(function* (
     access: yield* validate(access, mode),
   });
 
+  const viewer = yield* Scope.fork(yield* Effect.scope);
+  const finished = Effect.raceFirst(op.ended, machine.closed);
+  yield* Effect.forkScoped(
+    Effect.andThen(finished, Scope.close(viewer, Exit.void))
+  );
+
+  let lost: HoldLost | undefined;
+  let active: { channel: number; scope: Scope.Closeable } | undefined;
+
+  const detach = Effect.fnUntraced(function* (scope: Scope.Closeable) {
+    if (active?.scope === scope) {
+      active = undefined;
+    }
+
+    yield* Scope.close(scope, Exit.void);
+  });
+
+  const observe = Effect.fnUntraced(function* (bytes: Uint8Array) {
+    const frame = parseFrame(bytes, maxFrame);
+    const current = active;
+
+    if (
+      current?.channel === frame.header.channel &&
+      (yield* Effect.mapError(endsAttachment(frame), op.interrupted))
+    ) {
+      yield* detach(current.scope);
+    }
+  });
+
   const framer = new StreamFramer(maxFrame);
 
   const frames = op.output.pipe(
     Stream.mapEffect((bytes) =>
       Effect.try({ try: () => framer.feed(bytes), catch: op.interrupted })
     ),
-    Stream.flattenIterable
+    Stream.flattenIterable,
+    Stream.tap(observe),
+    Stream.mapError((error) => lost ?? error),
+    Stream.onError(() => op.cancel)
   );
 
-  const write = Effect.fnUntraced(function* (frame: Uint8Array) {
-    yield* Effect.try({
-      try: () => parseFrame(frame, maxFrame),
-      catch: invalid,
-    });
+  const attach = Effect.fnUntraced(function* (
+    frame: Uint8Array,
+    channel: number,
+    scope: Scope.Closeable
+  ) {
+    const hold = yield* machine[reserveViewer];
+
+    if (scope.state._tag === "Closed") {
+      return yield* op.interrupted();
+    }
+
+    yield* hold.check;
+    active = { channel, scope };
+    yield* hold.lost.pipe(
+      Effect.catch((error) => {
+        lost = error;
+
+        return op.cancel;
+      }),
+      Effect.forkScoped
+    );
     yield* op.write(frame);
   });
+
+  const writer = yield* Semaphore.make(1);
+
+  const write = Effect.fnUntraced(
+    function* (frame: Uint8Array) {
+      if (viewer.state._tag === "Closed" || lost) {
+        return yield* op.interrupted();
+      }
+
+      const { header } = yield* Effect.try({
+        try: () => parseFrame(frame, maxFrame),
+        catch: invalid,
+      });
+
+      if (header.type !== FrameType.Open) {
+        return yield* op.write(frame);
+      }
+
+      if (active) {
+        return yield* invalid();
+      }
+
+      const scope = yield* Scope.fork(viewer);
+      yield* attach(frame, header.channel, scope).pipe(
+        Scope.provide(scope),
+        Effect.onError(() =>
+          active?.scope === scope
+            ? Effect.andThen(op.cancel, detach(scope))
+            : detach(scope)
+        )
+      );
+    },
+    writer.withPermitsIfAvailable(1),
+    Effect.flatMap((option) =>
+      Effect.fromOption(option, () => new InputBusy({ id: op.id }))
+    ),
+    Effect.mapError((error) => lost ?? error)
+  );
 
   return { frames, write };
 });

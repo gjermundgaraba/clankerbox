@@ -197,7 +197,9 @@ A pass covers this scope, and only it:
 - **One operation per accepted request.** A pending command becomes
   `ready` inside the same transition that writes the terminal row or removes
   it. `Answer` reads that result later. Request fingerprints, replay by ID,
-  expiry and a wait ending on an outage rest on tests.
+  expiry and a wait ending on an outage rest on tests. `Request` includes
+  a start admitted with a live hold. Refusing a stale hold changes neither row
+  nor operation. Reservation, renewal, expiry and revocation rest on tests.
 - **A step may begin over a cut link.** `Decide` records a make or a delete with
   the boot it last knew, where a loop reads the host first for the boot its `read`
   event carries, and rests when it can't. The model is the wider of the two.
@@ -233,7 +235,7 @@ Each model part stands for this code:
 | `Wants`                          | `machine-chart.ts` `wants`, for a cut and for a failure                    |
 | `Decide`                         | `machine-chart.ts` `read`; `machines.ts` `looking`; `chart.ts` `advancing` discards a read if the leaf changed before the write |
 | `Create`                         | `apps/server/src/machines.ts` `plan`, `store.submit`, `store.acceptBuild`                |
-| `Request`                        | `machine-chart.ts` `ask`, `retry`, `delete`; `commands.ts` `commandOn`; `store.submit` |
+| `Request`                        | `machine-chart.ts` `ask`, `retry`, `delete`; `commands.ts` `admission`, `commandOn`; `store.submit` |
 | `Read`                           | `machine-view.ts` `stateOf`                                                |
 | `Send`, `Cut`, `Delivery` | `apps/server/src/operations.ts` `poll`, `steps.ts` `machineStep` |
 | `Collect`                        | `machine-chart.ts` `reported`, `lost`; `machines.ts` `following`; `operations.ts` `poll`, `collect`; `store.advance` |
