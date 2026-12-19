@@ -271,6 +271,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const left = path.join(dir, "deleted");
         yield* client.saveHooks({
           name: "web",
+          initialize: marker(left, "initialize"),
           beforeDelete: leaveHook(left, "delete"),
         });
         const op = yield* asking.createMachine({ ...request, hooks: "web" });
@@ -291,6 +292,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           script: "preparation",
         });
         yield* eventually(row(id), ({ state }) => state === "undone");
+        const failed = yield* client.getOperation({ id: op.id });
+        expect(failed).not.toHaveProperty("machine.startup");
         expect(yield* exists(left)).toBe(false);
       })
   );
@@ -1489,6 +1492,59 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           "stopped",
           "settled",
         ]);
+      })
+  );
+
+  it.effect(
+    "repair cannot power on a machine that stopped after the control plane sampled it",
+    () =>
+      Effect.gen(function* () {
+        const { client, asking, fake } = yield* served();
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        fake.failNext("sizes", new Internal({ message: "status failed" }));
+        expect(
+          yield* Effect.flip(client.resizeMachine({ id, ...doubled }))
+        ).toMatchObject({ _tag: "Internal" });
+        const sampled = fake.holdNextObserve([id]);
+        const repair = yield* asking.startMachine({ id });
+        yield* sampled.entered;
+        turned(fake, id, "stopped");
+        yield* sampled.release;
+        expect(
+          yield* Effect.flip(client.followOperation({ id: repair.id }))
+        ).toMatchObject({ _tag: "WrongState" });
+        expect(fake.machines.get(id)?.state).toBe("stopped");
+        expect((yield* client.startMachine({ id })).machine.boots).toBe(2);
+      })
+  );
+
+  it.effect(
+    "a delayed list cannot borrow readiness from the previous boot",
+    () =>
+      Effect.gen(function* () {
+        const { client, asking, fake } = yield* served();
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        turned(fake, id, "stopped");
+        const delayed = fake.holdNextObserve([id], "before");
+        const listing = yield* Effect.forkChild(client.listMachines());
+        yield* delayed.entered;
+        const checking = fake.holdNext("exec");
+        const wake = yield* asking.startMachine({ id });
+        yield* checking.entered;
+        yield* delayed.release;
+        const listed = yield* Fiber.join(listing);
+        yield* checking.release;
+        yield* client.followOperation({ id: wake.id });
+        expect(listed).toHaveLength(1);
+        expect(listed[0]).not.toHaveProperty("startup");
       })
   );
 

@@ -65,6 +65,12 @@ const startupOf = (
   { startup, prepared, state, desired }: MachineRow,
   seen: MachineState | undefined
 ): Pick<Machine, "startup"> => {
+  const stage = machineChart.stageOf(state);
+
+  if (stage !== "made" && stage !== "making") {
+    return {};
+  }
+
   const hook = startup?.remaining[0];
 
   if (hook !== undefined) {
@@ -105,3 +111,18 @@ export const machineOf = (found: MachineRow, seen?: MachineState): Machine => ({
   boots: found.boots,
   ...(found.unasked === undefined ? {} : { unasked: found.unasked }),
 });
+
+export const observedMachine = (
+  before: MachineRow,
+  seen: MachineState,
+  current: MachineRow
+) =>
+  machineOf(
+    current,
+    before.instance === current.instance &&
+      before.state === current.state &&
+      before.boots === current.boots &&
+      before.desired === current.desired
+      ? seen
+      : "unknown"
+  );

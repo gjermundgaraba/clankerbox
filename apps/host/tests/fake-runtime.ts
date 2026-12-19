@@ -450,6 +450,7 @@ export const fakeRuntime = (options: FakeOptions) => {
     readonly entered: Deferred.Deferred<undefined>;
     readonly until: Deferred.Deferred<undefined>;
     readonly reading: readonly string[] | undefined;
+    readonly when: "before" | "after";
   }> = [];
 
   const preset: Preset = presets[options.as ?? "smolvm"];
@@ -665,12 +666,14 @@ export const fakeRuntime = (options: FakeOptions) => {
       const [held] = at === -1 ? [] : observeHolds.splice(at, 1);
 
       if (held !== undefined) {
-        return Effect.tap(states(refs), () =>
-          Effect.andThen(
-            Deferred.succeed(held.entered, undefined),
-            Deferred.await(held.until)
-          )
+        const pause = Effect.andThen(
+          Deferred.succeed(held.entered, undefined),
+          Deferred.await(held.until)
         );
+
+        return held.when === "before"
+          ? Effect.andThen(pause, states(refs))
+          : Effect.tap(states(refs), () => pause);
       }
 
       const failure = observeFailures.shift();
@@ -1256,11 +1259,14 @@ export const fakeRuntime = (options: FakeOptions) => {
     dieNextObserve: () => {
       observeFailures.push("die");
     },
-    holdNextObserve: (reading?: readonly string[]) => {
+    holdNextObserve: (
+      reading?: readonly string[],
+      when: "before" | "after" = "after"
+    ) => {
       const until = Deferred.makeUnsafe<undefined>();
       const entered = Deferred.makeUnsafe<undefined>();
 
-      observeHolds.push({ entered, until, reading: reading?.toSorted() });
+      observeHolds.push({ entered, until, when, reading: reading?.toSorted() });
 
       return {
         release: Deferred.succeed(until, undefined),

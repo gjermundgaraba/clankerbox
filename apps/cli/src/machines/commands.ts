@@ -101,6 +101,7 @@ const changing = <R>(
         if (
           !flags.json &&
           op.status === "succeeded" &&
+          op.machine.state === "running" &&
           op.machine.startup?._tag === "notReady"
         ) {
           yield* Console.error(startupText(op.machine));

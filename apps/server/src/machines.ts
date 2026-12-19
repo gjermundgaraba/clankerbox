@@ -66,7 +66,12 @@ import type { CapacityRead, Swept } from "./fleet.ts";
 import { answering, Hosts } from "./hosts.ts";
 import { desiredOf, machineChart, wants } from "./machine-chart.ts";
 import type { MachineEvent, MachineRow, Fallback } from "./machine-chart.ts";
-import { machineOf, readStates, stateIn, stateOf } from "./machine-view.ts";
+import {
+  observedMachine,
+  readStates,
+  stateIn,
+  stateOf,
+} from "./machine-view.ts";
 import { collect, cutShort, poll, unreported } from "./operations.ts";
 import { placing } from "./placement.ts";
 import { machineStep, refOf, others, copyRefOf } from "./steps.ts";
@@ -1015,9 +1020,12 @@ export const make = (
       );
 
     const read = (id: string) =>
-      Effect.flatMap(row(id), (found) =>
-        Effect.map(stateOf(hosts, found), (state) => machineOf(found, state))
-      );
+      Effect.gen(function* () {
+        const found = yield* row(id);
+        const seen = yield* stateOf(hosts, found);
+
+        return observedMachine(found, seen, yield* row(id));
+      });
 
     const tick = recheckHosts(store, hosts, settings.failedRowsLast);
 
@@ -1072,7 +1080,17 @@ export const make = (
 
           const states = yield* readStates(hosts, rows);
 
-          return rows.map((found) => machineOf(found, stateIn(found, states)));
+          const current = new Map(
+            (yield* store.machines).map((latest) => [latest.name, latest])
+          );
+
+          return rows.flatMap((found) => {
+            const latest = current.get(found.name);
+
+            return latest === undefined
+              ? []
+              : [observedMachine(found, stateIn(found, states), latest)];
+          });
         })
       ),
       get: Effect.fn("Machines.get")((id, holdSeconds) =>
