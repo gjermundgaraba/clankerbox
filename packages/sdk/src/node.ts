@@ -5,7 +5,8 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { Effect, Layer, Scope } from "effect";
 
 import * as Client from "./client.ts";
-import { Invalid } from "./errors.ts";
+import { Invalid, located } from "./errors.ts";
+import { reserve } from "./holds.ts";
 import { openSession } from "./session-http.ts";
 import { session as connected } from "./session.ts";
 
@@ -133,9 +134,15 @@ export const session = Effect.fn("Client.session")(function* (
   connection: Client.Connection,
   id: string
 ) {
+  const transport = yield* Layer.build(http);
+
+  const client = yield* Effect.provideContext(
+    Client.make(connection),
+    transport
+  ).pipe(Effect.mapError((error) => located(error, { action: "session", id })));
+
   return yield* connected(
-    Effect.flatMap(Layer.build(http), (transport) =>
-      Effect.provideContext(openSession(connection, id), transport)
-    )
+    Effect.provideContext(openSession(connection, id), transport),
+    reserve(client, id, true)
   );
 });

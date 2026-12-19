@@ -4,11 +4,13 @@ import { duplexPair } from "node:stream";
 
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import { it } from "@effect/vitest";
-import { Deferred, Effect, Fiber, Stream } from "effect";
+import { encodeFrame, FrameType } from "@gjermundgaraba/clankermux/proto";
+import { Deferred, Effect, Fiber, Queue, Stream } from "effect";
 import { expect } from "vite-plus/test";
 
-import { exec } from "../src/node.ts";
-import { session } from "../src/session.ts";
+import { HoldLost } from "../src/errors.ts";
+import { attachTerminal, exec } from "../src/node.ts";
+import { reserveViewer, session } from "../src/session.ts";
 import { elapsing } from "./clock.ts";
 
 it.effect(
@@ -235,6 +237,128 @@ const withTrailers = (stream: ServerHttp2Stream) => {
     stream.close(constants.NGHTTP2_NO_ERROR);
   });
 };
+
+const terminal = { id: "e831fdc6-5fe2-4cda-a82e-eff848fb2fd2" };
+
+const channel = (type: FrameType, body?: unknown, id = 1) =>
+  encodeFrame(type, id, Buffer.from(JSON.stringify(body) ?? ""));
+
+const open = channel(FrameType.Open, { session: terminal.id });
+
+const viewing = Effect.gen(function* () {
+  const { client, guest } = yield* connected;
+  const peer = yield* Deferred.make<ServerHttp2Stream>();
+  guest.once("stream", (stream) => {
+    withTrailers(stream);
+    stream.resume();
+    Deferred.doneUnsafe(peer, Effect.succeed(stream));
+  });
+
+  const admitted = yield* Deferred.make<undefined>();
+  const revoked = yield* Deferred.make<never, HoldLost>();
+  const released = yield* Queue.unbounded<string>();
+  let count = 0;
+
+  const reserve = Effect.gen(function* () {
+    count += 1;
+    const holdId = String(count);
+    yield* Deferred.await(admitted);
+    yield* Effect.addFinalizer(() => Queue.offer(released, holdId));
+
+    return { holdId, check: Effect.void, lost: Deferred.await(revoked) };
+  });
+
+  const viewer = yield* attachTerminal(
+    { ...client, [reserveViewer]: reserve },
+    terminal,
+    "watch"
+  );
+
+  return {
+    ...viewer,
+    client,
+    guest,
+    peer: yield* Deferred.await(peer),
+    admit: Deferred.succeed(admitted, undefined),
+    revoke: Deferred.fail(
+      revoked,
+      new HoldLost({ id: "dev", message: "revoked" })
+    ),
+    released,
+  };
+});
+
+it.effect(
+  "one hold per OPEN, through keeping errors and CLOSE until confirmed detach",
+  () =>
+    Effect.gen(function* () {
+      const { write, frames, peer, admit, released } = yield* viewing;
+      const pull = yield* Stream.toPull(frames);
+
+      const opening = yield* Effect.forkChild(write(open), {
+        startImmediately: true,
+      });
+
+      expect((yield* Effect.flip(write(open)))._tag).toBe("InputBusy");
+      yield* admit;
+      yield* Fiber.join(opening);
+      expect((yield* Effect.flip(write(open)))._tag).toBe("TerminalFailure");
+
+      peer.write(channel(FrameType.Error, { code: "no_such_session" }));
+      yield* pull;
+      expect(yield* Queue.take(released)).toBe("1");
+      yield* write(open);
+
+      for (const frame of [
+        channel(FrameType.Error, { code: "read_only" }),
+        channel(FrameType.Error, { code: "invalid_request" }, 0),
+        channel(FrameType.Exited, { code: 0 }),
+      ]) {
+        peer.write(frame);
+        yield* pull;
+      }
+
+      yield* write(channel(FrameType.Close));
+      expect(yield* Queue.size(released)).toBe(0);
+      peer.write(channel(FrameType.Closed));
+      yield* pull;
+      expect(yield* Queue.take(released)).toBe("2");
+
+      yield* write(open);
+      peer.end(channel(FrameType.Output));
+      expect(yield* Queue.take(released)).toBe("3");
+    })
+);
+
+it.effect(
+  "losing a hold cancels only its viewer, even with a stalled reader",
+  () =>
+    Effect.gen(function* () {
+      const { write, frames, peer, client, guest, admit, revoke, released } =
+        yield* viewing;
+
+      yield* admit;
+      yield* Effect.scoped(write(open));
+      guest.once("stream", (stream) => {
+        stream.respond();
+        stream.pipe(stream);
+      });
+      const other = yield* client.connect(8080);
+      peer.write(channel(FrameType.Output));
+      yield* revoke;
+      expect(yield* Queue.take(released)).toBe("1");
+      expect((yield* Effect.flip(write(open)))._tag).toBe("HoldLost");
+      expect(yield* Effect.flip(Stream.runDrain(frames))).toMatchObject({
+        _tag: "HoldLost",
+        id: "dev",
+      });
+      yield* other.write(Buffer.from("hello"));
+      yield* other.end;
+      expect(
+        Buffer.concat(yield* Stream.runCollect(other.output)).toString()
+      ).toBe("hello");
+    })
+);
 
 const exited = Buffer.from('{"_tag":"Exited","code":9}');
 
