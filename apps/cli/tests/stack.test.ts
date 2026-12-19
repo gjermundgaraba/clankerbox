@@ -23,7 +23,7 @@ import { Effect, FileSystem, Option, Predicate, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect, vi } from "vite-plus/test";
 
-import { cli, writeConfig, decodeJsonError } from "./support.ts";
+import { cli, writeConfig, decodeJson, decodeJsonError } from "./support.ts";
 import type { CliRun } from "./support.ts";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -149,11 +149,6 @@ echo ran >>"${path.join(dir, "build-runs")}"
     yield* write(file, `${base}build: {script: web-build.sh}\n`);
 
     return file;
-  });
-
-const decodeJson = <S extends Schema.Top>(schema: S, text: string) =>
-  Schema.decodeEffect(Schema.fromJsonString(schema))(text, {
-    onExcessProperty: "ignore",
   });
 
 const MachineJson = Schema.Struct({

@@ -1122,7 +1122,11 @@ describe("client", () => {
           const stub = server({
             machines: [
               machine("dev"),
-              machine("undone", { state: "missing", phase: "failed" }),
+              machine("undone", {
+                state: "missing",
+                phase: "failed",
+                error: new Internal({ message: "create failed" }),
+              }),
             ],
           });
 
@@ -1137,8 +1141,16 @@ describe("client", () => {
           expect(deleted).toMatchObject([
             { status: "succeeded" },
             "absent",
-            { status: "succeeded" },
+            {
+              status: "succeeded",
+              machine: {
+                state: "missing",
+                desired: "deleted",
+                phase: "settled",
+              },
+            },
           ]);
+          expect(deleted[2]).not.toHaveProperty("machine.error");
         })
     );
 

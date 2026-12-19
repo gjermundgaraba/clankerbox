@@ -125,10 +125,15 @@ const JsonError = Schema.fromJsonString(
   Schema.Struct({ error: ErrorDocument })
 );
 
-const decodeJson = Schema.decodeUnknownSync(JsonError);
+export const decodeJson = <S extends Schema.Top>(schema: S, text: string) =>
+  Schema.decodeEffect(Schema.fromJsonString(schema))(text, {
+    onExcessProperty: "ignore",
+  });
+
+const decodeError = Schema.decodeUnknownSync(JsonError);
 
 export const decodeJsonError = (text: string) =>
-  decodeJson(text, { onExcessProperty: "error" });
+  decodeError(text, { onExcessProperty: "error" });
 
 export const sizes = ["--cpu", "3", "--memory-mib", "6144", "--disk-gib", "90"];
 

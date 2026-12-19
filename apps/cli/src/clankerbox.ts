@@ -102,26 +102,13 @@ const wantsJson = (args: readonly string[]) => {
 
 const invalidInvocation = ({
   errors,
-  helpDoc,
 }: CliOutput.Presenter.InvalidInvocation) => {
-  for (const error of errors) {
-    if (error._tag === "InvalidValue") {
-      const flag = error.kind === "flag";
-
-      const param = (flag ? helpDoc.flags : helpDoc.args)?.find(
-        ({ name }) => name === error.option
-      );
-
-      if (param) {
-        return new Invalid({
-          message: `Invalid value for ${flag ? "--" : ""}${param.name} (${param.type})`,
-        });
-      }
-    }
-  }
+  const invalid = errors.find((error) => error._tag === "InvalidValue");
 
   return new Invalid({
-    message: "Invalid command arguments. See --help for usage.",
+    message: invalid
+      ? `Invalid value for ${invalid.kind === "flag" ? "--" : ""}${invalid.option}`
+      : "Invalid command arguments. See --help for usage.",
   });
 };
 

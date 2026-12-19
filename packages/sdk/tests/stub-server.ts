@@ -128,17 +128,11 @@ export const snapshot = (
 
 const nodeAnswerToARequestItsStopCut = 503;
 
-const atRest = (row: Machine): Machine => {
-  if (row.desired === "deleted") {
-    return { ...row, phase: "settled", state: "missing" };
-  }
-
-  return {
-    ...row,
-    state: row.desired,
-    phase: "settled",
-  };
-};
+const atRest = ({ error: _error, ...row }: Machine): Machine => ({
+  ...row,
+  state: row.desired === "deleted" ? "missing" : row.desired,
+  phase: "settled",
+});
 
 const nextStep = <S>(
   scripts: Map<string, readonly S[]>,
@@ -312,25 +306,10 @@ export const stubServer = (options: StubServerOptions = {}) => {
     });
 
   const asked = (id: string, desired: Machine["desired"]) =>
-    Effect.map(findMade(id), (found) =>
+    Effect.map(desired === "deleted" ? find(id) : findMade(id), (found) =>
       found.desired === "deleted"
         ? found
         : writeMachine({ ...found, desired, phase: "observing" })
-    );
-
-  const deleted = (id: string) =>
-    Effect.flatMap(find(id), (found) =>
-      isUndone(found)
-        ? Effect.sync(() => {
-            machines.delete(id);
-
-            return {
-              ...found,
-              desired: "deleted" as const,
-              phase: "settled" as const,
-            };
-          })
-        : asked(id, "deleted")
     );
 
   const notOffered = (base: string) =>
@@ -581,7 +560,7 @@ export const stubServer = (options: StubServerOptions = {}) => {
       recording(
         "deleteMachine",
         "machine.delete",
-        accepted("delete", requestId, deleted(id))
+        accepted("delete", requestId, asked(id, "deleted"))
       ),
     createSnapshot: (request) =>
       recording("createSnapshot", "snapshot.create", recordBuild(request)),

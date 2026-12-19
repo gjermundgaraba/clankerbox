@@ -16,6 +16,7 @@ import { afterEach, expect } from "vite-plus/test";
 import {
   cleanup,
   cli,
+  decodeJson,
   decodeJsonError,
   serverIn,
   sizes,
@@ -26,11 +27,6 @@ import {
 const stubs: StubServer[] = [];
 
 const server = serverIn(stubs);
-
-const decodeJson = <S extends Schema.Top>(schema: S, text: string) =>
-  Schema.decodeEffect(Schema.fromJsonString(schema))(text, {
-    onExcessProperty: "ignore",
-  });
 
 const Listed = Schema.Struct({
   machines: Schema.Array(Schema.Struct({ id: Schema.String })),
