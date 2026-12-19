@@ -17,10 +17,11 @@ import { Runtime, stateIn } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
 import { initialSizes, grownSizes } from "../sizes.ts";
 import { hostConfig, loopbackServer } from "../support.ts";
+import { liveMode } from "./mode.ts";
 
 const prefix = process.env["SMOLVM_PREFIX"] ?? "";
 
-const live = process.env["CLANKERBOX_LIVE"] === "1" && prefix !== "";
+const live = liveMode === "full" && prefix !== "";
 
 const image =
   "mirror.gcr.io/library/ubuntu@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7";

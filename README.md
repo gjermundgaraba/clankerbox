@@ -726,7 +726,9 @@ Run `vp install` to install the workspace dependencies. Install `rustup` before 
 
 Before tagging a release that updates [existing machines](#updating-existing-machines), test it against the oldest supported guest on Linux and macOS. Start a terminal on that release, deploy the candidate and verify the same shell answers fresh input through the renderer. Check the old guest can still run leave hooks. Before changing Clankermux, test both mixed guest and supervisor versions. Before dropping a guest release, document which intermediate host can update it.
 
-A pushed tag publishes. Bump the version of every published package, commit, tag `v<version>`, and push the tag. `.github/workflows/npm.yml` checks that the tag names that version, then publishes each package whose version npm doesn't have yet, through npm trusted publishing. A new package's first version is published by hand with `vp pm publish`, then trusted with `npm trust github <package> --repo <repo> --file npm.yml --allow-publish`, which confirms at a terminal and signs in through the browser.
+To rehearse, run the npm workflow manually on a ref that contains the dispatch safeguard. It packs without publishing, even on a matching tag. Do not dispatch on older tags: GitHub runs their workflow, which can publish.
+
+A pushed version tag publishes. Bump the version of every published package, commit, tag `v<version>`, and push the tag. `.github/workflows/npm.yml` checks that the tag names that version, then publishes each package whose version npm doesn't have yet, through npm trusted publishing. A new package's first version is published by hand with `vp pm publish`, then trusted with `npm trust github <package> --repo <repo> --file npm.yml --allow-publish`, which confirms at a terminal and signs in through the browser.
 
 ## License
 
