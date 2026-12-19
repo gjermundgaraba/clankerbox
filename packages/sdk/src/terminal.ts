@@ -5,7 +5,16 @@ import {
   StreamFramer,
 } from "@gjermundgaraba/clankermux/proto";
 import type * as Mux from "@gjermundgaraba/clankermux/proto";
-import { Data, Effect, Exit, Schema, Scope, Semaphore, Stream } from "effect";
+import {
+  Data,
+  Effect,
+  Exit,
+  Schema,
+  Scope,
+  Semaphore,
+  Sink,
+  Stream,
+} from "effect";
 
 import type { HoldLost } from "./errors.ts";
 import { argument } from "./guest-options.ts";
@@ -15,6 +24,7 @@ import type { Session } from "./session.ts";
 
 const maxFrame = 1_048_576;
 const maxTail = 65_536;
+const maxLine = 1024;
 
 const user = Schema.optionalKey(argument.check(Schema.isNonEmpty()));
 const uuid = Schema.String.check(Schema.isUUID());
@@ -72,8 +82,11 @@ const validate = <A>(schema: Schema.Codec<A>, value: A) =>
 
 const encode = Schema.encodeOption(Schema.fromJsonString(Schema.Unknown));
 
+const requestFrame = (metadata: unknown) =>
+  frameMetadata(encode(metadata), 65_536);
+
 const open = Effect.fnUntraced(function* (machine: Session, metadata: unknown) {
-  const request = frameMetadata(encode(metadata), 65_536);
+  const request = requestFrame(metadata);
 
   if (!request) {
     return yield* invalid();
@@ -83,6 +96,23 @@ const open = Effect.fnUntraced(function* (machine: Session, metadata: unknown) {
 
   return yield* exchange(op, request, (detail) =>
     validReason(detail) ? new TerminalFailure({ reason: detail }) : undefined
+  );
+});
+
+type Exchange = Effect.Success<ReturnType<typeof open>>;
+
+const decodeReply = Effect.fnUntraced(function* <A>(
+  op: Exchange,
+  bytes: Uint8Array,
+  schema: Schema.Codec<A, unknown>
+) {
+  const json = yield* Effect.try({
+    try: () => new TextDecoder("utf8", { fatal: true }).decode(bytes),
+    catch: op.interrupted,
+  });
+
+  return yield* Schema.decodeEffect(Schema.fromJsonString(schema))(json).pipe(
+    Effect.mapError(op.interrupted)
   );
 });
 
@@ -120,15 +150,7 @@ const control = Effect.fnUntraced(function* <
     mode: "oneOf",
   });
 
-  const json = yield* Effect.try({
-    try: () =>
-      new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks)),
-    catch: op.interrupted,
-  });
-
-  const response = yield* Schema.decodeEffect(Schema.fromJsonString(reply))(
-    json
-  ).pipe(Effect.mapError(op.interrupted));
+  const response = yield* decodeReply(op, Buffer.concat(chunks), reply);
 
   if ("code" in response) {
     return yield* new TerminalFailure({ reason: response.code });
@@ -137,6 +159,16 @@ const control = Effect.fnUntraced(function* <
   return response.result;
 }, Effect.scoped);
 
+const runRequest = Effect.fnUntraced(function* (options: typeof run.Type) {
+  const { user: account, argv, ...params } = yield* validate(run, options);
+
+  return {
+    user: account,
+    method: "run" as const,
+    params: { ...params, argv: [...argv], interactive: true },
+  };
+});
+
 const started = Schema.Struct({ session: uuid, log: Schema.String });
 
 /** Launch a detached PTY once. A lost reply can leave a running command without a known ID. */
@@ -144,24 +176,98 @@ export const runTerminal = Effect.fn("Client.runTerminal")(function* (
   machine: Session,
   options: typeof run.Type
 ) {
-  const { user: account, argv, ...params } = yield* validate(run, options);
-
-  const { session } = yield* control(
-    machine,
-    account,
-    "run",
-    {
-      ...params,
-      argv: [...argv],
-      interactive: true,
-    },
-    started
-  );
+  const { user: account, method, params } = yield* runRequest(options);
+  const { session } = yield* control(machine, account, method, params, started);
 
   return {
     id: session,
     ...(account === undefined ? {} : { user: account }),
   } satisfies Terminal;
+});
+
+const prepared = Schema.Struct({ uid: Schema.Natural, session: uuid });
+
+const processIdentity = Schema.Struct({
+  boot: Schema.NonEmptyString,
+  pid: Schema.Int.check(Schema.isGreaterThan(0)),
+  birth: Schema.NonEmptyString,
+});
+
+const readLine = Effect.fnUntraced(function* <A>(
+  op: Exchange,
+  schema: Schema.Codec<A>
+) {
+  let size = 0;
+
+  const [chunks, rest] = yield* Stream.peel(
+    op.output,
+    Sink.takeUntil((chunk) => {
+      size += chunk.length;
+
+      return size > maxLine || chunk.includes(10);
+    })
+  );
+
+  if (size > maxLine) {
+    return yield* op.interrupted();
+  }
+
+  const bytes = Buffer.concat(chunks);
+
+  if (bytes.indexOf(10) !== bytes.length - 1) {
+    return yield* op.interrupted();
+  }
+
+  const value = yield* decodeReply(op, bytes, schema);
+
+  return { value, confirmed: Stream.runForEach(rest, op.interrupted) };
+});
+
+export const prepareTerminal = Effect.fnUntraced(function* (
+  machine: Session,
+  options: typeof run.Type
+) {
+  const request = yield* runRequest(options);
+  const { argv, cwd, env } = request.params;
+  const target = requestFrame({ argv, env });
+
+  if (!target || !requestFrame(request)) {
+    return yield* invalid();
+  }
+
+  const op = yield* open(machine, { prepare: { user: request.user, cwd } });
+  const { value, confirmed } = yield* readLine(op, prepared);
+
+  return {
+    ...value,
+    dispatch: op
+      .write(target)
+      .pipe(Effect.andThen(op.end), Effect.andThen(confirmed)),
+  };
+});
+
+export const watchTerminal = Effect.fnUntraced(function* (
+  machine: Session,
+  target: typeof prepared.Type
+) {
+  const watch = yield* validate(prepared, target);
+  const op = yield* open(machine, { watch });
+  yield* op.end;
+
+  const { value, confirmed } = yield* readLine(op, processIdentity);
+
+  return { identity: value, exited: confirmed };
+});
+
+export const observeTerminal = Effect.fnUntraced(function* (
+  machine: Session,
+  identity: typeof processIdentity.Type
+) {
+  const observe = yield* validate(processIdentity, identity);
+  const op = yield* open(machine, { observe });
+  yield* op.end;
+
+  yield* Stream.runForEach(op.output, op.interrupted);
 });
 
 const exit = Schema.Union(

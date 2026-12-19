@@ -17,6 +17,7 @@
     ".": "./src/index.ts",
     "./node": "./src/node.ts",
     "./session-http": "./src/session-http.ts",
+    "./terminal-hold": "./src/terminal.ts",
     "./testing/tls": "./tests/tls.ts",
     "./testing/clock": "./tests/clock.ts",
     "./testing/equality": "./tests/equality.ts",
