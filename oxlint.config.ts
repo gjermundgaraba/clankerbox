@@ -41,13 +41,11 @@ const compositionImports = [
   "^effect(/[a-z]+)?$",
 ];
 
-const nodeSdk = [
-  "packages/sdk/src/node.ts",
-  "packages/sdk/src/session.ts",
-  "packages/sdk/src/exec.ts",
-  "packages/sdk/src/files.ts",
-  "packages/sdk/src/terminal.ts",
-];
+const localModule = "^\\.\\.?/(?!tests/)[a-z-]+";
+
+const nodeAdapters = ["session", "exec", "files", "terminal"];
+const nodeModules = ["node", ...nodeAdapters];
+const nodeSdk = nodeModules.map((name) => `packages/sdk/src/${name}.ts`);
 
 export default config({
   jsPlugins: [{ name: "fence", specifier: "./tools/lint-fence/src/index.ts" }],
@@ -174,7 +172,7 @@ export default config({
         "fence/allowed-imports": [
           "error",
           {
-            allow: ["^\\.\\.?/[a-z-]+(/[a-z-]+)?\\.ts$", ...compositionImports],
+            allow: [`${localModule}(/[a-z-]+)?\\.ts$`, ...compositionImports],
             because:
               "server composition assembles the server's own files over Node, Effect, the SDK and serving; it reaches a host only over the network, and another app or a test-only dependency never ships in the server",
           },
@@ -229,7 +227,7 @@ export default config({
           "error",
           {
             allow: [
-              "^\\.\\.?/[a-z-]+(/[a-z-]+){0,2}\\.ts$",
+              `${localModule}(/[a-z-]+){0,2}\\.ts$`,
               "^@clankerbox/host-contract$",
               ...compositionImports,
             ],
@@ -316,7 +314,7 @@ export default config({
           "error",
           {
             allow: [
-              "^\\.\\.?/[a-z-]+(/[a-z-]+)?\\.ts$",
+              `${localModule}(/[a-z-]+)?\\.ts$`,
               "^effect$",
               "^effect/(cli|encoding|http|process|socket)$",
               "^@gjermundgaraba/clankerbox-sdk/node$",
@@ -355,7 +353,7 @@ export default config({
           "error",
           {
             allow: [
-              "^\\./(api|client|errors|exec|files|guest-options|holds|resources|session|session-http|terminal)\\.ts$",
+              `^\\./(api|client|errors|guest-options|holds|resources|session-http|${nodeAdapters.join("|")})\\.ts$`,
               "^effect$",
               "^@gjermundgaraba/clankermux/proto$",
               "^@effect/platform-node/(NodeHttpClient|NodeSocket)$",
@@ -376,7 +374,7 @@ export default config({
           "error",
           {
             allow: [
-              "^\\./(?!(node|session|exec|files|terminal)\\.ts$)[a-z-]+\\.ts$",
+              `^\\./(?!(${nodeModules.join("|")})\\.ts$)[a-z-]+\\.ts$`,
               "^\\.\\./package\\.json$",
               "^effect$",
               "^effect/(encoding|http|socket)$",

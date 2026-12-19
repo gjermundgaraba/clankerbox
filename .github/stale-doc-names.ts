@@ -58,14 +58,10 @@ const declaresMember = (text: string, owner: string, member: string) =>
     )
   );
 
-const flags = (texts: readonly string[]) =>
+const flags = (texts: readonly string[], pattern: RegExp) =>
   new Set(
     texts.flatMap((text) =>
-      [
-        ...text.matchAll(
-          /Flag\.\w+\("(?<flag>[a-z][\w-]*)"|["'`]--(?<literal>[a-z][\w-]*)/gu
-        ),
-      ].map(({ groups }) => groups?.["flag"] ?? groups?.["literal"] ?? "")
+      [...text.matchAll(pattern)].map(({ groups }) => groups?.["flag"] ?? "")
     )
   );
 
@@ -81,9 +77,13 @@ const now = new Set(sources.flatMap(words));
 const before = changed.filter(isSource).map((file) => code(shown(base, file)));
 const gone = new Set(before.flatMap(words).filter((word) => !now.has(word)));
 
-const goneFlags = new Set(
-  [...flags(before)].filter((flag) => !flags(sources).has(flag))
-);
+const declaration = /\bFlag\.\w+\(\s*["'`](?<flag>[a-z][\w-]*)["'`]/gu;
+const literal = /["'`]--(?<flag>[a-z][\w-]*)/gu;
+const declared = flags(sources, declaration);
+
+const goneFlags = flags(before, declaration)
+  .union(flags(before, literal).difference(flags(sources, literal)))
+  .difference(declared);
 
 const goneFiles = changed.filter((file) => !tracked.includes(file));
 

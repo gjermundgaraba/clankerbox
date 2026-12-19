@@ -168,6 +168,15 @@ export const noManualRunRule = defineRule({
 
 const impureNames = new Set(["Date", "crypto"]);
 
+const isMath = (node: ESTree.Node) =>
+  node.type === "Identifier"
+    ? node.name === "Math"
+    : node.type === "MemberExpression" &&
+      node.object.type === "Identifier" &&
+      node.object.name === "globalThis" &&
+      node.property.type === "Identifier" &&
+      node.property.name === "Math";
+
 export const noImpureRule = defineRule({
   meta: {
     type: "problem",
@@ -198,25 +207,23 @@ export const noImpureRule = defineRule({
       CallExpression: called,
       NewExpression: called,
       MemberExpression(node) {
-        if (
-          node.object.type !== "Identifier" ||
-          node.property.type !== "Identifier"
-        ) {
+        const { object, property } = node;
+
+        if (property.type !== "Identifier") {
           return;
         }
 
-        const { name } = node.object;
-        const property = node.property.name;
-
         if (
-          impureNames.has(name) ||
-          (name === "Math" && property === "random") ||
-          (name === "globalThis" && impureNames.has(property))
+          (object.type === "Identifier" &&
+            (impureNames.has(object.name) ||
+              (object.name === "globalThis" &&
+                impureNames.has(property.name)))) ||
+          (property.name === "random" && isMath(object))
         ) {
           context.report({
             node,
             messageId: "impure",
-            data: { name: `${name}.${property}` },
+            data: { name: context.sourceCode.getText(node) },
           });
         }
       },
