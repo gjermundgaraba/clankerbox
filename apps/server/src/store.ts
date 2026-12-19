@@ -23,6 +23,8 @@ import type {
   Hooks,
   SavedHooks,
   Phase,
+  OperationEnv,
+  Builder,
   Snapshot,
   SnapshotOperation,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -200,15 +202,22 @@ export interface CommandIdentity {
   readonly original: string;
 }
 
+export interface Placement {
+  readonly untried: readonly string[];
+  readonly builder?: Builder;
+}
+
 export type Submission =
   | {
       readonly command: "create";
       readonly row: MachineRow;
       readonly read: Read;
+      readonly untried?: readonly string[];
     }
   | {
       readonly command: Exclude<MachineOperation["command"], "create">;
       readonly name: string;
+      readonly env?: OperationEnv;
       readonly event: Extract<
         MachineEvent,
         { readonly type: "ask" | "resize" | "delete" }
@@ -290,6 +299,10 @@ export interface Interface {
   readonly getHooks: (
     name: string
   ) => Effect.Effect<Hooks, NotFound | Internal>;
+  readonly leaveHook: (
+    op: OperationOn<"machine">
+  ) => Effect.Effect<Extract<Step, { _tag: "stop" }>["hook"], Internal>;
+  readonly placement: (name: string) => Placement | undefined;
   readonly fingerprint: (input: string) => string;
   readonly submit: (
     identity: CommandIdentity,
@@ -315,7 +328,8 @@ export interface Interface {
   readonly acceptBuild: (
     identity: BuildIdentity,
     row: MachineRow & { readonly owner: string },
-    read?: Read
+    read?: Read,
+    placement?: Placement
   ) => Effect.Effect<SnapshotOperation, Conflict | Internal>;
   readonly noteTransfer: (
     id: string,

@@ -14,7 +14,11 @@ import {
   SnapshotOperation,
   Transfer,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Snapshot, SavedHooks } from "@gjermundgaraba/clankerbox-sdk";
+import type {
+  Snapshot,
+  SavedHooks,
+  OperationEnv,
+} from "@gjermundgaraba/clankerbox-sdk";
 import {
   Clock,
   Duration,
@@ -38,6 +42,7 @@ import { commandOn, outcomeOf } from "../commands.ts";
 import { copyChart } from "../copy-chart.ts";
 import type { MachineRow, Read } from "../machine-chart.ts";
 import { machineChart } from "../machine-chart.ts";
+import { stillNeeded } from "../placement.ts";
 import {
   CannotStart,
   CopyFacts,
@@ -55,6 +60,7 @@ import type {
   Decision,
   Interface,
   OperationOn,
+  Placement,
   Rows,
   Source,
   Lease,
@@ -63,7 +69,7 @@ import type {
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_7d;
+export const applicationId = 0x63_62_78_7e;
 
 const receiptLifetime = Duration.toMillis(Duration.days(7));
 const keyBytes = 32;
@@ -115,7 +121,9 @@ const schema = `CREATE TABLE hook_sets (
   CREATE INDEX machines_by_host ON machines(host);
   CREATE TABLE selected_hooks (
     machine TEXT PRIMARY KEY REFERENCES machines(name) ON DELETE CASCADE,
-    definition TEXT NOT NULL
+    definition TEXT NOT NULL,
+    stop_owner TEXT,
+    remove_owner TEXT
   ) STRICT;
   CREATE TRIGGER hooks_at_make AFTER INSERT ON machines WHEN NEW.hooks IS NOT NULL
   BEGIN
@@ -125,7 +133,8 @@ const schema = `CREATE TABLE hook_sets (
   CREATE TRIGGER hooks_at_resume AFTER UPDATE OF booting ON machines
     WHEN NEW.hooks IS NOT NULL AND NOT OLD.booting AND NEW.booting
   BEGIN
-    UPDATE selected_hooks SET definition=(SELECT definition FROM hook_sets WHERE name=NEW.hooks)
+    UPDATE selected_hooks SET stop_owner=NULL,remove_owner=NULL,
+      definition=(SELECT definition FROM hook_sets WHERE name=NEW.hooks)
       WHERE machine=NEW.name;
   END;
   CREATE TABLE copies (
@@ -241,18 +250,25 @@ const sql = <A>(what: string, run: () => A): Effect.Effect<A, Internal> =>
       new Internal({ message: `state database: ${what}: ${describe(cause)}` }),
   });
 
+type AfterCommit = Array<() => unknown>;
+
 export const transaction = <A>(
   db: DatabaseSync,
   what: string,
-  body: () => A
+  body: (afterCommit: AfterCommit) => A
 ): Effect.Effect<A, Internal> =>
   sql(what, () => {
     db.exec("BEGIN IMMEDIATE");
 
     try {
-      const result = body();
+      const pending: AfterCommit = [];
+      const result = body(pending);
 
       db.exec("COMMIT");
+
+      for (const apply of pending) {
+        apply();
+      }
 
       return result;
     } catch (error) {
@@ -445,7 +461,7 @@ const operationColumns = Schema.encodeSync(Operation);
 
 interface Table<R, O> {
   readonly select: StatementSync;
-  readonly update: (row: R) => void;
+  readonly update: (row: R, afterCommit: AfterCommit, begin?: Begin) => void;
   readonly remove: StatementSync;
   readonly decoded: (raw: unknown) => R;
 
@@ -641,6 +657,25 @@ export const open = (
       "SELECT definition FROM hook_sets WHERE name=?"
     );
 
+    const claimStop = yield* prepare(
+      "UPDATE selected_hooks SET stop_owner=? WHERE machine=? AND stop_owner IS NULL"
+    );
+
+    const clearStop = yield* prepare(
+      "UPDATE selected_hooks SET stop_owner=NULL WHERE machine=? AND stop_owner IS NOT NULL"
+    );
+
+    const claimRemove = yield* prepare(
+      "UPDATE selected_hooks SET remove_owner=? WHERE machine=? AND remove_owner IS NULL"
+    );
+
+    const selectedHooks = yield* prepare(
+      `SELECT h.definition, h.stop_owner, h.remove_owner, c.id, c.command
+       FROM selected_hooks h JOIN operations o ON o.id=? AND o.name=h.machine
+       LEFT JOIN machine_commands c ON c.machine=h.machine AND c.outcome IS NULL
+       WHERE h.machine=?`
+    );
+
     const writeHooks = yield* prepare(
       `INSERT INTO hook_sets(name,definition) VALUES(?,?)
        ON CONFLICT(name) DO UPDATE SET definition=excluded.definition`
@@ -754,7 +789,26 @@ export const open = (
       insertOperation.run(operationColumns({ ...operation, sequence: last }));
     };
 
-    const complete = (name: string, next: MachineRow | "removed") => {
+    const environments = new Map<string, OperationEnv>();
+    const placements = new Map<string, Placement>();
+
+    const complete = (
+      name: string,
+      next: MachineRow | "removed",
+      afterCommit: AfterCommit
+    ) => {
+      const held = placements.get(name);
+
+      if (held !== undefined) {
+        const remaining = stillNeeded(held, next);
+
+        afterCommit.push(() =>
+          remaining === undefined
+            ? placements.delete(name)
+            : placements.set(name, remaining)
+        );
+      }
+
       const raw = currentCommand.get(name);
 
       if (raw === undefined) {
@@ -766,6 +820,7 @@ export const open = (
       const result = outcomeOf(id, command, row, next === "removed");
 
       if (result.status !== "pending") {
+        afterCommit.push(() => environments.delete(id));
         finishCommand.run(
           encodeOutcome(result),
           clock.currentTimeMillisUnsafe() + receiptLifetime,
@@ -777,9 +832,22 @@ export const open = (
     const tables: Tables = {
       machine: {
         select: selectMachine,
-        update: (row) => {
+        update: (row, afterCommit, begin) => {
           updateMachine.run(machineColumns(row));
-          complete(row.name, row);
+          complete(row.name, row, afterCommit);
+
+          if (row.hooks !== undefined) {
+            if (begin?.kind === "stop" || begin?.kind === "resize") {
+              claimStop.run(begin.id, row.name);
+            } else if (
+              begin?.kind === "remove" &&
+              row.state === "deleting.sent"
+            ) {
+              claimRemove.run(begin.id, row.name);
+            } else if (row.state === "made.settled") {
+              clearStop.run(row.name);
+            }
+          }
 
           if (
             row.source.type === "snapshot" &&
@@ -848,7 +916,7 @@ export const open = (
         canPlace: (owner: string | undefined) => boolean
       ) => Decision<R, O>
     ) =>
-      transaction(db, `advance ${resource} ${name}`, (): Wrote<R> => {
+      transaction(db, `advance ${resource} ${name}`, (commit): Wrote<R> => {
         const raw = table.select.get(name);
 
         if (raw === undefined) {
@@ -881,12 +949,12 @@ export const open = (
 
         if (next === "removed") {
           if (resource === "machine") {
-            complete(name, "removed");
+            complete(name, "removed", commit);
           }
 
           table.remove.run(name);
         } else if (next !== row) {
-          table.update(next);
+          table.update(next, commit, begin);
         }
 
         const moved = next !== row;
@@ -1145,7 +1213,7 @@ export const open = (
             ? submission.row.name
             : submission.name;
 
-        const result = yield* transaction(db, "record machine command", () => {
+        const result = yield* transaction(db, "record command", (commit) => {
           const prior = previous(
             receipt(requestId),
             identity,
@@ -1172,6 +1240,11 @@ export const open = (
             }
 
             next = insert(submission.row, submission.read);
+            const { untried } = submission;
+
+            if (untried !== undefined && untried.length > 0) {
+              commit.push(() => placements.set(name, { untried }));
+            }
           } else {
             const raw = selectMachine.get(name);
 
@@ -1192,6 +1265,16 @@ export const open = (
             }
 
             next = decision;
+
+            if (command === "stop" || command === "resize") {
+              clearStop.run(name);
+            }
+
+            const { env } = submission;
+
+            if (env !== undefined) {
+              commit.push(() => environments.set(id, env));
+            }
           }
 
           removeReceipt.run(requestId);
@@ -1199,10 +1282,10 @@ export const open = (
           commandReceipt.run(requestId, original, id);
 
           if (next === "removed") {
-            complete(name, next);
+            complete(name, next, commit);
             deleteMachine.run(name);
           } else if (command !== "create") {
-            tables.machine.update(next);
+            tables.machine.update(next, commit);
           }
 
           return commandById(id);
@@ -1273,6 +1356,31 @@ export const open = (
           ? yield* notFound("hooks", name)
           : { name, ...hooks };
       }),
+      leaveHook: ({ id, name, kind }) =>
+        sql("read selected hook", () => {
+          const selected = selectedHooks.get(id, name);
+          const remove = kind === "remove";
+
+          if (selected?.[remove ? "remove_owner" : "stop_owner"] !== id) {
+            return;
+          }
+
+          const hook = decodeHooks(selected["definition"])[
+            remove ? "beforeDelete" : "beforeStop"
+          ];
+
+          if (hook === undefined) {
+            return;
+          }
+
+          const env =
+            selected["command"] === (remove ? "delete" : kind)
+              ? environments.get(idOf(selected).id)
+              : undefined;
+
+          return env === undefined ? hook : { ...hook, env };
+        }),
+      placement: (name) => placements.get(name),
       fingerprint: (input) =>
         createHmac("sha256", fingerprintKey).update(input).digest("hex"),
       matchesBuild: (id, effective) =>
@@ -1298,34 +1406,39 @@ export const open = (
 
         return answer instanceof Conflict ? yield* answer : answer;
       }),
-      acceptBuild: Effect.fn("Store.acceptBuild")((identity, row, read) =>
-        transaction(db, "accept build", () => {
-          const joined = join(identity, row.source);
+      acceptBuild: Effect.fn("Store.acceptBuild")(
+        (identity, row, read, placement) =>
+          transaction(db, "accept build", (afterCommit) => {
+            const joined = join(identity, row.source);
 
-          if (joined !== undefined) {
-            return joined;
-          }
-
-          insertJob.run(
-            row.owner,
-            identity.target,
-            DateTime.formatIso(row.createdAt),
-            identity.effective
-          );
-          insert(row, read);
-
-          return recordReceipt(identity, row.owner);
-        }).pipe(
-          Effect.flatMap((answer) => {
-            if (answer instanceof Conflict) {
-              return Effect.fail(answer);
+            if (joined !== undefined) {
+              return joined;
             }
 
-            return answer.id === row.owner
-              ? Effect.as(told("machine", row.name), answer)
-              : Effect.succeed(answer);
-          })
-        )
+            insertJob.run(
+              row.owner,
+              identity.target,
+              DateTime.formatIso(row.createdAt),
+              identity.effective
+            );
+            insert(row, read);
+
+            if (placement !== undefined) {
+              afterCommit.push(() => placements.set(row.name, placement));
+            }
+
+            return recordReceipt(identity, row.owner);
+          }).pipe(
+            Effect.flatMap((answer) => {
+              if (answer instanceof Conflict) {
+                return Effect.fail(answer);
+              }
+
+              return answer.id === row.owner
+                ? Effect.as(told("machine", row.name), answer)
+                : Effect.succeed(answer);
+            })
+          )
       ),
       advance: (resource, name, decide) =>
         advanced(resource, tables[resource], name, decide).pipe(
@@ -1406,7 +1519,7 @@ export const open = (
             .map((raw) => work(selectJob.get(idOf(raw).id)))
         ),
       advanceSnapshot: (name, decide) =>
-        transaction(db, "advance snapshot", () => {
+        transaction(db, "advance snapshot", (afterCommit) => {
           const found = named(name);
 
           if (found === undefined) {
@@ -1442,7 +1555,15 @@ export const open = (
             if (next.error === undefined) {
               finishJob.run("published", null, "publish", expiry, writer);
             } else {
-              const { step } = work(selectJob.get(writer)).operation;
+              const {
+                operation: { step },
+                builder,
+              } = work(selectJob.get(writer));
+
+              if (builder !== undefined) {
+                afterCommit.push(() => placements.delete(builder.name));
+              }
+
               finishJob.run(
                 "failed",
                 encodeError(next.error),

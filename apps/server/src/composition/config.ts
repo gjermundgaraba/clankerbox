@@ -9,11 +9,7 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, FileSystem, Path, Schema, Tuple } from "effect";
 
-import {
-  defaultFailedRowsLast,
-  defaultHookTimeoutSeconds,
-  defaultRecheck,
-} from "../settings.ts";
+import { defaultFailedRowsLast, defaultRecheck } from "../settings.ts";
 import type { ServerSettings } from "../settings.ts";
 
 const member = { id: HostId, draining: Schema.optionalKey(Schema.Boolean) };
@@ -21,7 +17,6 @@ const member = { id: HostId, draining: Schema.optionalKey(Schema.Boolean) };
 const ServerConfigFile = Schema.Struct({
   listen: ListenerFile,
   stateDir: Schema.String,
-  hookTimeout: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   hosts: Schema.Array(
     Client.ConnectionFile.mapMembers(Tuple.map(Schema.fieldsAssign(member)))
   ).check(
@@ -91,6 +86,5 @@ export const loadConfig = (
       ),
       recheck: defaultRecheck,
       failedRowsLast: defaultFailedRowsLast,
-      hookTimeoutSeconds: decoded.hookTimeout ?? defaultHookTimeoutSeconds,
     };
   });
