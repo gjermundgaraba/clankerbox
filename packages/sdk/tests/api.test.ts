@@ -209,6 +209,20 @@ describe("api", () => {
       expect(answer.body).not.toContain(marker);
     }
 
+    const env = { CLANKERMUX_SOCKET: marker };
+    const machine = { id: "dev", requestId: "startup", env };
+
+    for (const [path, body] of [
+      ["createMachine", { ...create, env }],
+      ["startMachine", machine],
+      ["retryMachine", machine],
+      ["resizeMachine", { ...machine, cpu: 2, memoryMiB: 1024, diskGiB: 20 }],
+    ] as const) {
+      const answer = await post(path, body, stub);
+      expect(answer.status, path).toBe(400);
+      expect(answer.body).not.toContain(marker);
+    }
+
     expect(stub.calls).toStrictEqual([]);
   });
 

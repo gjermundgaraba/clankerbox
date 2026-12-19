@@ -15,6 +15,7 @@ import {
   buildSteps,
   HookCommand,
   OperationEnv,
+  StartupHook,
   Size,
   Sizes,
   WrongState,
@@ -104,14 +105,12 @@ export type Source = typeof Source.Type;
 
 const otherMachinesOnHost = { machines: Schema.Array(MachineRef) };
 
-const hooked = {
-  hook: Schema.optionalKey(
-    Schema.Struct({
-      ...HookCommand.fields,
-      env: Schema.optionalKey(OperationEnv),
-    })
-  ),
-};
+const Command = Schema.Struct({
+  ...HookCommand.fields,
+  env: Schema.optionalKey(OperationEnv),
+});
+
+const hooked = { hook: Schema.optionalKey(Command) };
 
 export const Clone = Schema.Struct({
   machine: MachineRef,
@@ -131,6 +130,11 @@ export const Step = Schema.Union([
   Schema.TaggedStruct("start", {
     machine: MachineRef,
     ...otherMachinesOnHost,
+  }),
+  Schema.TaggedStruct("startup", {
+    machine: MachineRef,
+    hook: StartupHook,
+    command: Schema.Union([Command, Schema.Literal("inputsLost")]),
   }),
   Schema.TaggedStruct("stop", { machine: MachineRef, ...hooked }),
   Schema.TaggedStruct("remove", {

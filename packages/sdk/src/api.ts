@@ -30,6 +30,7 @@ import {
   Snapshot,
   SnapshotOperation,
   SnapshotRequest,
+  StartupEnv,
 } from "./resources.ts";
 
 /** How long the control plane waits on a host. */
@@ -69,10 +70,15 @@ const listing = [Invalid, Internal] as const;
 const reading = [Invalid, NotFound, Internal] as const;
 
 const changing = [...reading, Busy, Conflict, Unsizable] as const;
-const machineId = Schema.Struct({ id: Name, requestId: RequestId });
+const machineId = { id: Name, requestId: RequestId };
+
+const starting = Schema.Struct({
+  ...machineId,
+  env: Schema.optionalKey(StartupEnv),
+});
 
 const leaving = Schema.Struct({
-  ...machineId.fields,
+  ...machineId,
   env: Schema.optionalKey(OperationEnv),
 });
 
@@ -108,7 +114,7 @@ export const Http = ActionHttp.make(
       ...write,
       error: [...creating, Busy] as const,
       description:
-        "Clone the current snapshot into a machine with a generated ID and prepare it. A failed create removes the VM and keeps the failure for inspection.",
+        "Clone the current snapshot and prepare the machine. Failed preparation removes the VM. Failed project startup leaves the machine available for repair.",
       input: Schema.Struct({ ...CreateRequest.fields, requestId: RequestId }),
       success: MachineOperation,
     }),
@@ -116,8 +122,16 @@ export const Http = ActionHttp.make(
       ...write,
       error: changing,
       description:
-        "Start the machine if stopped. Run startup preparation even if the machine is already running.",
-      input: machineId,
+        "Start the machine if stopped. Joining a running machine does not repeat project startup.",
+      input: starting,
+      success: MachineOperation,
+    }),
+    Action.make("retryMachine", {
+      ...write,
+      error: changing,
+      description:
+        "Resume project startup from the failed command on a running machine. Does nothing if already ready.",
+      input: starting,
       success: MachineOperation,
     }),
     Action.make("stopMachine", {
@@ -156,7 +170,7 @@ export const Http = ActionHttp.make(
       ...write,
       error: [Invalid, Conflict, Internal] as const,
       description:
-        "Replace a named set of commands for future boots. Management callers can read them. Never include secrets. Only beforeStop and beforeDelete run, on a best-effort basis.",
+        "Replace a named set of commands for future boots. Management callers can read them. Never include secrets. Startup runs initialize once, then start and ready each boot. Shutdown commands are best effort.",
       input: Schema.Struct({ ...Hooks.fields, requestId: RequestId }),
       success: SavedHooks,
     }),

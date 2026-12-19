@@ -149,6 +149,7 @@ export const ScriptFailure = Schema.TaggedUnion({
   refused: {},
   deadline: { timeoutSeconds: Size },
   exit: { status: Schema.Int },
+  inputsLost: {},
   unconfirmed: {},
 });
 
@@ -183,6 +184,7 @@ export const scriptFailed = (
           `${script}: deadline of ${timeoutSeconds}s exceeded`,
         exit: ({ status }) =>
           `${script}: launcher exited with status ${status}`,
+        inputsLost: () => `${script}: environment lost before dispatch`,
         unconfirmed: () => `${script}: execution could not be confirmed`,
       })
     ),

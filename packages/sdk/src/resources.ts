@@ -1,6 +1,6 @@
 import { Result, Schema } from "effect";
 
-import { Desired, HostError } from "./errors.ts";
+import { Desired, HostError, ScriptFailure } from "./errors.ts";
 import { argument, maxExecOptionsBytes, variable } from "./guest-options.ts";
 import { HostId, Name, RequestId, RuntimeName } from "./ids.ts";
 import { isBareIPAddress } from "./reach.ts";
@@ -61,7 +61,7 @@ export const labelledWith = (
  * control plane can't read the machine's host, so it tells nothing of a request, which stays saved
  * and acts when it can, and a wait reads on through it as through an outage. `creating` makes the machine
  * from a snapshot, and a machine whose create fails is deleted, its row kept `failed` to say
- * why. `starting` starts the machine, also when it runs already, and prepares it.
+ * why. `starting` covers VM startup, preparation and project startup.
  */
 export const Phase = Schema.Literals([
   "observing",
@@ -122,6 +122,24 @@ export const Unasked = Schema.Struct({
 
 export type Unasked = typeof Unasked.Type;
 
+export const startupHooks = ["initialize", "start", "ready"] as const;
+
+export const StartupHook = Schema.Literals(startupHooks);
+
+export type StartupHook = typeof StartupHook.Type;
+
+/**
+ * Project startup, independent of VM state. Pending names the next or active command.
+ * A notReady machine can still be used for repairs. Ready records startup success, not ongoing health.
+ */
+export const Startup = Schema.TaggedUnion({
+  pending: { hook: StartupHook },
+  notReady: { hook: StartupHook, reason: ScriptFailure },
+  ready: {},
+});
+
+export type Startup = typeof Startup.Type;
+
 /**
  * `state` is what the runtime reports: `missing` when it doesn't have the machine, and `unknown` when it couldn't be read. `desired` is
  * what the last request asked for, `phase` what the control plane is doing about it, and `error`
@@ -140,6 +158,7 @@ export const Machine = Schema.Struct({
   platform: Platform,
   origin: Origin,
   hooks: Schema.optionalKey(Name),
+  startup: Schema.optionalKey(Startup),
   ...labelled,
   ...Sizes.fields,
   state: Schema.Literals(["running", "stopped", "missing", "unknown"]),
@@ -229,7 +248,14 @@ export type SnapshotOperation = typeof SnapshotOperation.Type;
 /** The command’s progress or its saved result, not a live read. Use getMachine for its current state. */
 export const MachineOperation = Schema.Struct({
   id: Schema.String,
-  command: Schema.Literals(["create", "start", "stop", "resize", "delete"]),
+  command: Schema.Literals([
+    "create",
+    "start",
+    "retry",
+    "stop",
+    "resize",
+    "delete",
+  ]),
   machine: Machine,
   transfer: Schema.optionalKey(Transfer),
   status: Schema.Literals(["pending", "succeeded", "failed"]),
@@ -392,7 +418,7 @@ export type SavedHooks = typeof SavedHooks.Type;
 
 const isEnvironment = Schema.is(Schema.Record(Schema.String, argument));
 
-/** Passed only to the scripts or shutdown command for this operation. */
+/** Passed only to the scripts or hooks for this operation. */
 export const OperationEnv = Schema.declare(
   (env): env is Readonly<Record<string, string>> =>
     isEnvironment(env) &&
@@ -445,7 +471,16 @@ export const SnapshotRequest = Schema.Struct({
 
 export type SnapshotRequest = typeof SnapshotRequest.Type;
 
+export const StartupEnv = OperationEnv.check(
+  Schema.makeFilter(
+    (env) =>
+      !Object.hasOwn(env, "CLANKERMUX_SOCKET") ||
+      "CLANKERMUX_SOCKET is reserved for project startup"
+  )
+);
+
 export const CreateRequest = Schema.Struct({
+  env: Schema.optionalKey(StartupEnv),
   requestId: Schema.optionalKey(RequestId),
   snapshot: Name,
   hooks: Schema.optionalKey(Name),
@@ -458,7 +493,7 @@ export type CreateRequest = typeof CreateRequest.Type;
 export const ResizeRequest = Schema.Struct({
   requestId: Schema.optionalKey(RequestId),
   id: Name,
-  env: Schema.optionalKey(OperationEnv),
+  env: Schema.optionalKey(StartupEnv),
   ...Sizes.fields,
 });
 

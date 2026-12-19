@@ -157,6 +157,7 @@ describe("client", () => {
 
             yield* client.getMachine({ id });
             yield* client.startMachine({ id });
+            yield* client.retryMachine({ id });
             yield* client.stopMachine({ id });
             yield* client.resizeMachine({ id, ...sizes });
             const op = yield* client.createSnapshot(webBuild);
@@ -300,8 +301,8 @@ describe("client", () => {
               const old = { ...webBuild, setup: { script: marker } };
               const typo = { ...webBuild, beforeSnapShot: { script: marker } };
               const extra = { script: marker, timeout: 30 };
-              const unexpected = { id: "dev", env: { TOKEN: marker } };
-              const misspelled = { id: "dev", evn: unexpected.env };
+              const typoEnv = { evn: { TOKEN: marker } };
+              const misspelled = { id: "dev", ...typoEnv };
 
               const calls: Array<
                 Effect.Effect<OperationResult | "absent", ClankerboxError>
@@ -310,7 +311,9 @@ describe("client", () => {
                 client.createSnapshot(typo),
                 client.createSnapshot({ ...webBuild, build: extra }),
                 client.createSnapshot({ ...webBuild, beforeSnapshot: extra }),
-                client.startMachine(unexpected),
+                client.createMachine({ ...spec, ...typoEnv }),
+                client.startMachine(misspelled),
+                client.retryMachine(misspelled),
                 client.stopMachine(misspelled),
                 client.deleteMachine(misspelled),
                 client.resizeMachine({ ...misspelled, ...sizes }),
