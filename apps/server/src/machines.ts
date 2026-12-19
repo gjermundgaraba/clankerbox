@@ -70,6 +70,7 @@ import { desiredOf, machineChart, wants } from "./machine-chart.ts";
 import type { MachineEvent, MachineRow, Fallback } from "./machine-chart.ts";
 import {
   observedMachine,
+  restricted,
   sameRevision,
   readStates,
   stateIn,
@@ -145,10 +146,14 @@ const unexpectedState = ({ name, owner }: MachineRow, state: MachineState) => {
   if (owner !== undefined) {
     return new Internal({
       message:
-        state === "running"
+        state === "running" || state === "restricted"
           ? "the builder's guest preparation could not be confirmed; build again"
           : "the builder stopped unexpectedly before saving; build again",
     });
+  }
+
+  if (state === "restricted") {
+    return restricted(name);
   }
 
   return new WrongState({
@@ -559,7 +564,7 @@ export const make = (
       const sizes = Option.getOrUndefined(
         yield* Effect.option(
           hosts.call(found.host, (api) =>
-            api.readSizes({ target: identityOf(found) })
+            api.readSizes({ target: identityOf(found), purpose: "recovery" })
           )
         )
       );
@@ -1112,6 +1117,22 @@ export const make = (
       Effect.catchCause((cause) =>
         Effect.logError(`the sweep failed:\n${Cause.pretty(cause)}`)
       )
+    );
+
+    const idle = Effect.gen(function* () {
+      for (const { name, id } of yield* store.stopIdle(newId)) {
+        yield* Effect.logInfo(`stopping idle machine ${name}: operation ${id}`);
+        yield* drive(name);
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError(`idle stop failed:\n${Cause.pretty(cause)}`)
+      )
+    );
+
+    yield* Effect.forkIn(
+      Effect.forever(Effect.andThen(idle, Effect.sleep(settings.recheck))),
+      scope
     );
 
     yield* tick;

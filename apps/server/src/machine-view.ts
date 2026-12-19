@@ -1,3 +1,4 @@
+import { powerOf } from "@clankerbox/host-contract";
 import type { MachineState } from "@clankerbox/host-contract";
 import { WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import type { Machine } from "@gjermundgaraba/clankerbox-sdk";
@@ -53,6 +54,13 @@ export const stateOf = (
 ): Effect.Effect<MachineState> =>
   Effect.map(readStates(hosts, [found]), (states) => stateIn(found, states));
 
+export const restricted = (name: string) =>
+  new WrongState({
+    machine: name,
+    state: "running",
+    message: `${name} is running but the host could not confirm guest isolation. Check the provider, stop the machine or delete it.`,
+  });
+
 const condition = (
   found: MachineRow,
   seen: MachineState | undefined
@@ -77,6 +85,16 @@ const condition = (
     };
   }
 
+  if (phase === "settled" && seen === "restricted") {
+    return { phase: "failed", error: restricted(found.name) };
+  }
+
+  if (phase === "settled" && found.error !== undefined) {
+    return seen === "running"
+      ? { phase: "failed", error: found.error }
+      : { phase: "failed" };
+  }
+
   return {
     phase: seen === "unknown" && phase !== "failed" ? "waiting" : phase,
     ...(found.error === undefined ? {} : { error: found.error }),
@@ -84,7 +102,7 @@ const condition = (
 };
 
 const startupOf = (
-  { startup, prepared, state, desired }: MachineRow,
+  { startup, prepared, state, desired, error }: MachineRow,
   seen: MachineState | undefined
 ): Pick<Machine, "startup"> => {
   const stage = machineChart.stageOf(state);
@@ -108,6 +126,7 @@ const startupOf = (
   }
 
   return seen === "running" &&
+    error === undefined &&
     desired === "running" &&
     prepared &&
     machineChart.phaseOf(state) === "settled"
@@ -124,7 +143,7 @@ export const machineOf = (found: MachineRow, seen?: MachineState): Machine => ({
   cpu: found.cpu,
   memoryMiB: found.memoryMiB,
   diskGiB: found.diskGiB,
-  state: seen ?? "unknown",
+  state: powerOf(seen ?? "unknown"),
   desired: desiredOf(found),
   ...condition(found, seen),
   ...startupOf(found, seen),

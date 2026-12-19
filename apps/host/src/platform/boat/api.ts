@@ -1,8 +1,8 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import type { Redacted } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
-import { sender, Unanswered } from "./http.ts";
+import { sender, Unanswered, Unreadable } from "./http.ts";
 import type { ApiError, Repeats } from "./http.ts";
 
 export const BoatType = Schema.Literals([
@@ -19,13 +19,87 @@ const Labels = Schema.Record(Schema.String, Schema.String);
 export const Sandbox = Schema.Struct({
   id: Schema.String,
   state: Schema.String,
+  stop: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ status: Schema.String }))
+  ),
   type: Schema.optionalKey(Schema.String),
   labels: Schema.optionalKey(Labels),
   dataExpiredAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   hydrated: Schema.optionalKey(Schema.Boolean),
+  monitoring: Schema.optionalKey(Schema.Unknown),
+  holdsCreatorLogins: Schema.optionalKey(Schema.Unknown),
 });
 
 export type Sandbox = typeof Sandbox.Type;
+
+/**
+ * `cancelled`, `error` and `expired` as https://docs.boat.dev/openapi/boat-v1.yaml's
+ * `Sandbox.state` and `dataExpiredAt`, and https://docs.boat.dev/llms-full.txt's "A sandbox is in
+ * error", define them: a create that got no machine, read once before a 404; a machine
+ * boat lost or failed to start, unbilled, which the docs say a resume recovers; and a sandbox whose
+ * data boat deleted after at least 14 days stopped, which no resume can bring back.
+ */
+export type Held =
+  | "running"
+  | "stopped"
+  | "expired"
+  | "error"
+  | "moving"
+  | "cancelled"
+  | "gone";
+
+export const heldOf = (sandbox: Sandbox | undefined): Held => {
+  if (sandbox === undefined) {
+    return "gone";
+  }
+
+  if ((sandbox.dataExpiredAt ?? null) !== null) {
+    return "expired";
+  }
+
+  if (
+    sandbox.stop?.status === "pending" ||
+    sandbox.stop?.status === "failing"
+  ) {
+    return "moving";
+  }
+
+  switch (sandbox.state) {
+    case "ready":
+    case "idle":
+    case "running": {
+      return "running";
+    }
+
+    case "archived": {
+      return "stopped";
+    }
+
+    case "error":
+    case "cancelled": {
+      return sandbox.state;
+    }
+
+    default: {
+      return "moving";
+    }
+  }
+};
+
+export const restricted = (sandbox: Sandbox) => {
+  const held = heldOf(sandbox);
+
+  return (
+    sandbox.monitoring === true ||
+    sandbox.holdsCreatorLogins === true ||
+    ((held === "running" || held === "stopped") &&
+      (sandbox.monitoring !== false || sandbox.holdsCreatorLogins !== false))
+  );
+};
+
+export const readyFor = (sandbox: Sandbox, state: "running" | "stopped") =>
+  heldOf(sandbox) === state &&
+  (state === "stopped" || sandbox.hydrated !== false);
 
 const Window = Schema.NullOr(
   Schema.Struct({ limit: Schema.Int, used: Schema.Int })
@@ -96,7 +170,12 @@ export interface Body {
   readonly environment?: string | undefined;
 }
 
-const sealed = { noEnv: true, monitoring: false, ttlSeconds: null };
+const sealed = {
+  noEnv: true,
+  monitoring: false,
+  ttlSeconds: null,
+  requireDiskRetention: true,
+};
 
 const keyed = (path: string, body: Body, idempotencyKey: string) =>
   HttpClientRequest.post(path).pipe(
@@ -104,15 +183,33 @@ const keyed = (path: string, body: Body, idempotencyKey: string) =>
     HttpClientRequest.bodyJsonUnsafe({ ...body, ...sealed })
   );
 
-const resumed = ({ status }: { readonly status: number }) =>
-  status === 200 ? "kept" : "started";
+const resumeBody = Schema.decodeUnknownOption(
+  Schema.Struct({ sandbox: Schema.optionalKey(Schema.NullOr(Sandbox)) })
+);
+
+const resumed =
+  (id: string) =>
+  ({ status, body }: { readonly status: number; readonly body: unknown }) => {
+    const answer = resumeBody(body);
+    const sandbox = Option.getOrUndefined(answer)?.sandbox ?? undefined;
+
+    return {
+      kind: status === 200 ? "kept" : "started",
+      restricted:
+        Option.isNone(answer) ||
+        (sandbox !== undefined && (sandbox.id !== id || restricted(sandbox))),
+    };
+  };
 
 const resumeOf = (id: string, type: BoatType | undefined) =>
   HttpClientRequest.post(`/sandboxes/${id}/resume`).pipe(
-    HttpClientRequest.bodyJsonUnsafe(
-      type === undefined ? { ttlSeconds: null } : { ttlSeconds: null, type }
-    )
+    HttpClientRequest.bodyJsonUnsafe({ noEnv: true, ttlSeconds: null, type })
   );
+
+const unconfirmed = () =>
+  new Unreadable({
+    message: "Boat did not confirm sandbox isolation and state",
+  });
 
 export const make = (
   url: string,
@@ -127,8 +224,13 @@ export const make = (
     const done = <A>(
       request: HttpClientRequest.HttpClientRequest,
       decode: Schema.Decoder<A>,
-      repeats: Repeats = "idempotent"
-    ) => Effect.map(call(request, decode, repeats), ({ body }) => body);
+      repeats: Repeats = "idempotent",
+      beforeSend?: Effect.Effect<void, Unreadable>
+    ) =>
+      Effect.map(
+        call(request, decode, repeats, beforeSend),
+        ({ body }) => body
+      );
 
     const found = <A>(
       request: HttpClientRequest.HttpClientRequest,
@@ -168,7 +270,8 @@ export const make = (
 
           if (cursor !== undefined && seen.has(cursor)) {
             return yield* new Unanswered({
-              message: `GET /sandboxes answered the page cursor ${cursor} twice, so its list has no end`,
+              message:
+                "GET /sandboxes repeated a page cursor, so its list has no end",
             });
           }
 
@@ -179,6 +282,26 @@ export const make = (
 
         return sandboxes;
       });
+
+    const sandbox = (id: string) =>
+      found(HttpClientRequest.get(`/sandboxes/${id}`), One).pipe(
+        Effect.map((answer) => answer?.sandbox),
+        Effect.filterOrFail(
+          (box) => box === undefined || box.id === id,
+          () => new Unreadable({ message: "Boat returned another sandbox" })
+        )
+      );
+
+    const confirmed = (id: string, state: "running" | "stopped") =>
+      sandbox(id).pipe(
+        Effect.mapError(unconfirmed),
+        Effect.filterOrFail(
+          (box) =>
+            box !== undefined && !restricted(box) && readyFor(box, state),
+          unconfirmed
+        ),
+        Effect.asVoid
+      );
 
     return {
       limits: done(HttpClientRequest.get("/limits"), Limits),
@@ -193,26 +316,23 @@ export const make = (
             One,
             "once"
           ),
-          ({ sandbox }) => sandbox
+          (answer) => answer.sandbox
         ),
-      sandbox: (id: string) =>
-        Effect.map(
-          found(HttpClientRequest.get(`/sandboxes/${id}`), One),
-          (answer) => answer?.sandbox
-        ),
+      sandbox,
       sandboxes: list,
-      resume: (id: string) =>
+      resume: (id: string, type?: BoatType) =>
         Effect.map(
-          call(resumeOf(id, undefined), Schema.Unknown, "once"),
-          resumed
+          call(resumeOf(id, type), Schema.Unknown, "once"),
+          resumed(id)
         ),
-      retype: (id: string, type: BoatType) =>
-        Effect.map(call(resumeOf(id, type), Schema.Unknown, "once"), resumed),
       stop: (id: string) =>
         Effect.asVoid(
           done(
             HttpClientRequest.post(`/sandboxes/${id}/stop`).pipe(
-              HttpClientRequest.bodyJsonUnsafe({})
+              HttpClientRequest.bodyJsonUnsafe({
+                requireDiskRetention: true,
+                exact: true,
+              })
             ),
             Schema.Unknown
           )
@@ -231,7 +351,9 @@ export const make = (
           HttpClientRequest.post(`/sandboxes/${id}/sshkey`).pipe(
             HttpClientRequest.bodyJsonUnsafe({ key: publicKey })
           ),
-          SshKey
+          SshKey,
+          "idempotent",
+          confirmed(id, "running")
         ),
       save: (id: string, name: string) =>
         Effect.asVoid(
@@ -240,7 +362,8 @@ export const make = (
               HttpClientRequest.bodyJsonUnsafe({ sandboxId: id, name })
             ),
             Schema.Unknown,
-            "once"
+            "once",
+            confirmed(id, "stopped")
           )
         ),
       saved: (name: string) =>

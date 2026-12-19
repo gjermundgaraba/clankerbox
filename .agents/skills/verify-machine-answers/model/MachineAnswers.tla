@@ -1,7 +1,7 @@
 ---------------------------- MODULE MachineAnswers ----------------------------
 EXTENDS Naturals, FiniteSets, Sequences, Chart
 
-CONSTANTS Clients, Creator, Desires, Initialize, Drifts, LandsLate,
+CONSTANTS Clients, Creator, Desires, Initialize, Restricts, Drifts, LandsLate,
           MaxFaults, MaxCrashes, MaxPartitions, MaxRestarts, MaxDrops, MaxOps
 
 None == "none"
@@ -72,7 +72,8 @@ Row(r, e, op) ==
   THEN Absent
   ELSE [state |-> t.state, desired |-> t.desired, prepared |-> t.prepared,
         err |-> t.err, startup |-> t.startup, booting |-> t.booting, op |-> op,
-        confirmed |-> e \in {"read:running", "read:stopped"} \/ (r.state = t.state /\ r.confirmed)]
+        confirmed |-> e \in {"read:running", "read:restricted", "read:stopped"}
+                     \/ (r.state = t.state /\ r.confirmed)]
 
 Phase(r) == IF r.state = "absent" THEN None ELSE PhaseOf[r.state]
 IsStep(s) == s # "gone" /\ StepOf[s] # "none"
@@ -94,7 +95,7 @@ Outcome(q, r) ==
   IF r.state # "absent" /\ Phase(r) \notin Resting
   THEN IF r.op.kind = "startup" THEN [q EXCEPT !.attempts = @ + 1] ELSE q
   ELSE [q EXCEPT !.pc = "ready", !.vmAt = vm,
-                 !.res = CASE Phase(r) = "failed" -> "error"
+                 !.res = CASE Phase(r) = "failed" \/ (Phase(r) = "settled" /\ r.err) -> "error"
                            [] Phase(r) = "lost" -> "missing"
                            [] OTHER -> "ok",
                  !.excused = (drift = DriftUnread /\ q.pre = None /\ q.d \in {"running", "retry"})
@@ -156,14 +157,16 @@ Answer(k) ==
                  hostReachable, deliveries, cancelsInFlight, nextOp>>
   /\ UNCHANGED hostVars /\ UNCHANGED worldVars
 
+Observations == IF Restricts /\ vm = "running" THEN {"running", "restricted"} ELSE {vm}
+
 Read ==
   /\ planeUp /\ row.state # "absent" /\ row.op.id = 0 /\ read = NoRead
-  /\ \E v \in (IF hostReachable THEN {vm} ELSE {"unknown"})
+  /\ \E v \in (IF hostReachable THEN Observations ELSE {"unknown"})
               \cup (IF faults < MaxFaults THEN {"unknown"} ELSE {})
               \cup (IF Initialize /\ faults < MaxFaults /\ hostReachable /\ vm = "running"
                     THEN {"missing"} ELSE {}) :
        /\ read' = [state |-> row.state, seen |-> v]
-       /\ faults' = IF v # vm /\ hostReachable THEN faults + 1 ELSE faults
+       /\ faults' = IF v \notin Observations /\ hostReachable THEN faults + 1 ELSE faults
   /\ knownHostBoot' = IF hostReachable THEN hostBoot ELSE knownHostBoot
   /\ UNCHANGED <<row, planeUp, inputsAvailable, hostReachable, deliveries,
                  cancelsInFlight, requests, nextOp>>
@@ -524,6 +527,21 @@ WakeAllowed ==
        row.booting /\ row.op.kind = "start" /\ row.op.id = hostOperation.id
 
 AuthorizedWake == [][WakeAllowed]_vars
+
+Guarded ==
+  [][ planeUp' /\ read.state = row.state /\ read' = NoRead =>
+        /\ read.seen = "restricted" =>
+             /\ row'.op.kind \notin {"start", "startup"}
+             /\ row.desired = "stopped" /\ Pending # {} => row'.op.kind = "stop"
+             /\ row.desired = "running" /\ row.state \notin FailedCreate =>
+                  /\ \A k \in Pending : requests'[k].res = "error"
+                  /\ ~row'.booting
+                  /\ Phase(row) = "settled" => row' = row
+                  /\ row.prepared /\ row.state \in {"made.checkingStart", "made.checkingRetry"} =>
+                       Phase(row') = "settled" /\ row'.startup = row.startup
+        /\ read.seen = "running" /\ Phase(row) = "settled" /\ row.desired = "running" =>
+             ~row'.err
+    ]_vars
 
 OnePass ==
   /\ ~row.booting

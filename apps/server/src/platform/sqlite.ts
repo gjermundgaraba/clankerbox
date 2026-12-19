@@ -53,6 +53,7 @@ import { copyChart } from "../copy-chart.ts";
 import type { MachineRow, Read } from "../machine-chart.ts";
 import { machineChart } from "../machine-chart.ts";
 import { stillNeeded } from "../placement.ts";
+import type { ServerSettings } from "../settings.ts";
 import {
   CannotStart,
   CommandHold,
@@ -82,13 +83,14 @@ import type {
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_82;
+export const applicationId = 0x63_62_78_83;
 
 const lifetimeSeconds = 180;
 const holdLifetime = Duration.toMillis(Duration.seconds(lifetimeSeconds));
 const receiptLifetime = Duration.toMillis(Duration.days(7));
 const keyBytes = 32;
 const expiryBatch = 32;
+const idleBatch = 32;
 
 const prune = (
   table: string,
@@ -133,8 +135,11 @@ const schema = `CREATE TABLE hook_sets (
     boots INTEGER NOT NULL,
     booting INTEGER NOT NULL,
     startup TEXT,
+    idle_due INTEGER,
     unasked TEXT
   ) STRICT;
+  CREATE INDEX idle_machines ON machines(idle_due,name)
+    WHERE state='made.settled' AND desired='running' AND idle_due IS NOT NULL;
   CREATE INDEX machines_by_host ON machines(host);
   CREATE TABLE holds (
     id TEXT PRIMARY KEY,
@@ -533,9 +538,7 @@ const conflicting = (wanted: Lease, held: Lease): boolean =>
   wanted.name === held.name &&
   (wanted.mode === "own" || held.mode === "own");
 
-export interface Owner {
-  readonly stateDir: string;
-}
+export type Owner = Pick<ServerSettings, "stateDir" | "idleStopSeconds">;
 
 export const open = (
   owner: Owner
@@ -545,7 +548,8 @@ export const open = (
   FileSystem.FileSystem | Scope.Scope
 > =>
   Effect.gen(function* () {
-    const { stateDir } = owner;
+    const { stateDir, idleStopSeconds = 1800 } = owner;
+    const idleDelay = Duration.toMillis(Duration.seconds(idleStopSeconds));
     const fs = yield* FileSystem.FileSystem;
     const file = `${stateDir}/${databaseFile}`;
 
@@ -673,6 +677,35 @@ export const open = (
 
     const forgetHolds = yield* prepare(
       "DELETE FROM holds WHERE id IN (SELECT id FROM holds WHERE expires_at<=? ORDER BY expires_at LIMIT ?)"
+    );
+
+    const due = yield* prepare(
+      `SELECT name FROM machines
+       WHERE state='made.settled' AND desired='running' AND idle_due<=?
+       ORDER BY idle_due,name LIMIT ?`
+    );
+
+    const forecast = yield* prepare(
+      `UPDATE machines SET idle_due=CASE
+        WHEN EXISTS(SELECT 1 FROM command_holds WHERE machine=machines.name AND instance=machines.instance)
+          THEN NULL
+        ELSE COALESCE((SELECT MAX(expires_at) FROM holds WHERE machine=$name AND expires_at>$now),$now)+$delay
+       END
+       WHERE name=$name AND owner IS NULL AND desired='running'
+         AND state IN ('made.settled','made.checkingStart','made.checkingRetry')
+         AND ($reset OR idle_due IS NULL)`
+    );
+
+    const schedule = (name: string, reset = true) =>
+      forecast.run({
+        name,
+        now: clock.currentTimeMillisUnsafe(),
+        delay: idleDelay,
+        reset: reset ? 1 : 0,
+      });
+
+    const unschedule = yield* prepare(
+      "UPDATE machines SET idle_due=NULL WHERE name=? AND idle_due IS NOT NULL"
     );
 
     const selectMachines = yield* prepare(
@@ -978,6 +1011,15 @@ export const open = (
       };
 
       write.run(machineColumns(row));
+
+      if (row.desired === "running" && row.state === "made.settled") {
+        schedule(row.name, false);
+      } else if (
+        row.state !== "made.checkingStart" &&
+        row.state !== "made.checkingRetry"
+      ) {
+        unschedule.run(row.name);
+      }
 
       if (definition !== undefined) {
         activateHooks.run(row.name, definition);
@@ -1379,6 +1421,72 @@ export const open = (
       );
     };
 
+    const accept = (
+      id: string,
+      name: string,
+      command: MachineOperation["command"],
+      next: MachineRow | "removed",
+      commit: AfterCommit,
+      env?: OperationEnv
+    ) => {
+      const expectsEnv = env !== undefined && Object.keys(env).length > 0;
+
+      if (expectsEnv) {
+        commit.push(() => environments.set(id, env));
+      }
+
+      if (command === "stop" || command === "resize") {
+        clearStop.run(name);
+      }
+
+      startCommand.run(id, name, command, expectsEnv ? 1 : 0, null, null);
+
+      if (next === "removed") {
+        complete(name, next, commit);
+        deleteMachine.run(name);
+      } else if (command !== "create") {
+        tables.machine.update(next, commit);
+      }
+    };
+
+    const stopIdle = (newId: () => string) =>
+      transaction(db, "stop idle machines", (commit) => {
+        const accepted: Array<{ name: string; id: string }> = [];
+
+        for (const raw of due.all(clock.currentTimeMillisUnsafe(), idleBatch)) {
+          const name = Schema.decodeUnknownSync(Schema.String)(raw["name"]);
+          const row = admit(name, "stop");
+
+          if (row instanceof Busy || row instanceof NotFound) {
+            continue;
+          }
+
+          const decision = commandOn(
+            { command: "stop", name },
+            row,
+            () => false,
+            () => inUse(row)
+          );
+
+          if ("next" in decision) {
+            const id = newId();
+            accept(id, name, "stop", decision.next, commit);
+            accepted.push({ name, id });
+          } else {
+            schedule(name);
+          }
+        }
+
+        return accepted;
+      }).pipe(
+        Effect.tap((accepted) =>
+          Effect.forEach(accepted, ({ name }) => told("machine", name), {
+            discard: true,
+          })
+        ),
+        Effect.uninterruptible
+      );
+
     const submit = (
       identity: CommandIdentity,
       submission: Submission,
@@ -1403,30 +1511,6 @@ export const open = (
           submission.command === "create"
             ? submission.row.name
             : submission.name;
-
-        const record = (outcome?: MachineOperation) => {
-          const expectsEnv =
-            outcome === undefined &&
-            env !== undefined &&
-            Object.keys(env).length > 0;
-
-          if (expectsEnv) {
-            commit.push(() => environments.set(id, env));
-          }
-
-          removeReceipt.run(requestId);
-          startCommand.run(
-            id,
-            name,
-            command,
-            expectsEnv ? 1 : 0,
-            outcome === undefined ? null : encodeOutcome(outcome),
-            outcome === undefined
-              ? null
-              : clock.currentTimeMillisUnsafe() + receiptLifetime
-          );
-          commandReceipt.run(requestId, original, id);
-        };
 
         let next: MachineRow | "removed";
 
@@ -1512,7 +1596,16 @@ export const open = (
               machine: decision.satisfied,
             };
 
-            record(result);
+            removeReceipt.run(requestId);
+            startCommand.run(
+              id,
+              name,
+              command,
+              0,
+              encodeOutcome(result),
+              clock.currentTimeMillisUnsafe() + receiptLifetime
+            );
+            commandReceipt.run(requestId, original, id);
 
             return result;
           }
@@ -1523,25 +1616,17 @@ export const open = (
             revokeHolds.run(name);
             revokeCommands.run(name);
           }
-
-          if (command === "stop" || command === "resize") {
-            clearStop.run(name);
-          }
         }
 
-        record();
-
-        if (next === "removed") {
-          complete(name, next, commit);
-          deleteMachine.run(name);
-        } else if (command !== "create") {
-          tables.machine.update(next, commit);
-        }
+        removeReceipt.run(requestId);
+        accept(id, name, command, next, commit, env);
+        commandReceipt.run(requestId, original, id);
 
         return commandById(id);
       });
 
     const store: Interface = {
+      stopIdle,
       watch: (resource, name) =>
         Effect.map(PubSub.subscribe(written), (writes) =>
           PubSub.take(writes).pipe(
@@ -1584,16 +1669,24 @@ export const open = (
             clock.currentTimeMillisUnsafe() + holdLifetime
           );
 
+          schedule(id);
+
           return Result.succeed({ holdId, lifetimeSeconds });
         });
 
         return yield* Effect.fromResult(result);
       }),
       renewHold: Effect.fn("Store.renewHold")(function* ({ id, holdId }) {
-        const updated = yield* sql("renew hold", () => {
+        const updated = yield* transaction(db, "renew hold", () => {
           const now = clock.currentTimeMillisUnsafe();
 
-          return extendHold.run(now + holdLifetime, holdId, id, now);
+          const result = extendHold.run(now + holdLifetime, holdId, id, now);
+
+          if (result.changes !== 0) {
+            schedule(id);
+          }
+
+          return result;
         });
 
         if (updated.changes === 0) {
@@ -1603,8 +1696,11 @@ export const open = (
         return { lifetimeSeconds };
       }),
       releaseHold: ({ id, holdId }) =>
-        sql("release hold", () => {
-          releaseHold.run(holdId, id);
+        transaction(db, "release hold", () => {
+          if (live(id, holdId)) {
+            releaseHold.run(holdId, id);
+            schedule(id);
+          }
 
           return null;
         }),
@@ -1655,6 +1751,7 @@ export const open = (
           }
 
           releaseHold.run(holdId, id);
+          schedule(id);
 
           return undefined;
         });
@@ -1677,8 +1774,10 @@ export const open = (
           )
         ),
       endCommand: ({ id, holdId, instance }) =>
-        sql("end command hold", () => {
-          endCommand.run(holdId, id, instance);
+        transaction(db, "end command hold", () => {
+          if (endCommand.run(holdId, id, instance).changes !== 0) {
+            schedule(id);
+          }
         }),
       submit: Effect.fn("Store.submit")(
         function* (identity, submission, probe) {

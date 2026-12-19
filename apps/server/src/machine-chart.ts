@@ -238,7 +238,35 @@ const readFrom =
         context: {
           resize: undefined,
           booting: false,
+          error: undefined,
           unasked: { what: "lost", at },
+        },
+      } as const;
+    }
+
+    if (
+      seen === "restricted" &&
+      (desired === "running" || resize !== undefined)
+    ) {
+      if (prepared && resize === undefined) {
+        if (from === "settled") {
+          return;
+        }
+
+        if (from === "checkingStart" || from === "checkingRetry") {
+          return {
+            target: "#machine.made.settled",
+            context: { error: event.unexpectedState },
+          } as const;
+        }
+      }
+
+      return {
+        target: "#machine.made.failed",
+        context: {
+          resize: undefined,
+          booting: false,
+          error: event.unexpectedState,
         },
       } as const;
     }
@@ -313,9 +341,12 @@ const readFrom =
       } as const;
     }
 
-    return from === "settled"
+    return from === "settled" && context.error === undefined
       ? undefined
-      : ({ target: "#machine.made.settled" } as const);
+      : ({
+          target: "#machine.made.settled",
+          context: { error: undefined },
+        } as const);
   };
 
 export const machine = setup({

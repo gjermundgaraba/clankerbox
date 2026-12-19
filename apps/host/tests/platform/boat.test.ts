@@ -18,6 +18,7 @@ import type { Scope } from "effect";
 import {
   Cause,
   Context,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -140,6 +141,13 @@ const keyOf = (instance: string) => `cbx-boat-${instance}`;
 
 const posts = (boat: FakeBoat, route: string) =>
   boat.calls.filter((line) => line.startsWith(`POST ${route} `));
+
+const parsed = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+const bodies = (boat: FakeBoat, route: string) =>
+  boat.requests.flatMap(({ method, path: at, body }) =>
+    method === "POST" && at === route ? [parsed(body)] : []
+  );
 
 describe("the boat runtime over fake boat", () => {
   it.live(
@@ -305,14 +313,23 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "exec goes on working after a guest command re-keys the host",
+    "a cached pin refuses a new guest command until isolation returns, then re-keys",
     () =>
       onBoat(({ boat, runtime }) =>
         Effect.gen(function* () {
           const machine = yield* made(runtime, "dev");
           const before = hostKeyOf(boat, machine.handle);
-
           const guest = yield* enrolled(runtime, machine);
+
+          const box = yield* Effect.orDie(
+            Effect.fromNullishOr(boat.sandboxes.get(machine.handle))
+          );
+
+          box.holdsCreatorLogins = true;
+          expect(yield* Effect.flip(guest.verify(machine))).toMatchObject({
+            _tag: "GuestUnavailable",
+          });
+          box.holdsCreatorLogins = false;
           yield* rotate(guest, machine);
 
           const after = hostKeyOf(boat, machine.handle);
@@ -338,7 +355,7 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
-    "a command starts and is ended at its limit even while boat throttles every API call",
+    "a cached pin cannot authorize a new command while boat throttles every API call",
     () => {
       let throttled = false;
 
@@ -350,15 +367,8 @@ describe("the boat runtime over fake boat", () => {
 
             throttled = true;
 
-            const ran = yield* probe(guest, {
-              machine,
-              argv: ["/bin/sh", "-c", "echo started; exec sleep 60"],
-              timeoutSeconds: 2,
-            });
-
-            expect(ran).toMatchObject({
-              status: { _tag: "TimedOut", confirmed: true },
-              stdout: "started\n",
+            expect(yield* Effect.flip(guest.verify(machine))).toMatchObject({
+              _tag: "GuestUnavailable",
             });
           }),
         { throttled: () => throttled }
@@ -398,6 +408,29 @@ describe("the boat runtime over fake boat", () => {
           const cold = boat.calls.length;
 
           yield* runtime.start(machine);
+
+          const sandbox = `/sandboxes/${machine.handle}`;
+
+          expect(bodies(boat, "/sandboxes")).toMatchObject([
+            {
+              requireDiskRetention: true,
+              noEnv: true,
+              monitoring: false,
+              ttlSeconds: null,
+            },
+          ]);
+
+          for (const body of bodies(boat, `${sandbox}/stop`)) {
+            expect(body).toStrictEqual({
+              requireDiskRetention: true,
+              exact: true,
+            });
+          }
+
+          for (const body of bodies(boat, `${sandbox}/resume`)) {
+            expect(body).toMatchObject({ ttlSeconds: null, noEnv: true });
+            expect(body).not.toHaveProperty("monitoring");
+          }
 
           expect(startsSince(boat, cold)).toBe(1);
           expect(hostKeyOf(boat, machine.handle)).not.toBe(key);
@@ -677,6 +710,68 @@ describe("the boat runtime over fake boat", () => {
   );
 
   it.live(
+    "a retype that boots a restricted machine fails with the new size and stops it without a second resume",
+    () => {
+      let mask: ((line: string) => void) | undefined;
+
+      return onBoat(
+        ({ boat, runtime }) =>
+          Effect.gen(function* () {
+            const host = yield* runner({ runtime: () => runtime }).pipe(
+              Effect.provide(NodeServices.layer)
+            );
+
+            const machine = yield* made(runtime, "dev");
+            yield* runtime.stop(machine);
+
+            const box = yield* Effect.orDie(
+              Effect.fromNullishOr(boat.sandboxes.get(machine.handle))
+            );
+
+            mask = (line) => {
+              if (line.includes("/resume")) {
+                box.monitoring = true;
+              }
+            };
+
+            const report = yield* finished(host, {
+              _tag: "resize",
+              machine,
+              to: grownSizes,
+            });
+
+            expect(report).toMatchObject({
+              status: "failed",
+              error: { _tag: "Internal" },
+              outcome: { sizes: grownSizes },
+            });
+            expect(box.running).toBe(false);
+            expect(
+              posts(boat, `/sandboxes/${machine.handle}/resume`)
+            ).toHaveLength(1);
+            expect(
+              bodies(boat, `/sandboxes/${machine.handle}/stop`).at(-1)
+            ).toStrictEqual({ requireDiskRetention: true, exact: true });
+            expect(yield* runtime.find(machine)).toBe(machine.handle);
+            expect(
+              yield* Effect.flip(
+                runtime.publish(machine, {
+                  name: "snap",
+                  instance: instanceOf("snap"),
+                })
+              )
+            ).toMatchObject({ _tag: "Internal" });
+            expect(boat.snapshots.size).toBe(0);
+            yield* runtime.delete(machine);
+            expect(yield* runtime.find(machine)).toBeUndefined();
+          }),
+        { onCall: (line) => mask?.(line) }
+      );
+    },
+    30_000
+  );
+
+  it.live(
     "a resize whose request was lost sends it again at boat's next poll, not at once",
     () => {
       const resumes: Array<readonly [string, number]> = [];
@@ -857,17 +952,25 @@ describe("the boat runtime over fake boat", () => {
               `${method} ${at}`.replace(/\?.*/u, "?")
             );
 
+          const masked = yield* Effect.orDie(
+            Effect.fromNullishOr(boat.sandboxes.get(a.handle))
+          );
+
+          masked.holdsCreatorLogins = "false";
+
           const before = boat.requests.length;
           const one = yield* runtime.observe([a]);
           const single = asked().slice(before);
           const middle = boat.requests.length;
 
-          yield* runtime.observe([a, b]);
+          const fleet = yield* runtime.observe([a, b]);
 
           const several = asked().slice(middle);
 
-          expect(Object.fromEntries(one)).toStrictEqual({
-            a: "running",
+          expect(Object.fromEntries(one)).toStrictEqual({ a: "restricted" });
+          expect(Object.fromEntries(fleet)).toStrictEqual({
+            a: "restricted",
+            b: "running",
           });
           expect(single).toStrictEqual([`GET /sandboxes/${a.handle}`]);
           expect(several).toStrictEqual(["GET /sandboxes?"]);
@@ -1028,7 +1131,7 @@ describe("each boat goal from each state boat holds", () => {
               delete: "done",
             },
             archiving: {
-              observe: "stopped",
+              observe: "unknown",
               find: "found",
               publish: "done",
               start: "done",
@@ -1400,8 +1503,16 @@ const scriptedBoat = (
     return { runtime, asked };
   }).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
 
+const safe = {
+  id: "bx1",
+  state: "ready",
+  type: "small",
+  monitoring: false,
+  holdsCreatorLogins: false,
+};
+
 const sandboxIn = (state: string, type = "small") =>
-  Response.json({ sandbox: { id: "bx1", state, type } });
+  Response.json({ sandbox: { ...safe, state, type } });
 
 const bx1 = {
   name: "dev",
@@ -1474,6 +1585,40 @@ describe("a boat make of a type the account's plan no longer offers", () => {
   );
 });
 
+it.effect(
+  "a ready sandbox reads unknown during a stop and running after it fails",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sandboxes = ["pending", "failing", "failed"].map((status) => ({
+          id: status,
+          state: "ready",
+          monitoring: false,
+          holdsCreatorLogins: false,
+          stop: { status },
+        }));
+
+        const { runtime } = yield* scriptedBoat((route) =>
+          route === "GET /sandboxes" ? Response.json({ sandboxes }) : undefined
+        );
+
+        const machines = sandboxes.map(({ id }) => ({
+          ...bx1,
+          name: id,
+          handle: Handle.make(id),
+        }));
+
+        expect(
+          Object.fromEntries(yield* runtime.observe(machines))
+        ).toStrictEqual({
+          pending: "unknown",
+          failing: "unknown",
+          failed: "running",
+        });
+      })
+    )
+);
+
 describe("a boat step's bound", () => {
   it.effect(
     "ends a start whose every resume is lost while boat moves the sandbox for minutes, within 10 minutes, failed Internal",
@@ -1507,7 +1652,160 @@ describe("a boat step's bound", () => {
   );
 });
 
+const resumes = (asked: readonly string[]) =>
+  asked.filter((route) => route === "POST /sandboxes/bx1/resume");
+
 describe("boat SSH authorization", () => {
+  it.effect(
+    "never authorizes a make after a positive create or recovery record, even before boot",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          for (const lost of [false, true]) {
+            const sandbox = {
+              id: "bx1",
+              state: "provisioning",
+              monitoring: true,
+            };
+
+            const { runtime, asked } = yield* scriptedBoat((route) => {
+              if (route === "POST /sandboxes") {
+                return lost
+                  ? new Response(null, { status: 502 })
+                  : Response.json({ sandbox });
+              }
+
+              if (route === "GET /sandboxes") {
+                return Response.json({ sandboxes: [sandbox] });
+              }
+
+              return route === "GET /sandboxes/bx1"
+                ? sandboxIn("ready")
+                : undefined;
+            });
+
+            expect(yield* Effect.flip(made(runtime, "dev"))).toMatchObject({
+              _tag: "Internal",
+            });
+            expect(asked).not.toContain("POST /sandboxes/bx1/sshkey");
+          }
+        })
+      )
+  );
+
+  it.effect(
+    "a later private GET cannot repair a denied resume, lost answer or hydration poll",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const alarm = {
+            ...safe,
+            state: "provisioning",
+            holdsCreatorLogins: true,
+          };
+
+          for (const [entry, resume, read] of [
+            ["accepted", alarm, safe],
+            ["lost", undefined, alarm],
+            ["hydrating", null, { ...safe, hydrated: false, monitoring: true }],
+            ["omitted", null, { ...safe, monitoring: undefined }],
+            ["null", null, { ...safe, holdsCreatorLogins: null }],
+            ["wrong id", null, { ...safe, id: "other" }],
+          ] as const) {
+            const reads = [read];
+
+            const { runtime, asked } = yield* scriptedBoat((route) => {
+              if (route === "POST /sandboxes/bx1/resume") {
+                return resume === undefined
+                  ? new Response(null, { status: 502 })
+                  : Response.json({ sandbox: resume });
+              }
+
+              return route === "GET /sandboxes/bx1"
+                ? Response.json({ sandbox: reads.shift() ?? safe })
+                : undefined;
+            });
+
+            const ended = yield* endedWithin(runtime.start(bx1), "10 minutes");
+            expect(failureOf(ended), entry).toMatchObject({ _tag: "Internal" });
+            expect(resumes(asked)).toHaveLength(1);
+            expect(asked).not.toContain("POST /sandboxes/bx1/sshkey");
+          }
+        })
+      )
+  );
+
+  it.effect("a restriction only in the allocation read prevents a wake", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const readings = [false, true];
+
+        const { runtime, asked } = yield* scriptedBoat((route) =>
+          route === "GET /sandboxes/bx1"
+            ? Response.json({
+                sandbox: {
+                  ...safe,
+                  state: "archived",
+                  monitoring: readings.shift() ?? false,
+                },
+              })
+            : undefined
+        );
+
+        const host = yield* runner({ runtime: () => runtime }).pipe(
+          Effect.provide(NodeServices.layer)
+        );
+
+        const report = yield* finished(host, {
+          _tag: "start",
+          machine: { ...bx1, ...initialSizes },
+          wake: true,
+          machines: [],
+        });
+
+        expect(report).toMatchObject({
+          status: "failed",
+          error: { _tag: "Internal" },
+        });
+        expect(resumes(asked)).toHaveLength(0);
+      })
+    )
+  );
+  it.effect(
+    "a stop-first refusal needs a running read of the same sandbox and never resends resume",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          for (const state of ["ready", "archived"]) {
+            const { runtime, asked } = yield* scriptedBoat((route) => {
+              if (route === "POST /sandboxes/bx1/resume") {
+                return Response.json(
+                  { code: "sandbox_running_stop_first" },
+                  { status: 409 }
+                );
+              }
+
+              if (route === "GET /sandboxes/bx1") {
+                return sandboxIn(state);
+              }
+
+              return route === "POST /sandboxes/bx1/sshkey"
+                ? Response.json({
+                    machineIp: "127.0.0.1",
+                    hostKey: "ssh-ed25519 AAAA",
+                  })
+                : undefined;
+            });
+
+            expect(yield* Effect.isSuccess(runtime.start(bx1))).toBe(
+              state === "ready"
+            );
+            expect(resumes(asked)).toHaveLength(1);
+          }
+        })
+      )
+  );
+
   it.effect(
     "a refusal after make or an unusable address after start means guest transport is unavailable",
     () =>
@@ -1540,6 +1838,63 @@ describe("boat SSH authorization", () => {
 
 describe("a boat refusal that asks to be waited out", () => {
   it.effect(
+    "a restricted builder prevents a save retry and frees its name for a fresh publication",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const copy = { name: "build", instance: instanceOf("build") };
+          const name = `cbx-${copy.instance}`;
+          const busy = yield* Deferred.make<undefined>();
+          const sandbox = { ...safe, state: "archived", hydrated: false };
+          let sends = 0;
+
+          const { runtime } = yield* scriptedBoat((route) => {
+            if (route === "GET /sandboxes/bx1") {
+              return Response.json({ sandbox });
+            }
+
+            if (route === "POST /saved-snapshots") {
+              sends += 1;
+
+              if (sends === 1) {
+                sandbox.monitoring = true;
+                Deferred.doneUnsafe(busy, Effect.undefined);
+
+                return new Response(null, { status: 429 });
+              }
+
+              return Response.json({});
+            }
+
+            if (route === `GET /saved-snapshots/${name}` && sends === 2) {
+              return Response.json({
+                snapshot: {
+                  name,
+                  status: "ready",
+                  snapshotId: "frozen",
+                  sourceSandboxId: bx1.handle,
+                },
+              });
+            }
+
+            return undefined;
+          });
+
+          const first = yield* Effect.forkChild(runtime.publish(bx1, copy));
+          yield* Deferred.await(busy);
+          yield* TestClock.adjust("1 minute");
+          expect(yield* Effect.flip(Fiber.join(first))).toMatchObject({
+            _tag: "Internal",
+          });
+          expect(sends).toBe(1);
+
+          sandbox.monitoring = false;
+          expect(yield* runtime.publish(bx1, copy)).toBe(name);
+        })
+      )
+  );
+
+  it.effect(
     "is a bare 429, waited as its Retry-After asks, and the call sent again once that wait ends",
     () =>
       Effect.scoped(
@@ -1560,10 +1915,7 @@ describe("a boat refusal that asks to be waited out", () => {
 
               state = "ready";
 
-              return Response.json(
-                { sandbox: { id: "bx1", state } },
-                { status: 202 }
-              );
+              return Response.json({ sandbox: null }, { status: 202 });
             }
 
             if (route === "GET /sandboxes/bx1") {
@@ -1580,16 +1932,14 @@ describe("a boat refusal that asks to be waited out", () => {
 
           const starting = yield* Effect.forkChild(runtime.start(bx1));
 
-          const resumes = () =>
-            asked.filter((route) => route === "POST /sandboxes/bx1/resume");
-
           yield* TestClock.adjust("1999 millis");
-          expect(resumes(), "before its wait").toHaveLength(1);
+          expect(resumes(asked), "before its wait").toHaveLength(1);
 
           yield* TestClock.adjust("1 millis");
-          expect(resumes(), "once it waited 2 seconds, no more").toHaveLength(
-            2
-          );
+          expect(
+            resumes(asked),
+            "once it waited 2 seconds, no more"
+          ).toHaveLength(2);
 
           yield* TestClock.adjust("1 minute");
 
@@ -1599,9 +1949,7 @@ describe("a boat refusal that asks to be waited out", () => {
             ended !== undefined && Exit.isSuccess(ended),
             String(failureOf(ended))
           ).toBe(true);
-          expect(
-            asked.filter((route) => route === "POST /sandboxes/bx1/resume")
-          ).toHaveLength(2);
+          expect(resumes(asked)).toHaveLength(2);
         })
       )
   );
@@ -1646,9 +1994,6 @@ describe("a boat refusal that asks to be waited out", () => {
       })
   );
 });
-
-const resumes = (asked: readonly string[]) =>
-  asked.filter((route) => route === "POST /sandboxes/bx1/resume");
 
 const lostStart = (takes: boolean, movingReads = 0) =>
   Effect.gen(function* () {
@@ -1856,6 +2201,48 @@ describe("a boat resize refused as running while boat reads the sandbox archived
       )
   );
 });
+
+it.effect(
+  "even a positive only in the accepted retype ends the attempt and stops the new machine",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let running = false;
+
+        const { runtime, asked } = yield* scriptedBoat((route) => {
+          if (route === "POST /sandboxes/bx1/resume") {
+            running = true;
+
+            return Response.json({
+              sandbox: { ...safe, state: "provisioning", monitoring: true },
+            });
+          }
+
+          if (route === "POST /sandboxes/bx1/stop") {
+            running = false;
+
+            return Response.json({});
+          }
+
+          return route === "GET /sandboxes/bx1"
+            ? sandboxIn(
+                running ? "ready" : "archived",
+                running ? "default" : "small"
+              )
+            : undefined;
+        });
+
+        const ended = yield* endedWithin(
+          runtime.resize({ ...bx1, ...initialSizes }, grownSizes),
+          "10 minutes"
+        );
+
+        expect(failureOf(ended)).toMatchObject({ _tag: "Internal" });
+        expect(resumes(asked)).toHaveLength(1);
+        expect(running).toBe(false);
+      })
+    )
+);
 
 describe("a boat resize of a sandbox boat moves", () => {
   it.effect("reads it a poll apart until it rests", () =>

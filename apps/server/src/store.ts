@@ -322,6 +322,12 @@ export interface Interface {
     resource: Watched,
     name: string
   ) => Effect.Effect<Effect.Effect<void>, never, Scope.Scope>;
+  readonly stopIdle: (
+    newId: () => string
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly name: string; readonly id: string }>,
+    Internal
+  >;
   readonly machines: Effect.Effect<readonly MachineRow[], Internal>;
   readonly peers: (
     host: string,

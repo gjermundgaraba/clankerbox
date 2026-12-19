@@ -17,7 +17,8 @@ interface Break {
     | "MachineAnswers.cfg"
     | "Drifting.cfg"
     | "Startup.cfg"
-    | "Holds.cfg";
+    | "Holds.cfg"
+    | "IdleStop.cfg";
   readonly file: string;
   readonly edits: ReadonlyArray<readonly [find: string, put: string]>;
   readonly violated: string;
@@ -33,6 +34,8 @@ const answers = `${skill}/model/MachineAnswers.tla`;
 
 const holds = `${skill}/model/Holds.tla`;
 
+const idle = `${skill}/model/IdleStop.tla`;
+
 const copied = [
   "apps/server/src/chart.ts",
   chart,
@@ -40,7 +43,9 @@ const copied = [
   "apps/server/tests/resources.ts",
   answers,
   holds,
+  idle,
   `${skill}/model/Holds.cfg`,
+  `${skill}/model/IdleStop.cfg`,
   `${skill}/model/MachineAnswers.cfg`,
   `${skill}/model/TwoClients.cfg`,
   `${skill}/model/Drifting.cfg`,
@@ -48,20 +53,94 @@ const copied = [
   `${skill}/scripts/export-chart.ts`,
 ];
 
-const holdBreak = (
-  name: string,
-  find: string,
-  put: string,
-  violated: string
-): Break => ({
-  name,
-  config: "Holds.cfg",
-  file: holds,
-  edits: [[find, put]],
-  violated,
-});
+const modelBreak =
+  (file: string, config: Break["config"]) =>
+  (name: string, find: string, put: string, violated: string): Break => ({
+    name,
+    config,
+    file,
+    edits: [[find, put]],
+    violated,
+  });
+
+const holdBreak = modelBreak(holds, "Holds.cfg");
+
+const idleBreak = modelBreak(idle, "IdleStop.cfg");
 
 const breaks: readonly Break[] = [
+  modelBreak(answers, "IdleStop.cfg")(
+    "restricted-success",
+    ` \\/ (Phase(r) = "settled" /\\ r.err)`,
+    "",
+    "Guarded"
+  ),
+  modelBreak(chart, "Startup.cfg")(
+    "restricted-launch",
+    `seen === "restricted" &&`,
+    `seen === "restricted" && startup === undefined &&`,
+    "Guarded"
+  ),
+  modelBreak(chart, "IdleStop.cfg")(
+    "restricted-stuck",
+    `if (seen === "unknown")`,
+    `if (seen === "unknown" || (seen === "restricted" && desired === "stopped"))`,
+    "Guarded"
+  ),
+  holdBreak(
+    "restricted-ready",
+    `~row.err /\\ seen = "running"`,
+    `~row.err /\\ seen \\in {"running", "restricted"}`,
+    "ViewTrue"
+  ),
+  holdBreak(
+    "restricted-unknown",
+    `sample.seen = "unknown"`,
+    `sample.seen \\in {"unknown", "restricted"}`,
+    "ForceOnly"
+  ),
+  idleBreak(
+    "idle-early",
+    `due = 0 /\\ Live = {}`,
+    `due \\in 0..1 /\\ Live = {}`,
+    "IdleOnly"
+  ),
+  idleBreak(
+    "idle-through-command",
+    `due = 0 /\\ Live = {}`,
+    `due \\in {0, Unscheduled} /\\ Renewable = {}`,
+    "IdleOnly"
+  ),
+  idleBreak(
+    "idle-force",
+    `!.d = d, !.pc = "wait"`,
+    `!.d = d, !.pc = "wait", !.force = d = "stopped"`,
+    "IdleOnly"
+  ),
+  idleBreak(
+    "idle-overlap",
+    `planeUp /\\ AtRest`,
+    `planeUp`,
+    "OneCommand"
+  ),
+  idleBreak(
+    "idle-ignore-renewal",
+    `IF commands' # {} THEN Unscheduled`,
+    `IF i \\in Renewable /\\ i \\in Renewable' THEN due ELSE IF commands' # {} THEN Unscheduled`,
+    "Countdown"
+  ),
+  idleBreak(
+    "idle-forgotten",
+    `planeUp /\\ AtRest`,
+    `planeUp /\\ crashes = 0 /\\ AtRest`,
+    "IdleAdmitted"
+  ),
+  {
+    name: "idle-missed-wake",
+    config: "IdleStop.cfg",
+    file: holds,
+    edits: [[`WF_vars(Send)`, `WF_vars(Send /\\ crashes = 0)`]],
+    violated: "IdleCompleted",
+  },
   holdBreak(
     "unguarded-delete",
     `~force /\\ (Live # {} \\/ checking)`,
@@ -148,8 +227,8 @@ const breaks: readonly Break[] = [
   ),
   holdBreak(
     "passive-stop-command",
-    `read.seen = "running" /\\ Live # {}`,
-    `read.seen = "running" /\\ Renewable # {}`,
+    `read.seen \\in {"running", "restricted"} /\\ Live # {}`,
+    `read.seen \\in {"running", "restricted"} /\\ Renewable # {}`,
     "NoHeldLease"
   ),
   holdBreak(
@@ -166,8 +245,8 @@ const breaks: readonly Break[] = [
   ),
   holdBreak(
     "passive-stop-held",
-    `read.seen = "running" /\\ Live # {}`,
-    `read.seen = "running" /\\ FALSE`,
+    `read.seen \\in {"running", "restricted"} /\\ Live # {}`,
+    `read.seen \\in {"running", "restricted"} /\\ FALSE`,
     "NoHeldLease"
   ),
   holdBreak(
@@ -190,8 +269,8 @@ const breaks: readonly Break[] = [
   ),
   holdBreak(
     "ignore-reverse",
-    `read.seen = "running" /\\ Live # {}`,
-    `read.seen = "running"`,
+    `read.seen \\in {"running", "restricted"} /\\ Live # {}`,
+    `read.seen \\in {"running", "restricted"}`,
     "Corrected"
   ),
   holdBreak(

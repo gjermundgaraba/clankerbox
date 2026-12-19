@@ -58,6 +58,7 @@ layer(NodeServices.layer)((it) => {
               draining: true,
             },
           ],
+          idleStopSeconds: undefined,
           recheck: defaultRecheck,
           failedRowsLast: defaultFailedRowsLast,
         });
@@ -109,6 +110,9 @@ layer(NodeServices.layer)((it) => {
           { ...config, hosts: [{ id: "linux" }] },
           { listen: config.listen, hosts: config.hosts },
           { ...config, authorizedKeys: "id.pub" },
+          { ...config, idleStopSeconds: 0 },
+          { ...config, idleStopSeconds: 1.5 },
+          { ...config, idleStopSeconds: Number.MAX_SAFE_INTEGER },
           { ...config, recheck: 30 },
           { ...config, hookTimeout: 45 },
           { ...config, hosts: [{ ...config.hosts[0], kind: "linux" }] },

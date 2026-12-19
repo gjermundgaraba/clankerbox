@@ -44,8 +44,8 @@ const app = (config: Served) =>
               state: stateIn(observed, { name }),
             }))
           ),
-        readSizes: ({ target, knownDisk }) =>
-          operations.sizes(target, knownDisk),
+        readSizes: ({ target, knownDisk, purpose }) =>
+          operations.sizes(target, knownDisk, purpose),
         readCapacity: ({ machines }) => operations.capacity(machines),
         runOperation: operations.run,
         waitOperation: ({ id }) => operations.wait(id),

@@ -84,7 +84,7 @@ Submit(k, d, force, sample) ==
         ELSE Accept(k, q, FALSE)
   /\ IF sample.at # 0 THEN probe' = NoProbe
      ELSE IF requests[k].pc = "idle" /\ requests'[k].pc = "idle"
-     THEN \E seen \in {vm, "unknown"} :
+     THEN \E seen \in Observations \cup {"unknown"} :
             probe' = [at |-> revision, seen |-> seen, force |-> force]
      ELSE UNCHANGED probe
 
@@ -107,40 +107,57 @@ Reverse ==
 Apply ==
   /\ planeUp /\ read # NoRead
   /\ IF readAt # revision
-        \/ (AtRest /\ row.desired = "stopped" /\ read.seen = "running" /\ Live # {})
+        \/ (AtRest /\ row.desired = "stopped" /\ read.seen \in {"running", "restricted"} /\ Live # {})
      THEN /\ read' = NoRead
           /\ UNCHANGED <<row, planeUp, inputsAvailable, knownHostBoot, hostReachable,
                          deliveries, cancelsInFlight, requests, nextOp, hostVars, worldVars>>
      ELSE Decide
 
+Drive ==
+  \/ /\ Crash /\ probe' = NoProbe /\ UNCHANGED usage
+  \/ /\ UNCHANGED <<usage, probe>>
+     /\ \/ AtRest /\ probe = NoProbe /\ Drift
+        \/ Read /\ Phase(row) # "failed" /\ faults' = faults
+        \/ Apply \/ Revive
+        \/ Send \/ Deliver \/ HostStep \/ Collect
+        \/ HostFail /\ Pending # {}
+        \/ \E k \in Everyone : Answer(k)
+
+Track ==
+  /\ revision' = IF row' = row THEN revision ELSE revision + 1
+  /\ readAt' = IF read' = NoRead THEN 0 ELSE IF read = NoRead THEN revision ELSE readAt
+
+FairDriver ==
+  /\ WF_vars(Apply) /\ WF_vars(Revive)
+  /\ WF_vars(Read /\ Phase(row) # "failed" /\ faults' = faults)
+  /\ WF_vars(Send) /\ WF_vars(Deliver) /\ WF_vars(HostStep) /\ WF_vars(Collect)
+
 HeldNext ==
   /\ \/ \E i \in Tokens : Hold(i) \/ Release(i) \/ Promote(i) \/ ConfirmExit(i)
      \/ Arrive
      \/ Reverse
-     \/ /\ Crash /\ probe' = NoProbe /\ UNCHANGED usage
-     \/ /\ UNCHANGED <<usage, probe>>
-        /\ \/ AtRest /\ probe = NoProbe /\ Drift
-           \/ Read /\ Phase(row) # "failed" /\ faults' = faults
-           \/ Apply \/ Revive
-           \/ Send \/ Deliver \/ HostStep \/ Collect
-           \/ HostFail /\ Pending # {}
-           \/ \E k \in Everyone : Answer(k)
-  /\ revision' = IF row' = row THEN revision ELSE revision + 1
-  /\ readAt' = IF read' = NoRead THEN 0 ELSE IF read = NoRead THEN revision ELSE readAt
+     \/ Drive
+  /\ Track
 
 HeldSpec ==
   /\ HeldInit /\ [][HeldNext]_all
-  /\ WF_vars(Apply) /\ WF_vars(Revive)
-  /\ WF_vars(Read /\ Phase(row) # "failed" /\ faults' = faults)
-  /\ WF_vars(Send) /\ WF_vars(Deliver) /\ WF_vars(HostStep) /\ WF_vars(Collect)
+  /\ FairDriver
 
 Reversed == drift = "reversed" /\ revision = 1 /\ row.desired = "stopped" /\ vm = "running"
 
 HeldRestTrue == RestTrue \/ Reversed
 
-Shown == IF AtRest /\ vm \in {"stopped", "running"} /\ vm # row.desired
-         THEN "failed" ELSE Phase(row)
-ViewTrue == Shown = "settled" /\ vm \in {"stopped", "running"} => row.desired = vm
+Shown(seen) ==
+  IF AtRest /\ (seen = "restricted" \/ row.err \/ (seen \in {"stopped", "running"} /\ seen # row.desired))
+  THEN "failed" ELSE Phase(row)
+
+Ready(seen) ==
+  AtRest /\ row.prepared /\ row.desired = "running" /\ row.startup = None /\ ~row.err /\ seen = "running"
+
+ViewTrue ==
+  \A seen \in Observations :
+    /\ Shown(seen) = "settled" /\ vm \in {"stopped", "running"} => row.desired = vm
+    /\ AtRest /\ (seen = "restricted" \/ row.err) => Shown(seen) = "failed" /\ ~Ready(seen)
 
 StrictSuccess ==
   \A k \in Everyone : requests[k].res = "ok" => Matches(requests[k].d, requests[k].vmAt)
@@ -160,7 +177,10 @@ ForceOnly ==
   [][ /\ Pending' \ Pending # {} => ~Busy
       /\ Creator \in Pending' \ Pending =>
            /\ Live = {} \/ (requests'[Creator].force /\ Live' = {})
-           /\ probe # NoProbe /\ probe' = NoProbe => requests'[Creator].force /\ probe.seen = "running"
+           /\ probe # NoProbe /\ probe' = NoProbe => requests'[Creator].force /\ probe.seen \in {"running", "restricted"}
+      /\ probe.seen = "restricted" /\ probe.at = revision /\ probe' = NoProbe
+         /\ planeUp' /\ ~Busy /\ requests[Creator].pc = "idle" =>
+           IF probe.force THEN Creator \in Pending' ELSE requests'[Creator].res = "held"
       /\ requests' # requests /\ Creator \notin Pending' \ Pending => UNCHANGED usage
     ]_all
 

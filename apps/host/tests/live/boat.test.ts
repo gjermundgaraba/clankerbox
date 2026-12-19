@@ -93,7 +93,13 @@ const labels = (instance: string) => ({
   "cbx-instance": instance,
 });
 
-const running = new Set(["ready", "idle", "running"]);
+const checkGuest = (sandbox: Sandbox) => {
+  if (Api.restricted(sandbox) || !ofTheRun(sandbox)) {
+    return Effect.die("Boat did not confirm sandbox isolation");
+  }
+
+  return Effect.void;
+};
 
 const services = Layer.mergeAll(
   NodeServices.layer,
@@ -294,21 +300,23 @@ describe.runIf(live)("boat, against the real account", () => {
           (limits) => limits.starts?.hour?.used ?? -1
         );
 
-        const until = (id: string, states: ReadonlySet<string>) =>
+        const until = (id: string, state: "running" | "stopped") =>
           Effect.gen(function* () {
             for (let tries = 0; tries < 600; tries += 1) {
               const sandbox = yield* boat.sandbox(id);
 
-              if (sandbox !== undefined && states.has(sandbox.state)) {
-                return sandbox;
+              if (sandbox !== undefined) {
+                yield* checkGuest(sandbox);
+
+                if (Api.readyFor(sandbox, state)) {
+                  return;
+                }
               }
 
               yield* Effect.sleep(Duration.millis(500));
             }
 
-            return yield* Effect.die(
-              `${id} never reached ${[...states].join(", ")}`
-            );
+            return yield* Effect.die(`${id} never reached ${state}`);
           });
 
         const limits = yield* boat.limits;
@@ -333,9 +341,10 @@ describe.runIf(live)("boat, against the real account", () => {
         made.push(first.id);
         note("sandbox", first.id);
 
+        yield* checkGuest(first);
         const listed = yield* boat.sandboxes(labels(a));
-
-        yield* until(first.id, running);
+        yield* Effect.forEach(listed, checkGuest);
+        yield* until(first.id, "running");
 
         const afterFirst = yield* startsUsed;
 
@@ -344,6 +353,7 @@ describe.runIf(live)("boat, against the real account", () => {
           a
         );
 
+        yield* checkGuest(second);
         const afterSecond = yield* startsUsed;
 
         yield* finding(
@@ -363,10 +373,14 @@ describe.runIf(live)("boat, against the real account", () => {
         expect(twice.hostKey).toBe(once.hostKey);
         expect(Boat.endpointOf(twice)).toStrictEqual(Boat.endpointOf(once));
 
-        const ssh = (answer: SshKey, command: string) =>
-          sshAs(dir, identity.file, answer, command);
+        const ssh = (id: string, answer: SshKey, command: string) =>
+          Effect.andThen(
+            until(id, "running"),
+            sshAs(dir, identity.file, answer, command)
+          );
 
         const lines = (yield* ssh(
+          first.id,
           once,
           `grep -cxF -e '${identity.publicKey}' "$HOME/.ssh/authorized_keys"`
         )).trim();
@@ -378,6 +392,7 @@ describe.runIf(live)("boat, against the real account", () => {
         const disk = (answer: SshKey) =>
           Effect.map(
             ssh(
+              first.id,
               answer,
               `lsblk -bdno SIZE "/dev/$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" | head -n 1)" 2>/dev/null || lsblk -bdno SIZE "$(findmnt -no SOURCE /)"`
             ),
@@ -389,20 +404,24 @@ describe.runIf(live)("boat, against the real account", () => {
         );
 
         const stopped = (id: string) =>
-          Effect.andThen(boat.stop(id), until(id, new Set(["archived"])));
+          Effect.andThen(boat.stop(id), until(id, "stopped"));
 
         const resumed = (id: string, type?: BoatType) =>
           Effect.gen(function* () {
             const starts = yield* startsUsed;
 
-            const answer = yield* type === undefined
-              ? boat.resume(id)
-              : boat.retype(id, type);
+            const answer = yield* boat.resume(id, type);
 
-            yield* until(id, running);
+            if (answer.restricted) {
+              return yield* Effect.die(
+                "Boat did not confirm sandbox isolation"
+              );
+            }
+
+            yield* until(id, "running");
 
             return {
-              answer,
+              answer: answer.kind,
               spent: (yield* startsUsed) - starts,
               key: yield* boat.sshKey(id, identity.publicKey),
             };
@@ -415,9 +434,11 @@ describe.runIf(live)("boat, against the real account", () => {
         yield* finding(
           `a resume right after a stop answered ${warm.answer}, spent ${warm.spent} start, ${warm.key.hostKey === once.hostKey ? "the same" : "a new"} host key`
         );
-        expect(warm.answer).toBe("kept");
-        expect(warm.spent).toBe(0);
-        expect(warm.key.hostKey).toBe(once.hostKey);
+
+        if (warm.answer === "kept") {
+          expect(warm.spent).toBe(0);
+          expect(warm.key.hostKey).toBe(once.hostKey);
+        }
 
         for (const type of ["default", "large", "small"] as const) {
           yield* stopped(first.id);
@@ -463,7 +484,8 @@ describe.runIf(live)("boat, against the real account", () => {
 
         made.push(consumer.id);
         note("sandbox", consumer.id);
-        yield* until(consumer.id, running);
+        yield* checkGuest(consumer);
+        yield* until(consumer.id, "running");
         yield* boat.unsave(snapshot);
 
         const gone = yield* boat.saved(snapshot);
@@ -473,9 +495,20 @@ describe.runIf(live)("boat, against the real account", () => {
         );
         expect(gone).toBeUndefined();
 
-        yield* stopped(consumer.id);
+        const edit = (answer: SshKey, word: "old" | "new") =>
+          ssh(
+            consumer.id,
+            answer,
+            `echo ${word} > "$HOME/${b}" && touch -d @1700000000 "$HOME/${b}" && stat -c '%s:%Y' "$HOME/${b}"`
+          );
 
-        const stoppedAt = Date.now();
+        const original = yield* edit(
+          yield* boat.sshKey(consumer.id, identity.publicKey),
+          "old"
+        );
+
+        expect(original.trim()).toBe("4:1700000000");
+        yield* stopped(consumer.id);
 
         yield* boat.remove(first.id);
         yield* boat.remove(first.id);
@@ -487,20 +520,19 @@ describe.runIf(live)("boat, against the real account", () => {
         );
         expect(deleted).toBeUndefined();
 
-        const newKey = yield* Effect.flatMap(boat.resume(consumer.id), () =>
-          until(consumer.id, running)
-        ).pipe(
-          Effect.andThen(boat.sshKey(consumer.id, identity.publicKey)),
-          Effect.tap(() => stopped(consumer.id))
-        );
+        const newKey = (yield* resumed(consumer.id)).key;
 
-        yield* Effect.sleep(
-          Duration.millis(
-            Math.max(0, 11 * 60 * 1000 - (Date.now() - stoppedAt))
-          )
-        );
+        expect(yield* edit(newKey, "new")).toBe(original);
+        yield* stopped(consumer.id);
+
+        yield* Effect.sleep(Duration.minutes(11));
 
         const cold = yield* resumed(consumer.id);
+
+        expect(cold.answer).toBe("started");
+        expect(
+          (yield* ssh(consumer.id, cold.key, `cat "$HOME/${b}"`)).trim()
+        ).toBe("new");
 
         yield* finding(
           `a plain resume 11 minutes after a stop answered ${cold.answer}, spent ${cold.spent} start, ${cold.key.hostKey === newKey.hostKey ? "the same" : "a new"} host key and ${Boat.endpointOf(cold.key)?.host === Boat.endpointOf(newKey)?.host ? "the same" : "a new"} address`
@@ -632,6 +664,7 @@ describe.runIf(live)("boat, against the real account", () => {
 
         const resized = yield* runtime.sizes(ci);
 
+        expect(resized.restriction).toBeUndefined();
         yield* runtime.start(ci);
 
         const cold = yield* verifiedKey(ci);

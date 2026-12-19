@@ -192,11 +192,9 @@ export const askedAgain =
 
 const Envelope = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
-  message: Schema.optionalKey(Schema.String),
   error: Schema.optionalKey(
     Schema.Struct({
       code: Schema.optionalKey(Schema.String),
-      message: Schema.optionalKey(Schema.String),
     })
   ),
 });
@@ -217,6 +215,16 @@ const asksToWait = new Set([
   "ssh_host_key_unavailable",
 ]);
 
+const knownCodes = new Set([
+  ...noRoom,
+  ...asksToWait,
+  "api_key_sandbox_forbidden",
+  "idempotency_in_progress",
+  "idempotency_key_reused",
+  "sandbox_running_stop_first",
+  "snapshot_data_expired",
+]);
+
 interface Answer<A> {
   readonly status: number;
   readonly body: A;
@@ -227,13 +235,12 @@ const refusalOf = (status: number, body: unknown) => {
     Schema.decodeUnknownOption(Envelope)(body)
   );
 
+  const code = envelope?.error?.code ?? envelope?.code ?? `http_${status}`;
+
   return new Refused({
     status,
-    code: envelope?.error?.code ?? envelope?.code ?? `http_${status}`,
-    message:
-      envelope?.error?.message ??
-      envelope?.message ??
-      `boat answered HTTP ${status}`,
+    code,
+    message: `boat answered HTTP ${status}${knownCodes.has(code) ? `: ${code}` : ""}`,
   });
 };
 
@@ -259,7 +266,11 @@ const refusal = (
       asksToWait.has(refused.code) ||
       (status === tooManyRequests && !noRoom.has(refused.code))
     ) {
-      return yield* askedToWait(call, response, refused.code);
+      return yield* askedToWait(
+        call,
+        response,
+        asksToWait.has(refused.code) ? refused.code : "HTTP 429"
+      );
     }
 
     return yield* refused;
@@ -270,7 +281,8 @@ export const sender =
   <A>(
     request: HttpClientRequest.HttpClientRequest,
     decode: Schema.Decoder<A>,
-    repeats: Repeats = "idempotent"
+    repeats: Repeats = "idempotent",
+    beforeSend: Effect.Effect<void, Unreadable> = Effect.void
   ): Effect.Effect<Answer<A>, ApiError> => {
     const call = `${request.method} ${request.url}`;
 
@@ -290,15 +302,15 @@ export const sender =
             : response.json.pipe(
                 Effect.flatMap(Schema.decodeEffect(decode)),
                 Effect.map((body) => ({ status: response.status, body })),
-                Effect.mapError(
-                  (error) =>
-                    new Unanswered({
-                      message: `${call}: an answer it couldn't read: ${error.message}`,
-                    })
+                Effect.mapError((error) =>
+                  error._tag === "SchemaError"
+                    ? new Unreadable({ message: `${call}: malformed answer` })
+                    : new Unanswered({ message: `${call}: unreadable answer` })
                 )
               )
         ),
         within(request.method === "GET" ? "read" : "change", call),
+        (send) => Effect.andThen(beforeSend, send),
         askedAgain(repeats)
       );
   };

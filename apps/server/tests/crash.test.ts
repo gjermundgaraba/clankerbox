@@ -865,6 +865,44 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
+  it.effect(
+    "after a lost resize the new allocation is recovered and a restricted VM is stopped again",
+    () =>
+      Effect.gen(function* () {
+        const { asking, client, fake, planned } = yield* killedPlane();
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        yield* client.stopMachine({ id });
+        const resizing = fake.holdNext("resize");
+        const operation = yield* asking.resizeMachine({ id, ...doubled });
+        yield* resizing.entered;
+
+        const measured = {
+          ...doubled,
+          restriction: new Internal({ message: "guest restricted" }),
+        };
+
+        fake.resizedTo(id, measured);
+        fake.machines.get(id)!.state = "restricted";
+        yield* restartedHost(planned.hosts[0]!);
+
+        const done = yield* eventually(
+          client.getOperation({ id: operation.id }),
+          ({ status }) => status !== "pending"
+        );
+
+        expect(done).toMatchObject({
+          status: "succeeded",
+          machine: { ...doubled, state: "stopped" },
+        });
+        expect(fake.machines.get(id)?.state).toBe("stopped");
+        expect(counted(fake.calls, `start ${id}`)).toBe(0);
+      })
+  );
+
   it.effect("a competing resize is not owed after a host restart", () =>
     Effect.gen(function* () {
       const served = yield* running();

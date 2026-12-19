@@ -207,12 +207,13 @@ export interface Interface {
   readonly admission: Admission | undefined;
   readonly find: (
     machine: Identity,
-    purpose?: "remove"
+    purpose?: "remove" | "guest"
   ) => Effect.Effect<Handle | undefined, RuntimeError>;
   readonly checkCopy: (copy: Sized) => Effect.Effect<void, RoomError | Missing>;
   readonly derivedCopyHandle: (copy: Identity) => Handle;
   readonly observe: (
-    machines: readonly Target[]
+    machines: readonly Target[],
+    purpose?: "guest"
   ) => Effect.Effect<Observed, RuntimeError>;
   readonly capacity: (
     machines: readonly Held[]
@@ -234,7 +235,10 @@ export interface Interface {
   readonly settle?: Effect.Effect<{
     readonly argv: readonly [string, ...string[]];
   }>;
-  readonly stop: (machine: Target) => Effect.Effect<void, RuntimeError>;
+  readonly stop: (
+    machine: Target,
+    purpose?: "resize"
+  ) => Effect.Effect<void, RuntimeError>;
   readonly delete: (
     machine: Identity & { readonly handle: Handle | undefined }
   ) => Effect.Effect<void, RuntimeError>;
@@ -249,7 +253,10 @@ export interface Interface {
   readonly sizes: (
     machine: Target,
     knownDisk?: number
-  ) => Effect.Effect<Sizing, RuntimeError>;
+  ) => Effect.Effect<
+    Sizing & { readonly restriction?: Internal },
+    RuntimeError
+  >;
   readonly deleteCopy: (
     copy: Target & { readonly unconfirmed?: true }
   ) => Effect.Effect<void, RuntimeError | Conflict>;

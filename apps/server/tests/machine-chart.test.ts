@@ -231,7 +231,7 @@ const askedOf = ({ desired }: Input) => desired !== "deleted";
 
 const readable = ({ seen }: Input) => seen !== "unknown" && seen !== "missing";
 
-type Readable = Exclude<MachineState, "unknown" | "missing">;
+type Readable = "running" | "stopped";
 
 const stepped = {
   start: "made.stepping.starting",
@@ -277,6 +277,23 @@ const decidedBy = (from: Leaf, input: Input): Leaf => {
 
   if (seen === "missing") {
     return "made.lost";
+  }
+
+  if (seen === "restricted") {
+    if (owing) {
+      return "made.failed";
+    }
+
+    if (input.desired === "stopped") {
+      return stepped.stop;
+    }
+
+    return prepared &&
+      (from === "made.settled" ||
+        from === "made.checkingStart" ||
+        from === "made.checkingRetry")
+      ? settles
+      : "made.failed";
   }
 
   if (
@@ -340,7 +357,7 @@ describe("a read", () => {
       }))
     );
 
-    expect(table).toHaveLength(348);
+    expect(table).toHaveLength(435);
     expect(
       table.filter(({ chart, decided }) => chart !== decided)
     ).toStrictEqual([]);
@@ -404,7 +421,7 @@ describe("a read", () => {
           input.desired === "stopped" &&
           !input.resizing &&
           (decide(input) === "made.stepping.stopping") !==
-            (input.seen === "running")
+            (input.seen === "running" || input.seen === "restricted")
       )
     ).toStrictEqual([]);
   });
@@ -425,14 +442,17 @@ describe("a read", () => {
     ).toStrictEqual([]);
   });
 
-  it("a resize asked of a made machine the runtime reads comes before all but a delete", () => {
+  it("a resize needs a readable, unrestricted machine", () => {
     expect(
       madeInputs.filter(
         (input) =>
           input.resizing &&
           askedOf(input) &&
           readable(input) &&
-          decide(input) !== "made.stepping.resizing"
+          decide(input) !==
+            (input.seen === "restricted"
+              ? "made.failed"
+              : "made.stepping.resizing")
       )
     ).toStrictEqual([]);
   });
@@ -908,6 +928,12 @@ const factsWritten: readonly Write[] = [
     { state: "made.lost", booting: false, unasked: { what: "lost", at } },
   ],
   [
+    "a lost disk no longer carries the last guest refusal",
+    rowAt("made.settled", { ...prepared, error: earlier }),
+    read("missing"),
+    { state: "made.lost", error: undefined, unasked: { what: "lost", at } },
+  ],
+  [
     "a lost machine read lost again keeps when it was first found lost",
     rowAt("made.lost", {
       boots: 2,
@@ -937,6 +963,18 @@ const factsWritten: readonly Write[] = [
       error: unexpectedState,
       unasked: { what: "stopped", at },
     },
+  ],
+  [
+    "a restricted retry leaves the blocked hook available for a later retry",
+    rowAt("made.checkingRetry", { ...prepared, startup: blocked }),
+    read("restricted"),
+    { state: "made.settled", error: unexpectedState },
+  ],
+  [
+    "a restricted resize leaves no work for a later stop",
+    rowAt("made.observing", { ...prepared, resize: standard }),
+    read("restricted"),
+    { state: "made.failed", resize: undefined, error: unexpectedState },
   ],
   [
     "a retry consumes permission in the write that leases the hook",

@@ -18,7 +18,9 @@ if [ ! -r "$jar" ]; then
 fi
 
 module=MachineAnswers
-if [ "$2" = Holds.cfg ]; then module=Holds; fi
+case $2 in
+  Holds.cfg | IdleStop.cfg) module=${2%.cfg} ;;
+esac
 cd "$dir"
 exec java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -noGenerateSpecTE \
   -metadir "$dir/states" -cleanup -dumpTrace json "$dir/trace.json" \

@@ -53,6 +53,8 @@ export interface FakeSandbox {
   readonly root: string;
   readonly authorized: Set<string>;
   type: Offered;
+  monitoring: unknown;
+  holdsCreatorLogins: unknown;
   running: boolean;
   inPassing: "provisioning" | "archiving" | undefined;
   archivingFor: number;
@@ -549,6 +551,8 @@ export const fakeBoat = (
       createdAt: sandbox.createdAt,
       dataExpiredAt: sandbox.dataExpired ? sandbox.createdAt : null,
       hydrated: sandbox.hydratingFor === 0,
+      monitoring: sandbox.monitoring,
+      holdsCreatorLogins: sandbox.holdsCreatorLogins,
     });
 
     const sandboxJson = (sandbox: FakeSandbox) => {
@@ -616,6 +620,8 @@ export const fakeBoat = (
         root,
         authorized: new Set(),
         type: made.type,
+        monitoring: false,
+        holdsCreatorLogins: false,
         running: true,
         inPassing: "provisioning",
         archivingFor: 0,
