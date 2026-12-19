@@ -581,16 +581,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 });
 
-const onDev = (
-  id: string,
-  sequence: number,
-  step: Body<"runOperation">["step"]
-): Omit<Body<"runOperation">, "boot"> => ({
-  id,
-  sequence,
-  step,
-});
-
 const ended = (url: string, id: string) =>
   finished(url, id).pipe(
     Effect.repeat({
@@ -619,15 +609,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const stop = { _tag: "stop", machine } as const;
 
-        yield* deliver(url, onDev("op-2", 2, stop));
+        yield* deliver(url, { id: "op-2", sequence: 2, step: stop });
         yield* ended(url, "op-2");
 
-        yield* deliver(
-          url,
-          onDev("op-3", 3, { _tag: "start", wake: true, machine, machines: [] })
-        );
+        yield* deliver(url, {
+          id: "op-3",
+          sequence: 3,
+          step: { _tag: "start", wake: true, machine, machines: [] },
+        });
         yield* host.resumed;
-        yield* deliver(url, onDev("op-4", 4, stop));
+        yield* deliver(url, { id: "op-4", sequence: 4, step: stop });
 
         const held = yield* finished(url, "op-3");
 

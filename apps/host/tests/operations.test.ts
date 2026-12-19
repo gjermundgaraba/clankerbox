@@ -588,7 +588,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const host = yield* runner();
-        const copy = copyRef("built");
+        const copy = copyRef("private-copy-id");
 
         const checked = yield* Effect.flip(
           host.operations.checkClone({
@@ -605,10 +605,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           })
         );
 
-        expect([checked._tag, made.error?._tag]).toStrictEqual([
-          "Unsizable",
-          "Unsizable",
-        ]);
+        for (const refusal of [checked, made.error]) {
+          expect(refusal?._tag).toBe("Unsizable");
+          expect(refusal?.message).not.toContain(copy.name);
+        }
       })
   );
 
