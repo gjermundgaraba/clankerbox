@@ -7,11 +7,7 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  mkdir,
-  scratch,
-  write,
-} from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { mkdir, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   Console,
   Context,
@@ -347,10 +343,9 @@ const boatHost = (
       }
 
       const api = yield* apiOf(run, program);
-      const dir = path.join(yield* scratch, "host");
 
       const config = hostConfig(
-        path.join(dir, "state"),
+        path.join(run, "runtimes", id, "state"),
         id,
         new Map([["ubuntu", image]])
       );
