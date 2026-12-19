@@ -56,9 +56,9 @@ export const labelledWith = (
  * `settled`, at rest with what was asked; `failed`, after a step failed or its runtime stopped a
  * machine asked to run (`Machine.unasked`). An idle stop on boat leaves the disk
  * intact. Start the same machine to keep its disk. `lost` means the runtime no longer has the
- * machine and it can only be deleted. `waiting` is no rest: the
- * control plane can't read the machine's host, so it tells nothing of a request, which stays saved
- * and acts when it can, and a wait reads on through it as through an outage. `creating` makes the machine
+ * machine and it can only be deleted. `waiting` means the control plane doesn't
+ * know the machine's power state, even if the host answers. Follow the saved
+ * operation to learn the request's outcome. `creating` makes the machine
  * from a snapshot. A failed make is undone (see `isUndone`). A failure after a successful
  * make can leave the machine running. `starting` covers VM startup, preparation and project startup.
  */

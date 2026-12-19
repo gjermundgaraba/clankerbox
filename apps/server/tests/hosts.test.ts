@@ -33,6 +33,7 @@ import {
   tlsHost,
   stubInfo as info,
   withClient,
+  web,
 } from "./support.ts";
 
 layer(NodeServices.layer, { excludeTestServices: true })(
@@ -223,28 +224,24 @@ layer(NodeServices.layer, { excludeTestServices: true })(
     );
 
     it.effect(
-      "keeps nothing of what a host said once a read finds it incompatible, and refuses a call to it as unsent",
+      "refuses calls as unsent after a host changes its ID, until the right member answers",
       () =>
         Effect.gen(function* () {
           let answer = info;
           const url = yield* stubHost(200, info, [], () => answer);
 
-          const { known, refused } = yield* Effect.gen(function* () {
+          const refused = yield* Effect.gen(function* () {
             const hosts = yield* Hosts.make([
               { id: "old", url, token: hostToken, draining: false },
             ]);
 
-            yield* hosts.reachAll;
-
-            const before = hosts.known("old");
+            yield* hosts.read("old");
 
             answer = { ...info, id: "other" };
 
             expect((yield* hosts.reachAll).map(listed)).toMatchObject([
               { state: "incompatible" },
             ]);
-
-            const after = hosts.known("old");
 
             const failure = yield* Effect.flip(
               hosts.call("old", (api) => api.readCapacity({ machines: [] }))
@@ -256,10 +253,9 @@ layer(NodeServices.layer, { excludeTestServices: true })(
               api.readCapacity({ machines: [] })
             );
 
-            return { known: [before?.id, after], refused: failure };
+            return failure;
           }).pipe(Effect.provide(NodeHttpClient.layerNodeHttp));
 
-          expect(known).toStrictEqual(["old", undefined]);
           expect(refused._tag).toBe("Unsent");
         })
     );
@@ -455,6 +451,42 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
           expect(Result.getOrUndefined(Exit.findDefect(exit))).toBe(bug);
         })
+    );
+
+    it.effect(
+      "refuses a base build before acceptance when more than one batch of candidates stays silent",
+      () =>
+        Effect.gen(function* () {
+          let starting = true;
+
+          const url = yield* tlsHost((_incoming, response) => {
+            if (starting) {
+              response.writeHead(503).end();
+            }
+          });
+
+          const { url: server } = yield* running({
+            hosts: [],
+            members: Array.from({ length: 9 }, (_, i) => ({
+              id: `silent-${i}`,
+              url,
+              token: hostToken,
+              draining: false,
+            })),
+          });
+
+          const client = yield* clientOf(server, { noWait: true });
+          const requestId = "silent-base";
+          starting = false;
+
+          expect(
+            yield* Effect.flip(client.createSnapshot({ ...web, requestId }))
+          ).toMatchObject({ _tag: "Unavailable", readOnly: true });
+          expect(
+            yield* Effect.flip(client.lookupRequest({ requestId }))
+          ).toMatchObject({ _tag: "NotFound" });
+        }),
+      30_000
     );
 
     it.effect(

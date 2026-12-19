@@ -192,7 +192,7 @@ export const copyStep = (
 
         if (
           Option.isNone(job) ||
-          job.value.status !== "building" ||
+          job.value.operation.status !== "building" ||
           Option.isNone(builder) ||
           builder.value.owner !== record.build
         ) {

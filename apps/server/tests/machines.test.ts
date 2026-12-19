@@ -2225,9 +2225,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const stop = fake.holdNext("stop");
 
-        yield* asking.stopMachine({ id: dev });
+        const { id } = yield* asking.stopMachine({ id: dev });
         yield* stop.entered;
+        unready(fake, dev);
+        const held = client.getOperation({ id, holdSeconds: 1 });
+
+        expect(yield* held).toMatchObject({
+          status: "pending",
+          machine: { phase: "stopping" },
+        });
+        turned(fake, dev, "running");
         yield* host.dispose;
+        expect(yield* Effect.flip(held)).toMatchObject({
+          _tag: "Unavailable",
+          readOnly: true,
+        });
 
         const down = yield* machine(dev);
 

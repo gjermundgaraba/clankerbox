@@ -158,8 +158,8 @@ export interface Options {
   /** Base time to wait for a reply, `replyTimeout` by default, before adding a read hold. */
   readonly replyTimeout?: Duration.Duration | undefined;
   /**
-   * Return after admission. A resize or held stop may still need a host check
-   * before the server can accept or refuse it.
+   * Return after admission. Placement, a resize or a held stop may still need
+   * host checks before the server can accept or refuse the request.
    */
   readonly noWait?: boolean | undefined;
 }
@@ -414,7 +414,7 @@ export const settle = <A, E, R>(
 
 const outageRetry = Duration.millis(250);
 
-/** How long a wait rides out a control plane that doesn't answer before it ends `Unavailable`. */
+/** How long to wait for contact with the control plane and the host running the operation. */
 export const outageLimit = Duration.minutes(2);
 
 const waitEnded = (operationId: string | undefined, why: string): Unavailable =>
@@ -425,24 +425,8 @@ const waitEnded = (operationId: string | undefined, why: string): Unavailable =>
         readOnly: false,
       });
 
-const finished = <A extends OperationResult>(
-  row: A
-): Option.Option<Effect.Effect<A, ClankerboxError>> => {
-  if (row.status === "building" || row.status === "pending") {
-    return Option.none();
-  }
-
-  return Option.some(
-    row.status === "failed"
-      ? Effect.fail(
-          row.error ??
-            new Internal({
-              message: `operation ${row.id} failed without a reason`,
-            })
-        )
-      : Effect.succeed(row)
-  );
-};
+const pending = (row: OperationResult) =>
+  row.status === "building" || row.status === "pending";
 
 interface Deadline {
   readonly at: Duration.Duration;
@@ -492,26 +476,55 @@ const rested = <A extends OperationResult>(
   deadline: Deadline | undefined,
   recorded?: A
 ) => {
-  const looked: Effect.Effect<A, ClankerboxError> = read.pipe(
-    Effect.retry({
-      while: ({ _tag }) => _tag === "Unavailable",
-      schedule: Schedule.spaced(outageRetry).pipe(
-        Schedule.while(
-          ({ elapsed }) => elapsed < Duration.toMillis(outageLimit)
-        )
-      ),
-    }),
+  const contacted = Effect.suspend(() => {
+    let last: Unavailable | undefined;
+
+    return read.pipe(
+      Effect.retry({
+        while: (error) => {
+          if (error._tag !== "Unavailable" || !error.readOnly) {
+            return false;
+          }
+
+          last = error;
+
+          return true;
+        },
+        schedule: Schedule.spaced(outageRetry),
+      }),
+      Effect.timeoutOrElse({
+        duration: outageLimit,
+        orElse: () =>
+          Effect.fail(
+            last ??
+              new Unavailable({
+                message: `the control plane didn't answer within ${Duration.format(outageLimit)}`,
+                readOnly: true,
+              })
+          ),
+      })
+    );
+  });
+
+  const wait = contacted.pipe(
+    Effect.repeat({ while: pending }),
     Effect.mapError((error) =>
       recorded === undefined ? error : waitEnded(recorded.id, error.message)
-    ),
-    Effect.flatMap((value) => Option.getOrElse(finished(value), () => looked))
+    )
   );
 
-  const wait = bounded(looked, recorded?.id, subject, deadline);
+  const result =
+    recorded !== undefined && !pending(recorded)
+      ? Effect.succeed(recorded)
+      : bounded(wait, recorded?.id, subject, deadline);
 
-  return recorded === undefined
-    ? wait
-    : Option.getOrElse(finished(recorded), () => wait);
+  return Effect.filterOrFail(
+    result,
+    (row) => row.status !== "failed",
+    (row) =>
+      row.error ??
+      new Internal({ message: `operation ${row.id} failed without a reason` })
+  );
 };
 
 /** Connect over HTTPS, or to a local socket with the Node transport. */
@@ -531,9 +544,14 @@ export const make = (
       name: N,
       input: Input<N>,
       subject?: string,
-      { timeout = reply, deadline }: Sent = {}
+      { timeout: base = reply, deadline }: Sent = {}
     ): Effect.Effect<Success<N>, ErrorOf<N>> =>
       Effect.flatMap(timeLeft(deadline), (budget) => {
+        const timeout =
+          "holdSeconds" in input && input.holdSeconds !== undefined
+            ? Duration.sum(base, Duration.seconds(input.holdSeconds))
+            : base;
+
         const cut =
           budget !== undefined && Duration.isLessThan(budget.left, timeout);
 
@@ -600,21 +618,11 @@ export const make = (
         call(
           "getOperation",
           { id, holdSeconds: Duration.toSeconds(longestHold) },
-          id,
-          { timeout: Duration.sum(longestHold, reply) }
+          id
         ).pipe(
           Effect.filterOrFail(
             matches,
             () => new Internal({ message: "unexpected operation reply" })
-          ),
-          Effect.filterOrFail(
-            (row) =>
-              row.status !== "pending" || row.machine.phase !== "waiting",
-            () =>
-              new Unavailable({
-                readOnly: true,
-                message: "the machine’s host can't be reached",
-              })
           )
         ),
         subject,

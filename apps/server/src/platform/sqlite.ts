@@ -1267,26 +1267,34 @@ export const open = (
         operation,
         builder,
         output,
-        retire:
-          output !== undefined &&
-          disposable.get({ build: id, copy: output.name }) !== undefined,
       };
     };
 
-    const snapshotOperation = (raw: unknown): SnapshotOperation => {
+    const snapshotOperation = (raw: unknown) => {
       const { operation, builder, output } = work(raw);
 
-      if (operation.status !== "building" || builder === undefined) {
-        return operation;
+      if (
+        operation.status !== "building" ||
+        (output !== undefined &&
+          copyChart.stageOf(output.state) !== "publishing")
+      ) {
+        return { operation };
       }
 
-      return {
-        ...operation,
-        ...transferring(
-          output === undefined ? "machine" : "copy",
-          output?.name ?? builder.name
-        ),
-      };
+      const active = output ?? builder;
+
+      return active === undefined
+        ? { operation }
+        : {
+            host: active.host,
+            operation: {
+              ...operation,
+              ...transferring(
+                output === undefined ? "machine" : "copy",
+                active.name
+              ),
+            },
+          };
     };
 
     const findMachine = Effect.fn("Store.findMachine")((name: string) =>
@@ -1306,12 +1314,19 @@ export const open = (
 
       const { outcome, command, machine } = decodeCommand(raw);
 
-      return (
-        outcome ?? {
-          ...outcomeOf(id, command, rowOf(selectMachine.get(machine)), false),
+      if (outcome !== null) {
+        return { operation: outcome };
+      }
+
+      const row = rowOf(selectMachine.get(machine));
+
+      return {
+        host: row.host,
+        operation: {
+          ...outcomeOf(id, command, row, false),
           ...transferring("machine", machine),
-        }
-      );
+        },
+      };
     };
 
     const receipt = (requestId: string) => {
@@ -1336,7 +1351,7 @@ export const open = (
       }
 
       if (command !== null) {
-        const operation = commandById(command);
+        const operation = commandById(command)?.operation;
 
         return operation === undefined ? undefined : { original, operation };
       }
@@ -1349,7 +1364,7 @@ export const open = (
 
       return expiry !== null && expiry <= clock.currentTimeMillisUnsafe()
         ? undefined
-        : { original, operation: snapshotOperation(raw) };
+        : { original, operation: snapshotOperation(raw).operation };
     };
 
     const sourceChanged = (source: Source) => {
@@ -1377,7 +1392,7 @@ export const open = (
       removeReceipt.run(requestId);
       addReceipt.run(requestId, original, id);
 
-      return snapshotOperation(selectJob.get(id));
+      return snapshotOperation(selectJob.get(id)).operation;
     };
 
     const join = (identity: BuildIdentity, source: Source) => {
@@ -1647,7 +1662,7 @@ export const open = (
         accept(id, name, command, next, commit, env);
         commandReceipt.run(requestId, original, id);
 
-        return commandById(id);
+        return commandById(id)?.operation;
       });
 
     const store: Interface = {
@@ -2054,9 +2069,18 @@ export const open = (
         ),
       pending: (after) =>
         sql("read pending snapshots", () =>
-          selectPending
-            .all(after, after, after)
-            .map((raw) => work(selectJob.get(idOf(raw).id)))
+          selectPending.all(after, after, after).map((raw) => {
+            const { id } = idOf(raw);
+            const job = work(selectJob.get(id));
+
+            return {
+              ...job,
+              retire:
+                job.output !== undefined &&
+                disposable.get({ build: id, copy: job.output.name }) !==
+                  undefined,
+            };
+          })
         ),
       advanceSnapshot: (name, decide) =>
         transaction(db, "advance snapshot", (afterCommit) => {

@@ -207,24 +207,16 @@ export const hold = <A, E>(
   store: Pick<Store, "watch">,
   resource: Watched,
   name: string,
-  find: Effect.Effect<Option.Option<A>, E>,
+  find: Effect.Effect<A, E>,
   rests: (found: A) => boolean,
   holdSeconds: number | undefined
-): Effect.Effect<void, E> =>
+): Effect.Effect<A, E> =>
   holdSeconds === undefined
-    ? Effect.void
-    : Effect.asVoid(
-        Effect.timeoutOption(
-          readUntil(
-            store,
-            resource,
-            name,
-            find,
-            Option.match({ onNone: () => true, onSome: rests })
-          ),
-          Duration.seconds(holdSeconds)
-        )
-      );
+    ? find
+    : Effect.timeoutOrElse(readUntil(store, resource, name, find, rests), {
+        duration: Duration.seconds(holdSeconds),
+        orElse: () => find,
+      });
 
 export interface Driven {
   readonly drive: (name: string) => Effect.Effect<void>;

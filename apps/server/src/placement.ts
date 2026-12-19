@@ -1,11 +1,35 @@
-import { NotOffered, Unsizable } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  NotOffered,
+  Unsizable,
+  readTimeout,
+  replyTimeout,
+} from "@gjermundgaraba/clankerbox-sdk";
 import type { Platform } from "@gjermundgaraba/clankerbox-sdk";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
-import { Result } from "effect";
+import { Duration, Effect, Option, Stream } from "effect";
 
-import type { Reached, Fresh } from "./hosts.ts";
+import type { Reached } from "./hosts.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import type { Placement } from "./store.ts";
+
+const placementTime = Duration.times(
+  Duration.sum(readTimeout, replyTimeout),
+  0.5
+);
+
+export const beforeAdmission = <A, E>(search: Effect.Effect<A, E>) =>
+  Effect.timeoutOrElse(search, {
+    duration: placementTime,
+    orElse: () =>
+      Effect.fail(
+        new Action.Unavailable({
+          message: `placement didn't finish within ${Duration.format(placementTime)}; no host selected`,
+        })
+      ),
+  });
+
+export const after = (candidates: readonly string[], host: string) =>
+  candidates.slice(candidates.indexOf(host) + 1);
 
 export const stillNeeded = (
   held: Placement,
@@ -18,7 +42,7 @@ export const stillNeeded = (
   if (next.state === "making.due") {
     return {
       ...held,
-      untried: held.untried.slice(held.untried.indexOf(next.host) + 1),
+      untried: after(held.untried, next.host),
     };
   }
 
@@ -32,49 +56,50 @@ export const stillNeeded = (
   return making || mayMove ? held : undefined;
 };
 
-export const placing = (
-  reached: readonly Reached[],
+export const placeBase = Effect.fnUntraced(function* (
+  reached: Stream.Stream<Reached>,
   base: string,
-  platform: Platform
-) => {
-  const taken: Array<{ readonly info: Fresh; readonly binding: string }> = [];
+  platform: Platform,
+  required?: string
+) {
   const reasons: string[] = [];
   let unanswered = false;
   let unsizable = false;
 
-  for (const { member, info, problem } of reached) {
-    const binding =
-      info && Object.hasOwn(info.baseSources, base)
-        ? info.baseSources[base]
-        : undefined;
+  const chosen = yield* reached.pipe(
+    Stream.map(({ member, info, problem }) => {
+      const binding =
+        info && Object.hasOwn(info.baseSources, base)
+          ? info.baseSources[base]
+          : undefined;
 
-    if (member.draining) {
-      reasons.push(`${member.id} is draining`);
-    } else if (info === undefined) {
-      unanswered ||= problem._tag !== "Incompatible";
-      reasons.push(`${member.id}: ${problem.message}`);
-    } else if (info.traits.platform !== platform) {
-      reasons.push(`${member.id} runs ${info.traits.platform}`);
-    } else if (binding === undefined) {
-      reasons.push(`${member.id} does not offer a bound base ${base}`);
-    } else if (info.unsizable === undefined) {
-      taken.push({ info, binding });
-    } else {
-      unsizable = true;
-      reasons.push(`${member.id}: ${info.unsizable.message}`);
-    }
-  }
+      if (member.draining) {
+        reasons.push(`${member.id} is draining`);
+      } else if (info === undefined) {
+        unanswered ||= problem._tag !== "Incompatible";
+        reasons.push(`${member.id}: ${problem.message}`);
+      } else if (info.traits.platform !== platform) {
+        reasons.push(`${member.id} runs ${info.traits.platform}`);
+      } else if (
+        binding === undefined ||
+        (required !== undefined && required !== binding)
+      ) {
+        reasons.push(`${member.id} does not offer a bound base ${base}`);
+      } else if (info.unsizable === undefined) {
+        return { info, source: { type: "base", name: base, binding } as const };
+      } else {
+        unsizable = true;
+        reasons.push(`${member.id}: ${info.unsizable.message}`);
+      }
 
-  const [first, ...others] = taken;
+      return undefined;
+    }),
+    Stream.filter((value) => value !== undefined),
+    Stream.runHead
+  );
 
-  if (first !== undefined) {
-    return Result.succeed({
-      info: first.info,
-      source: { type: "base", name: base, binding: first.binding } as const,
-      untried: others
-        .filter((other) => other.binding === first.binding)
-        .map((other) => other.info.id),
-    });
+  if (Option.isSome(chosen)) {
+    return chosen.value;
   }
 
   const message = `no available ${platform} host offers base ${base} at the requested size: ${reasons.join("; ")}`;
@@ -83,7 +108,5 @@ export const placing = (
     ? new Unsizable({ message })
     : new NotOffered({ message, base });
 
-  return Result.fail(
-    unanswered ? new Action.Unavailable({ message }) : refusal
-  );
-};
+  return yield* unanswered ? new Action.Unavailable({ message }) : refusal;
+});

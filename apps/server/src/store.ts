@@ -23,6 +23,7 @@ import type {
   Transfer,
   actionsByName,
   MachineOperation,
+  OperationResult,
   Internal,
   Hooks,
   SavedHooks,
@@ -249,6 +250,11 @@ export interface Publication {
   readonly output: CopyRow | undefined;
 }
 
+export interface Progress<A extends OperationResult = OperationResult> {
+  readonly operation: A;
+  readonly host?: string;
+}
+
 export interface Pending {
   readonly operation: SnapshotOperation;
   readonly builder: MachineRow | undefined;
@@ -371,7 +377,7 @@ export interface Interface {
   ) => Effect.Effect<MachineOperation, Declared<`${C}Machine`>>;
   readonly findCommand: (
     id: string
-  ) => Effect.Effect<Option.Option<MachineOperation>, Internal>;
+  ) => Effect.Effect<Option.Option<Progress<MachineOperation>>, Internal>;
   readonly matchesBuild: (
     id: string,
     effective: string
@@ -419,7 +425,7 @@ export interface Interface {
   ) => Effect.Effect<Option.Option<CopyRow>, Internal>;
   readonly findSnapshotOperation: (
     id: string
-  ) => Effect.Effect<Option.Option<SnapshotOperation>, Internal>;
+  ) => Effect.Effect<Option.Option<Progress<SnapshotOperation>>, Internal>;
   readonly advanceSnapshot: (
     name: string,
     decide: (

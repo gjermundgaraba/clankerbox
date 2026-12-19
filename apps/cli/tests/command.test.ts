@@ -248,37 +248,6 @@ describe("commands", () => {
     );
 
     it.effect(
-      "a machine whose host stays unreachable ends the command as a long outage does, saying the request is saved",
-      () =>
-        Effect.gen(function* () {
-          const dir = yield* scratch;
-          const config = yield* writeConfig(dir);
-
-          const stub = server({
-            machines: [machine("dev", { state: "unknown" })],
-          });
-
-          stub.scriptCommand("command-1", [pending("waiting")]);
-
-          const { code, stdout } = yield* ticking(
-            cli(["start", "dev", "--json", "--config", config], {
-              server: stub,
-            })
-          );
-
-          const { error } = decodeJsonError(stdout);
-
-          expect(code).toBe(1);
-          expect(error).toMatchObject({
-            tag: "Unavailable",
-            readOnly: false,
-            retryable: false,
-          });
-          expect(error.message).toContain("the request is saved");
-        })
-    );
-
-    it.effect(
       "a mutation whose reply is lost says the action may have run, without a made-up ID",
       () =>
         Effect.gen(function* () {

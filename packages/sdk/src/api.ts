@@ -61,7 +61,7 @@ const held = {
       })
     ).annotate({
       description:
-        "Hold the read until the resource rests or is deleted, or that many seconds pass, and answer then.",
+        "Wait up to this many seconds for completion or deletion before checking the host if needed.",
     })
   ),
 };
@@ -248,7 +248,8 @@ export const Http = ActionHttp.make(
     Action.make("getOperation", {
       ...read,
       error: reading,
-      description: "Read a machine change or snapshot build by operation ID.",
+      description:
+        "Read saved progress or a result by operation ID. A held read checks any host still needed and may return Unavailable.",
       input: Schema.Struct({ id: Schema.String, ...held }),
       success: OperationResult,
     }),

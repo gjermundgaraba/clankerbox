@@ -3,11 +3,11 @@ import { Http, NotFound } from "@gjermundgaraba/clankerbox-sdk";
 import { session } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
-import { Effect, Layer, Option } from "effect";
+import { Effect, Layer } from "effect";
 
-import { hold } from "../driver.ts";
 import { Hosts, listed } from "../hosts.ts";
 import { Machines } from "../machines.ts";
+import { readOperation } from "../operation-read.ts";
 import { Snapshots } from "../snapshots.ts";
 import { Store } from "../store.ts";
 
@@ -49,52 +49,8 @@ const app = Action.implement(
       }),
       listSnapshots: () => snapshots.list,
       getSnapshot: ({ id }) => snapshots.get(id),
-      getOperation: Effect.fn("getOperation")(function* ({ id, holdSeconds }) {
-        const command = store.findCommand(id);
-        const first = yield* command;
-
-        const missing = () =>
-          new NotFound({ id, message: `no operation ${id}` });
-
-        if (Option.isSome(first)) {
-          if (holdSeconds === undefined || first.value.status !== "pending") {
-            return first.value;
-          }
-
-          yield* hold(
-            store,
-            "machine",
-            first.value.machine.id,
-            command,
-            (op) => op.status !== "pending",
-            holdSeconds
-          );
-
-          const result = yield* Effect.fromOption(yield* command, missing);
-
-          if (result.status !== "pending") {
-            return result;
-          }
-
-          const current = yield* Effect.option(machines.get(result.machine.id));
-
-          return Option.isSome(current) && current.value.phase === "waiting"
-            ? { ...result, machine: current.value }
-            : result;
-        }
-
-        const build = store.findSnapshotOperation(id);
-        yield* hold(
-          store,
-          "snapshotOperation",
-          id,
-          build,
-          (op) => op.status !== "building",
-          holdSeconds
-        );
-
-        return yield* Effect.fromOption(yield* build, missing);
-      }),
+      getOperation: ({ id, holdSeconds }) =>
+        readOperation(store, hosts, id, holdSeconds),
       deleteSnapshot: ({ id }) => snapshots.delete(id),
       listHosts: () =>
         Effect.map(hosts.reachAll, (reached) => reached.map(listed)),
