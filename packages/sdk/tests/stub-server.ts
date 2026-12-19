@@ -36,7 +36,9 @@ import type {
   Client,
   CreateRequest,
   Answered,
+  Hooks,
   Host,
+  SavedHooks,
   Machine,
   Phase,
   Snapshot,
@@ -155,7 +157,8 @@ export const stubServer = (options: StubServerOptions = {}) => {
   const machines = new Map<string, Machine>();
   const snapshots = new Map<string, Snapshot>();
   const commands = new Map<string, MachineOperation>();
-  const receipts = new Map<string, string>();
+  const receipts = new Map<string, string | SavedHooks>();
+  const hooks = new Map<string, Hooks>();
   const operations = new Map<string, SnapshotOperation>();
   const outputs = new Map<string, SnapshotInfo>();
   let nextMachine = 0;
@@ -571,12 +574,40 @@ export const stubServer = (options: StubServerOptions = {}) => {
         "snapshot.list",
         Effect.sync(() => [...snapshots.values()])
       ),
-    lookupRequest: ({ requestId }) =>
+    saveHooks: ({ requestId, ...definition }) =>
       recording(
-        "lookupRequest",
-        "request.lookup",
-        readResult(receipts.get(requestId) ?? "")
+        "saveHooks",
+        "hooks.save",
+        Effect.sync(() => {
+          const result = { savedHooks: definition.name };
+          receipts.set(requestId, result);
+          hooks.set(definition.name, definition);
+
+          return result;
+        })
       ),
+    getHooks: ({ id }) =>
+      recording(
+        "getHooks",
+        "hooks.get",
+        Effect.suspend(() => {
+          const found = hooks.get(id);
+
+          return found === undefined
+            ? Effect.fail(new NotFound({ message: "no such hook set", id }))
+            : Effect.succeed(found);
+        })
+      ),
+    lookupRequest: ({ requestId }) => {
+      const receipt = receipts.get(requestId) ?? "";
+
+      const result: Effect.Effect<OperationResult | SavedHooks, NotFound> =
+        Predicate.isString(receipt)
+          ? readResult(receipt)
+          : Effect.succeed(receipt);
+
+      return recording("lookupRequest", "request.lookup", result);
+    },
     getOperation: ({ id, holdSeconds }) =>
       recording(
         "getOperation",

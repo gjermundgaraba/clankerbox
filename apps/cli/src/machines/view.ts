@@ -10,6 +10,7 @@ const machineColumns: Columns<Machine> = [
   ["ID", (machine) => machine.id],
   ["STATE", stateLabel],
   ...resourceColumns,
+  ["HOOKS", (machine) => machine.hooks ?? "-"],
 ];
 
 const listColumns: typeof machineColumns = [

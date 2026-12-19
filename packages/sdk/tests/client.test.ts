@@ -252,22 +252,34 @@ describe("client", () => {
     );
 
     it.effect(
-      "a label key that isn't a name is Invalid naming it, and sends nothing",
+      "create rejects undeclared fields and malformed label keys before sending",
       () =>
         Effect.gen(function* () {
           const stub = server();
 
-          const error = yield* withClient(stub, (client) =>
-            Effect.flip(
-              client.createMachine({
-                ...spec,
-                labels: { "Bad Key": "x" },
-              })
-            )
+          yield* withClient(stub, (client) =>
+            Effect.gen(function* () {
+              const typo = { ...spec, hook: "private-value" };
+              const error = yield* Effect.flip(client.createMachine(typo));
+
+              expect(error).toMatchObject({
+                _tag: "Invalid",
+                action: "createMachine",
+              });
+              expect(JSON.stringify(error)).not.toContain(typo.hook);
+
+              const label = yield* Effect.flip(
+                client.createMachine({
+                  ...spec,
+                  labels: { "Bad Key": "x" },
+                })
+              );
+
+              expect(label._tag).toBe("Invalid");
+              expect(label.message).toContain('"Bad Key"');
+            })
           );
 
-          expect(error._tag).toBe("Invalid");
-          expect(error.message).toContain('"Bad Key"');
           expect(stub.calls).toStrictEqual([]);
         })
     );
@@ -345,6 +357,44 @@ describe("client", () => {
     );
   });
 
+  it.effect(
+    "saveHooks refuses extra fields before encoding instead of replacing the set without them",
+    () =>
+      withClient(server(), (client) =>
+        Effect.gen(function* () {
+          const name = "api";
+          const start = { argv: ["serve"], timeoutSeconds: 30 } as const;
+          const marker = "rejected-value";
+
+          yield* client.saveHooks({ name, start });
+
+          const typo = { name, strat: start };
+
+          const extra = {
+            name,
+            requestId: "edit",
+            start: { ...start, env: { key: marker } },
+          };
+
+          for (const [field, input] of [
+            ["strat", typo],
+            ["start.env", extra],
+          ] as const) {
+            const error = yield* Effect.flip(client.saveHooks(input));
+
+            expect(error._tag).toBe("Invalid");
+            expect(error.message).toContain(field);
+            expect(error.message).not.toContain(marker);
+          }
+
+          expect(yield* client.getHooks({ id: name })).toStrictEqual({
+            name,
+            start,
+          });
+        })
+      )
+  );
+
   describe("no reply", () => {
     it.effect(
       "a lost create reply has a request ID for lookup and is not retried",
@@ -377,29 +427,38 @@ describe("client", () => {
     );
 
     it.effect(
-      "a lost build reply carries the generated request ID for read-only recovery",
+      "a lost build or hook save reply carries the generated request ID for read-only recovery",
       () =>
         Effect.gen(function* () {
-          const stub = server();
+          for (const [call, receipt] of [
+            ["snapshot.create", { id: "op-1" }],
+            ["hooks.save", { savedHooks: "api" }],
+          ] as const) {
+            const stub = server();
 
-          const lost = yield* withClient({ lost: stub }, (client) =>
-            Effect.flip(client.createSnapshot(webBuild))
-          );
+            const lost = yield* withClient({ lost: stub }, (client) =>
+              Effect.flip(
+                call === "hooks.save"
+                  ? Effect.asVoid(client.saveHooks({ name: "api" }))
+                  : Effect.asVoid(client.createSnapshot(webBuild))
+              )
+            );
 
-          expect(lost).toMatchObject({ _tag: "Unavailable", readOnly: false });
-          const { requestId } = lost;
-          expect.assert(requestId !== undefined);
-          expect(lost.message).toContain(requestId);
+            expect(lost).toMatchObject({
+              _tag: "Unavailable",
+              readOnly: false,
+            });
+            const { requestId } = lost;
+            expect.assert(requestId !== undefined);
+            expect(lost.message).toContain(requestId);
 
-          const recovered = yield* withClient(stub, (client) =>
-            client.lookupRequest({ requestId })
-          );
+            const recovered = yield* withClient(stub, (client) =>
+              client.lookupRequest({ requestId })
+            );
 
-          expect(recovered.id).toBe("op-1");
-          expect(stub.calls).toStrictEqual([
-            "snapshot.create",
-            "request.lookup",
-          ]);
+            expect(recovered).toMatchObject(receipt);
+            expect(stub.calls).toStrictEqual([call, "request.lookup"]);
+          }
         })
     );
 

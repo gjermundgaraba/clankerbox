@@ -9,11 +9,12 @@ import {
   Unsizable,
   Internal,
   HostError,
+  HookCommands,
   NotFound,
   SnapshotOperation,
   Transfer,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Snapshot } from "@gjermundgaraba/clankerbox-sdk";
+import type { Snapshot, SavedHooks } from "@gjermundgaraba/clankerbox-sdk";
 import {
   Clock,
   Duration,
@@ -41,6 +42,7 @@ import {
   CannotStart,
   CopyFacts,
   Facts,
+  notFound,
   Operation,
   Operations,
   Resize,
@@ -61,7 +63,7 @@ import type {
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_7c;
+export const applicationId = 0x63_62_78_7d;
 
 const receiptLifetime = Duration.toMillis(Duration.days(7));
 const keyBytes = 32;
@@ -80,7 +82,11 @@ const prune = (
       UPDATE snapshot_operations SET expires_at=NULL WHERE id=OLD.${column} AND expires_at IS NOT NULL;
     END;`;
 
-const schema = `CREATE TABLE machines (
+const schema = `CREATE TABLE hook_sets (
+    name TEXT PRIMARY KEY,
+    definition TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE machines (
     name TEXT PRIMARY KEY,
     instance TEXT NOT NULL,
     created_at TEXT NOT NULL,
@@ -100,12 +106,28 @@ const schema = `CREATE TABLE machines (
     owner TEXT UNIQUE REFERENCES snapshot_operations(id),
     undone_at TEXT,
     labels TEXT,
+    hooks TEXT REFERENCES hook_sets(name) CHECK(owner IS NULL OR hooks IS NULL),
     runtime TEXT NOT NULL,
     boots INTEGER NOT NULL,
     booting INTEGER NOT NULL,
     unasked TEXT
   ) STRICT;
   CREATE INDEX machines_by_host ON machines(host);
+  CREATE TABLE selected_hooks (
+    machine TEXT PRIMARY KEY REFERENCES machines(name) ON DELETE CASCADE,
+    definition TEXT NOT NULL
+  ) STRICT;
+  CREATE TRIGGER hooks_at_make AFTER INSERT ON machines WHEN NEW.hooks IS NOT NULL
+  BEGIN
+    INSERT INTO selected_hooks(machine,definition)
+      SELECT NEW.name,definition FROM hook_sets WHERE name=NEW.hooks;
+  END;
+  CREATE TRIGGER hooks_at_resume AFTER UPDATE OF booting ON machines
+    WHEN NEW.hooks IS NOT NULL AND NOT OLD.booting AND NEW.booting
+  BEGIN
+    UPDATE selected_hooks SET definition=(SELECT definition FROM hook_sets WHERE name=NEW.hooks)
+      WHERE machine=NEW.name;
+  END;
   CREATE TABLE copies (
     name TEXT PRIMARY KEY,
     instance TEXT NOT NULL,
@@ -148,9 +170,13 @@ const schema = `CREATE TABLE machines (
     original TEXT NOT NULL,
     build TEXT REFERENCES snapshot_operations(id),
     command TEXT UNIQUE REFERENCES machine_commands(id) ON DELETE CASCADE,
-    CHECK ((build IS NULL) <> (command IS NULL))
+    saved_hooks TEXT,
+    hook_expires_at INTEGER,
+    CHECK ((build IS NOT NULL) + (command IS NOT NULL) + (saved_hooks IS NOT NULL) = 1),
+    CHECK ((saved_hooks IS NULL) = (hook_expires_at IS NULL))
   ) STRICT;
   CREATE INDEX receipts_for_build ON receipts(build);
+  CREATE INDEX hook_expiry ON receipts(hook_expires_at) WHERE hook_expires_at IS NOT NULL;
   CREATE INDEX expiring ON snapshot_operations(expires_at) WHERE expires_at IS NOT NULL;
   ${prune("receipts", "build")}
   ${prune("machines", "owner")}
@@ -333,6 +359,10 @@ const snapshotNameOf = Schema.decodeUnknownSync(
   })
 );
 
+const hooksColumn = Schema.fromJsonString(HookCommands);
+const decodeHooks = Schema.decodeUnknownSync(hooksColumn);
+const encodeHooks = Schema.encodeSync(hooksColumn);
+
 const errorColumn = Schema.fromJsonString(HostError);
 const encodeError = Schema.encodeSync(errorColumn);
 
@@ -344,6 +374,15 @@ const decodeSnapshotOperation = Schema.decodeUnknownSync(
     status: SnapshotOperation.fields.status,
     step: SnapshotOperation.fields.step,
     error: Schema.NullOr(errorColumn),
+  })
+);
+
+const decodeReceipt = Schema.decodeUnknownSync(
+  snakeColumns({
+    original: Schema.String,
+    command: Schema.NullOr(Schema.String),
+    build: Schema.NullOr(Schema.String),
+    savedHooks: Schema.NullOr(Schema.String),
   })
 );
 
@@ -592,7 +631,29 @@ export const open = (
     );
 
     const selectReceipt = yield* prepare(
-      "SELECT original,build,command FROM receipts WHERE request_id=?"
+      `SELECT original,build,command,saved_hooks FROM receipts WHERE request_id=?
+       AND (hook_expires_at IS NULL OR hook_expires_at>?)`
+    );
+
+    const hasHooks = yield* prepare("SELECT 1 FROM hook_sets WHERE name=?");
+
+    const selectHooks = yield* prepare(
+      "SELECT definition FROM hook_sets WHERE name=?"
+    );
+
+    const writeHooks = yield* prepare(
+      `INSERT INTO hook_sets(name,definition) VALUES(?,?)
+       ON CONFLICT(name) DO UPDATE SET definition=excluded.definition`
+    );
+
+    const hookReceipt = yield* prepare(
+      "INSERT INTO receipts(request_id,original,saved_hooks,hook_expires_at) VALUES(?,?,?,?)"
+    );
+
+    const forgetHooks = yield* prepare(
+      `DELETE FROM receipts WHERE request_id IN (
+         SELECT request_id FROM receipts WHERE hook_expires_at<=? ORDER BY hook_expires_at LIMIT ?
+       )`
     );
 
     const selectCommand = yield* prepare(
@@ -937,19 +998,20 @@ export const open = (
     };
 
     const receipt = (requestId: string) => {
-      const found = selectReceipt.get(requestId);
+      const found = selectReceipt.get(
+        requestId,
+        clock.currentTimeMillisUnsafe()
+      );
 
       if (found === undefined) {
         return;
       }
 
-      const { original, command, build } = Schema.decodeUnknownSync(
-        Schema.Struct({
-          original: Schema.String,
-          command: Schema.NullOr(Schema.String),
-          build: Schema.NullOr(Schema.String),
-        })
-      )(found);
+      const { original, command, build, savedHooks } = decodeReceipt(found);
+
+      if (savedHooks !== null) {
+        return { original, operation: { savedHooks } };
+      }
 
       if (command !== null) {
         const operation = commandById(command);
@@ -1103,6 +1165,12 @@ export const open = (
               return changedSource;
             }
 
+            const { hooks } = submission.row;
+
+            if (hooks !== undefined && hasHooks.get(hooks) === undefined) {
+              return notFound("hooks", hooks);
+            }
+
             next = insert(submission.row, submission.read);
           } else {
             const raw = selectMachine.get(name);
@@ -1160,6 +1228,50 @@ export const open = (
         }
 
         return result;
+      }),
+      saveHooks: Effect.fn("Store.saveHooks")(function* ({
+        requestId,
+        name,
+        ...commands
+      }) {
+        const definition = encodeHooks(commands);
+        const original = store.fingerprint(`saveHooks:${name}:${definition}`);
+
+        const answer = yield* transaction(db, "save hooks", () => {
+          const prior = previous(
+            receipt(requestId),
+            { requestId, original },
+            (op): op is SavedHooks => "savedHooks" in op
+          );
+
+          if (prior !== undefined) {
+            return prior;
+          }
+
+          writeHooks.run(name, definition);
+          removeReceipt.run(requestId);
+          hookReceipt.run(
+            requestId,
+            original,
+            name,
+            clock.currentTimeMillisUnsafe() + receiptLifetime
+          );
+
+          return { savedHooks: name };
+        });
+
+        return answer instanceof Conflict ? yield* answer : answer;
+      }),
+      getHooks: Effect.fn("Store.getHooks")(function* (name) {
+        const hooks = yield* sql("read hooks", () => {
+          const row = selectHooks.get(name);
+
+          return row === undefined ? undefined : decodeHooks(row["definition"]);
+        });
+
+        return hooks === undefined
+          ? yield* notFound("hooks", name)
+          : { name, ...hooks };
       }),
       fingerprint: (input) =>
         createHmac("sha256", fingerprintKey).update(input).digest("hex"),
@@ -1228,9 +1340,12 @@ export const open = (
         const full = sql("expire operation receipts", () => {
           const builds = forget.run(now, expiryBatch);
           const commands = forgetCommands.run(now, expiryBatch);
+          const hooks = forgetHooks.run(now, expiryBatch);
 
           return (
-            builds.changes === expiryBatch || commands.changes === expiryBatch
+            builds.changes === expiryBatch ||
+            commands.changes === expiryBatch ||
+            hooks.changes === expiryBatch
           );
         });
 

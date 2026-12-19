@@ -271,6 +271,44 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
+    "hooks save takes its name from the file and create shows only that name on the machine",
+    () =>
+      Effect.gen(function* () {
+        const { dir, run, build } = yield* setUp();
+        const file = path.join(dir, "api.yml");
+        yield* write(file, "start: {argv: [service-up], timeoutSeconds: 30}\n");
+
+        const saved = yield* run([
+          "hooks",
+          "save",
+          file,
+          "--request-id",
+          "edit1",
+          "--json",
+        ]);
+
+        expect(JSON.parse(saved.stdout)).toStrictEqual({ savedHooks: "api" });
+        const receipt = yield* run(["operation", "lookup", "edit1", "--json"]);
+        expect(receipt.stdout).toBe(saved.stdout);
+
+        const got = yield* run(["hooks", "get", "api", "--json"]);
+        expect(JSON.parse(got.stdout)).toStrictEqual({
+          name: "api",
+          start: { argv: ["service-up"], timeoutSeconds: 30 },
+        });
+
+        yield* build;
+        const made = yield* run([...create, "--hooks", "api"]);
+        expect(made.code, made.stderr).toBe(0);
+        const detail = yield* run(["get", made.stdout]);
+        expect(fieldsOf(detail.stdout)).toContainEqual(["HOOKS", "api"]);
+        const listed = yield* run(["machines"]);
+        expect(listed.stdout).toContain("api");
+        expect(detail.stdout + listed.stdout).not.toContain("service-up");
+      })
+  );
+
+  it.effect(
     "a client that knows one URL sees generated IDs, and no host in anything it prints of a machine",
     () =>
       Effect.gen(function* () {

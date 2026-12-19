@@ -1,15 +1,12 @@
 import { Data, Effect, Schema, Stream } from "effect";
 
+import { argument as guestArgument } from "./guest-options.ts";
 import { exchange, frameMetadata } from "./session.ts";
 import type { Session } from "./session.ts";
 
 const limit = 16_384;
 
-const argument = Schema.NonEmptyString.check(
-  Schema.makeFilter(
-    (value: string) => value.isWellFormed() && !value.includes("\0")
-  )
-);
+const argument = guestArgument.check(Schema.isNonEmpty());
 
 const metadata = Schema.Struct({
   path: argument.check(Schema.isStartingWith("/")),

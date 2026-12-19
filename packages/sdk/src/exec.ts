@@ -1,6 +1,7 @@
 import { Duration, Effect, Schema, Stream } from "effect";
 
 import { endTimeout, replyTimeout } from "./api.ts";
+import { maxExecOptionsBytes } from "./guest-options.ts";
 import { frameMetadata, OperationInterrupted } from "./session.ts";
 import type { Operation, Session } from "./session.ts";
 
@@ -165,7 +166,7 @@ export const exec = Effect.fn("Client.exec")(function* <E = never, R = never>(
   session: Session,
   options: ExecOptions<E, R>
 ) {
-  const request = frameMetadata(encode(options), 4_194_304);
+  const request = frameMetadata(encode(options), maxExecOptionsBytes);
 
   if (!request) {
     return invalid;

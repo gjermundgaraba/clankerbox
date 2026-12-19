@@ -28,6 +28,8 @@ const app = Action.implement(
       resizeMachine: machines.resize,
       deleteMachine: machines.delete,
       createSnapshot: snapshots.create,
+      saveHooks: store.saveHooks,
+      getHooks: ({ id }) => store.getHooks(id),
       lookupRequest: Effect.fn("lookupRequest")(function* ({ requestId }) {
         const receipt = yield* Effect.fromOption(
           yield* store.findReceipt(requestId),

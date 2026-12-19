@@ -4,6 +4,7 @@ import { Command } from "effect/cli";
 
 import { file } from "./files.ts";
 import { forward } from "./forward.ts";
+import { getHooks, hooks, saveHooks } from "./hooks.ts";
 import { capacity, hosts } from "./hosts.ts";
 import {
   create,
@@ -36,6 +37,8 @@ export const actionCommands = {
   createSnapshot,
   getOperation,
   lookupRequest,
+  getHooks,
+  saveHooks,
   listSnapshots,
   getSnapshot,
   deleteSnapshot,
@@ -52,6 +55,7 @@ export const clankerbox = Command.make("clankerbox").pipe(
     getMachine,
     operation,
     snapshot,
+    hooks,
     create,
     start,
     stop,

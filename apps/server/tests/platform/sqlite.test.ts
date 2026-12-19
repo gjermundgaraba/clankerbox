@@ -20,6 +20,7 @@ import { expect } from "vite-plus/test";
 import { advancing } from "../../src/chart.ts";
 import { copyChart } from "../../src/copy-chart.ts";
 import type { CopyRow } from "../../src/copy-chart.ts";
+import { machineChart } from "../../src/machine-chart.ts";
 import type { MachineRow } from "../../src/machine-chart.ts";
 import {
   applicationId,
@@ -34,7 +35,7 @@ import type {
   Operation,
   OperationOn,
 } from "../../src/store.ts";
-import { freshBoot } from "../chart-rows.ts";
+import { failure, freshBoot, when } from "../chart-rows.ts";
 import { standard, expanded } from "../resources.ts";
 
 const withStore = <A, E>(
@@ -75,6 +76,7 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   owner: undefined,
   undoneAt: undefined,
   labels: undefined,
+  hooks: undefined,
   boots: 0,
   booting: false,
   unasked: undefined,
@@ -240,8 +242,7 @@ layer(NodeServices.layer)((it) => {
             yield* store.expire(yield* DateTime.now);
             expect(
               Option.getOrThrow(yield* store.findReceipt(requestId)).operation
-                .status
-            ).toBe("pending");
+            ).toMatchObject({ status: "pending" });
             yield* settle(store);
 
             for (let n = 0; n < 65; n += 1) {
@@ -316,8 +317,7 @@ layer(NodeServices.layer)((it) => {
             yield* store.expire(yield* DateTime.now);
             expect(
               Option.getOrThrow(yield* store.findReceipt(requestId)).operation
-                .status
-            ).toBe("building");
+            ).toMatchObject({ status: "building" });
 
             yield* store.advanceSnapshot(target, () => ({
               current: null,
@@ -343,8 +343,7 @@ layer(NodeServices.layer)((it) => {
             );
             expect(
               Option.getOrThrow(yield* store.findReceipt(requestId)).operation
-                .id
-            ).toBe("next");
+            ).toMatchObject({ id: "next" });
             const pending = yield* store.pending("");
             expect(
               pending.find((job) => job.operation.id === owner)
@@ -358,6 +357,163 @@ layer(NodeServices.layer)((it) => {
             );
           })
         );
+      })
+  );
+
+  it.effect(
+    "save compares command keys in fixed order but arguments in caller order, until the receipt expires",
+    () =>
+      Effect.gen(function* () {
+        const stateDir = yield* stateIn;
+        const name = "api";
+        const requestId = "first";
+
+        const start = {
+          argv: ["start", "one", "two"],
+          timeoutSeconds: 30,
+        } as const;
+
+        const ready = { argv: ["check"], timeoutSeconds: 60 } as const;
+
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* store.saveHooks({ name, requestId, start, ready });
+
+            for (let n = 0; n < 65; n += 1) {
+              yield* store.saveHooks({ name, requestId: `clear-${n}` });
+            }
+
+            yield* TestClock.adjust("167 hours");
+            yield* store.saveHooks({
+              name,
+              requestId,
+              ready,
+              start: { timeoutSeconds: 30, argv: start.argv },
+            });
+
+            const edit = {
+              name,
+              requestId,
+              ready,
+              start: { ...start, argv: ["start", "two", "one"] },
+            } as const;
+
+            expect((yield* Effect.flip(store.saveHooks(edit)))._tag).toBe(
+              "Conflict"
+            );
+            expect(yield* store.getHooks(name)).toStrictEqual({ name });
+            yield* TestClock.adjust("1 hour");
+            expect(yield* store.findReceipt(requestId)).toStrictEqual(
+              Option.none()
+            );
+            yield* store.saveHooks(edit);
+            yield* store.expire(yield* DateTime.now);
+            expect(yield* store.getHooks(name)).toStrictEqual({
+              name,
+              ready,
+              start: edit.start,
+            });
+          })
+        );
+        using db = new DatabaseSync(path.join(stateDir, databaseFile));
+        expect(
+          db
+            .prepare("SELECT request_id FROM receipts")
+            .all()
+            .map((entry) => entry["request_id"])
+        ).toStrictEqual([requestId]);
+      })
+  );
+
+  it.effect(
+    "a refused resume keeps the previous boot's hooks; a lost report keeps the committed selection",
+    () =>
+      Effect.gen(function* () {
+        const stateDir = yield* stateIn;
+
+        const selected = () => {
+          using db = new DatabaseSync(path.join(stateDir, databaseFile), {
+            readOnly: true,
+          });
+
+          const saved = db
+            .prepare(
+              "SELECT definition FROM selected_hooks WHERE machine='dev'"
+            )
+            .get();
+
+          return Schema.decodeUnknownSync(
+            Schema.fromJsonString(Schema.Unknown)
+          )(saved?.["definition"]);
+        };
+
+        const hooks = "api";
+        const first = { start: { argv: ["one"], timeoutSeconds: 5 } } as const;
+
+        const second = {
+          ready: { argv: ["two"], timeoutSeconds: 10 },
+        } as const;
+
+        const stopped = {
+          type: "read",
+          seen: "stopped",
+          boot: freshBoot("boot"),
+          id: "start",
+          at: when,
+          stoppedUnasked: failure,
+        } as const;
+
+        const held = yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* store.saveHooks({
+              name: hooks,
+              requestId: "first",
+              ...first,
+            });
+            yield* store.insertMachine(
+              row("dev", { hooks, state: "made.observing" })
+            );
+            yield* store.saveHooks({
+              name: hooks,
+              requestId: "second",
+              ...second,
+            });
+            yield* store.insertMachine(row("other"));
+
+            const lease = yield* begun(
+              store,
+              operation("other", {
+                leases: [{ resource: "machine", name: "dev", mode: "share" }],
+              })
+            );
+
+            expect(
+              (yield* advancing(store, machineChart)("dev", stopped)).at
+            ).toBe("busy");
+
+            return lease;
+          })
+        );
+
+        expect(selected()).toStrictEqual(first);
+
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* finishing(store, held);
+            yield* advancing(store, machineChart)("dev", stopped);
+            yield* store.saveHooks({ name: hooks, requestId: "clear" });
+          })
+        );
+        expect(selected()).toStrictEqual(second);
+
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            const advance = advancing(store, machineChart);
+            yield* advance("dev", { type: "lost", error: failure });
+            yield* advance("dev", { ...stopped, id: "retry" });
+          })
+        );
+        expect(selected()).toStrictEqual(second);
       })
   );
 
@@ -533,7 +689,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  for (const id of [0, 0x63_62_78_7b]) {
+  for (const id of [0, 0x63_62_78_7c]) {
     it.effect(
       `a database with application ID ${id} is refused without erasing it`,
       () =>

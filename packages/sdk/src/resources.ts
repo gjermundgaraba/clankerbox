@@ -1,6 +1,7 @@
 import { Result, Schema } from "effect";
 
 import { Desired, HostError } from "./errors.ts";
+import { argument, maxExecOptionsBytes } from "./guest-options.ts";
 import { HostId, Name, RequestId, RuntimeName } from "./ids.ts";
 import { isBareIPAddress } from "./reach.ts";
 import { Size, Sizes } from "./sizes.ts";
@@ -129,6 +130,7 @@ export type Unasked = typeof Unasked.Type;
  * `boots` counts the first start, successful starts from stopped and unexpected starts
  * the control plane observes. A stop can preserve memory, and a reboot between reads can
  * go unnoticed. The count can't tell you whether a process survived.
+ * `hooks` names the set chosen at creation, not the commands selected for this boot.
  * `unasked` is the last change no request asked for, kept until another replaces it.
  */
 export const Machine = Schema.Struct({
@@ -137,6 +139,7 @@ export const Machine = Schema.Struct({
   createdAt: Schema.DateTimeUtcFromString,
   platform: Platform,
   origin: Origin,
+  hooks: Schema.optionalKey(Name),
   ...labelled,
   ...Sizes.fields,
   state: Schema.Literals(["running", "stopped", "missing", "unknown"]),
@@ -347,6 +350,42 @@ export const Reading = Schema.Union([
 
 export type Reading = typeof Reading.Type;
 
+const command = Schema.optionalKey(
+  Schema.Struct({
+    argv: Schema.TupleWithRest(
+      Schema.Tuple([argument.check(Schema.isNonEmpty())]),
+      [argument]
+    ).check(
+      Schema.makeFilter(
+        (argv) =>
+          new TextEncoder().encode(JSON.stringify({ argv })).byteLength <=
+            maxExecOptionsBytes || "guest command options exceed 4 MiB"
+      )
+    ),
+    timeoutSeconds: Size,
+  })
+);
+
+/** Management callers can read these commands. Never include secrets. */
+export const HookCommands = Schema.Struct({
+  initialize: command,
+  start: command,
+  ready: command,
+  beforeStop: command,
+  beforeDelete: command,
+});
+
+export type HookCommands = typeof HookCommands.Type;
+
+export const Hooks = Schema.Struct({ name: Name, ...HookCommands.fields });
+
+export type Hooks = typeof Hooks.Type;
+
+/** Acknowledges the save, even if another edit has since replaced it. */
+export const SavedHooks = Schema.Struct({ savedHooks: Name });
+
+export type SavedHooks = typeof SavedHooks.Type;
+
 /** Nothing logs the script: it can carry secrets. */
 export const Setup = Schema.Struct({
   script: Schema.String,
@@ -375,6 +414,7 @@ export type SnapshotRequest = typeof SnapshotRequest.Type;
 export const CreateRequest = Schema.Struct({
   requestId: Schema.optionalKey(RequestId),
   snapshot: Name,
+  hooks: Schema.optionalKey(Name),
   ...Sizes.fields,
   ...labelled,
 });

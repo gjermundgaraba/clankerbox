@@ -306,6 +306,29 @@ A create copies the snapshot current when accepted, even if a replacement finish
 
 Publication is success. Cleanup can take longer and a builder can still cost money while `cleanupPending` is true. On smolvm the pack includes the stopped builder's root filesystem and `/workspace`, not its volumes or layer cache. The packing helper can use up to 4 GiB outside the host's RAM budget. The VM that seeds an image counts toward the budget but not the `capacity` report.
 
+### Named machine hooks
+
+**This release saves and selects commands. It does not run them yet.** The [scripts on the disk](#writing-a-setup) still work as before.
+
+Choose hooks independently of the snapshot. For example, two machines cloned from `web` can use different services. Save the following as `api.yaml`:
+
+```yaml
+start: { argv: [service-up], timeoutSeconds: 30 }
+ready: { argv: [check-api], timeoutSeconds: 60 }
+```
+
+```sh
+clankerbox hooks save api.yaml
+clankerbox hooks get api --json
+clankerbox create --snapshot web --cpu 2 --memory-mib 4096 --disk-gib 80 --hooks api
+```
+
+The file name without `.yaml` or `.yml` names the set. Each save replaces it. Omit any of `initialize`, `start`, `ready`, `beforeStop` and `beforeDelete`, or save `{}` to clear them all. Give each command an argument vector and a positive whole number of seconds. **Use only non-secret arguments.** Anyone with management access can read them. No setup scripts or environment fields belong here.
+
+Omit `--hooks` for a machine without a set. Otherwise the name stays with the machine, even if you replace or delete the snapshot. The control plane selects the whole set when it commits the first make or a start from stopped. A later edit changes neither that boot’s startup and shutdown commands nor its disk. Starting an already running machine doesn't pick up edits. The next resume does.
+
+A save prints a request ID to stderr unless you give one with `--request-id`. If the reply is lost, use `clankerbox operation lookup REQUEST_ID --json`. For seven days, the receipt tells you which name you saved, not what's current. Repeating an accepted save with that ID and input returns the receipt without overwriting later edits. A delayed first delivery can still win: the last write to commit takes effect. A missing receipt doesn't rule out a pending or expired write.
+
 ### Work on a machine
 
 The machine keeps its disk when you stop it. Use `exec` to run a command or [start a terminal](#shared-terminals) to reconnect later.
@@ -539,11 +562,12 @@ program.pipe(
 - The client returns a machine operation for each lifecycle change (or `"absent"` when deleting a missing machine). It waits by default, returning the machine at completion under `machine` or failing with the operation’s error. `Client.make({ url, token }, { noWait: true })` skips the wait. A lost reply does not prove a mutation failed. Check the result before requesting more work.
 - `machine.boots` counts starts the control plane knows about, including the first and starts after a stop. An increase need not mean a cold boot: boat can resume a live process. An unchanged count can miss a reboot between reads. Check the process itself.
 - `machine.unasked` records the last unexpected change and when the control plane found it. If a machine `started` while asked to stay stopped, the control plane stops it again. A `lost` machine can only be deleted. A machine its runtime `stopped` while asked to run rests `failed` with `WrongState`. Use `start` to keep its disk, not delete and create.
-- Save `newRequestId()` before sending if you need recovery after a crash. Use `client.lookupRequest({ requestId })` to recover the operation, then `client.followOperation({ id })` to wait. If omitted, the SDK generates an ID and includes it in build and machine change errors. While a receipt exists, the same request ID with changed input is a `Conflict`, even if the new input would join the same operation.
+- Save `newRequestId()` before sending if you need recovery after a crash. Use `client.lookupRequest({ requestId })` to recover a save acknowledgement (`savedHooks`) or an operation. Only operations have an `id` for `client.followOperation({ id })`. If omitted, the SDK generates a request ID and includes it in the error if the reply is lost. While a receipt exists, the same request ID with changed input is a `Conflict`, even if the new input would join the same operation.
 - Track a machine change or build with `client.getOperation({ id })`. Inspect the current name with `client.getSnapshot({ id: "web" })`. The operation tells you whether your build published, even if a different build has since replaced it.
 - `readFile` and `writeFile` take whole files in memory. For larger files, pass a byte stream to `NodeClient.upload(session, { path, user, source })` or consume the stream from `NodeClient.download(session, { path, user })`. A failed source never replaces the destination. Consume a download to the end to confirm success. Stopping early cancels that transfer, not the session.
 - `NodeClient.exec(session, options)` accepts an optional byte stream as `stdin`. It waits for each output callback to finish before consuming more. Keep the callbacks interruptible. `timeoutSeconds` includes output draining. The SDK allows another 30 s for cleanup and the reply, then interrupts the operation even if an output callback is stalled.
 - The result is `Exited` with `code`, `Signaled` with `signal`, `TimedOut` with `confirmed`, or `NotStarted` with `reason`. If you get `OperationInterrupted` instead, the outcome is unknown. Do not retry blindly.
+- To [configure hooks](#named-machine-hooks), use `client.saveHooks({ name: "api", start: { argv: ["service-up"], timeoutSeconds: 30 } })` and `client.getHooks({ id: "api" })`. Pass `hooks: "api"` to `client.createMachine`. The SDK rejects unknown create fields, including `hook` and unrelated metadata, before sending the request. Machine reads show the name, not the commands.
 - `client.listMachines()` lists every machine and takes `{ labels }` to filter by labels.
 
 ### Connect to a guest port

@@ -6,6 +6,7 @@ import {
   Desired,
   HostError,
   Labels,
+  Name,
   NotFound,
   RuntimeName,
   Sizes,
@@ -16,9 +17,11 @@ import type {
   Busy,
   Unsizable,
   Transfer,
-  OperationResult,
+  actionsByName,
   MachineOperation,
   Internal,
+  Hooks,
+  SavedHooks,
   Phase,
   Snapshot,
   SnapshotOperation,
@@ -73,8 +76,10 @@ export type Lease = typeof Lease.Type;
 
 export type Watched = Lease["resource"] | "snapshotOperation";
 
-export const notFound = (resource: Lease["resource"], name: string): NotFound =>
-  new NotFound({ message: `no ${resource} ${name}`, id: name });
+export const notFound = (
+  resource: Lease["resource"] | "hooks",
+  name: string
+): NotFound => new NotFound({ message: `no ${resource} ${name}`, id: name });
 
 const operationFields = <
   const R extends Lease["resource"],
@@ -138,6 +143,7 @@ export const Facts = Schema.Struct({
   handle: UndefinedFromNull(Handle),
   runtime: RuntimeName,
   labels: UndefinedFromNull(Schema.fromJsonString(Labels)),
+  hooks: UndefinedFromNull(Name),
   desired: Desired.pick(["running", "stopped"]),
   prepared: Schema.BooleanFromBit,
   resize: UndefinedFromNull(Schema.fromJsonString(Sizes)),
@@ -185,7 +191,7 @@ export type CopyFacts = typeof CopyFacts.Type;
 
 export interface Receipt {
   readonly original: string;
-  readonly operation: OperationResult;
+  readonly operation: typeof actionsByName.lookupRequest.success.Type;
 }
 
 export interface CommandIdentity {
@@ -278,6 +284,12 @@ export interface Interface {
     row: MachineRow,
     read?: Read
   ) => Effect.Effect<MachineRow, Conflict | Internal>;
+  readonly saveHooks: (
+    input: typeof actionsByName.saveHooks.input.Type
+  ) => Effect.Effect<SavedHooks, Conflict | Internal>;
+  readonly getHooks: (
+    name: string
+  ) => Effect.Effect<Hooks, NotFound | Internal>;
   readonly fingerprint: (input: string) => string;
   readonly submit: (
     identity: CommandIdentity,

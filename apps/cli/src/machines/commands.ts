@@ -10,7 +10,7 @@ import type {
   Client,
   ClankerboxError,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { Console, Effect, Schema } from "effect";
+import { Console, Effect, Option, Schema } from "effect";
 import { Command, Flag } from "effect/cli";
 
 import type { MutationFlags } from "../command.ts";
@@ -104,6 +104,12 @@ export const create = Command.make(
         "Name of the published snapshot to clone (required)."
       )
     ),
+    hooks: Flag.String("hooks").pipe(
+      Flag.withDescription(
+        "Keep this hook set name for the life of the machine. Each boot selects its current commands but does not run them yet."
+      ),
+      Flag.optional
+    ),
     resources,
     label: labelFlag,
   },
@@ -114,6 +120,7 @@ export const create = Command.make(
         Effect.flatMap(labelled(flags.label), (labels) =>
           client.createMachine({
             snapshot: flags.snapshot,
+            ...(Option.isSome(flags.hooks) ? { hooks: flags.hooks.value } : {}),
             requestId,
             ...flags.resources,
             ...labels,
