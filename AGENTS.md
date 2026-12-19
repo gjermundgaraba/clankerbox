@@ -89,6 +89,12 @@ Go-aheads and limits people set for agents in this project, such as a release th
   without asking going forward.” Use disposable test VMs. Check privacy before
   creating any, change no account settings, leave existing machines untouched,
   and delete each test VM and verify removal.
+- [Gjermund Garaba, 2026-12-19](https://cosmos-bot-web.fly.dev/chat/1958), for
+  ClankerBox LOO-1058 through LOO-1062: “Just keep going and merge to clankerbox on
+  Your own. I want to complete everything we can. In clankerbox and you don’t need to include me for that”.
+  Decide within scope, build and merge without waiting for him. Keep independent
+  reviews, checks and branch protections. This grants no release, deployment,
+  Cosmos Bot change or new access to paid resources, credentials or accounts.
 
 ## Enforced rules
 

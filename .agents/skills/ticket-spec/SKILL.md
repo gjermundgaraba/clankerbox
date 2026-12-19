@@ -16,7 +16,7 @@ Before changing user-visible behavior, capture the current result with the verif
 3. Choose the design by the principles in `.agents/principles.md`. For principle 2, check the design against open issues for this repository.
 4. Write the spec as "What a spec holds" says, as a document linked from the issue. For a direct request without an issue, share it with the requester.
 5. Start the spec reviewers together, one subagent per skill: `spec-review` and `long-term-review`, plus `database-review` if the proposal changes the database schema, stored data or how the application reads or writes it, even through existing queries. Brief each as `.agents/handoff.md`'s "A spec review brief" says: the issue, the spec and the requester's words.
-6. Handle their findings with the `review-findings` skill. Rewrite the spec as the current design, with no review history or appended changelog, and cut detail that doesn't affect a decision. Recheck Why and the opening of How against "What a spec holds" before asking for approval. Report the spec and its decisions to whatever started you. Then get a person's review of it as the `asking-the-owner` skill's "Reviews by a person" says, and build with their changes.
+6. Handle their findings with the `review-findings` skill. Rewrite the spec as the current design, with no review history or appended changelog, and cut detail that doesn't affect a decision. Recheck Why and the opening of How against "What a spec holds" before asking for approval. Report the spec and its decisions to whatever started you. If AGENTS.md delegates the build decision, proceed. Otherwise get a person's review of it as the `asking-the-owner` skill's "Reviews by a person" says, and build with their changes.
 
 ## What a spec holds
 

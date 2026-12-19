@@ -30,7 +30,7 @@ A change with no issue, such as one asked for directly, skips each step about it
    > Use the SKILL and architecture skills to review SCOPE/DIFF. The change exists to reach this outcome: OUTCOME. Do not edit files.
 
 5. Handle their findings with the `review-findings` skill, and push again.
-6. Open the PR as "The pull request" says, link it to the issue as `issue-tracking` says, and ask for a person's review of the PR as the `asking-the-owner` skill's "Reviews by a person" says. An approval on the PR counts as their yes. Wait for the PR's checks, comments and that review, with whatever your host offers to wake you on them.
+6. Open the PR as "The pull request" says, link it to the issue as `issue-tracking` says, and, unless AGENTS.md delegates the merge decision, ask for a person's review of the PR as the `asking-the-owner` skill's "Reviews by a person" says. An approval on the PR counts as their yes. Wait for the PR's checks, comments and that review, with whatever your host offers to wake you on them.
 
 When a PR was opened without steps 1 to 5, run them now. New comments on a PR don't restart them: handle those as "Ready to merge" says.
 
