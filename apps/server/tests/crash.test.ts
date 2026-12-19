@@ -27,6 +27,7 @@ import { freshBoot } from "./chart-rows.ts";
 import { doubled, expanded } from "./resources.ts";
 import {
   applying,
+  withClient,
   at,
   awaitFile,
   callsTo,
@@ -1203,6 +1204,34 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           host!.fake.calls.includes(`delete ${dev}`),
           host!.fake.machines.has(dev),
         ]).toStrictEqual([false, false]);
+      })
+  );
+
+  it.effect(
+    "a stopped read after losing the stop report requires verification on an external restart",
+    () =>
+      Effect.gen(function* () {
+        const { client, url, host } = yield* withClient();
+        const asking = yield* clientOf(url, { noWait: true });
+        yield* seed(client);
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        const { fake } = host;
+        const stopping = fake.holdNext("stop");
+        const op = yield* asking.stopMachine({ id });
+        yield* stopping.entered;
+        const vm = fake.machines.get(id)!;
+        vm.state = "stopped";
+        yield* restartedHost(host);
+        yield* client.followOperation({ id: op.id });
+        vm.state = "running";
+        fake.calls.length = 0;
+        yield* client.startMachine({ id });
+        expect(fake.calls).toContain(`exec ${id}`);
+        expect(fake.calls).not.toContain(`start ${id}`);
       })
   );
 

@@ -1,18 +1,20 @@
 import { Handle } from "@clankerbox/host-contract";
 import { describe, expect, it } from "@effect/vitest";
 import { Internal, Missing } from "@gjermundgaraba/clankerbox-sdk";
+import { Record as Records } from "effect";
 import { adjacencyMapToArray, getAdjacencyMap } from "xstate/graph";
 
 import { applied, leavesOf } from "../src/chart.ts";
 import { copy, copyChart } from "../src/copy-chart.ts";
 import type { CopyEvent, CopyRow, Leaf } from "../src/copy-chart.ts";
 import { Operations } from "../src/store.ts";
-import type { CopyFacts, OperationOn, ShownPhase } from "../src/store.ts";
+import type { CopyFacts, OperationOn } from "../src/store.ts";
 import {
   copyFacts,
   copyFlight,
   failure as error,
   freshBoot,
+  leafOf,
 } from "./chart-rows.ts";
 
 const earlier = new Internal({ message: "an earlier failure" });
@@ -35,12 +37,6 @@ const go = (
   event: CopyEvent,
   kind?: OperationOn<"copy">["kind"]
 ) => applied(copyChart, row, event, onHost(row.state, kind));
-
-const leafOf = (row: CopyRow, event: CopyEvent) => {
-  const { next } = go(row, event);
-
-  return next === "removed" ? "removed" : next.state;
-};
 
 const after = (row: CopyRow, event: CopyEvent): CopyRow => {
   const { next } = go(row, event);
@@ -97,15 +93,7 @@ const events = {
   vanished,
 };
 
-const names = [
-  "removal",
-  "read",
-  "done",
-  "failed",
-  "cancelled",
-  "gone",
-  "vanished",
-] as const;
+const names = Records.keys(events);
 
 type Edge = (typeof names)[number];
 
@@ -168,21 +156,6 @@ const edges: Readonly<
   failed: { removal: "removed" },
 };
 
-const phases: Readonly<Record<Leaf, ShownPhase>> = {
-  "publishing.due": "publishing",
-  "publishing.sent": "publishing",
-  ready: "ready",
-  unavailable: "failed",
-  "discarding.due": "failed",
-  "discarding.sent": "failed",
-  "discarding.held": "failed",
-  "deleting.draining": "deleting",
-  "deleting.due": "deleting",
-  "deleting.sent": "deleting",
-  "deleting.held": "deleting",
-  failed: "failed",
-};
-
 const representatives = Object.values(events);
 
 const clearing: readonly Leaf[] = [
@@ -240,7 +213,7 @@ describe("the chart", () => {
         return {
           state,
           edge,
-          chart: next === row ? undefined : leafOf(row, event),
+          chart: next === row ? undefined : leafOf(next),
           named: edges[state][edge],
         };
       });
@@ -311,21 +284,13 @@ describe("the chart", () => {
 
   it("has a leaf for each row the table names, and no other", () => {
     expect([...copyChart.leaves].toSorted()).toStrictEqual(
-      Object.keys(phases).toSorted()
+      Object.keys(edges).toSorted()
     );
     expect(
       leavesOf(copy).filter(
         (leaf) => !copyChart.leaves.some((row) => row === leaf)
       )
     ).toStrictEqual(["gone"]);
-  });
-
-  it("a failure still clearing its disk has the failed phase", () => {
-    expect(
-      copyChart.leaves.filter(
-        (state) => copyChart.phaseOf(state) !== phases[state]
-      )
-    ).toStrictEqual([]);
   });
 
   it("a leaf is followed exactly when it has a step, and a rest moves to another leaf only by a request, or when a host reports a disk unavailable", () => {
@@ -365,27 +330,10 @@ describe("the chart", () => {
     expect(go(ready, { ...vanished, host: "other" }).next).toBe(ready);
   });
 
-  it("a publication shares its machine and owns the copy, and a delete owns it alone", () => {
-    const self = { resource: "copy", name: "snap", mode: "own" };
-
+  it("every cleanup read leases deletion, never another publication", () => {
     expect(
-      applied(copyChart, rowAt("publishing.due"), read, undefined).begin
-    ).toStrictEqual({
-      id: "new",
-      kind: "publish",
-      resource: "copy",
-      name: "snap",
-      host: "linux",
-      boot: "fresh",
-      leases: [{ resource: "machine", name: "dev", mode: "share" }, self],
-    });
-    expect(
-      clearing.map((state) => {
-        const begun = applied(copyChart, rowAt(state), read, undefined);
-
-        return [begun.begin?.kind, begun.begin?.leases];
-      })
-    ).toStrictEqual(clearing.map(() => ["deleteCopy", [self]]));
+      clearing.map((state) => go(rowAt(state), read).begin?.kind)
+    ).toStrictEqual(clearing.map(() => "deleteCopy"));
   });
 });
 

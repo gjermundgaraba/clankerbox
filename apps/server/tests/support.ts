@@ -380,7 +380,9 @@ export const stubHost = (
         response.writeHead(status, { "content-type": "application/json" });
 
         response.end(
-          JSON.stringify(incoming.url === "/host/readHost" ? answer() : [])
+          JSON.stringify(
+            incoming.url?.endsWith("/host/readHost") === true ? answer() : []
+          )
         );
       });
 

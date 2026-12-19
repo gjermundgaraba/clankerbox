@@ -1,4 +1,3 @@
-import type { Report } from "@clankerbox/host-contract";
 import { newId } from "@clankerbox/host-contract/traits";
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import type { Conflict } from "@gjermundgaraba/clankerbox-sdk";
@@ -13,6 +12,7 @@ import type { Heard } from "./driver.ts";
 import { Hosts, Unsent } from "./hosts.ts";
 import type { MachineRow } from "./machine-chart.ts";
 import { collect, poll } from "./operations.ts";
+import type { TerminalReport } from "./operations.ts";
 import { copyStep } from "./steps.ts";
 import { forPending, originOf, Store } from "./store.ts";
 import type { OperationOn } from "./store.ts";
@@ -32,7 +32,7 @@ export class Copies extends Context.Service<Copies, Interface>()(
 const reportedBy = (
   row: CopyRow,
   op: OperationOn<"copy">,
-  { status, outcome, error }: Report
+  { status, outcome, error }: TerminalReport
 ): CopyEvent => {
   const reserved = row.handle;
 
@@ -76,7 +76,7 @@ const reportedBy = (
       }
     : {
         type: "reported",
-        status: "done",
+        status,
         ...made,
       };
 };

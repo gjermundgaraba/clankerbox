@@ -97,7 +97,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           )}`
         );
         const port = yield* freePort;
-        const url = `https://127.0.0.1:${port}`;
+        const url = `https://127.0.0.1:${port}/members/boat`;
         const config = path.join(dir, "host.json");
         const termed = path.join(dir, "termed");
 

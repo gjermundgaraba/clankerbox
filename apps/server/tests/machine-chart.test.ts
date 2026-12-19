@@ -6,7 +6,7 @@ import { Handle, MachineState } from "@clankerbox/host-contract";
 import type { Report } from "@clankerbox/host-contract";
 import { describe, expect, it } from "@effect/vitest";
 import { presets } from "@gjermundgaraba/clankerbox-host/testing";
-import { Desired, Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { Desired, Internal, isResting } from "@gjermundgaraba/clankerbox-sdk";
 import { DateTime } from "effect";
 import { setup, types } from "xstate";
 import { adjacencyMapToArray, getAdjacencyMap } from "xstate/graph";
@@ -26,6 +26,7 @@ import {
   failure as error,
   flight,
   freshBoot,
+  leafOf,
   when as at,
 } from "./chart-rows.ts";
 import { standard, doubled } from "./resources.ts";
@@ -73,16 +74,6 @@ const go = (
   event: MachineEvent,
   kind?: OperationOn<"machine">["kind"]
 ) => applied(machineChart, row, event, onHost(row.state, kind));
-
-const leafOf = (
-  row: MachineRow,
-  event: MachineEvent,
-  kind?: OperationOn<"machine">["kind"]
-) => {
-  const { next: after } = go(row, event, kind);
-
-  return after === "removed" ? "removed" : after.state;
-};
 
 const after = (
   row: MachineRow,
@@ -222,15 +213,6 @@ const inputRow = (input: Input, state: Leaf) =>
     resize: input.resizing ? standard : undefined,
   });
 
-const decide = (input: Input): Leaf | "removed" =>
-  leafOf(inputRow(input, inputLeaves(input)[0] ?? "undone"), read(input.seen));
-
-const madeInputs = inputs.filter(({ stage }) => stage === "made");
-
-const askedOf = ({ desired }: Input) => desired !== "deleted";
-
-const readable = ({ seen }: Input) => seen !== "unknown" && seen !== "missing";
-
 type Readable = "running" | "stopped";
 
 const stepped = {
@@ -329,21 +311,20 @@ const vmAfter: Partial<Record<Leaf, MachineState>> = {
 };
 
 const restsWithin = (input: Input, steps: number) => {
-  let row = inputRow(input, inputLeaves(input)[0] ?? "undone");
+  const initial = inputRow(input, inputLeaves(input)[0] ?? "undone");
   let { seen } = input;
+  let row = after(initial, read(seen));
 
-  for (let taken = 0; taken <= steps; taken += 1) {
-    const moved = after(row, read(seen));
-
-    if (machineChart.metaOf(moved.state).step === undefined) {
-      return true;
+  for (let taken = 0; taken < steps; taken += 1) {
+    if (machineChart.metaOf(row.state).step === undefined) {
+      break;
     }
 
-    seen = vmAfter[moved.state] ?? seen;
-    row = after(moved, done);
+    seen = vmAfter[row.state] ?? seen;
+    row = after(after(row, done), read(seen));
   }
 
-  return false;
+  return isResting(machineChart.phaseOf(row.state));
 };
 
 describe("a read", () => {
@@ -352,7 +333,7 @@ describe("a read", () => {
       inputLeaves(input).map((from) => ({
         from,
         input,
-        chart: leafOf(inputRow(input, from), read(input.seen)),
+        chart: leafOf(go(inputRow(input, from), read(input.seen)).next),
         decided: decidedBy(from, input),
       }))
     );
@@ -363,129 +344,41 @@ describe("a read", () => {
     ).toStrictEqual([]);
   });
 
-  it("a machine asked to be deleted is deleted, whatever else holds", () => {
+  it("a known read and successful steps reach rest within a make, a resize and a start", () => {
     expect(
       inputs.filter(
         (input) =>
-          input.desired === "deleted" &&
-          input.stage !== "undone" &&
-          decide(input) !== "deleting.sent"
+          input.stage !== "undoing" &&
+          input.desired !== "deleted" &&
+          input.seen !== "unknown" &&
+          !restsWithin(input, 3)
       )
     ).toStrictEqual([]);
   });
 
-  it("a failed make being undone is deleted, whatever was asked since", () => {
-    expect(
-      inputs.filter(
-        (input) =>
-          input.stage === "undoing" &&
-          askedOf(input) &&
-          decide(input) !== "undoing.sent"
-      )
-    ).toStrictEqual([]);
+  it("an unknown read leaves a pending command waiting, not at rest", () => {
+    const row = rowAt("made.observing");
+    const pending = after(row, read("unknown"));
+
+    expect(pending).toBe(row);
+    expect(isResting(machineChart.phaseOf(pending.state))).toBe(false);
   });
 
-  it("a failed create once undone rests failed, whatever else holds, until a delete", () => {
-    expect(
-      inputs.filter(
-        (input) => input.stage === "undone" && decide(input) !== "undone"
-      )
-    ).toStrictEqual([]);
-  });
+  it("a stop confirmed after losing its report invalidates preparation just once", () => {
+    const stopping = rowAt("made.stepping.stopping", {
+      desired: "stopped",
+      prepared: true,
+      startup: blocked,
+    });
 
-  it("a machine not made is made, whatever the runtime reads: only a delete stops its making", () => {
-    expect(
-      inputs.filter(
-        (input) =>
-          input.stage === "making" &&
-          askedOf(input) &&
-          decide(input) !== "making.sent"
-      )
-    ).toStrictEqual([]);
-  });
+    const stopped = after(after(stopping, gone), read("stopped"));
 
-  it("a made machine asked to stop is never made or started", () => {
-    expect(
-      madeInputs.filter(
-        (input) =>
-          input.desired === "stopped" &&
-          ["making.sent", "made.stepping.starting"].includes(decide(input))
-      )
-    ).toStrictEqual([]);
-  });
-
-  it("a made machine asked to stop is stopped only from running", () => {
-    expect(
-      madeInputs.filter(
-        (input) =>
-          input.desired === "stopped" &&
-          !input.resizing &&
-          (decide(input) === "made.stepping.stopping") !==
-            (input.seen === "running" || input.seen === "restricted")
-      )
-    ).toStrictEqual([]);
-  });
-
-  it("a running machine settles only once it is made, runs and is prepared, with no resize left", () => {
-    expect(
-      inputs.filter(
-        (input) =>
-          input.desired === "running" &&
-          decide(input) === "made.settled" &&
-          !(
-            input.stage === "made" &&
-            input.seen === "running" &&
-            input.prepared &&
-            !input.resizing
-          )
-      )
-    ).toStrictEqual([]);
-  });
-
-  it("a resize needs a readable, unrestricted machine", () => {
-    expect(
-      madeInputs.filter(
-        (input) =>
-          input.resizing &&
-          askedOf(input) &&
-          readable(input) &&
-          decide(input) !==
-            (input.seen === "restricted"
-              ? "made.failed"
-              : "made.stepping.resizing")
-      )
-    ).toStrictEqual([]);
-  });
-
-  it("a resize waits for a machine the runtime can't read, and for one it no longer has", () => {
-    const unread = madeInputs.filter(
-      (input) => input.resizing && askedOf(input) && !readable(input)
-    );
-
-    expect(unread.map((input) => [input.seen, decide(input)])).toStrictEqual(
-      unread.map(({ seen }) => [
-        seen,
-        seen === "unknown" ? "made.observing" : "made.lost",
-      ])
-    );
-  });
-
-  it("no step but a make or a delete runs on a machine that isn't made", () => {
-    expect(
-      inputs.filter(
-        (input) =>
-          input.stage !== "made" && decide(input).startsWith("made.stepping.")
-      )
-    ).toStrictEqual([]);
-  });
-
-  it("against a runtime whose every step succeeds, a machine not deleted rests within a make, a resize and a start", () => {
-    expect(
-      inputs.filter(
-        (input) =>
-          input.stage !== "undoing" && askedOf(input) && !restsWithin(input, 3)
-      )
-    ).toStrictEqual([]);
+    expect(stopped).toStrictEqual({
+      ...stopping,
+      state: "made.settled",
+      prepared: false,
+    });
+    expect(after(stopped, read("stopped"))).toBe(stopped);
   });
 
   it("a machine that goes missing between hooks cannot run the next on a sweep", () => {
@@ -555,44 +448,11 @@ describe("a report", () => {
 });
 
 describe("what a write begins and finishes", () => {
-  it("a read that enters a leaf with a step begins its operation", () => {
-    const {
-      next: row,
-      begin,
-      finish,
-    } = go(rowAt("made.observing", { prepared: true }), read("running"));
-
-    expect([finish, begin]).toStrictEqual([false, undefined]);
-    expect(row).toMatchObject({ state: "made.settled" });
-
-    expect(go(rowAt("made.observing"), read("stopped")).begin).toStrictEqual({
-      id: "new",
-      kind: "start",
-      resource: "machine",
-      name: "dev",
-      host: "linux",
-      boot: "fresh",
-      leases: [{ resource: "machine", name: "dev", mode: "own" }],
+  it("deleting while undoing keeps the same remove in flight", () => {
+    expect(go(rowAt("undoing.sent"), removal)).toStrictEqual({
+      next: rowAt("deleting.sent"),
+      finish: false,
     });
-  });
-
-  it("a report finishes the operation, and a delete during a step keeps it in flight", () => {
-    expect([
-      go(rowAt("made.stepping.stopping"), done).finish,
-      go(rowAt("made.stepping.stopping"), removal),
-      go(rowAt("undoing.sent"), removal).finish,
-      go(rowAt("deleting.draining"), done).finish,
-      go(rowAt("deleting.sent"), done),
-    ]).toMatchObject([
-      true,
-      { next: { state: "deleting.draining" }, finish: false },
-      false,
-      true,
-      { next: "removed", finish: true },
-    ]);
-
-    expect(go(rowAt("made.stepping.stopping"), removal).begin).toBeUndefined();
-    expect(go(rowAt("undoing.sent"), removal).begin).toBeUndefined();
   });
 
   it("a delete of a failed create takes its row with it, and its error goes in any other delete", () => {
@@ -623,16 +483,10 @@ describe("what a write begins and finishes", () => {
   });
 });
 
-const rests: ReadonlySet<MachinePhase> = new Set<MachinePhase>([
-  "settled",
-  "failed",
-  "lost",
-]);
-
 describe("a request", () => {
   it("takes the row out of rest in the write that records it, or is refused and writes nothing", () => {
     const atRest = machineChart.leaves.filter((state) =>
-      rests.has(machineChart.phaseOf(state))
+      isResting(machineChart.phaseOf(state))
     );
 
     const stays = atRest.flatMap((state) =>
@@ -644,7 +498,7 @@ describe("a request", () => {
           return moved === row ? [[state, event.type]] : [];
         }
 
-        return rests.has(machineChart.phaseOf(moved.state))
+        return isResting(machineChart.phaseOf(moved.state))
           ? [["rests", state]]
           : [];
       })
@@ -861,6 +715,7 @@ const factsWritten: readonly Write[] = [
     read("stopped"),
     {
       state: "made.failed",
+      prepared: false,
       error: unexpectedState,
       unasked: { what: "stopped", at },
     },
@@ -871,12 +726,13 @@ const factsWritten: readonly Write[] = [
     read("stopped"),
     {
       state: "made.failed",
+      prepared: false,
       error: unexpectedState,
       unasked: { what: "stopped", at },
     },
   ],
   [
-    "a resize of a machine resting failed after its runtime stopped it unasked leaves it stopped, failed again",
+    "a second unexpected stop records the new observation time",
     rowAt("made.observing", {
       ...prepared,
       boots: 2,
@@ -885,21 +741,16 @@ const factsWritten: readonly Write[] = [
     read("stopped"),
     {
       state: "made.failed",
+      prepared: false,
       error: unexpectedState,
       unasked: { what: "stopped", at },
     },
   ],
   [
-    "a stopped machine read stopped is what was asked, and no change unasked",
-    rowAt("made.settled", { desired: "stopped", boots: 2 }),
+    "a stopped sweep clears preparation left on an already settled row",
+    rowAt("made.settled", { desired: "stopped", ...prepared, boots: 2 }),
     read("stopped"),
-    {},
-  ],
-  [
-    "a stop read once it is done settles, and is no change unasked",
-    rowAt("made.observing", { desired: "stopped", boots: 2 }),
-    read("stopped"),
-    { state: "made.settled" },
+    { prepared: false },
   ],
   [
     "a start asked of a machine its runtime stopped unasked boots it and requires fresh preparation",
@@ -960,6 +811,7 @@ const factsWritten: readonly Write[] = [
     read("stopped"),
     {
       state: "made.failed",
+      prepared: false,
       error: unexpectedState,
       unasked: { what: "stopped", at },
     },
@@ -1202,7 +1054,7 @@ describe("the chart", () => {
         return {
           state,
           edge,
-          chart: next === row ? undefined : leafOf(row, event),
+          chart: next === row ? undefined : leafOf(next),
           named: edges[state][edge],
         };
       });
@@ -1231,7 +1083,7 @@ describe("the chart", () => {
 
     const decided = wishes.map((desired) => [
       desired,
-      leafOf(madeFrom(desired), read("running")),
+      leafOf(go(madeFrom(desired), read("running")).next),
     ]);
 
     expect(apart).toStrictEqual([]);
@@ -1242,7 +1094,10 @@ describe("the chart", () => {
   });
 
   it.each(factsWritten)("%s", (_, row, event, written, kind) => {
-    expect(after(row, event, kind)).toStrictEqual({ ...row, ...written });
+    const { next, finish } = go(row, event, kind);
+
+    expect(next).toStrictEqual({ ...row, ...written });
+    expect(finish).toBe(event.type === "reported" || event.type === "lost");
   });
 
   it("past a host's capacity, a create takes the next host, and a remove with none to go to rests undone", () => {

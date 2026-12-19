@@ -7,10 +7,13 @@ esac
 scripts=$(cd "$(dirname "$0")" && pwd)
 model=$scripts/../model
 
-vpx "$scripts/export-chart.ts"
-
 work=$(mktemp -d "${TMPDIR:-/tmp}/verify-machine-answers.XXXXXX")
 cp "$model/"*.tla "$model/"*.cfg "$work/"
+if ! vpx "$scripts/export-chart.ts" "$work/export" || ! cmp "$work/Chart.tla" "$work/export"; then
+  rm -rf "$work"
+  echo "Check the chart export. Regenerate with vpx $scripts/export-chart.ts" >&2
+  exit 1
+fi
 
 status=0
 check() {

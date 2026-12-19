@@ -31,7 +31,7 @@ Tick ==
 Record(k, d) ==
   /\ Accept(k, [Empty EXCEPT !.d = d, !.pc = "wait"], FALSE)
   /\ UNCHANGED <<planeUp, inputsAvailable, read, knownHostBoot, hostReachable,
-                 deliveries, cancelsInFlight, nextOp, hostVars, worldVars, probe, leases, quiet>>
+                 deliveries, nextOp, hostVars, worldVars, probe, leases, quiet>>
 
 Join(k) ==
   /\ Admit /\ row.desired = "running" /\ requests[k].pc = "idle"

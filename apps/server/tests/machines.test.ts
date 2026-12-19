@@ -534,6 +534,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         ).toStrictEqual(startup);
 
         turned(fake, id, "stopped");
+        yield* client.resizeMachine({ id, ...standard });
+        turned(fake, id, "running");
+        fake.calls.length = 0;
+        expect(
+          yield* client.withMachine({ id }, (found) =>
+            Effect.succeed(found.startup)
+          )
+        ).toStrictEqual(startup);
+        expect(fake.calls).toContain(`exec ${id}`);
+        expect(fake.calls).not.toContain(`start ${id}`);
+
+        turned(fake, id, "stopped");
         expect(yield* Effect.flip(client.retryMachine({ id }))).toMatchObject({
           _tag: "WrongState",
         });
@@ -578,7 +590,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         machine: { id: dev },
       } = yield* client.createMachine(request);
 
-      yield* client.stopMachine({ id: dev });
+      turned(fake, dev, "stopped");
       fake.calls.length = 0;
 
       const { holdId } = yield* client.holdMachine({ id: dev });
@@ -599,28 +611,45 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
       expect(at(again)).toStrictEqual(["stopped", "stopped", "settled"]);
       expect(fake.calls).toStrictEqual([]);
+      turned(fake, dev, "running");
       yield* client.startMachine({ id: dev, holdId });
+      expect(fake.calls).toContain(`exec ${dev}`);
+      expect(fake.calls).not.toContain(`start ${dev}`);
     })
   );
 
-  it.effect("a machine's state is read from the runtime every time", () =>
-    Effect.gen(function* () {
-      const { client, fake, machine } = yield* served();
+  it.effect(
+    "get and list show loss before the sweep without changing saved outcomes",
+    () =>
+      Effect.gen(function* () {
+        const { client, fake, machine } = yield* served();
+        const created = yield* client.createMachine(request);
 
-      const {
-        machine: { id: dev },
-      } = yield* client.createMachine(request);
+        const stopped = yield* client.stopMachine({
+          id: (yield* client.createMachine(request)).machine.id,
+        });
 
-      fake.machines.clear();
+        fake.machines.clear();
 
-      const got = yield* machine(dev);
-      const listed = yield* client.listMachines();
+        const listed = yield* client.listMachines();
 
-      expect(got.state).toBe("missing");
-      expect(listed.map(({ id, state }) => [id, state])).toStrictEqual([
-        [dev, "missing"],
-      ]);
-    })
+        for (const saved of [created, stopped]) {
+          const { id } = saved.machine;
+
+          const lost = {
+            id,
+            state: "missing",
+            phase: "lost",
+            desired: saved.machine.desired,
+          };
+
+          expect(yield* machine(id)).toMatchObject(lost);
+          expect(listed).toContainEqual(expect.objectContaining(lost));
+          expect(yield* client.getOperation({ id: saved.id })).toStrictEqual(
+            saved
+          );
+        }
+      })
   );
 
   it.effect(

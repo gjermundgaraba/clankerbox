@@ -281,6 +281,7 @@ const readFrom =
       return {
         target: "#machine.made.failed",
         context: {
+          prepared: false,
           unasked: { what: "stopped", at },
           error: event.unexpectedState,
         },
@@ -296,9 +297,12 @@ const readFrom =
 
     if (desired === "stopped") {
       if (seen === "stopped") {
-        return from === "settled"
+        return from === "settled" && !prepared
           ? undefined
-          : ({ target: "#machine.made.settled" } as const);
+          : ({
+              target: "#machine.made.settled",
+              context: { prepared: false },
+            } as const);
       }
 
       return {

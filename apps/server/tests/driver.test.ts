@@ -582,10 +582,13 @@ describe("a loop", () => {
   );
 
   it.effect(
-    "waits for the recheck when a read finds its host unreachable",
+    "retries a pending read in one interval even when the sweep handles resting machines",
     () =>
       Effect.gen(function* () {
-        const { counts, hooks, drive } = yield* harness({ state: "reading" });
+        const { counts, hooks, drive } = yield* harness(
+          { state: "reading" },
+          true
+        );
 
         hooks.looking = () =>
           Effect.fail(new Unanswered({ host: "linux", message: "down" }));

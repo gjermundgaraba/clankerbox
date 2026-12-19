@@ -242,6 +242,21 @@ export const commandOn = (
         current = { ...row, ...sizes, reservedMiB: undefined };
       }
 
+      if (read.seen === "stopped" && current.prepared) {
+        const { next } = applied(
+          machineChart,
+          current,
+          { ...read, type: "read" },
+          undefined
+        );
+
+        if (next === "removed") {
+          throw new Error("a stopped resize probe removed its machine");
+        }
+
+        current = next.prepared ? { ...next, prepared: false } : next;
+      }
+
       if (sameSizes(sizes, event.sizes)) {
         return { satisfied: machineOf(current, read.seen), row: current };
       }

@@ -77,6 +77,7 @@ import {
   stateOf,
 } from "./machine-view.ts";
 import { collect, cutShort, poll, unreported } from "./operations.ts";
+import type { TerminalReport } from "./operations.ts";
 import { placing } from "./placement.ts";
 import { machineStep, identityOf, refOf, others, copyRefOf } from "./steps.ts";
 import { notFound, readUntil, Store } from "./store.ts";
@@ -298,7 +299,7 @@ const failure = (
 const reportedBy = (
   found: MachineRow,
   op: OperationOn<"machine">,
-  { status, outcome, error }: Report,
+  { status, outcome, error }: TerminalReport,
   at: DateTime.Utc,
   fallback: Fallback | undefined
 ): MachineEvent => {
@@ -313,7 +314,7 @@ const reportedBy = (
 
   return {
     type: "reported",
-    status: "done",
+    status,
     outcome,
     at,
     ...(fallback === undefined ? {} : { fallback }),

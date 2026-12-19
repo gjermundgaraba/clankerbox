@@ -5,9 +5,15 @@ import { Data, Effect } from "effect";
 import type { Interface as Hosts } from "./hosts.ts";
 import type { Operation } from "./store.ts";
 
+type RunningReport = Report & { readonly status: "running" };
+
+export type TerminalReport = Report & {
+  readonly status: "done" | "failed" | "cancelled";
+};
+
 export type Polled =
-  | { readonly at: "running"; readonly report: Report }
-  | { readonly at: "ended"; readonly report: Report }
+  | { readonly at: "running"; readonly report: RunningReport }
+  | { readonly at: "ended"; readonly report: TerminalReport }
   | { readonly at: "lost"; readonly why: string }
   | { readonly at: "unreachable" };
 
@@ -22,6 +28,28 @@ export const unreported = ({ kind, resource, name }: Operation, why: string) =>
   new Internal({
     message: `the ${kind} of ${resource} ${name} ended before its host reported it: ${why}`,
   });
+
+const unreachable = { at: "unreachable" } as const;
+
+const received = (op: Operation, report: Report): Polled | undefined => {
+  if (report.id !== op.id) {
+    return unreachable;
+  }
+
+  const { status } = report;
+
+  if (status === "absent") {
+    return undefined;
+  }
+
+  if (report.boot !== op.boot) {
+    return unreachable;
+  }
+
+  return status === "running"
+    ? { at: "running", report: { ...report, status } }
+    : { at: "ended", report: { ...report, status } };
+};
 
 export const poll = (
   hosts: Hosts,
@@ -45,12 +73,10 @@ export const poll = (
       api.waitOperation({ id: op.id })
     );
 
-    if (report.status === "running") {
-      return { at: "running", report } as const;
-    }
+    const known = received(op, report);
 
-    if (report.status !== "absent") {
-      return { at: "ended", report } as const;
+    if (known !== undefined) {
+      return known;
     }
 
     if (report.boot !== op.boot) {
@@ -77,7 +103,7 @@ export const poll = (
         })
       )
       .pipe(
-        Effect.map((sent): Polled => ({ at: "running", report: sent })),
+        Effect.map((sent) => received(op, sent) ?? unreachable),
         Effect.catchTag("Conflict", ({ message }) =>
           Effect.as(
             Effect.logWarning(`host ${op.host} refused ${op.id}: ${message}`),
@@ -93,7 +119,7 @@ export const poll = (
       })
     ),
     Effect.catchTag(["Invalid", "Unanswered", "Incompatible", "Unsent"], () =>
-      Effect.succeed<Polled>({ at: "unreachable" })
+      Effect.succeed(unreachable)
     )
   );
 

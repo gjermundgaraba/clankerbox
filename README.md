@@ -578,7 +578,7 @@ Start the control plane again, and delete each leftover in the provider's consol
 
 Clients need only the control plane. Both management APIs refuse requests with an `Origin` header to keep browser pages out. A proxy in front of either must not add `Origin`. The control plane logs one line when a host stops answering, and one when it answers again. On a smolvm or Tart host, guests can reach the box's public addresses: a host API listening on one is in reach of its own guests, which its token then keeps out, and anything else listening there has only its own guard. Keep the host's API on a private address where the control plane can reach it. On macOS with the application firewall on, allow incoming connections for each new `node` binary, which allows them for every program that `node` runs.
 
-**Machine sessions.** Proxies on either hop must pass HTTP/1.1 `Upgrade: clankerbox-session` on `POST /session` and leave the connection open for bidirectional traffic. No extra port is needed. A session gives operator access, not read-only terminal access.
+**Machine sessions.** Proxies must pass HTTP/1.1 `Upgrade: clankerbox-session` on `POST /session` from client to control plane and `POST /members/<id>/session` from control plane to host, and leave the connection open for bidirectional traffic. After stripping any configured mount, preserve the host ID prefix on both sessions and `/members/<id>/host/…` actions. No extra port is needed. A session gives operator access, not read-only terminal access.
 
 ### Updating existing machines
 

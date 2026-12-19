@@ -67,6 +67,10 @@ const condition = (
 ): Pick<Machine, "phase" | "error"> => {
   const phase = machineChart.phaseOf(found.state);
 
+  if (phase === "settled" && seen === "missing") {
+    return { phase: "lost" };
+  }
+
   if (
     phase === "settled" &&
     (seen === "running" || seen === "stopped") &&
