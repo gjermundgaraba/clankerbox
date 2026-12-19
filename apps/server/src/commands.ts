@@ -230,7 +230,9 @@ export const commandOn = (
 
     if (
       read === undefined ||
-      (read.seen !== "running" && read.seen !== "stopped")
+      (read.seen !== "running" &&
+        read.seen !== "stopped" &&
+        !(read.seen === "restricted" && command === "stop"))
     ) {
       return { refused: checkFailed(name, command === "resize"), row };
     }
@@ -307,13 +309,14 @@ export const outcomeOf = (
   }
 
   const phase = machineChart.phaseOf(row.state);
+  const settled = phase === "settled" ? row.desired : undefined;
 
-  if (phase === "settled") {
+  if (settled !== undefined && row.error === undefined) {
     return {
       id,
       command,
       status: "succeeded",
-      machine: machineOf(row, row.desired),
+      machine: machineOf(row, settled),
     };
   }
 
@@ -336,7 +339,7 @@ export const outcomeOf = (
     id,
     command,
     status: "failed",
-    machine: machineOf(row, phase === "lost" ? "missing" : undefined),
+    machine: machineOf(row, phase === "lost" ? "missing" : settled),
     error:
       error._tag === "Capacity"
         ? new Capacity({ message: error.message, terminal: true })

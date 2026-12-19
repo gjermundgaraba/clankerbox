@@ -231,7 +231,7 @@ const askedOf = ({ desired }: Input) => desired !== "deleted";
 
 const readable = ({ seen }: Input) => seen !== "unknown" && seen !== "missing";
 
-type Readable = Exclude<MachineState, "unknown" | "missing">;
+type Readable = "running" | "stopped";
 
 const stepped = {
   start: "made.stepping.starting",
@@ -277,6 +277,23 @@ const decidedBy = (from: Leaf, input: Input): Leaf => {
 
   if (seen === "missing") {
     return "made.lost";
+  }
+
+  if (seen === "restricted") {
+    if (owing) {
+      return "made.failed";
+    }
+
+    if (input.desired === "stopped") {
+      return stepped.stop;
+    }
+
+    return prepared &&
+      (from === "made.settled" ||
+        from === "made.checkingStart" ||
+        from === "made.checkingRetry")
+      ? settles
+      : "made.failed";
   }
 
   if (
@@ -340,7 +357,7 @@ describe("a read", () => {
       }))
     );
 
-    expect(table).toHaveLength(348);
+    expect(table).toHaveLength(435);
     expect(
       table.filter(({ chart, decided }) => chart !== decided)
     ).toStrictEqual([]);
@@ -404,7 +421,7 @@ describe("a read", () => {
           input.desired === "stopped" &&
           !input.resizing &&
           (decide(input) === "made.stepping.stopping") !==
-            (input.seen === "running")
+            (input.seen === "running" || input.seen === "restricted")
       )
     ).toStrictEqual([]);
   });
@@ -425,14 +442,17 @@ describe("a read", () => {
     ).toStrictEqual([]);
   });
 
-  it("a resize asked of a made machine the runtime reads comes before all but a delete", () => {
+  it("a resize needs a readable, unrestricted machine", () => {
     expect(
       madeInputs.filter(
         (input) =>
           input.resizing &&
           askedOf(input) &&
           readable(input) &&
-          decide(input) !== "made.stepping.resizing"
+          decide(input) !==
+            (input.seen === "restricted"
+              ? "made.failed"
+              : "made.stepping.resizing")
       )
     ).toStrictEqual([]);
   });

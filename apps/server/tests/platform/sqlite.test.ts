@@ -365,6 +365,55 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
+    "a restricted join stays failed after recovery but the machine still stops on time",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* stateIn;
+        const id = "dev";
+
+        const join = (store: Interface) =>
+          store.submit(
+            { id: "join", requestId: "join", original: "input" },
+            { command: "start", name: id },
+            () => Effect.die("unexpected probe")
+          );
+
+        yield* withStore(dir, (store) =>
+          Effect.gen(function* () {
+            yield* store.insertMachine(
+              row(id, { state: "made.settled", prepared: true })
+            );
+            const { holdId } = yield* store.holdMachine({ id });
+            yield* join(store);
+            const advance = advancing(store, machineChart);
+            yield* advance(id, {
+              ...runningRead,
+              type: "read",
+              seen: "restricted",
+            });
+            yield* store.releaseHold({ id, holdId });
+            yield* TestClock.adjust("1 second");
+            yield* advance(id, { ...runningRead, type: "read" });
+            expect((yield* found(store, id)).error).toBeUndefined();
+          })
+        );
+
+        yield* TestClock.adjust("1799 seconds");
+        yield* withStore(dir, (store) =>
+          Effect.gen(function* () {
+            const answer = yield* join(store);
+            expect(answer).toMatchObject({
+              status: "failed",
+              machine: { state: "running", phase: "failed" },
+            });
+            expect(answer.machine.startup).toBeUndefined();
+            expect(yield* store.stopIdle(newId)).toMatchObject([{ name: id }]);
+          })
+        );
+      })
+  );
+
+  it.effect(
     "expiry prevents renewal, wake and promotion even before pruning",
     () =>
       Effect.gen(function* () {
@@ -575,7 +624,11 @@ layer(NodeServices.layer)((it) => {
             const reserve = store.holdMachine({ id });
             const active = terminal(machine, (yield* reserve).holdId);
             yield* store.promoteHold(active);
-            const probe = Effect.succeed({ read: runningRead });
+
+            const probe = Effect.succeed({
+              read: { ...runningRead, seen: "restricted" as const },
+            });
+
             expect(
               yield* Effect.flip(stop(store, "stop", "held", probe))
             ).toMatchObject({ _tag: "Held" });

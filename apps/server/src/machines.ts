@@ -70,6 +70,7 @@ import { desiredOf, machineChart, wants } from "./machine-chart.ts";
 import type { MachineEvent, MachineRow, Fallback } from "./machine-chart.ts";
 import {
   observedMachine,
+  restricted,
   sameRevision,
   readStates,
   stateIn,
@@ -142,6 +143,10 @@ export class Machines extends Context.Service<Machines, Interface>()(
 ) {}
 
 const unexpectedState = ({ name, owner }: MachineRow, state: MachineState) => {
+  if (state === "restricted") {
+    return restricted(name);
+  }
+
   if (owner !== undefined) {
     return new Internal({
       message:
