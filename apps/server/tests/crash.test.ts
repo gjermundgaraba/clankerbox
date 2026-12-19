@@ -979,7 +979,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         vi.spyOn(second.store, "advanceSnapshot").mockReturnValue(Effect.never);
         yield* saving.release;
         yield* eventually(second.store.findSnapshotOperation(id), (op) =>
-          Option.exists(op, (build) => build.step === "publish")
+          Option.exists(op, ({ operation }) => operation.step === "publish")
         );
         yield* second.crash;
         yield* host.dispose;

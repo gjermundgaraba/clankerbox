@@ -542,6 +542,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(
           yield* joining.createSnapshot({ ...recipe, requestId })
         ).toMatchObject({ id, status: "building" });
+        expect(
+          yield* Effect.flip(joining.getOperation({ id, holdSeconds: 1 }))
+        ).toMatchObject({ _tag: "Unavailable", readOnly: true });
         yield* restartedHost(host);
         const client = yield* clientOf(second.url);
         const failed = yield* cleaned(client, id);

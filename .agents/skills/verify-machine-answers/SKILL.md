@@ -350,7 +350,7 @@ Each model part stands for this code:
 | `LandLate`                       | a provider making a machine whose answer was lost; the fake's `landLate` hook |
 | `hostKeepsTombstone`, `AdapterTombstoneSweep` | boat's `delete`, which buries its instance, and `make`, which refuses one buried; `apps/host/src/platform/boat/tombstones.ts` and the permanent keys in `apps/host/src/platform/boat/claims.ts` |
 | `Outcome`, `Complete` | `commands.ts` `outcomeOf` and `platform/sqlite.ts` `complete` |
-| `Answer` | `packages/sdk/src/client.ts` `follow`, `finished` |
+| `Answer` | `packages/sdk/src/client.ts` `follow`, `rested` |
 
 Compare the source against the last model edit, including local changes:
 

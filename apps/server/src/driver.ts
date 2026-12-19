@@ -12,7 +12,6 @@ import type {
   Subject,
   Operation,
   OperationOn,
-  Watched,
 } from "./store.ts";
 
 const unreachableWait = Duration.seconds(1);
@@ -53,10 +52,11 @@ const ended = <R extends { readonly state: string }, K extends Subject>(
   Effect.asVoid(
     readUntil(
       resource.store,
-      by.resource,
-      by.name,
       resource.store.operationOn(by.resource, by.name),
-      (op) => !Option.exists(op, ({ id }) => id === by.id)
+      (op, written) =>
+        Option.exists(op, ({ id }) => id === by.id)
+          ? written(by.resource, by.name)
+          : undefined
     )
   );
 
@@ -202,29 +202,6 @@ export const recording =
 
       yield* drive(name);
     });
-
-export const hold = <A, E>(
-  store: Pick<Store, "watch">,
-  resource: Watched,
-  name: string,
-  find: Effect.Effect<Option.Option<A>, E>,
-  rests: (found: A) => boolean,
-  holdSeconds: number | undefined
-): Effect.Effect<void, E> =>
-  holdSeconds === undefined
-    ? Effect.void
-    : Effect.asVoid(
-        Effect.timeoutOption(
-          readUntil(
-            store,
-            resource,
-            name,
-            find,
-            Option.match({ onNone: () => true, onSome: rests })
-          ),
-          Duration.seconds(holdSeconds)
-        )
-      );
 
 export interface Driven {
   readonly drive: (name: string) => Effect.Effect<void>;

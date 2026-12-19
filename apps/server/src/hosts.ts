@@ -16,7 +16,16 @@ import type { Host, Invalid, Sizes } from "@gjermundgaraba/clankerbox-sdk";
 import { sessionClient } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
-import { Brand, Context, Data, Duration, Effect, Layer, Schema } from "effect";
+import {
+  Brand,
+  Context,
+  Data,
+  Duration,
+  Effect,
+  Layer,
+  Schema,
+  Stream,
+} from "effect";
 import type { HttpClient } from "effect/http";
 import { HttpClientError } from "effect/http";
 
@@ -90,8 +99,10 @@ export interface Interface {
     host: string,
     sizes?: Sizes
   ) => Effect.Effect<Fresh, Unreachable>;
-  readonly known: (host: string) => HostInfo | undefined;
-  readonly checkSizes: (sizes: Sizes) => Effect.Effect<readonly Reached[]>;
+  readonly checkSizes: (
+    sizes: Sizes,
+    candidates: readonly Member[]
+  ) => Stream.Stream<Reached>;
   readonly reachAll: Effect.Effect<readonly Reached[]>;
 }
 
@@ -249,7 +260,6 @@ export const make = (
       )
     );
 
-    const infos = new Map<string, HostInfo>();
     const refusals = new Map<string, Unsent>();
     const unanswered = new Set<string>();
 
@@ -266,7 +276,6 @@ export const make = (
 
         if (error._tag !== "Unanswered") {
           refusals.set(host, new Unsent({ host, message }));
-          infos.delete(host);
         }
 
         const line =
@@ -358,9 +367,6 @@ export const make = (
           });
         }
 
-        const { unsizable: _refusal, ...stable } = info;
-        infos.set(host, stable);
-
         return { ...info, boot: freshBoot(info.boot) };
       }).pipe(
         Effect.tap(() => {
@@ -371,34 +377,25 @@ export const make = (
         Effect.tapError(unanswering)
       );
 
-    const reachAll = (sizes?: Sizes) =>
-      Effect.forEach(
-        members,
-        (member) =>
-          read(member.id, sizes).pipe(
-            Effect.match({
-              onSuccess: (info): Reached => ({
-                member,
-                info,
-                problem: undefined,
-              }),
-              onFailure: (error): Reached => ({
-                member,
-                info: undefined,
-                problem: error,
-              }),
-            })
-          ),
-        { concurrency: probeConcurrency }
-      );
+    const reach = (member: Member, sizes?: Sizes) =>
+      Effect.match(read(member.id, sizes), {
+        onSuccess: (info): Reached => ({ member, info, problem: undefined }),
+        onFailure: (problem): Reached => ({ member, info: undefined, problem }),
+      });
 
     return {
       members,
       call,
       read,
-      known: (host) => infos.get(host),
-      reachAll: reachAll(),
-      checkSizes: reachAll,
+      reachAll: Effect.forEach(members, (member) => reach(member), {
+        concurrency: probeConcurrency,
+      }),
+      checkSizes: (sizes, candidates) =>
+        Stream.fromIterable(candidates).pipe(
+          Stream.mapEffect((member) => reach(member, sizes), {
+            concurrency: probeConcurrency,
+          })
+        ),
     } satisfies Interface;
   });
 

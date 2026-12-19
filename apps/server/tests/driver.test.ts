@@ -121,10 +121,10 @@ const harness = (start: Row | undefined, swept = false) =>
                   op.resource === resource
               )
             ),
-          watch: () =>
-            Effect.map(PubSub.subscribe(writes), (subscription) =>
-              Effect.asVoid(PubSub.take(subscription))
-            ),
+          watch: Effect.map(
+            PubSub.subscribe(writes),
+            (subscription) => () => Effect.asVoid(PubSub.take(subscription))
+          ),
         },
         looking: (row, rested) =>
           Effect.suspend(() => {

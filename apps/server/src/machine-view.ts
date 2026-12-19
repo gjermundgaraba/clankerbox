@@ -1,6 +1,6 @@
 import { powerOf } from "@clankerbox/host-contract";
 import type { MachineState } from "@clankerbox/host-contract";
-import { WrongState } from "@gjermundgaraba/clankerbox-sdk";
+import { NotFound, WrongState } from "@gjermundgaraba/clankerbox-sdk";
 import type { Machine } from "@gjermundgaraba/clankerbox-sdk";
 import { Array as Arr, Effect, Result } from "effect";
 
@@ -53,6 +53,12 @@ export const stateOf = (
   found: MachineRow
 ): Effect.Effect<MachineState> =>
   Effect.map(readStates(hosts, [found]), (states) => stateIn(found, states));
+
+export const createUndone = ({ name, error }: MachineRow) =>
+  new NotFound({
+    id: name,
+    message: `machine ${name}'s create failed, so there is no machine ${name}: ${error?.message ?? "it ended"}; delete it, or create it again`,
+  });
 
 export const restricted = (name: string) =>
   new WrongState({

@@ -3,6 +3,7 @@ import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import {
   Clock,
   Context,
+  Latch,
   DateTime,
   Duration,
   Effect,
@@ -704,14 +705,7 @@ export type StubServer = ReturnType<typeof stubServer>;
 
 export class Silent {
   aborted = 0;
-  readonly #reached = Promise.withResolvers<undefined>();
-  readonly reached = Effect.promise(async () => {
-    await this.#reached.promise;
-  });
-
-  arrive() {
-    this.#reached.resolve(undefined);
-  }
+  readonly reached = Latch.makeUnsafe();
 }
 
 export interface Gateway {
@@ -756,7 +750,7 @@ const fetching = (
     }
 
     if (endpoint instanceof Silent) {
-      endpoint.arrive();
+      endpoint.reached.openUnsafe();
 
       return await unanswered(endpoint, init?.signal);
     }

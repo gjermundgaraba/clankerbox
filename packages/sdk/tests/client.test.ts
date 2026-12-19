@@ -20,6 +20,7 @@ import {
 } from "../src/index.ts";
 import type {
   ClankerboxError,
+  Machine,
   MachineOperation,
   SnapshotRequest,
   OperationResult,
@@ -58,15 +59,6 @@ const withClient = <A, E>(
   );
 
 const stoppedDev = machine("dev", { state: "stopped", desired: "stopped" });
-
-const clocked = <A, E>(wait: Effect.Effect<A, E>) =>
-  Effect.gen(function* () {
-    const started = yield* Clock.currentTimeMillis;
-    const answer = yield* ticking(wait);
-    const ended = yield* Clock.currentTimeMillis;
-
-    return { answer, elapsed: Duration.millis(ended - started) };
-  });
 
 const sizes = { cpu: 4, memoryMiB: 8192, diskGiB: 80 };
 const spec = { snapshot: "web", ...sizes };
@@ -178,7 +170,7 @@ describe("client", () => {
                 ),
               { timeout }
             ),
-            silent.reached
+            silent.reached.await
           );
 
           expect(error).toMatchObject({
@@ -737,24 +729,34 @@ describe("client", () => {
     );
 
     it.effect(
-      "a read that outlasts the reply timeout is Unavailable and retryable",
+      "a direct read allows the requested hold once on top of the reply timeout",
       () =>
         Effect.gen(function* () {
-          const silent = new Silent();
+          for (const action of ["getMachine", "getOperation"] as const) {
+            const silent = new Silent();
 
-          const error = yield* elapsing(
-            "50 millis",
-            withClient(
-              silent,
-              (client) => Effect.flip(client.getMachine({ id: "dev" })),
-              { replyTimeout: Duration.millis(50) }
-            ),
-            silent.reached
-          );
+            const [elapsed, error] = yield* elapsing(
+              "6 seconds",
+              withClient(
+                silent,
+                (client) => {
+                  const read: Effect.Effect<
+                    Machine | OperationResult,
+                    ClankerboxError
+                  > = client[action]({ id: "dev", holdSeconds: 2 });
 
-          expect(error._tag).toBe("Unavailable");
-          expect(retryable(error)).toBe(true);
-          expect(silent.aborted).toBe(1);
+                  return Effect.timed(Effect.flip(read));
+                },
+                { replyTimeout: Duration.seconds(1) }
+              ),
+              silent.reached.await
+            );
+
+            expect(Duration.toSeconds(elapsed)).toBe(3);
+            expect(error._tag).toBe("Unavailable");
+            expect(retryable(error)).toBe(true);
+            expect(silent.aborted).toBe(1);
+          }
         })
     );
 
@@ -771,7 +773,7 @@ describe("client", () => {
               (client) => Effect.flip(client.createMachine(spec)),
               { replyTimeout: Duration.millis(50) }
             ),
-            silent.reached
+            silent.reached.await
           );
 
           expect(error._tag).toBe("Unavailable");
@@ -826,11 +828,13 @@ describe("client", () => {
 
           stub.scriptCommand("command-1", [pending("starting")]);
 
-          const { answer, elapsed } = yield* clocked(
-            withClient(
-              stub,
-              (client) => Effect.flip(client.createMachine(spec)),
-              { timeout: Duration.seconds(20) }
+          const [elapsed, answer] = yield* Effect.timed(
+            ticking(
+              withClient(
+                stub,
+                (client) => Effect.flip(client.createMachine(spec)),
+                { timeout: Duration.seconds(20) }
+              )
             )
           );
 
@@ -1042,52 +1046,6 @@ describe("client", () => {
           });
         })
     );
-
-    it.effect(
-      "a machine whose host can't be read tells nothing of the request, so the wait reads on",
-      () =>
-        Effect.gen(function* () {
-          const stub = server();
-
-          stub.scriptCommand("command-1", [
-            pending("waiting"),
-            pending("waiting"),
-            "succeeded",
-          ]);
-
-          const made = yield* ticking(
-            withClient(stub, (client) => client.createMachine(spec))
-          );
-
-          expect(made.machine.phase).toBe("settled");
-        })
-    );
-
-    it.effect(
-      "a host that stays unread ends the wait as a long outage does, saying the request is saved, and isn't retryable",
-      () =>
-        Effect.gen(function* () {
-          const stub = server();
-
-          stub.scriptCommand("command-1", ["down", pending("waiting")]);
-
-          const { answer: error, elapsed } = yield* clocked(
-            withClient(stub, (client) =>
-              Effect.flip(client.createMachine(spec))
-            )
-          );
-
-          expect(error._tag).toBe("Unavailable");
-          expect(error).toMatchObject({ readOnly: false, made: "m-1" });
-          expect(error.message).toContain("can't be reached");
-          expect(error.message).toContain("the request is saved");
-          expect(retryable(error)).toBe(false);
-          expect(
-            Duration.isGreaterThanOrEqualTo(elapsed, Duration.minutes(2))
-          ).toBe(true);
-          expect(Duration.isLessThan(elapsed, Duration.minutes(3))).toBe(true);
-        })
-    );
   });
   describe("a delete", () => {
     it.effect("a delete waits for the row to go", () =>
@@ -1204,26 +1162,6 @@ describe("client", () => {
         expect(error).toMatchObject({ action: "deleteMachine", id: "dev" });
       })
     );
-
-    it.effect(
-      "a delete whose host stays unread ends saying it is saved, and isn't retryable",
-      () =>
-        Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-
-          stub.scriptCommand("command-1", [pending("waiting")]);
-
-          const error = yield* ticking(
-            withClient(stub, (client) =>
-              Effect.flip(client.deleteMachine({ id: "dev" }))
-            )
-          );
-
-          expect(error._tag).toBe("Unavailable");
-          expect(error.message).toContain("the request is saved");
-          expect(retryable(error)).toBe(false);
-        })
-    );
   });
 
   describe("the wait on a snapshot operation", () => {
@@ -1327,9 +1265,11 @@ describe("client", () => {
 
           stub.scriptCommand("command-1", ["down"]);
 
-          const { answer: error, elapsed } = yield* clocked(
-            withClient(stub, (client) =>
-              Effect.flip(client.createMachine(spec))
+          const [elapsed, error] = yield* Effect.timed(
+            ticking(
+              withClient(stub, (client) =>
+                Effect.flip(client.createMachine(spec))
+              )
             )
           );
 
@@ -1381,36 +1321,40 @@ describe("client", () => {
     );
 
     it.effect(
-      "an outage is measured in time: a server gone silent ends the wait as one gone down does",
+      "the outage deadline cuts a silent read and its retries together",
       () =>
         Effect.gen(function* () {
-          const stub = server({ machines: [machine("dev")] });
-          const { origin } = new URL(url);
-          const network = new Map<string, Endpoint>([[origin, stub]]);
+          for (const budget of [Duration.seconds(1), Duration.minutes(3)]) {
+            const silent = new Silent();
 
-          stub.scriptCommand("command-1", [pending("starting")]);
+            const [elapsed, error] = yield* elapsing(
+              "3 minutes",
+              withClient(
+                silent,
+                (client) =>
+                  Effect.timed(
+                    Effect.flip(client.followOperation({ id: "op" }))
+                  ),
+                { replyTimeout: budget }
+              ),
+              Effect.gen(function* () {
+                yield* silent.reached.await;
+                yield* TestClock.adjust("5999 millis");
+                expect(silent.aborted).toBe(0);
+                yield* TestClock.adjust("1 milli");
+                expect(silent.aborted).toBe(
+                  Duration.toSeconds(budget) === 1 ? 1 : 0
+                );
+              })
+            );
 
-          const { answer: error, elapsed } = yield* clocked(
-            Effect.gen(function* () {
-              const client = yield* Client.make({ url, token: callerToken });
-
-              const waited = yield* Effect.forkChild(
-                Effect.flip(client.startMachine({ id: "dev" }))
-              );
-
-              while (!stub.calls.includes("machine.operation")) {
-                yield* TestClock.withLive(Effect.sleep(Duration.millis(1)));
-              }
-
-              network.set(origin, new Silent());
-
-              return yield* Fiber.join(waited);
-            }).pipe(Effect.provide(transport(network)))
-          );
-
-          expect(error._tag).toBe("Unavailable");
-          expect(retryable(error)).toBe(false);
-          expect(Duration.isLessThan(elapsed, Duration.minutes(4))).toBe(true);
+            expect(Duration.toSeconds(elapsed)).toBe(120);
+            expect(error).toMatchObject({
+              _tag: "Unavailable",
+              readOnly: true,
+              operationId: "op",
+            });
+          }
         })
     );
   });
@@ -1424,11 +1368,13 @@ describe("client", () => {
 
           stub.scriptCommand("command-1", [pending("creating")]);
 
-          const { answer: error, elapsed } = yield* clocked(
-            withClient(
-              stub,
-              (client) => Effect.flip(client.createMachine(spec)),
-              { timeout: Duration.minutes(5) }
+          const [elapsed, error] = yield* Effect.timed(
+            ticking(
+              withClient(
+                stub,
+                (client) => Effect.flip(client.createMachine(spec)),
+                { timeout: Duration.minutes(5) }
+              )
             )
           );
 

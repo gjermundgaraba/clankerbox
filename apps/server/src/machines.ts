@@ -37,16 +37,19 @@ import { hostSessionWait } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import type { session } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import {
+  Array as Arr,
   Cause,
   Context,
   DateTime,
+  Duration,
   Effect,
   Layer,
   Option,
   Result,
   Schedule,
+  Stream,
 } from "effect";
-import type { Duration, Scope } from "effect";
+import type { Scope } from "effect";
 import type { Socket } from "effect/socket";
 
 import {
@@ -60,15 +63,16 @@ import type { BuildRequest } from "./builds.ts";
 import { advancing, applied } from "./chart.ts";
 import type { CopyRow } from "./copy-chart.ts";
 import { copyChart } from "./copy-chart.ts";
-import { driver, hold, recording } from "./driver.ts";
+import { driver, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
-import type { Fresh } from "./hosts.ts";
+import type { Fresh, Member } from "./hosts.ts";
 import { answering, Hosts } from "./hosts.ts";
 import { desiredOf, machineChart, wants } from "./machine-chart.ts";
 import type { MachineEvent, MachineRow, Fallback } from "./machine-chart.ts";
 import {
+  createUndone,
   observedMachine,
   restricted,
   sameRevision,
@@ -78,7 +82,7 @@ import {
 } from "./machine-view.ts";
 import { collect, cutShort, poll, unreported } from "./operations.ts";
 import type { TerminalReport } from "./operations.ts";
-import { placing } from "./placement.ts";
+import { beforeAdmission, placeBase } from "./placement.ts";
 import { machineStep, identityOf, refOf, others, copyRefOf } from "./steps.ts";
 import { notFound, readUntil, Store } from "./store.ts";
 import type {
@@ -181,7 +185,9 @@ const observation = (
     unexpectedState: unexpectedState(found, seen),
   }));
 
-const absent = ({ name, state, error }: MachineRow): NotFound => {
+const absent = (row: MachineRow): NotFound => {
+  const { name, state, error } = row;
+
   switch (machineChart.stageOf(state)) {
     case "undoing": {
       return new NotFound({
@@ -191,10 +197,7 @@ const absent = ({ name, state, error }: MachineRow): NotFound => {
     }
 
     case "undone": {
-      return new NotFound({
-        message: `machine ${name}'s create failed, so there is no machine ${name}: ${error?.message ?? "it ended"}; delete it, or create it again`,
-        id: name,
-      });
+      return createUndone(row);
     }
 
     case "deleting": {
@@ -342,16 +345,14 @@ export const make = (
 
     const applying = advancing(store, machineChart);
 
-    const candidates = hosts.members.map(({ id }) => id);
-
     const checkHost = Effect.fnUntraced(function* (
-      host: string,
+      info: Fresh,
       name: string,
       held: CopyRow,
       machine: MachineRef,
       builder: boolean
     ) {
-      const info = yield* answering(hosts, host, machine);
+      const host = info.id;
       const copy = copyRefOf(held);
 
       if (
@@ -389,35 +390,15 @@ export const make = (
               ["Incompatible", "Unanswered", "Unsent"],
               ({ message }) => new Action.Unavailable({ message })
             ),
-            Effect.catchTag(
-              "Missing",
-              (): Effect.Effect<
-                never,
-                TransferFailed | Internal | NotBuilt
-              > => {
-                if (copy.storage !== undefined) {
-                  return Effect.fail(
-                    new TransferFailed({
+            Effect.catchTag("Missing", (missing) =>
+              Effect.fail(
+                copy.storage === undefined
+                  ? missing
+                  : new TransferFailed({
                       reason: "access",
                       message: "The host cannot access the snapshot",
                     })
-                  );
-                }
-
-                const error = new NotBuilt({
-                  snapshot: name,
-                  message: `snapshot ${name} is missing from its host; rebuild it`,
-                });
-
-                return Effect.andThen(
-                  advancing(store, copyChart)(copy.name, {
-                    type: "missing",
-                    host,
-                    error,
-                  }),
-                  Effect.fail(error)
-                );
-              }
+              )
             )
           );
       }
@@ -430,7 +411,7 @@ export const make = (
       held: CopyRow,
       machine: MachineRef,
       builder: boolean,
-      remaining: readonly string[]
+      remaining: readonly Member[] = hosts.members
     ) {
       if (
         machine.memoryMiB < held.memoryMiB ||
@@ -442,24 +423,28 @@ export const make = (
       }
 
       if (held.handle?._tag !== "verified") {
-        return {
-          info: yield* checkHost(held.host, name, held, machine, builder),
-          untried: [],
-        };
+        const local = yield* answering(hosts, held.host, machine);
+
+        return yield* checkHost(local, name, held, machine, builder);
       }
 
-      const errors: Array<Effect.Error<ReturnType<typeof checkHost>>> = [];
+      const [[info], errors] = yield* hosts.checkSizes(machine, remaining).pipe(
+        Stream.mapEffect(({ info: candidate, problem }) =>
+          Effect.result(
+            candidate === undefined
+              ? Effect.fail(
+                  new Action.Unavailable({ message: problem.message })
+                )
+              : checkHost(candidate, name, held, machine, builder)
+          )
+        ),
+        Stream.takeUntil(Result.isSuccess),
+        Stream.runCollect,
+        Effect.map(Arr.separate)
+      );
 
-      for (const [index, id] of remaining.entries()) {
-        const check = yield* Effect.result(
-          checkHost(id, name, held, machine, builder)
-        );
-
-        if (Result.isSuccess(check)) {
-          return { info: check.success, untried: remaining.slice(index + 1) };
-        }
-
-        errors.push(check.failure);
+      if (info !== undefined) {
+        return info;
       }
 
       return yield* (
@@ -480,14 +465,18 @@ export const make = (
     });
 
     const fallbackFor = Effect.fnUntraced(function* (found: MachineRow) {
-      const untried = store.placement(found.name)?.untried ?? [];
-      const [first] = untried;
-
       if (
         found.error?._tag !== "Capacity" ||
         found.state !== "undoing.sent" ||
-        first === undefined
+        store.placement(found.name) === undefined
       ) {
+        return;
+      }
+
+      const index = hosts.members.findIndex(({ id }) => id === found.host);
+      const untried = hosts.members.slice(index + 1);
+
+      if (untried.length === 0) {
         return;
       }
 
@@ -495,11 +484,22 @@ export const make = (
       const instance = newId();
 
       if (source.type === "base") {
-        const info = hosts.known(first);
+        const placed = yield* Effect.option(
+          placeBase(
+            hosts,
+            { cpu, memoryMiB, diskGiB },
+            { ...source, platform: found.platform },
+            untried
+          )
+        );
 
-        return info === undefined
-          ? undefined
-          : { host: info.id, instance, runtime: info.traits.runtime };
+        if (Option.isNone(placed)) {
+          return;
+        }
+
+        const { info } = placed.value;
+
+        return { host: info.id, instance, runtime: info.traits.runtime };
       }
 
       const pinned = yield* store.findCopy(source.copy);
@@ -527,7 +527,7 @@ export const make = (
           : undefined;
       }
 
-      const { info } = next.success;
+      const info = next.success;
 
       return { host: info.id, instance, runtime: info.traits.runtime };
     });
@@ -739,14 +739,14 @@ export const make = (
       const { name } = origin;
 
       if (origin.type === "base") {
-        const { source, info, untried } = yield* Effect.fromResult(
-          placing(yield* hosts.checkSizes(sizes), name, origin.platform)
+        const { source, info } = yield* beforeAdmission(
+          placeBase(hosts, sizes, origin)
         );
 
         return {
           source,
           platform: origin.platform,
-          place: () => Effect.succeed({ info, untried }),
+          place: () => Effect.succeed(info),
         };
       }
 
@@ -763,7 +763,23 @@ export const make = (
         source: { type: "snapshot", name, copy: held.name } as const,
         platform: held.platform,
         place: (machine: MachineRef, builder: boolean) =>
-          placeCopy(name, held, machine, builder, candidates),
+          beforeAdmission(placeCopy(name, held, machine, builder)).pipe(
+            Effect.catchTag("Missing", () => {
+              const error = new NotBuilt({
+                snapshot: name,
+                message: `snapshot ${name} is missing from its host; rebuild it`,
+              });
+
+              return Effect.andThen(
+                advancing(store, copyChart)(held.name, {
+                  type: "missing",
+                  host: held.host,
+                  error,
+                }),
+                Effect.fail(error)
+              );
+            })
+          ),
       };
     });
 
@@ -781,7 +797,7 @@ export const make = (
 
       const instance = newId();
 
-      const { info, untried } = yield* resolved.place(
+      const info = yield* resolved.place(
         { ...sizes, name, instance },
         owner !== undefined
       );
@@ -823,7 +839,7 @@ export const make = (
         unexpectedState: unexpectedState(created, "unknown"),
       } as const;
 
-      return { created, first, untried };
+      return { created, first };
     });
 
     const probe = (found: MachineRow, to?: Sizes) =>
@@ -929,13 +945,12 @@ export const make = (
         return (yield* lookup) ?? (yield* placement.failure);
       }
 
-      const { created, first, untried } = placement.success;
+      const { created, first } = placement.success;
 
       return yield* submit(requestId, original, {
         command: "create",
         row: created,
         read: first,
-        untried,
         ...(env === undefined ? {} : { env }),
       });
     });
@@ -1011,11 +1026,10 @@ export const make = (
         return (yield* join) ?? (yield* placement.failure);
       }
 
-      const { created, first, untried } = placement.success;
+      const { created, first } = placement.success;
 
       return yield* store
         .acceptBuild(identity, { ...created, owner }, first, {
-          untried,
           builder,
         })
         .pipe(
@@ -1031,17 +1045,13 @@ export const make = (
 
       const found = yield* readUntil(
         store,
-        "machine",
-        id,
         read,
-        ({ state }) =>
+        ({ state }, written) =>
           state === "made.stepping.startup" ||
           machineChart.activityOf(state) !== "follow"
-      ).pipe(
-        Effect.timeoutOrElse({
-          duration: readTimeout,
-          orElse: () => read,
-        })
+            ? undefined
+            : written("machine", id),
+        readTimeout
       );
 
       return yield* hosts
@@ -1083,14 +1093,6 @@ export const make = (
         input
       );
     };
-
-    const read = (id: string) =>
-      Effect.gen(function* () {
-        const found = yield* row(id);
-        const seen = yield* stateOf(hosts, found);
-
-        return observedMachine(found, seen, yield* row(id));
-      });
 
     const terminals = yield* terminalHolds(store, hosts);
     const tick = recheckHosts(store, hosts, settings.failedRowsLast);
@@ -1182,19 +1184,25 @@ export const make = (
           });
         })
       ),
-      get: Effect.fn("Machines.get")((id, holdSeconds) =>
-        Effect.andThen(
-          hold(
-            store,
-            "machine",
-            id,
-            visible(id),
-            (found) => isResting(machineChart.phaseOf(found.state)),
-            holdSeconds
-          ),
-          read(id)
-        )
-      ),
+      get: Effect.fn("Machines.get")(function* (id, holdSeconds) {
+        const read = row(id);
+
+        const found = yield* holdSeconds === undefined
+          ? read
+          : readUntil(
+              store,
+              read,
+              (current, written) =>
+                isResting(machineChart.phaseOf(current.state))
+                  ? undefined
+                  : written("machine", id),
+              Duration.seconds(holdSeconds)
+            );
+
+        const seen = yield* stateOf(hosts, found);
+
+        return observedMachine(found, seen, yield* row(id));
+      }),
       create,
       makeBuilder,
       start: ({ id: name, requestId, ...input }) =>

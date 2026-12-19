@@ -23,6 +23,7 @@ import type {
   Transfer,
   actionsByName,
   MachineOperation,
+  OperationResult,
   Internal,
   Hooks,
   SavedHooks,
@@ -33,7 +34,7 @@ import type {
   SnapshotOperation,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Context, Effect, Schema, SchemaGetter } from "effect";
-import type { DateTime, Latch, Scope, Option } from "effect";
+import type { DateTime, Duration, Latch, Scope, Option } from "effect";
 
 import type { CopyRow } from "./copy-chart.ts";
 import type { Read, MachineRow } from "./machine-chart.ts";
@@ -204,7 +205,6 @@ export interface CommandIdentity {
 }
 
 export interface Placement {
-  readonly untried: readonly string[];
   readonly builder?: Builder;
 }
 
@@ -224,7 +224,6 @@ export type Submission<
       readonly command: "create";
       readonly row: MachineRow;
       readonly read: Read;
-      readonly untried?: readonly string[];
     }
   | ({
       readonly name: string;
@@ -247,6 +246,11 @@ export interface Publication {
   readonly current: string | null;
   readonly writer: string | null;
   readonly output: CopyRow | undefined;
+}
+
+export interface Progress<A extends OperationResult = OperationResult> {
+  readonly operation: A;
+  readonly host?: string;
 }
 
 export interface Pending {
@@ -307,11 +311,10 @@ export type CommandHold = typeof CommandHold.Type;
 
 type PromotionError = NotFound | Busy | HoldLost | Internal;
 
+type Watch = (resource: Watched, name: string) => Effect.Effect<void>;
+
 export interface Interface {
-  readonly watch: (
-    resource: Watched,
-    name: string
-  ) => Effect.Effect<Effect.Effect<void>, never, Scope.Scope>;
+  readonly watch: Effect.Effect<Watch, never, Scope.Scope>;
   readonly stopIdle: (
     newId: () => string
   ) => Effect.Effect<
@@ -371,7 +374,7 @@ export interface Interface {
   ) => Effect.Effect<MachineOperation, Declared<`${C}Machine`>>;
   readonly findCommand: (
     id: string
-  ) => Effect.Effect<Option.Option<MachineOperation>, Internal>;
+  ) => Effect.Effect<Option.Option<Progress<MachineOperation>>, Internal>;
   readonly matchesBuild: (
     id: string,
     effective: string
@@ -419,7 +422,7 @@ export interface Interface {
   ) => Effect.Effect<Option.Option<CopyRow>, Internal>;
   readonly findSnapshotOperation: (
     id: string
-  ) => Effect.Effect<Option.Option<SnapshotOperation>, Internal>;
+  ) => Effect.Effect<Option.Option<Progress<SnapshotOperation>>, Internal>;
   readonly advanceSnapshot: (
     name: string,
     decide: (
@@ -465,20 +468,28 @@ export const forPending = (
 
 export const readUntil = <A, E>(
   store: Pick<Interface, "watch">,
-  resource: Watched,
-  name: string,
   read: Effect.Effect<A, E>,
-  done: (found: A) => boolean
-): Effect.Effect<A, E> =>
-  Effect.scoped(
+  waitFor: (found: A, written: Watch) => Effect.Effect<void> | undefined,
+  within?: Duration.Duration
+): Effect.Effect<A, E> => {
+  const wait = Effect.scoped(
     Effect.gen(function* () {
-      const written = yield* store.watch(resource, name);
+      const written = yield* store.watch;
 
-      const until = (found: A): Effect.Effect<A, E> =>
-        done(found)
-          ? Effect.succeed(found)
-          : Effect.flatMap(Effect.andThen(written, read), until);
+      for (;;) {
+        const found = yield* read;
+        const next = waitFor(found, written);
 
-      return yield* Effect.flatMap(read, until);
+        if (next === undefined) {
+          return found;
+        }
+
+        yield* next;
+      }
     })
   );
+
+  return within === undefined
+    ? wait
+    : Effect.timeoutOrElse(wait, { duration: within, orElse: () => read });
+};

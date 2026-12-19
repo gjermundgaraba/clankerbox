@@ -10,7 +10,6 @@ import {
   startupHooks,
   Internal,
   HoldLost,
-  NotFound,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   HookCommands,
@@ -24,7 +23,7 @@ import { Array as Arr } from "effect";
 import { applied } from "./chart.ts";
 import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
-import { machineOf, sameRevision } from "./machine-view.ts";
+import { createUndone, machineOf, sameRevision } from "./machine-view.ts";
 import { notFound } from "./store.ts";
 import type { ProbeResult, Submission } from "./store.ts";
 
@@ -92,10 +91,7 @@ export const admission = (
   }
 
   if (row.state === "undone" && intent !== "delete") {
-    return new NotFound({
-      id: name,
-      message: `machine ${name}'s create failed, so there is no machine ${name}: ${row.error?.message ?? "it ended"}; delete it, or create it again`,
-    });
+    return createUndone(row);
   }
 
   const stage = machineChart.stageOf(row.state);
