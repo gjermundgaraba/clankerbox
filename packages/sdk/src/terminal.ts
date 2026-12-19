@@ -388,7 +388,7 @@ export const attachTerminal = Effect.fn("Client.attachTerminal")(function* (
   });
 
   const viewer = yield* Scope.fork(yield* Effect.scope);
-  const finished = Effect.raceFirst(Effect.ignore(op.result), machine.closed);
+  const finished = Effect.raceFirst(op.ended, machine.closed);
   yield* Effect.forkScoped(
     Effect.andThen(finished, Scope.close(viewer, Exit.void))
   );

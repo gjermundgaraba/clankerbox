@@ -57,6 +57,8 @@ export class InputBusy extends Data.TaggedError("InputBusy")<Identity> {}
 
 export class InputClosed extends Data.TaggedError("InputClosed")<Identity> {}
 
+const streamEnded = Symbol("streamEnded");
+
 type Failure =
   | OperationInterrupted
   | OperationCancelled
@@ -69,6 +71,7 @@ type Failure =
  * Cancellation abandons unread output and does not confirm process exit.
  */
 export interface Operation {
+  readonly [streamEnded]: Effect.Effect<void>;
   readonly id: number;
   readonly accepted: Effect.Effect<void, Failure>;
   readonly write: (
@@ -84,7 +87,7 @@ export interface Operation {
  * Ending input still allows reading and vice versa. Await result after both
  * ends for a clean close, not confirmation the peer acted on the bytes.
  */
-export type TcpConnection = Omit<Operation, "accepted">;
+export type TcpConnection = Omit<Operation, "accepted" | typeof streamEnded>;
 
 type AdmissionError = SessionClosed | SessionBusy | InvalidOperation;
 
@@ -130,7 +133,7 @@ export const exchange = Effect.fnUntraced(function* <E>(
   return {
     id: op.id,
     cancel: op.cancel,
-    result: op.result,
+    ended: op[streamEnded],
     write,
     end: op.end.pipe(
       Effect.catchTag("InputClosed", () => Effect.void),
@@ -148,6 +151,7 @@ const operation = Effect.fnUntraced(function* (
   release: () => void
 ): Effect.fn.Return<Operation, never, Scope.Scope> {
   let request: ClientHttp2Stream | undefined = stream;
+  const ended = yield* Latch.make();
   const drained = yield* Deferred.make<undefined>();
   const accepted = yield* Deferred.make<undefined, Failure>();
   const outcome = yield* Deferred.make<undefined, Failure>();
@@ -172,6 +176,7 @@ const operation = Effect.fnUntraced(function* (
       finish();
     }
 
+    ended.openUnsafe();
     Deferred.doneUnsafe(outcome, answer);
     Deferred.doneUnsafe(accepted, answer);
     readable.openUnsafe();
@@ -193,9 +198,7 @@ const operation = Effect.fnUntraced(function* (
 
   request.on("error", lost);
   request.once("aborted", () => {
-    if (request) {
-      lost();
-    }
+    ended.openUnsafe();
   });
   request.once("end", tcp ? wake : lost);
   request.once("close", () => {
@@ -357,6 +360,7 @@ const operation = Effect.fnUntraced(function* (
 
   return {
     id,
+    [streamEnded]: ended.await,
     accepted: Deferred.await(accepted),
     result,
     cancel,
