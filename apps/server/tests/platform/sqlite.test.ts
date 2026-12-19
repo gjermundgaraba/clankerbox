@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { Handle } from "@clankerbox/host-contract";
+import { newId } from "@clankerbox/host-contract/traits";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { presets } from "@gjermundgaraba/clankerbox-host/testing";
@@ -42,9 +43,10 @@ import { standard, expanded } from "../resources.ts";
 
 const withStore = <A, E>(
   stateDir: string,
-  use: (store: Interface) => Effect.Effect<A, E>
+  use: (store: Interface) => Effect.Effect<A, E>,
+  idleStopSeconds?: number
 ) =>
-  Effect.flatMap(open({ stateDir }), use).pipe(
+  Effect.flatMap(open({ stateDir, idleStopSeconds }), use).pipe(
     Effect.scoped,
     Effect.provide(NodeServices.layer)
   );
@@ -251,6 +253,111 @@ const settle = (store: Interface) =>
 
 layer(NodeServices.layer)((it) => {
   it.effect(
+    "the oldest idle page commits once; a later holder can still win on the next page",
+    () =>
+      Effect.gen(function* () {
+        const stateDir = yield* stateIn;
+
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            for (let index = 32; index >= 0; index -= 1) {
+              yield* store.insertMachine(
+                row(`vm-${String(index).padStart(2, "0")}`, {
+                  state: "made.settled",
+                })
+              );
+            }
+
+            yield* TestClock.adjust("1799 seconds");
+            expect(yield* store.stopIdle(newId)).toHaveLength(0);
+          })
+        );
+
+        const first = yield* withStore(
+          stateDir,
+          (store) =>
+            Effect.gen(function* () {
+              yield* TestClock.adjust("1 second");
+              const page = yield* store.stopIdle(newId);
+              expect(page).toHaveLength(32);
+
+              const late = yield* store.holdMachine({ id: "vm-32" });
+              yield* TestClock.adjust("10 seconds");
+              expect(yield* store.stopIdle(newId)).toHaveLength(0);
+              yield* store.releaseHold({ id: "vm-32", holdId: late.holdId });
+
+              return page[0];
+            }),
+          10
+        );
+
+        yield* TestClock.adjust("11 seconds");
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            expect(
+              yield* Effect.flip(store.holdMachine({ id: "vm-00" }))
+            ).toMatchObject({ _tag: "Busy", operationId: first?.id });
+            expect(yield* store.stopIdle(newId)).toMatchObject([
+              { name: "vm-32" },
+            ]);
+            expect(yield* store.stopIdle(newId)).toHaveLength(0);
+          })
+        );
+      })
+  );
+
+  it.effect(
+    "a viewer during startup cannot shorten the interval, or a later join extend it",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* stateIn;
+        yield* withStore(
+          dir,
+          (store) =>
+            Effect.gen(function* () {
+              const id = "dev";
+
+              yield* store.saveHooks({
+                name: "project",
+                requestId: "define",
+                ready: { argv: ["ready"], timeoutSeconds: 5 },
+              });
+              yield* store.insertMachine(
+                row(id, {
+                  hooks: "project",
+                  state: "made.observing",
+                  prepared: true,
+                })
+              );
+              const advance = advancing(store, machineChart);
+              const read = { ...runningRead, type: "read" } as const;
+              yield* advance(id, read);
+              const { holdId } = yield* store.holdMachine({ id, viewer: true });
+              yield* store.releaseHold({ id, holdId });
+              yield* TestClock.adjust("60 seconds");
+              yield* advance(id, { type: "lost", error: failure });
+              yield* advance(id, read);
+              yield* TestClock.adjust("59 seconds");
+              expect(yield* store.stopIdle(newId)).toHaveLength(0);
+
+              yield* store.submit(
+                { id: "join", requestId: "join", original: "input" },
+                { command: "start", name: id },
+                () => Effect.die("unexpected probe")
+              );
+              yield* TestClock.adjust("1 second");
+              expect(yield* store.stopIdle(newId)).toHaveLength(0);
+              yield* advance(id, read);
+              expect(yield* store.stopIdle(newId)).toMatchObject([
+                { name: id },
+              ]);
+            }),
+          60
+        );
+      })
+  );
+
+  it.effect(
     "expiry prevents renewal, wake and promotion even before pruning",
     () =>
       Effect.gen(function* () {
@@ -315,6 +422,23 @@ layer(NodeServices.layer)((it) => {
         } finally {
           db.close();
         }
+
+        yield* withStore(
+          stateDir,
+          (store) =>
+            Effect.gen(function* () {
+              yield* TestClock.adjust("180 seconds");
+              yield* store.releaseHold({ id, holdId: kept });
+              yield* store.expire(yield* DateTime.now);
+              yield* TestClock.adjust("1798 seconds");
+              expect(yield* store.stopIdle(newId)).toHaveLength(0);
+              yield* TestClock.adjust("1 second");
+              expect(yield* store.stopIdle(newId)).toMatchObject([
+                { name: id },
+              ]);
+            }),
+          1
+        );
       })
   );
 
@@ -367,6 +491,7 @@ layer(NodeServices.layer)((it) => {
 
             yield* TestClock.adjust("8 days");
             yield* store.expire(yield* DateTime.now);
+            expect(yield* store.stopIdle(newId)).toHaveLength(0);
             expect(yield* store.commandHolds("", 1)).toStrictEqual([second]);
             const passive = operation(id, { kind: "stop" });
             yield* beginning(store, passive);

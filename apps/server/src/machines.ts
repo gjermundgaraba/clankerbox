@@ -1114,6 +1114,22 @@ export const make = (
       )
     );
 
+    const idle = Effect.gen(function* () {
+      for (const { name, id } of yield* store.stopIdle(newId)) {
+        yield* Effect.logInfo(`stopping idle machine ${name}: operation ${id}`);
+        yield* drive(name);
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError(`idle stop failed:\n${Cause.pretty(cause)}`)
+      )
+    );
+
+    yield* Effect.forkIn(
+      Effect.forever(Effect.andThen(idle, Effect.sleep(settings.recheck))),
+      scope
+    );
+
     yield* tick;
 
     for (const found of yield* store.machines) {

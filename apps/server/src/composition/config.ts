@@ -16,6 +16,11 @@ const member = { id: HostId, draining: Schema.optionalKey(Schema.Boolean) };
 
 const ServerConfigFile = Schema.Struct({
   listen: ListenerFile,
+  idleStopSeconds: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isBetween({ minimum: 1, maximum: 8_640_000_000_000 })
+    )
+  ),
   stateDir: Schema.String,
   hosts: Schema.Array(
     Client.ConnectionFile.mapMembers(Tuple.map(Schema.fieldsAssign(member)))
@@ -84,6 +89,7 @@ export const loadConfig = (
           })
         )
       ),
+      idleStopSeconds: decoded.idleStopSeconds,
       recheck: defaultRecheck,
       failedRowsLast: defaultFailedRowsLast,
     };

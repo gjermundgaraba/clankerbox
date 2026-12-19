@@ -235,6 +235,7 @@ One process runs from one JSON config file:
     "callers": "server.callers"
   },
   "stateDir": "state",
+  "idleStopSeconds": 1800,
   "hosts": [
     {
       "id": "smolvm-1",
@@ -249,6 +250,8 @@ One process runs from one JSON config file:
 - For `listen` and each host connection see [Management access](#management-access). For HTTPS, `token` is the path to that host's credential relative to this config.
 - `hosts` is in placement order. A base build needs a host offering that base and platform. A local snapshot needs its original host. A shared snapshot can supply a machine or child build on any compatible host with access to the same store.
 - `draining: true` excludes the host from new base builds. It still runs existing machines and accepts clones and child builds from its snapshots.
+- `idleStopSeconds` sets the [idle interval](#hold-a-machine-through-a-block-of-work) for every working machine. Omit it for 30 minutes. Use a positive whole number of seconds. The control plane saves deadlines in UTC. Downtime counts, so keep the clock accurate. Changing the setting affects new countdowns, not saved deadlines.
+- The control plane checks for idle machines at startup and every 30 seconds. It accepts up to 32 stops per check, oldest deadlines first. A backlog or unreachable host can delay a stop. Follow the operation ID in the server log with `clankerbox operation get`. After a failed stop, check the machine: it may still be running and costing money. Retry explicitly.
 - `stateDir`, relative to the config, holds `server.db` and the private `server.db.key` used to compare build inputs without storing scripts. Back them up and restore them together. The server refuses an incompatible database rather than migrating or resetting it. Use a fresh directory for a new installation and reuse it on restart. One process holds it at a time.
 - To add a host, add its line and restart the control plane. Machines keep running through the restart, and clients need nothing.
 
@@ -439,9 +442,13 @@ clankerbox capacity
 
 ### Hold a machine through a block of work
 
+**Without a hold, your machine stops automatically.** The countdown starts when startup finishes, even if a project hook failed. A hold cancels it. A full interval starts when the last hold ends or expires. If the stop was already accepted, follow the operation named by `Busy`, then acquire again. Starting the same machine resumes its disk, not its processes.
+
+Reading a machine, joining one already running, or leaving a shell open doesn't count as use. Exec, file transfers and forwarded connections can be interrupted. Keep a hold for the whole job, attach a viewer or [hold for a detached command](#keep-the-machine-awake-for-a-command). A stop runs the usual shutdown hooks without reusing environment values from earlier requests.
+
 Run `clankerbox hold "$id"` in the foreground. It starts the existing machine if needed, prints the ID once you can use it and holds it until Ctrl-C. Use `--json` for the machine or `--env NAME` for a startup variable. An unfinished change returns `Busy`. A failed project hook leaves you a running machine to repair, not an automatic retry.
 
-Each caller gets its own hold, even between commands. Closing one doesn't release anyone else's or stop the VM. While held, the machine refuses a disruptive stop, resize or delete with `Held`. Start and retry still work. Stopping an already stopped machine or resizing to its current sizes preserves every hold, even with `--force`.
+Each caller gets its own hold, even between commands. Closing one doesn't release anyone else's hold. While held, the machine refuses a disruptive stop, resize or delete with `Held`. Start and retry still work. Stopping an already stopped machine or resizing to its current sizes preserves every hold, even with `--force`.
 
 Wait for release or use `--force` with a fresh request ID. **Forced deletion destroys the working disk even if someone is using it.** Force overrides only holds. Accepting a forced change ends all current holds for good, even if the change fails. Losing a hold doesn't guarantee the process stopped.
 
