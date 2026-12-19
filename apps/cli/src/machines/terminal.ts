@@ -57,6 +57,14 @@ const withMachine = <R>(
     Effect.catch((error) => {
       const reason = Match.value(error).pipe(
         Match.tag("TerminalFailure", (failure) => failure.reason),
+        Match.tag("TerminalDispatchUnknown", ({ terminal: ref }) => {
+          const account =
+            ref.user === undefined
+              ? ""
+              : ` as user ${JSON.stringify(ref.user)}`;
+
+          return `outcome unknown; don't rerun. Inspect or follow terminal ${ref.id}${account} on ${options.machine}`;
+        }),
         Match.tag("OperationInterrupted", () => "outcome unknown"),
         Match.orElse((failure) => failure.message || failure._tag)
       );
@@ -68,22 +76,37 @@ const withMachine = <R>(
     })
   );
 
-const run = Command.make(
+export const runTerminalCommand = Command.make(
   "run",
-  { config: clientFlags.config, ...programFlags },
+  {
+    config: clientFlags.config,
+    ...programFlags,
+    keepAwake: Flag.Boolean("keep-awake").pipe(
+      Flag.withDescription(
+        "Hold the machine until this process exits, even after disconnect. A shell holds until it exits, not until its children exit. Force can revoke a hold without cancelling the command."
+      )
+    ),
+  },
   (options) =>
     withMachine(options, (link) =>
       Effect.gen(function* () {
         const local = yield* LocalProcess;
         const command = yield* program(options, local.env);
-        const { id } = yield* runTerminal(link, command);
+
+        const { id } = yield* runTerminal(link, {
+          ...command,
+          keepAwake: options.keepAwake,
+        });
 
         yield* Console.log(id);
       })
     )
 ).pipe(
   Command.withDescription(
-    "Run a program in a detached terminal and print its ID."
+    "Run a program in a detached terminal and print its ID. By default, take no hold.\n" +
+      "With --keep-awake, inspect shows the launcher. A refused hold or bad cwd fails launch.\n" +
+      "The ID confirms dispatch, not exec. Use follow to check for a diagnostic and exit 127 (not found) or 126 (other exec failure). The program can also exit with those codes.\n" +
+      "Use an executable or a shebang. For bare shell text run sh script."
   )
 );
 
@@ -137,7 +160,7 @@ export const terminal = Command.make("terminal").pipe(
     "Run and control detached terminals on a running machine."
   ),
   Command.withSubcommands([
-    run,
+    runTerminalCommand,
     Command.make("inspect", target, (options) =>
       withMachine(options, (link) =>
         Effect.flatMap(inspectTerminal(link, reference(options)), (status) =>

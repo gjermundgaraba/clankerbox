@@ -6,7 +6,7 @@ import { Effect, Layer, Scope } from "effect";
 
 import * as Client from "./client.ts";
 import { Invalid, located } from "./errors.ts";
-import { reserve } from "./holds.ts";
+import { reserve, reserveCommand } from "./holds.ts";
 import { openSession } from "./session-http.ts";
 import { session as connected } from "./session.ts";
 
@@ -144,6 +144,9 @@ export const session = Effect.fn("Client.session")(function* (
 
   return yield* connected(
     Effect.provideContext(openSession(connection, id), transport),
-    Effect.flatMap(client, (api) => reserve(api, id, true))
+    {
+      viewer: Effect.flatMap(client, (api) => reserve(api, id, true)),
+      command: Effect.flatMap(client, (api) => reserveCommand(api, id)),
+    }
   );
 });

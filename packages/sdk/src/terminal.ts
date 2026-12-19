@@ -6,6 +6,7 @@ import {
 } from "@gjermundgaraba/clankermux/proto";
 import type * as Mux from "@gjermundgaraba/clankermux/proto";
 import {
+  Clock,
   Data,
   Effect,
   Exit,
@@ -18,9 +19,12 @@ import {
 
 import type { HoldLost } from "./errors.ts";
 import { argument } from "./guest-options.ts";
+import { elapsedSinceNow } from "./holds.ts";
 import { frameMetadata } from "./session-http.ts";
-import { exchange, InputBusy, reserveViewer } from "./session.ts";
+import { exchange, holds, InputBusy } from "./session.ts";
 import type { Session } from "./session.ts";
+
+export { session } from "./session.ts";
 
 const maxFrame = 1_048_576;
 const maxTail = 65_536;
@@ -70,9 +74,12 @@ const muxReason = Schema.Literals([
   "read_only",
 ] satisfies Mux.ErrorCode[]);
 
-/** An invalid request or a confirmed failure from the guest or terminal supervisor. */
+/** An invalid request, a preparation timeout or a refusal from the guest or supervisor. */
 export class TerminalFailure extends Data.TaggedError("TerminalFailure")<{
-  readonly reason: typeof guestReason.Type | typeof muxReason.Type;
+  readonly reason:
+    | typeof guestReason.Type
+    | typeof muxReason.Type
+    | "prepare_timeout";
 }> {}
 
 const invalid = () => new TerminalFailure({ reason: "invalid" });
@@ -171,20 +178,6 @@ const runRequest = Effect.fnUntraced(function* (options: typeof run.Type) {
 
 const started = Schema.Struct({ session: uuid, log: Schema.String });
 
-/** Launch a detached PTY once. A lost reply can leave a running command without a known ID. */
-export const runTerminal = Effect.fn("Client.runTerminal")(function* (
-  machine: Session,
-  options: typeof run.Type
-) {
-  const { user: account, method, params } = yield* runRequest(options);
-  const { session } = yield* control(machine, account, method, params, started);
-
-  return {
-    id: session,
-    ...(account === undefined ? {} : { user: account }),
-  } satisfies Terminal;
-});
-
 const prepared = Schema.Struct({ uid: Schema.Natural, session: uuid });
 
 const processIdentity = Schema.Struct({
@@ -244,6 +237,86 @@ export const prepareTerminal = Effect.fnUntraced(function* (
       .write(target)
       .pipe(Effect.andThen(op.end), Effect.andThen(confirmed)),
   };
+});
+
+const reference = (session: string, account: string | undefined): Terminal => ({
+  id: session,
+  ...(account === undefined ? {} : { user: account }),
+});
+
+class TerminalDispatchUnknown extends Data.TaggedError(
+  "TerminalDispatchUnknown"
+)<{
+  readonly terminal: Terminal;
+}> {}
+
+const launchBudget = 120_000;
+
+const runHeld = Effect.fnUntraced(function* (
+  machine: Session,
+  options: typeof run.Type
+) {
+  const elapsed = elapsedSinceNow(yield* Clock.Clock);
+  const timeout = new TerminalFailure({ reason: "prepare_timeout" });
+
+  const { session, dispatch } = yield* Effect.gen(function* () {
+    const promote = yield* machine[holds].command;
+    const target = yield* prepareTerminal(machine, options);
+    yield* promote(target);
+
+    return target;
+  }).pipe(
+    Effect.timeoutOrElse({ duration: launchBudget, orElse: () => timeout })
+  );
+
+  const remaining = launchBudget - elapsed();
+
+  if (remaining <= 0) {
+    return yield* timeout;
+  }
+
+  const ref = reference(session, options.user);
+
+  yield* dispatch.pipe(
+    Effect.timeout(remaining),
+    Effect.mapError((error) =>
+      error._tag === "TerminalFailure"
+        ? error
+        : new TerminalDispatchUnknown({ terminal: ref })
+    )
+  );
+
+  return ref;
+}, Effect.scoped);
+
+/**
+ * Launch a detached PTY once. By default no hold is taken and a lost reply can
+ * leave a running command without a known ID.
+ *
+ * Set `keepAwake: true` to hold the running machine until the PTY leader exits,
+ * even after disconnect. If you start a shell, the hold follows the shell, not its children.
+ * A forced change can revoke the hold without cancelling the command.
+ *
+ * With a hold, inspect shows the launcher. A bad cwd or refused hold fails launch.
+ * Success confirms dispatch, not exec: follow for diagnostics and exit 127 (not
+ * found) or 126 (other exec failure). The program can also exit with those codes.
+ * Use an executable or a shebang, or invoke `sh script` for bare shell text.
+ * On `TerminalDispatchUnknown`, inspect or follow the error's `terminal`; don't rerun.
+ */
+export const runTerminal = Effect.fn("Client.runTerminal")(function* (
+  machine: Session,
+  options: typeof run.Type & { readonly keepAwake?: boolean }
+) {
+  const { keepAwake = false, ...command } = options;
+
+  if (yield* validate(Schema.Boolean, keepAwake)) {
+    return yield* runHeld(machine, command);
+  }
+
+  const { user: account, method, params } = yield* runRequest(command);
+  const { session } = yield* control(machine, account, method, params, started);
+
+  return reference(session, account);
 });
 
 export const watchTerminal = Effect.fnUntraced(function* (
@@ -539,7 +612,7 @@ export const attachTerminal = Effect.fn("Client.attachTerminal")(function* (
     channel: number,
     scope: Scope.Closeable
   ) {
-    const hold = yield* machine[reserveViewer];
+    const hold = yield* machine[holds].viewer;
 
     if (scope.state._tag === "Closed") {
       return yield* op.interrupted();

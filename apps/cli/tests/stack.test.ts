@@ -896,15 +896,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "terminal sends UTF-8 without adding a newline and prints the output tail as base64",
+    "a held terminal outlives the CLI, receives UTF-8 without an extra newline and returns a base64 tail",
     () =>
       Effect.gen(function* () {
-        const { call, id } = yield* machineCli;
+        const { call, run, id } = yield* machineCli;
 
         const started = yield* call([
           "terminal",
           "run",
           id,
+          "--keep-awake",
           "--env",
           "TOKEN",
           "--",
@@ -915,6 +916,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(started.code, started.stderr).toBe(0);
         expect(started.stderr).toBe("");
+
+        const stopped = yield* run(["stop", id, "--json"]);
+        expect(decodeJsonError(stopped.stdout).error.tag).toBe("Held");
 
         const target = [id, started.stdout.toString().trim()];
 

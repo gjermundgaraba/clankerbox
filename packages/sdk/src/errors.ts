@@ -310,7 +310,7 @@ export class Unavailable extends Schema.TaggedError<
 ) {}
 
 /**
- * The control plane asked a host to open a session but got no usable answer.
+ * The control plane couldn't confirm a session open or terminal hold promotion.
  * The SDK reports this as `Unavailable` with `readOnly: false`.
  */
 export class Unconfirmed extends Schema.TaggedError<

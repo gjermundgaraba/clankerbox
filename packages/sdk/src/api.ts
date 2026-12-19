@@ -16,6 +16,7 @@ import {
   NotFound,
   NotOffered,
   TransferFailed,
+  Unconfirmed,
   Unsizable,
 } from "./errors.ts";
 import { Name, RequestId } from "./ids.ts";
@@ -139,6 +140,18 @@ export const Http = ActionHttp.make(
         viewer: Schema.optionalKey(Schema.Boolean),
       }),
       success: Schema.Struct({ holdId, lifetimeSeconds }),
+    }),
+    Action.make("promoteTerminalHold", {
+      ...write,
+      error: [...reading, Busy, HoldLost, Unconfirmed] as const,
+      description:
+        "Transfer a live reservation to a verified terminal process until it exits.",
+      input: Schema.Struct({
+        ...heldMachine.fields,
+        uid: Schema.Natural.check(Schema.isLessThanOrEqualTo(4_294_967_295)),
+        session: Schema.String.check(Schema.isUUID()),
+      }),
+      success: Schema.Null,
     }),
     Action.make("renewHold", {
       ...write,

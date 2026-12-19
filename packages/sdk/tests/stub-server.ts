@@ -552,6 +552,8 @@ export const stubServer = (options: StubServerOptions = {}) => {
           return { holdId, lifetimeSeconds: 180 };
         })
       ),
+    promoteTerminalHold: () =>
+      recording("promoteTerminalHold", "hold.promote", Effect.succeed(null)),
     renewHold: () =>
       recording(
         "renewHold",

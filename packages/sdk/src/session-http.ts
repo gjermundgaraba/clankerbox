@@ -17,7 +17,6 @@ import {
 } from "effect/http";
 import { Socket } from "effect/socket";
 
-import { readTimeout, replyTimeout } from "./api.ts";
 import { settle, transport } from "./client.ts";
 import type { Connection } from "./client.ts";
 import {
@@ -28,11 +27,13 @@ import {
   Missing,
   NotFound,
   NotMade,
-  Unavailable,
   Unconfirmed,
   WrongState,
 } from "./errors.ts";
 import { Name } from "./ids.ts";
+import { sessionTimeout as timeout } from "./session-timeout.ts";
+
+export { hostSessionWait, sessionTimeout } from "./session-timeout.ts";
 
 export { maxExecOptionsBytes } from "./guest-options.ts";
 
@@ -75,7 +76,6 @@ export const session = {
 export const sessionPath = "/session";
 export const sessionProtocol = "clankerbox-session";
 export const sessionBodyLimit = ByteSize.kibibytes(16);
-export const hostSessionWait = Duration.minutes(1);
 
 export const isSessionUpgrade = (headers: Readonly<Record<string, string>>) =>
   headers["upgrade"] === sessionProtocol &&
@@ -155,11 +155,6 @@ export const sessionClient = <A, E extends Error>(
     });
   });
 
-const timeout = Duration.sum(
-  hostSessionWait,
-  Duration.sum(readTimeout, replyTimeout)
-);
-
 export const openSession = Effect.fnUntraced(
   function* (connection: Connection, id: string) {
     const options = yield* transport(connection, "caller");
@@ -173,12 +168,7 @@ export const openSession = Effect.fnUntraced(
       what: `session ${id}`,
       check:
         "the host may have updated the guest; open a new session explicitly",
-    }).pipe(
-      Effect.catchTag(
-        "Unconfirmed",
-        ({ message }) => new Unavailable({ message, readOnly: false })
-      )
-    );
+    });
   },
   (effect, _connection, id) =>
     Effect.mapError(effect, (error) =>

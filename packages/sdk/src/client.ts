@@ -24,7 +24,13 @@ import {
 } from "./api.ts";
 import type { Declared } from "./api.ts";
 import { describeIssues } from "./describe.ts";
-import { Internal, Invalid, located, Unavailable } from "./errors.ts";
+import {
+  Internal,
+  Invalid,
+  located,
+  Unavailable,
+  Unconfirmed,
+} from "./errors.ts";
 import type { ClankerboxError } from "./errors.ts";
 import { withMachine } from "./holds.ts";
 import { newRequestId } from "./ids.ts";
@@ -36,6 +42,7 @@ import type {
   OperationResult,
   MachineOperation,
 } from "./resources.ts";
+import { sessionTimeout } from "./session-timeout.ts";
 import { readToken } from "./setup.ts";
 
 const HttpsUrl = Schema.String.check(
@@ -132,10 +139,10 @@ type Input<N extends ServerAction> = Actions[N]["input"]["Type"];
 /**
  * What a call of `N` fails with: an error the action declares, which always includes `Invalid`, or
  * no reply, or a reply the client couldn't use. The built-in `Action.Unavailable`
- * arrives as `Unavailable`.
+ * and a declared `Unconfirmed` arrive as `Unavailable`, safe and unsafe to retry respectively.
  */
 export type ErrorOf<N extends ServerAction> =
-  | Declared<N>
+  | Exclude<Declared<N>, Unconfirmed>
   | Invalid
   | Unavailable
   | Internal;
@@ -264,7 +271,7 @@ const serverApi = (connection: Connection) =>
 
 type ServerApi = Effect.Success<ReturnType<typeof serverApi>>;
 
-type Undeclared = Exclude<
+type WireError = Exclude<
   ActionHttp.MethodError<Actions[ServerAction]>,
   ClankerboxError
 >;
@@ -272,7 +279,7 @@ type Undeclared = Exclude<
 type Methods = {
   readonly [N in ServerAction]: (
     input: Input<N>
-  ) => Effect.Effect<Success<N>, Declared<N> | Undeclared>;
+  ) => Effect.Effect<Success<N>, Exclude<Declared<N>, Unconfirmed> | WireError>;
 };
 
 type CallContext = {
@@ -289,6 +296,10 @@ const causeDetail = (error: HttpClientError.HttpClientError): string =>
 const checkResource = (action: ServerAction, subject: string | undefined) => {
   if (action === "holdMachine") {
     return "no work began; an unused hold may remain until it expires";
+  }
+
+  if (action === "promoteTerminalHold") {
+    return "the hold may have transferred; do not retry promotion";
   }
 
   if (action === "releaseHold" || action === "renewHold") {
@@ -329,10 +340,11 @@ const unexpected = (
 
 const cutByStopOrProxy: ReadonlySet<number> = new Set([502, 503, 504]);
 
-const isUndeclared = (error: unknown): error is Undeclared =>
+const isWireError = (error: unknown): error is WireError =>
   HttpClientError.isHttpClientError(error) ||
   Schema.isSchemaError(error) ||
-  Schema.is(Action.BuiltIn)(error);
+  Schema.is(Action.BuiltIn)(error) ||
+  error instanceof Unconfirmed;
 
 const fromHttp = (
   failure: HttpClientError.HttpClientError,
@@ -363,8 +375,8 @@ const fromHttp = (
   );
 };
 
-const fromUndeclared = (
-  error: Undeclared,
+const fromWireError = (
+  error: WireError,
   context: CallContext
 ): Invalid | Unavailable | Internal =>
   Match.valueTags(error, {
@@ -383,15 +395,16 @@ const fromUndeclared = (
       }),
     Forbidden: (failure) => unexpected(context, failure),
     Unavailable: ({ message }) => new Unavailable({ message, readOnly: true }),
+    Unconfirmed: ({ message }) => new Unavailable({ message, readOnly: false }),
   });
 
 export const settle = <A, E, R>(
-  call: Effect.Effect<A, E | Undeclared, R>,
+  call: Effect.Effect<A, E | WireError, R>,
   context: CallContext
 ): Effect.Effect<A, E | Invalid | Unavailable | Internal, R> =>
   call.pipe(
-    Effect.catchIf(isUndeclared, (error) =>
-      Effect.fail(fromUndeclared(error, context))
+    Effect.catchIf(isWireError, (error) =>
+      Effect.fail(fromWireError(error, context))
     ),
     Effect.timeoutOrElse({
       duration: context.timeout,
@@ -668,6 +681,10 @@ export const make = (
 
     return {
       ...usage,
+      promoteTerminalHold: (input) =>
+        send("promoteTerminalHold", input, input.id, {
+          timeout: Duration.min(sessionTimeout, timeout ?? sessionTimeout),
+        }),
       withMachine: (input, use) =>
         Effect.gen(function* () {
           const request = yield* decodeAcquisition(identified(input));
