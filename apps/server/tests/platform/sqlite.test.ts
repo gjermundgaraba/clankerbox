@@ -18,7 +18,6 @@ import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
 import { advancing } from "../../src/chart.ts";
-import { holdLost } from "../../src/commands.ts";
 import { copyChart } from "../../src/copy-chart.ts";
 import type { CopyRow } from "../../src/copy-chart.ts";
 import { machineChart } from "../../src/machine-chart.ts";
@@ -35,6 +34,7 @@ import type {
   Lease,
   Operation,
   OperationOn,
+  ProbeResult,
 } from "../../src/store.ts";
 import { failure, freshBoot, when } from "../chart-rows.ts";
 import { standard, expanded } from "../resources.ts";
@@ -80,6 +80,7 @@ const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   hooks: undefined,
   startup: undefined,
   boots: 0,
+  revision: 0,
   booting: false,
   unasked: undefined,
   ...fields,
@@ -205,14 +206,20 @@ const holds = (wanted: Lease, held: readonly Lease[]): boolean =>
       (lease.mode === "share" && wanted.mode === "share")
   );
 
-const stop = (store: Interface, commandId: string, receipt: string) =>
+const stop = (
+  store: Interface,
+  commandId: string,
+  receipt: string,
+  probe: Effect.Effect<ProbeResult> = Effect.die("unexpected probe")
+) =>
   store.submit(
     { id: commandId, requestId: receipt, original: "input" },
     {
       command: "stop",
       name: "dev",
       event: { type: "ask", desired: "stopped" },
-    }
+    },
+    () => probe
   );
 
 const settle = (store: Interface) =>
@@ -253,8 +260,9 @@ layer(NodeServices.layer)((it) => {
                 command: "start",
                 name: id,
                 event: { type: "ask", desired: "running" },
-                hold: { holdId, lost: () => holdLost(id) },
-              }
+                holdId,
+              },
+              () => Effect.die("unexpected probe")
             );
 
             expect(yield* Effect.flip(wake)).toMatchObject({
@@ -283,7 +291,119 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a command survives restart and deletion for seven days after completion, not submission",
+    "a held stop outliving release can only confirm a no-op, refuse, or replay a delivery that won first",
+    () =>
+      Effect.gen(function* () {
+        const stateDir = yield* stateIn;
+        const id = "dev";
+
+        const read = {
+          seen: "running",
+          boot: freshBoot("boot"),
+          id: "check",
+          at: when,
+          unexpectedState: failure,
+        } as const;
+
+        yield* withStore(stateDir, (store) =>
+          Effect.gen(function* () {
+            yield* store.insertMachine(row(id, { state: "made.settled" }));
+            const reserve = store.holdMachine({ id });
+            const first = yield* reserve;
+            const release = store.releaseHold({ id, holdId: first.holdId });
+
+            expect(
+              yield* Effect.flip(
+                stop(
+                  store,
+                  "one",
+                  "pause",
+                  Effect.as(Effect.orDie(release), { read })
+                )
+              )
+            ).toMatchObject({
+              _tag: "Held",
+              requestId: "pause",
+            });
+
+            const second = yield* reserve;
+
+            const duplicate = Effect.gen(function* () {
+              yield* store.releaseHold({ id, holdId: second.holdId });
+              yield* stop(store, "winner", "later");
+
+              return { read };
+            });
+
+            expect(
+              yield* stop(store, "two", "later", Effect.orDie(duplicate))
+            ).toMatchObject({
+              id: "winner",
+              status: "pending",
+            });
+          })
+        );
+      })
+  );
+
+  it.effect("a storage failure rolls back forced deletion and every hold", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* stateIn;
+      const id = "dev";
+
+      const reservations = yield* withStore(stateDir, (store) =>
+        Effect.gen(function* () {
+          yield* store.insertMachine(row(id, { state: "made.settled" }));
+
+          return yield* Effect.all([
+            store.holdMachine({ id }),
+            store.holdMachine({ id }),
+          ]);
+        })
+      );
+
+      {
+        using db = new DatabaseSync(path.join(stateDir, databaseFile));
+        db.exec(`
+            CREATE TRIGGER fail_delete AFTER UPDATE OF state ON machines
+            BEGIN SELECT RAISE(FAIL, 'write failed'); END;
+          `);
+      }
+
+      yield* withStore(stateDir, (store) =>
+        Effect.gen(function* () {
+          const requestId = "drop";
+
+          const forced = store.submit(
+            { id: "delete", requestId, original: "force" },
+            {
+              name: id,
+              command: "delete",
+              event: { type: "delete" },
+              force: true,
+            },
+            () => Effect.die("unexpected probe")
+          );
+
+          expect((yield* Effect.flip(forced))._tag).toBe("Internal");
+          expect(yield* store.findReceipt(requestId)).toStrictEqual(
+            Option.none()
+          );
+          expect(yield* store.findCommand("delete")).toStrictEqual(
+            Option.none()
+          );
+          expect((yield* found(store, id)).state).toBe("made.settled");
+
+          for (const { holdId } of reservations) {
+            yield* store.renewHold({ id, holdId });
+          }
+        })
+      );
+    })
+  );
+
+  it.effect(
+    "receipts survive restart and deletion for seven days after refusal or completion, not submission",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
@@ -309,6 +429,10 @@ layer(NodeServices.layer)((it) => {
 
             for (let n = 0; n < 65; n += 1) {
               yield* stop(store, `op-${n}`, `request-${n}`);
+              expect(
+                (yield* Effect.flip(stop(store, `busy-${n}`, `blocked-${n}`)))
+                  ._tag
+              ).toBe("Busy");
               yield* settle(store);
             }
 
@@ -325,7 +449,23 @@ layer(NodeServices.layer)((it) => {
               status: "succeeded",
               machine: { id: "dev", state: "stopped" },
             });
+            const blocked = "blocked-0";
+            const reason = yield* Effect.flip(stop(store, "repeat", blocked));
+            expect(reason).toMatchObject({
+              _tag: "Busy",
+              operationId: "op-0",
+              next: "follow",
+              requestId: blocked,
+              action: "stopMachine",
+              id: "dev",
+            });
+            expect(
+              Option.getOrThrow(yield* store.findReceipt(blocked)).operation
+            ).toStrictEqual({ refused: reason });
             yield* TestClock.adjust("1 hour");
+            expect(yield* store.findReceipt(blocked)).toStrictEqual(
+              Option.none()
+            );
             expect(yield* store.findCommand(id)).toStrictEqual(Option.none());
             yield* store.expire(yield* DateTime.now);
             expect(yield* store.findReceipt(requestId)).toStrictEqual(
@@ -762,7 +902,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  for (const id of [0, 0x63_62_78_7f]) {
+  for (const id of [0, 0x63_62_78_80]) {
     it.effect(
       `a database with application ID ${id} is refused without erasing it`,
       () =>
@@ -900,6 +1040,7 @@ layer(NodeServices.layer)((it) => {
 
         const after = {
           ...before,
+          revision: 1,
           state: "made.settled",
           prepared: true,
           error: undefined,
@@ -966,7 +1107,7 @@ layer(NodeServices.layer)((it) => {
         })
       );
 
-      expect(written).toStrictEqual(row("dev", fields));
+      expect(written).toStrictEqual(row("dev", { ...fields, revision: 1 }));
     })
   );
 
@@ -1171,7 +1312,7 @@ layer(NodeServices.layer)((it) => {
           by: Option.getOrThrow(devs),
         });
         expect(after).toStrictEqual(
-          row("dev", { state: "made.stepping.starting", boots: 2 })
+          row("dev", { state: "made.stepping.starting", boots: 2, revision: 1 })
         );
         expect(none).toStrictEqual({ at: "absent" });
         expect(broken.message).toContain("claim failed");
@@ -1258,7 +1399,7 @@ layer(NodeServices.layer)((it) => {
 
       expect(operations).toStrictEqual(Option.none());
       expect(after).toStrictEqual(
-        row("dev", { state: "made.observing", prepared: true })
+        row("dev", { state: "made.observing", prepared: true, revision: 1 })
       );
       expect(again.at).toBe("written");
     })

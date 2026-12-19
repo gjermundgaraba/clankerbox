@@ -89,7 +89,7 @@ export const previous = <A extends Receipt["operation"]>(
     ? receipt.operation
     : new Conflict({
         id: requestId,
-        message: `request ${requestId} was accepted with different input; look it up or use a fresh ID`,
+        message: `request ${requestId} is already bound to different input; look it up or use a fresh ID`,
       });
 };
 

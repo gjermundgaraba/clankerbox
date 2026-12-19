@@ -24,7 +24,6 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   Answered,
-  HoldLost,
   Declared,
   ListFilter,
   Machine,
@@ -58,31 +57,31 @@ import {
 } from "./builds.ts";
 import type { BuildRequest } from "./builds.ts";
 import { advancing, applied } from "./chart.ts";
-import { holdLost } from "./commands.ts";
 import type { CopyRow } from "./copy-chart.ts";
 import { copyChart } from "./copy-chart.ts";
 import { driver, hold, recording } from "./driver.ts";
 import type { Heard } from "./driver.ts";
 import { capacity, recheckHosts, sweep } from "./fleet.ts";
 import type { CapacityRead, Swept } from "./fleet.ts";
+import type { Fresh } from "./hosts.ts";
 import { answering, Hosts } from "./hosts.ts";
 import { desiredOf, machineChart, wants } from "./machine-chart.ts";
 import type { MachineEvent, MachineRow, Fallback } from "./machine-chart.ts";
 import {
   observedMachine,
+  sameRevision,
   readStates,
   stateIn,
   stateOf,
 } from "./machine-view.ts";
 import { collect, cutShort, poll, unreported } from "./operations.ts";
 import { placing } from "./placement.ts";
-import { machineStep, refOf, others, copyRefOf } from "./steps.ts";
+import { machineStep, identityOf, refOf, others, copyRefOf } from "./steps.ts";
 import { notFound, readUntil, Store } from "./store.ts";
 import type {
   Interface as StoreInterface,
   OperationOn,
   Submission,
-  HoldCheck,
 } from "./store.ts";
 
 export interface Settings {
@@ -156,6 +155,20 @@ const unexpectedState = ({ name, owner }: MachineRow, state: MachineState) => {
     state,
   });
 };
+
+const observation = (
+  found: MachineRow,
+  boot: Fresh["boot"],
+  seen: MachineState
+) =>
+  Effect.map(DateTime.now, (at) => ({
+    type: "read" as const,
+    seen,
+    boot,
+    id: newId(),
+    at,
+    unexpectedState: unexpectedState(found, seen),
+  }));
 
 const absent = ({ name, state, error }: MachineRow): NotFound => {
   switch (machineChart.stageOf(state)) {
@@ -541,7 +554,7 @@ export const make = (
       const sizes = Option.getOrUndefined(
         yield* Effect.option(
           hosts.call(found.host, (api) =>
-            api.readSizes({ machine: refOf(found) })
+            api.readSizes({ target: identityOf(found) })
           )
         )
       );
@@ -669,7 +682,7 @@ export const make = (
 
       return swept !== undefined &&
         swept.sweepId > sweepAtRest &&
-        swept.host === found.host
+        sameRevision(swept, found)
         ? swept
         : undefined;
     };
@@ -687,15 +700,8 @@ export const make = (
 
         return yield* applying(
           name,
-          {
-            type: "read",
-            seen,
-            boot: info.boot,
-            id: newId(),
-            at: yield* DateTime.now,
-            unexpectedState: unexpectedState(found, seen),
-          },
-          found.state
+          yield* observation(found, info.boot, seen),
+          (current) => sameRevision(found, current)
         );
       });
 
@@ -795,6 +801,7 @@ export const make = (
         resize: undefined,
         reservedMiB: undefined,
         undoneAt: undefined,
+        revision: 0,
         boots: 0,
         booting: false,
         unasked: undefined,
@@ -811,18 +818,59 @@ export const make = (
       return { created, first, untried };
     });
 
-    const submit = <E extends HoldLost = never>(
+    const probe = (found: MachineRow, to?: Sizes) =>
+      Effect.all(
+        {
+          info: hosts.read(found.host, to),
+          seen: stateOf(hosts, found),
+          sizes:
+            to === undefined
+              ? Effect.void
+              : hosts.call(found.host, (api) =>
+                  api.readSizes({
+                    target: identityOf(found),
+                    ...(found.reservedMiB === undefined
+                      ? { knownDisk: found.diskGiB }
+                      : {}),
+                  })
+                ),
+        },
+        { concurrency: "unbounded" }
+      ).pipe(
+        Effect.flatMap(({ info, seen, sizes }) =>
+          Effect.map(observation(found, info.boot, seen), (read) => ({
+            read,
+            ...(sizes === undefined ? {} : { sizes }),
+            ...(info.unsizable === undefined
+              ? {}
+              : { unsizable: info.unsizable }),
+          }))
+        ),
+        Effect.orElseSucceed(() => ({}))
+      );
+
+    const submit = <C extends MachineOperation["command"]>(
       requestId: string,
       original: string,
-      submission: Submission<E>
+      submission: Submission<C>
     ) => {
       const id = newId();
 
-      return store.submit({ id, requestId, original }, submission).pipe(
-        Effect.tap((accepted) =>
-          accepted.id === id ? drive(accepted.machine.id) : Effect.void
-        ),
-        Effect.uninterruptible
+      const to =
+        "event" in submission && submission.event.type === "resize"
+          ? submission.event.sizes
+          : undefined;
+
+      return Effect.uninterruptibleMask((restore) =>
+        store
+          .submit({ id, requestId, original }, submission, (found) =>
+            restore(probe(found, to))
+          )
+          .pipe(
+            Effect.tap((accepted) =>
+              accepted.id === id ? drive(accepted.machine.id) : Effect.void
+            )
+          )
       );
     };
 
@@ -1004,15 +1052,15 @@ export const make = (
         );
     });
 
-    const change = <E extends HoldLost = never>(
-      command: "start" | "stop" | "resize" | "delete" | "retry",
-      { id: name, requestId, env }: Request<"stopMachine">,
+    const change = <C extends Exclude<MachineOperation["command"], "create">>(
+      command: C,
+      { id: name, requestId, env, force = false }: Request<"stopMachine">,
       event: Extract<
         MachineEvent,
         { type: "ask" | "delete" | "resize" | "retry" }
       >,
-      guard?: HoldCheck<E>
-    ) =>
+      holdId?: string
+    ): Effect.Effect<MachineOperation, Declared<`${C}Machine`>> =>
       submit(
         requestId,
         store.fingerprint(
@@ -1023,7 +1071,8 @@ export const make = (
               ? [event.sizes.cpu, event.sizes.memoryMiB, event.sizes.diskGiB]
               : null,
             sortedPairs(env ?? {}),
-            guard?.holdId,
+            holdId,
+            force,
           ])
         ),
         {
@@ -1031,7 +1080,8 @@ export const make = (
           name,
           event,
           ...(env === undefined ? {} : { env }),
-          ...(guard === undefined ? {} : { hold: guard }),
+          force,
+          ...(holdId === undefined ? {} : { holdId }),
         }
       );
 
@@ -1129,9 +1179,7 @@ export const make = (
           "start",
           input,
           { type: "ask", desired: "running" },
-          input.holdId === undefined
-            ? undefined
-            : { holdId: input.holdId, lost: () => holdLost(input.id) }
+          input.holdId
         ),
       retry: (input) => change("retry", input, { type: "retry" }),
       stop: (input) =>

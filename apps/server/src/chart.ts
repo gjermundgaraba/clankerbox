@@ -326,9 +326,13 @@ export const advancing =
     }>,
     chart: Chart<S, L, E, K>
   ) =>
-  (name: string, event: E, expectedState?: L) =>
+  (
+    name: string,
+    event: E,
+    current?: (found: Stated<S["context"], L>) => boolean
+  ) =>
     store.advance(chart.resource, name, (found, op) =>
-      expectedState !== undefined && expectedState !== found.state
+      current !== undefined && !current(found)
         ? { next: found, finish: false }
         : applied(chart, found, event, op)
     );

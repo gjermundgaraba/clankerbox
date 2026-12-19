@@ -2,6 +2,8 @@ import { sizeRefusal } from "@clankerbox/host-contract/traits";
 import {
   Busy,
   Capacity,
+  Held,
+  CheckFailed,
   Conflict,
   Missing,
   isResting,
@@ -12,7 +14,10 @@ import {
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   HookCommands,
+  Machine,
   MachineOperation,
+  MachineRefusal,
+  Sizes,
   StartupHook,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Array as Arr } from "effect";
@@ -20,9 +25,9 @@ import { Array as Arr } from "effect";
 import { applied } from "./chart.ts";
 import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
-import { machineOf } from "./machine-view.ts";
+import { machineOf, sameRevision } from "./machine-view.ts";
 import { notFound } from "./store.ts";
-import type { Submission } from "./store.ts";
+import type { ProbeResult, Submission } from "./store.ts";
 
 export const startupFor = (
   commands: HookCommands,
@@ -79,7 +84,8 @@ export const admission = (
     return new Busy({
       id: name,
       operationId: active,
-      message: `machine ${name} is busy; follow operation ${active} before trying again`,
+      next: "follow",
+      message: `machine ${name} is busy; follow operation ${active} before trying again with a fresh request ID`,
     });
   }
 
@@ -99,18 +105,42 @@ export const admission = (
   ) {
     return new Busy({
       id: name,
-      message: `machine ${name} is busy (${row.state}); inspect it before trying again`,
+      next: "inspect",
+      message: `machine ${name} is busy (${row.state}); inspect it before trying again with a fresh request ID`,
     });
   }
 
   return row;
 };
 
-export const commandOn = (
-  { name, event }: Exclude<Submission, { command: "create" }>,
+const sameSizes = (a: Sizes, b: Sizes) =>
+  a.cpu === b.cpu && a.memoryMiB === b.memoryMiB && a.diskGiB === b.diskGiB;
+
+export interface Checked extends ProbeResult {
+  readonly probe: MachineRow;
+  readonly held: boolean;
+}
+
+type Decision =
+  | { readonly probe: MachineRow; readonly held: boolean }
+  | { readonly refused: MachineRefusal; readonly row: MachineRow }
+  | { readonly satisfied: Machine; readonly row: MachineRow }
+  | { readonly next: MachineRow | "removed"; readonly revoke: boolean };
+
+type Change = Exclude<Submission, { command: "create" }>;
+
+const invalid = (
+  { name, event }: Change,
   row: MachineRow,
-  selected: (hook: StartupHook) => boolean
+  selected: (hook: StartupHook) => boolean,
+  checked: Checked | undefined
 ) => {
+  if (checked !== undefined && !sameRevision(checked.probe, row)) {
+    return new Conflict({
+      message: `machine ${name} changed during verification; inspect it before trying again with a fresh request ID`,
+    });
+  }
+
   if (event.type === "retry") {
     if (
       !row.prepared ||
@@ -133,15 +163,99 @@ export const commandOn = (
     }
   }
 
-  if (event.type === "resize") {
-    const refusal = sizeRefusal(row, name, row, event.sizes);
+  return event.type === "resize"
+    ? sizeRefusal(row, name, row, event.sizes)
+    : undefined;
+};
 
-    if (refusal !== undefined) {
-      return refusal;
-    }
+const checkFailed = (name: string, resize: boolean) =>
+  new CheckFailed({
+    message: `could not verify machine ${name}'s state${resize ? " and sizes" : ""}; check the host and retry with a fresh request ID`,
+  });
+
+export const commandOn = (
+  change: Change,
+  row: MachineRow,
+  selected: (hook: StartupHook) => boolean,
+  inUse: () => boolean,
+  checked?: Checked
+): Decision => {
+  const refused = invalid(change, row, selected, checked);
+
+  if (refused !== undefined) {
+    return { refused, row };
   }
 
-  return applied(machineChart, row, event, undefined).next;
+  const { name, command, event, force } = change;
+
+  const disruptive =
+    command === "stop" || command === "resize" || command === "delete";
+
+  const held = disruptive && inUse();
+  let current = row;
+
+  if (checked !== undefined) {
+    const { read, sizes, unsizable } = checked;
+
+    if (
+      read === undefined ||
+      (read.seen !== "running" && read.seen !== "stopped")
+    ) {
+      return { refused: checkFailed(name, command === "resize"), row };
+    }
+
+    if (event.type === "resize") {
+      if (sizes === undefined) {
+        return { refused: checkFailed(name, true), row };
+      }
+
+      if (row.reservedMiB !== undefined || !sameSizes(row, sizes)) {
+        current = { ...row, ...sizes, reservedMiB: undefined };
+      }
+
+      if (sameSizes(sizes, event.sizes)) {
+        return { satisfied: machineOf(current, read.seen), row: current };
+      }
+
+      const reason =
+        sizeRefusal(current, name, sizes, event.sizes) ?? unsizable;
+
+      if (reason !== undefined) {
+        return { refused: reason, row: current };
+      }
+    } else if (read.seen === "stopped") {
+      const ask = applied(machineChart, row, event, undefined).next;
+
+      const settled =
+        ask === "removed"
+          ? ask
+          : applied(machineChart, ask, { ...read, type: "read" }, undefined)
+              .next;
+
+      if (settled === "removed" || settled.state !== "made.settled") {
+        throw new Error("verified stop did not settle");
+      }
+
+      return { satisfied: machineOf(settled, read.seen), row: settled };
+    }
+  } else if (event.type === "resize" || (command === "stop" && held)) {
+    return { probe: row, held };
+  }
+
+  if ((held || checked?.held === true) && force !== true) {
+    return {
+      refused: new Held({
+        next: "releaseOrForce",
+        message: `machine ${name} is in use; wait for release or use --force with a fresh request ID${command === "delete" ? ". Forced deletion destroys the working disk, even if someone is using it" : ""}`,
+      }),
+      row: current,
+    };
+  }
+
+  return {
+    next: applied(machineChart, current, event, undefined).next,
+    revoke: disruptive && force === true,
+  };
 };
 
 export const outcomeOf = (

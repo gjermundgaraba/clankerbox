@@ -4,12 +4,16 @@ import type { Report } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import {
+  Client,
   GuestUnavailable,
   Internal,
   retryable,
 } from "@gjermundgaraba/clankerbox-sdk";
+import { http } from "@gjermundgaraba/clankerbox-sdk/node";
 import { read, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import { DateTime, Duration, Effect, Latch, Option, Schedule } from "effect";
+import { HttpClient, HttpClientError } from "effect/http";
 import { expect, vi } from "vite-plus/test";
 
 import { machineChart } from "../src/machine-chart.ts";
@@ -443,8 +447,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const { holdId } = yield* client.holdMachine({ id: dev });
         const deleting = fake.holdNext("delete");
 
+        expect(
+          yield* Effect.flip(asking.deleteMachine({ id: dev }))
+        ).toMatchObject({
+          _tag: "Held",
+          action: "deleteMachine",
+        });
         const requestId = "erase";
-        const deletingOp = yield* asking.deleteMachine({ id: dev, requestId });
+        const erase = { id: dev, requestId, force: true };
+        const deletingOp = yield* asking.deleteMachine(erase);
         yield* deleting.entered;
         expect(
           yield* Effect.flip(client.renewHold({ id: dev, holdId }))
@@ -464,16 +475,104 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           machine: { id: dev, state: "missing" },
         });
         expect(deletingOp).toMatchObject({ id: "id" in result && result.id });
-        expect(
-          yield* second.client.deleteMachine({ id: dev, requestId })
-        ).toStrictEqual(result);
+        expect(yield* second.client.deleteMachine(erase)).toStrictEqual(result);
 
         expect(fake.calls).toStrictEqual([`delete ${dev}`]);
         expect(fake.machines.size).toBe(0);
       })
   );
 
-  it.effect("a control plane killed mid-start finishes the start", () =>
+  it.effect(
+    "after a restart, two lost stop replies resolve to a refusal and an accepted operation",
+    () =>
+      Effect.gen(function* () {
+        const { first, client, restart } = yield* killedPlane();
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        const { holdId } = yield* client.holdMachine({ id });
+
+        const transport = yield* HttpClient.HttpClient.pipe(
+          Effect.provide(http)
+        );
+
+        const cut = yield* Client.make({
+          url: first.url,
+          token: callerToken,
+        }).pipe(
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.tap(transport, ({ request: sent }) =>
+              Effect.fail(
+                new HttpClientError.HttpClientError({
+                  reason: new HttpClientError.TransportError({ request: sent }),
+                })
+              )
+            )
+          )
+        );
+
+        const refused = { id, requestId: "pause" };
+        const accepted = { id, requestId: "forced", force: true };
+
+        for (const input of [refused, accepted]) {
+          const lost = yield* Effect.flip(cut.stopMachine(input));
+          expect(lost).toMatchObject({
+            id,
+            requestId: input.requestId,
+            _tag: "Unavailable",
+            action: "stopMachine",
+            readOnly: false,
+          });
+          expect(lost.operationId).toBeUndefined();
+        }
+
+        const { client: back } = yield* restart;
+
+        const lookup = yield* back.lookupRequest({
+          requestId: accepted.requestId,
+        });
+
+        if (!("id" in lookup)) {
+          return yield* Effect.die("no accepted operation");
+        }
+
+        const completed = yield* back.followOperation({ id: lookup.id });
+        expect(completed).toMatchObject({
+          command: "stop",
+          machine: { state: "stopped" },
+        });
+        yield* back.startMachine({ id });
+        const { requestId } = refused;
+        expect(
+          yield* Effect.flip(back.stopMachine({ ...refused, force: true }))
+        ).toMatchObject({ _tag: "Conflict" });
+        expect(
+          yield* Effect.flip(back.saveHooks({ name: "new", requestId }))
+        ).toMatchObject({ _tag: "Conflict" });
+
+        const held = yield* Effect.flip(
+          back.stopMachine({ ...refused, force: false })
+        );
+
+        expect(held).toMatchObject({
+          ...refused,
+          _tag: "Held",
+          action: "stopMachine",
+          next: "releaseOrForce",
+        });
+        expect(held.operationId).toBeUndefined();
+        expect(held.message).not.toContain(holdId);
+        expect(yield* back.lookupRequest({ requestId })).toStrictEqual({
+          refused: held,
+        });
+        expect((yield* back.getMachine({ id })).state).toBe("running");
+      })
+  );
+
+  it.effect("restart keeps the accepted start and the refused stop", () =>
     Effect.gen(function* () {
       const { client, asking, fake, restart } = yield* killedPlane();
 
@@ -485,14 +584,23 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
       const booting = fake.holdNext("admit");
 
-      yield* asking.startMachine({ id: dev });
+      const op = yield* asking.startMachine({ id: dev });
       yield* booting.entered;
+      const stop = { id: dev, requestId: "rival" };
+      const busy = yield* Effect.flip(asking.stopMachine(stop));
+      expect(busy).toMatchObject({ _tag: "Busy", operationId: op.id });
 
       const second = yield* restart;
 
       yield* booting.release;
       yield* second.rests(dev);
 
+      expect(yield* Effect.flip(second.client.stopMachine(stop))).toStrictEqual(
+        busy
+      );
+      expect(
+        yield* second.client.lookupRequest({ requestId: stop.requestId })
+      ).toStrictEqual({ refused: busy });
       expect(at(yield* second.client.getMachine({ id: dev }))).toStrictEqual([
         "running",
         "running",

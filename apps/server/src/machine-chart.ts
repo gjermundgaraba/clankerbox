@@ -132,7 +132,9 @@ const reservation = (context: Facts, outcome: Outcome) => {
     );
   }
 
-  return outcome.sizes === undefined ? context.reservedMiB : undefined;
+  return outcome.sizes === undefined || context.reservedMiB === undefined
+    ? context.reservedMiB
+    : outcome.sizes.memoryMiB;
 };
 
 const told = (context: Facts, { outcome }: On<"reported">["event"]) => ({
@@ -259,7 +261,9 @@ const readFrom =
 
     if (desired === "stopped") {
       if (seen === "stopped") {
-        return { target: "#machine.made.settled" } as const;
+        return from === "settled"
+          ? undefined
+          : ({ target: "#machine.made.settled" } as const);
       }
 
       return {
@@ -302,7 +306,9 @@ const readFrom =
       } as const;
     }
 
-    return { target: "#machine.made.settled" } as const;
+    return from === "settled"
+      ? undefined
+      : ({ target: "#machine.made.settled" } as const);
   };
 
 export const machine = setup({

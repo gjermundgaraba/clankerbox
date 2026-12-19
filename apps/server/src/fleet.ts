@@ -96,8 +96,7 @@ export const recheckHosts = (
     )
   );
 
-export interface Swept {
-  readonly host: string;
+export interface Swept extends Pick<MachineRow, "instance" | "revision"> {
   readonly info: Fresh;
   readonly seen: MachineState | undefined;
 }
@@ -121,11 +120,17 @@ export const sweep = (
           ({ state }) => machineChart.stageOf(state) !== "made"
         );
 
-        yield* Effect.forEach(
-          unmade,
-          (found) => each(found, { host, info, seen: undefined }),
-          { discard: true }
-        );
+        const deliver = (found: MachineRow, seen?: MachineState) =>
+          each(found, {
+            instance: found.instance,
+            revision: found.revision,
+            info,
+            seen,
+          });
+
+        yield* Effect.forEach(unmade, (found) => deliver(found), {
+          discard: true,
+        });
 
         const read = yield* readStates(hosts, made);
 
@@ -134,9 +139,7 @@ export const sweep = (
           (found) => {
             const seen = read.get(found.name);
 
-            return seen === undefined
-              ? Effect.void
-              : each(found, { host, info, seen });
+            return seen === undefined ? Effect.void : deliver(found, seen);
           },
           { discard: true }
         );
