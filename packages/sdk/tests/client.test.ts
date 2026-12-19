@@ -11,6 +11,7 @@ import {
   Conflict,
   HoldLost,
   Internal,
+  NotFound,
   readTimeout,
   replyTimeout,
   retryable,
@@ -899,7 +900,12 @@ describe("client", () => {
           const failed = {
             ...saved,
             status: "failed",
-            error: new Internal({ message: "failed to prepare" }),
+            error: new Internal({
+              message: "failed to prepare",
+              action: "prepare",
+              operationId: "host-step",
+              requestId: "host-request",
+            }),
           } as const;
 
           const replay = server({ savedCreate: failed });
@@ -1132,6 +1138,35 @@ describe("client", () => {
             "absent",
             { status: "succeeded" },
           ]);
+        })
+    );
+
+    it.effect(
+      "a missing operation read after acceptance cannot answer absent or report a failed delete",
+      () =>
+        Effect.gen(function* () {
+          const stub = server({
+            machines: [machine("dev")],
+            refuse: {
+              getOperation: new NotFound({ message: "operation not found" }),
+            },
+          });
+
+          const error = yield* withClient(stub, (client) =>
+            Effect.flip(
+              client.deleteMachine({ id: "dev", requestId: "remove" })
+            )
+          );
+
+          expect(error).toMatchObject({
+            _tag: "Unavailable",
+            action: "deleteMachine",
+            requestId: "remove",
+            operationId: "command-1",
+            readOnly: false,
+            id: "dev",
+          });
+          expect(error.message).toContain("follow operation command-1");
         })
     );
 

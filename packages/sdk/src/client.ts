@@ -150,7 +150,10 @@ export interface Options {
   readonly timeout?: Duration.Duration | undefined;
   /** Base time to wait for a reply, `replyTimeout` by default, before adding a read hold. */
   readonly replyTimeout?: Duration.Duration | undefined;
-  /** Answer a mutation as soon as the server has recorded it, instead of waiting for its rest. */
+  /**
+   * Return after admission. A resize or held stop may still need a host check
+   * before the server can accept or refuse it.
+   */
   readonly noWait?: boolean | undefined;
 }
 
@@ -179,9 +182,19 @@ type Payload<N extends ServerAction> = N extends Submissions | "saveHooks"
 /**
  * To recover a lost reply with lookupRequest, pass a saved newRequestId() as requestId
  * on a build, lifecycle change or hook save. Otherwise the SDK generates one and reports
- * it on a lost reply. Only renewal of a live hold retries automatically.
- * Unless noWait, a build or lifecycle change waits on its own operation, not the
- * resource's current state. A failed operation fails the wait with its error.
+ * it on a lost reply. Recover by reading, not resending: even a missing receipt
+ * doesn't rule out later delivery. Only renewal of a live hold retries automatically.
+ *
+ * Unless noWait, a build or lifecycle change waits on its own operation. A failed
+ * operation fails the wait with its error and operationId. If the wait ends early,
+ * follow that operationId. A Busy refusal names the blocking operation instead.
+ * A recorded refusal (`refused` in lookupRequest) queues nothing. Use a fresh ID
+ * after resolving it. Receipts expire seven days after refusal or completion.
+ *
+ * Force on stop, resize or delete overrides holds only. An accepted disruptive
+ * change revokes all holds even if it later fails. A no-op keeps them.
+ * Forced deletion destroys the working disk even if someone is using it.
+ *
  * Project startup failure is a successful operation with `machine.startup._tag` of `notReady`.
  */
 export type Interface = {
@@ -262,14 +275,13 @@ type Methods = {
   ) => Effect.Effect<Success<N>, Declared<N> | Undeclared>;
 };
 
-interface CallContext {
+type CallContext = {
   readonly url: string;
   readonly timeout: Duration.Duration;
   readonly timedOut: string;
   readonly readOnly: boolean;
   readonly what: string;
-  readonly check: string;
-}
+} & ({ readonly requestId: string } | { readonly check: string });
 
 const causeDetail = (error: HttpClientError.HttpClientError): string =>
   error.cause instanceof Error ? error.cause.message : error.message;
@@ -288,16 +300,24 @@ const checkResource = (action: ServerAction, subject: string | undefined) => {
     : `read ${subject} to see`;
 };
 
-const unanswered = (context: CallContext, detail: string): Unavailable =>
-  context.readOnly
-    ? new Unavailable({
-        message: `the control plane (${context.url}) didn't answer ${context.what}: ${detail}`,
-        readOnly: true,
-      })
-    : new Unavailable({
-        message: `no reply from the control plane to ${context.what} (${detail}); the action may have run: ${context.check}`,
-        readOnly: false,
-      });
+const unanswered = (context: CallContext, detail: string): Unavailable => {
+  if (context.readOnly) {
+    return new Unavailable({
+      message: `the control plane (${context.url}) didn't answer ${context.what}: ${detail}`,
+      readOnly: true,
+    });
+  }
+
+  const check =
+    "requestId" in context
+      ? `look up request ${context.requestId}`
+      : context.check;
+
+  return new Unavailable({
+    message: `no usable reply from the control plane to ${context.what} (${detail}); the action may have run: ${check}`,
+    readOnly: false,
+  });
+};
 
 const unexpected = (
   context: CallContext,
@@ -320,7 +340,10 @@ const fromHttp = (
 ): Unavailable | Internal => {
   const status = failure.response?.status;
 
-  if (status !== undefined && cutByStopOrProxy.has(status)) {
+  if (
+    status !== undefined &&
+    ("requestId" in context || cutByStopOrProxy.has(status))
+  ) {
     return unanswered(context, `HTTP ${status}`);
   }
 
@@ -350,10 +373,10 @@ const fromUndeclared = (
       new Invalid({
         message: `${context.what}: the request doesn't match the action's input: ${message}`,
       }),
-    SchemaError: ({ message }) =>
-      new Internal({
-        message: `the control plane's reply didn't decode: ${message}`,
-      }),
+    SchemaError: () =>
+      "check" in context
+        ? new Internal({ message: "the control plane's reply didn't decode" })
+        : unanswered(context, "unreadable reply"),
     Unauthenticated: ({ message }) =>
       new Invalid({
         message: `the control plane refused this caller: ${message}; use a caller token from clankerbox-server token add for this control plane`,
@@ -381,21 +404,17 @@ const outageRetry = Duration.millis(250);
 /** How long a wait rides out a control plane that doesn't answer before it ends `Unavailable`. */
 export const outageLimit = Duration.minutes(2);
 
-const waitEnded = (
-  action: ServerAction,
-  subject: string,
-  why: string
-): Unavailable =>
-  actions[action].readOnly
+const waitEnded = (operationId: string | undefined, why: string): Unavailable =>
+  operationId === undefined
     ? new Unavailable({ message: why, readOnly: true })
     : new Unavailable({
-        message: `${why}; the request is saved, and acts on the server: read ${subject} to see`,
+        message: `accepted: ${why}; the request is saved; follow operation ${operationId}`,
         readOnly: false,
       });
 
-const finished = (
-  row: OperationResult
-): Option.Option<Effect.Effect<OperationResult, ClankerboxError>> => {
+const finished = <A extends OperationResult>(
+  row: A
+): Option.Option<Effect.Effect<A, ClankerboxError>> => {
   if (row.status === "building" || row.status === "pending") {
     return Option.none();
   }
@@ -435,7 +454,7 @@ const timeLeft = (deadline: Deadline | undefined) =>
 
 const bounded = <A, E>(
   wait: Effect.Effect<A, E>,
-  action: ServerAction,
+  operationId: string | undefined,
   subject: string,
   deadline: Deadline | undefined
 ): Effect.Effect<A, E | Unavailable> =>
@@ -447,22 +466,20 @@ const bounded = <A, E>(
           orElse: () =>
             Effect.fail(
               waitEnded(
-                action,
-                subject,
+                operationId,
                 `${subject} didn't rest within ${Duration.format(budget.timeout)}`
               )
             ),
         })
   );
 
-const rested = (
-  read: Effect.Effect<OperationResult, ClankerboxError>,
-  action: ServerAction,
+const rested = <A extends OperationResult>(
+  read: Effect.Effect<A, ClankerboxError>,
   subject: string,
   deadline: Deadline | undefined,
-  recorded?: OperationResult
+  recorded?: A
 ) => {
-  const looked: Effect.Effect<OperationResult, ClankerboxError> = read.pipe(
+  const looked: Effect.Effect<A, ClankerboxError> = read.pipe(
     Effect.retry({
       while: ({ _tag }) => _tag === "Unavailable",
       schedule: Schedule.spaced(outageRetry).pipe(
@@ -471,19 +488,17 @@ const rested = (
         )
       ),
     }),
-    Effect.catchTag("Unavailable", ({ message }) =>
-      Effect.fail(waitEnded(action, subject, message))
+    Effect.mapError((error) =>
+      recorded === undefined ? error : waitEnded(recorded.id, error.message)
     ),
     Effect.flatMap((value) => Option.getOrElse(finished(value), () => looked))
   );
 
-  const wait = bounded(looked, action, subject, deadline);
+  const wait = bounded(looked, recorded?.id, subject, deadline);
 
-  return (
-    recorded === undefined
-      ? wait
-      : Option.getOrElse(finished(recorded), () => wait)
-  ).pipe(Effect.mapError((error) => located(error, { action, id: subject })));
+  return recorded === undefined
+    ? wait
+    : Option.getOrElse(finished(recorded), () => wait);
 };
 
 /** Connect over HTTPS, or to a local socket with the Node transport. */
@@ -517,10 +532,9 @@ export const make = (
             : `timed out after ${Duration.format(timeout)}`,
           readOnly: actions[name].readOnly,
           what: subject === undefined ? name : `${name} ${subject}`,
-          check:
-            "requestId" in input
-              ? `look up request ${input.requestId}`
-              : checkResource(name, subject),
+          ...(!actions[name].readOnly && "requestId" in input
+            ? { requestId: input.requestId }
+            : { check: checkResource(name, subject) }),
         });
       });
 
@@ -555,13 +569,19 @@ export const make = (
       (...args: Args): Effect.Effect<A, E> =>
         Effect.flatMap(started, (deadline) => mutation(deadline)(...args));
 
-    const follow = (
-      target: OperationResult | { readonly id: string },
-      action: Submissions | "getOperation",
-      deadline: Deadline | undefined
+    const follow = <N extends Submissions | "getOperation">(
+      action: N,
+      id: string,
+      deadline: Deadline | undefined,
+      recorded?: Success<N>
     ) => {
-      const { id } = target;
-      const subject = "machine" in target ? target.machine.id : id;
+      const subject =
+        recorded !== undefined && "machine" in recorded
+          ? recorded.machine.id
+          : id;
+
+      const matches = (row: OperationResult): row is Success<N> =>
+        row.id === id && Schema.is(actions[action].success)(row);
 
       return rested(
         call(
@@ -570,6 +590,10 @@ export const make = (
           id,
           { timeout: Duration.sum(longestHold, reply) }
         ).pipe(
+          Effect.filterOrFail(
+            matches,
+            () => new Internal({ message: "unexpected operation reply" })
+          ),
           Effect.filterOrFail(
             (row) =>
               row.status !== "pending" || row.machine.phase !== "waiting",
@@ -580,13 +604,14 @@ export const make = (
               })
           )
         ),
-        action,
         subject,
         deadline,
-        "status" in target ? target : undefined
+        recorded
       ).pipe(
         Effect.mapError((error) =>
           located(error, {
+            action,
+            id: subject,
             operationId: id,
             made: action === "createMachine" ? subject : undefined,
           })
@@ -600,9 +625,6 @@ export const make = (
     ) => {
       const validate = strictInput<Input<N>>(actions[action]);
 
-      const matches = (op: OperationResult): op is Success<N> =>
-        Schema.is(actions[action].success)(op);
-
       return bounding(
         (deadline) => (input: Payload<N>) =>
           Effect.flatMap(validate(identified(input)), (checked) => {
@@ -612,14 +634,7 @@ export const make = (
             return send(action, checked, subject, { deadline }).pipe(
               Effect.filterOrElse(
                 () => skipWait,
-                (recorded) =>
-                  follow(recorded, action, deadline).pipe(
-                    Effect.filterOrFail(
-                      matches,
-                      () =>
-                        new Internal({ message: "Unexpected operation type" })
-                    )
-                  )
+                (recorded) => follow(action, recorded.id, deadline, recorded)
               ),
               Effect.mapError((error) =>
                 located(error, { requestId: checked.requestId })
@@ -683,7 +698,7 @@ export const make = (
       followOperation: bounding(
         (deadline) =>
           ({ id }) =>
-            follow({ id }, "getOperation", deadline)
+            follow("getOperation", id, deadline)
       ),
       createMachine: submission("createMachine"),
       startMachine: submission("startMachine"),

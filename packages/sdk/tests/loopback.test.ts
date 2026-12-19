@@ -123,26 +123,6 @@ describe("loopback", () => {
   );
 
   it.effect(
-    "a reply that parses but isn't the action's success is Internal",
-    () =>
-      Effect.gen(function* () {
-        const url = yield* answering((response) => {
-          response.writeHead(200, { "content-type": "application/json" });
-          response.end('{"id":"dev"}');
-        });
-
-        const error = yield* calling(url, (client) =>
-          Effect.flip(client.startMachine({ id: "dev" }))
-        );
-
-        expect(error._tag).toBe("Internal");
-        expect(error.message).toContain(
-          "the control plane's reply didn't decode"
-        );
-      })
-  );
-
-  it.effect(
     "a connection closed with no reply, as a stopping control plane closes one whose request came too late, is Unavailable through the Node transport: a read retryable, a mutation maybe run",
     () =>
       Effect.gen(function* () {
@@ -165,52 +145,61 @@ describe("loopback", () => {
           readOnly: false,
         });
         expect(mutation.message).toMatch(
-          /^no reply from the control plane to startMachine dev \(.+\); the action may have run: look up request [a-z0-9-]+$/u
+          /^no usable reply from the control plane to startMachine dev \(.+\); the action may have run: look up request [a-z0-9-]+$/u
         );
       }).pipe(Effect.scoped)
   );
 
   it.effect(
-    "a proxy's page at a status the action declares is Internal, or at 503 a control plane that didn't answer, through the Node transport",
+    "an unreadable success or refusal leaves the mutation uncertain: look up its request ID, never repeat it",
     () =>
       Effect.gen(function* () {
-        for (const status of [400, 404, 500, 503] as const) {
+        for (const [status, body] of [
+          [200, '{"id":"dev","status":"private-value"}'],
+          [200, '{"id":"dev",'],
+          [409, '{"_tag":"Held","message":"private-value"}'],
+          [400, "<html>400</html>"],
+          [404, "<html>404</html>"],
+          [500, "<html>500</html>"],
+          [503, "<html>503</html>"],
+        ] as const) {
+          let calls = 0;
+
           const url = yield* answering((response) => {
-            response.writeHead(status, { "content-type": "text/html" });
-            response.end(`<html><body>${status}</body></html>`);
+            calls += 1;
+            response.writeHead(status, {
+              "content-type": body.startsWith("<")
+                ? "text/html"
+                : "application/json",
+            });
+            response.end(body);
           });
 
           const error = yield* calling(url, (client) =>
-            Effect.flip(client.stopMachine({ id: "dev" }))
+            Effect.flip(
+              client.deleteMachine({
+                id: "dev",
+                requestId: "remove",
+                force: true,
+              })
+            )
           );
 
-          expect(error, `${status}`).toMatchObject(
-            status === 503
-              ? { _tag: "Unavailable", readOnly: false }
-              : { _tag: "Internal" }
+          expect(calls).toBe(1);
+          expect(error, body).toMatchObject({
+            _tag: "Unavailable",
+            action: "deleteMachine",
+            requestId: "remove",
+            id: "dev",
+            readOnly: false,
+          });
+          expect(error.operationId).toBeUndefined();
+          expect(error.message).toContain(
+            "may have run: look up request remove"
           );
-          expect(error.message, `${status}`).toBe(
-            status === 503
-              ? `no reply from the control plane to stopMachine dev (HTTP 503); the action may have run: look up request ${error.requestId}`
-              : `the control plane answered stopMachine dev unexpectedly: StatusCode error (${status} POST ${url}/api/stopMachine)`
-          );
+          expect(error.message).not.toContain("private-value");
         }
       }).pipe(Effect.scoped)
-  );
-
-  it.effect("a reply that arrives whole and doesn't parse is Internal", () =>
-    Effect.gen(function* () {
-      const url = yield* answering((response) => {
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end('{"id":"dev",');
-      });
-
-      const error = yield* calling(url, (client) =>
-        Effect.flip(client.startMachine({ id: "dev" }))
-      );
-
-      expect(error._tag).toBe("Internal");
-    })
   );
 
   it.effect(

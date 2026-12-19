@@ -285,7 +285,8 @@ export class Capacity extends Schema.TaggedError<
  * No usable reply, or a wait that ended with the request saved. Retry only if
  * `readOnly`: the control plane may have recorded a mutation or the host may have
  * updated a guest. A refusal before sending or recording anything (`Action.Unavailable`)
- * is safe to retry.
+ * is safe to retry. After a mutation, follow `operationId` if present. Otherwise
+ * look up `requestId`: a missing receipt doesn't rule out later delivery.
  */
 export class Unavailable extends Schema.TaggedError<
   Unavailable,
@@ -370,12 +371,15 @@ const encodeError = Schema.encodeSync(ClankerboxError);
 
 const decodeError = Schema.decodeSync(ClankerboxError);
 
-/** `error` with what `at` names that it doesn't name itself. */
+/** Apply the caller's context, preserving the resource ID the error is about. */
 export function located<E extends ClankerboxError>(error: E, at: Where): E;
 export function located(error: ClankerboxError, at: Where): ClankerboxError {
   return decodeError({
-    ...Record.filter<string, string | undefined>(at, Predicate.isNotUndefined),
     ...encodeError(error),
+    ...Record.filter<string, string | undefined>(
+      { ...at, id: error.id ?? at.id },
+      Predicate.isNotUndefined
+    ),
   });
 }
 
