@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import {
+  Context,
   Deferred,
   Duration,
   Effect,
@@ -9,6 +10,7 @@ import {
   PubSub,
   References,
 } from "effect";
+import { HttpServerRequest } from "effect/http";
 import { TestClock } from "effect/testing";
 
 import { driver } from "../src/driver.ts";
@@ -329,10 +331,17 @@ describe("a loop", () => {
         const lines: Array<{
           readonly annotations: ReadonlyArray<readonly [string, unknown]>;
           readonly spans: readonly string[];
+          readonly hasRequest: boolean;
         }> = [];
 
         const heard = Logger.make(({ fiber }) => {
           lines.push({
+            hasRequest: Option.isSome(
+              Context.getOption(
+                fiber.context,
+                HttpServerRequest.HttpServerRequest
+              )
+            ),
             annotations: Object.entries(
               fiber.getRef(References.CurrentLogAnnotations)
             ),
@@ -342,7 +351,9 @@ describe("a loop", () => {
           });
         });
 
-        const { held, hooks, drive } = yield* harness({ state: "following" });
+        const { held, hooks, drive } = yield* harness({
+          state: "following",
+        }).pipe(Effect.provide(Logger.layer([heard])));
 
         hooks.following = () =>
           Effect.andThen(
@@ -353,9 +364,12 @@ describe("a loop", () => {
           );
 
         yield* drive("dev").pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(new Request("http://localhost/"))
+          ),
           Effect.annotateLogs({ "action.name": "createMachine" }),
-          Effect.withLogSpan("http.span"),
-          Effect.provide(Logger.layer([heard]))
+          Effect.withLogSpan("http.span")
         );
         yield* settled;
 
@@ -367,6 +381,7 @@ describe("a loop", () => {
               ["step", "stop"],
             ],
             spans: [],
+            hasRequest: false,
           },
         ]);
       })
@@ -471,11 +486,13 @@ describe("a loop", () => {
 
   it.effect("survives a failed turn, and takes the next at the recheck", () =>
     Effect.gen(function* () {
-      const { counts, hooks, drive } = yield* harness({ state: "reading" });
+      const { counts, hooks, drive } = yield* silently(
+        harness({ state: "reading" })
+      );
 
       hooks.looking = () => Effect.fail(new Internal({ message: "disk full" }));
 
-      yield* silently(drive("dev"));
+      yield* drive("dev");
       yield* settled;
 
       expect(counts.looks).toBe(1);
@@ -489,11 +506,13 @@ describe("a loop", () => {
 
   it.effect("survives a turn that dies, as a chart that throws", () =>
     Effect.gen(function* () {
-      const { counts, hooks, drive } = yield* harness({ state: "reading" });
+      const { counts, hooks, drive } = yield* silently(
+        harness({ state: "reading" })
+      );
 
       hooks.looking = () => Effect.die(new Error("no such leaf"));
 
-      yield* silently(drive("dev"));
+      yield* drive("dev");
       yield* settled;
       yield* TestClock.adjust(recheck);
       yield* settled;
@@ -675,11 +694,13 @@ describe("following a step", () => {
     "a row at a step with no operation fails its turn, and waits for the recheck",
     () =>
       Effect.gen(function* () {
-        const { counts, hooks, drive } = yield* harness({ state: "following" });
+        const { counts, hooks, drive } = yield* silently(
+          harness({ state: "following" })
+        );
 
         hooks.noOperation = true;
 
-        yield* silently(drive("dev"));
+        yield* drive("dev");
         yield* settled;
 
         expect([counts.reads, counts.polls]).toStrictEqual([1, 0]);
