@@ -3,7 +3,7 @@ import type { InferEvents } from "xstate";
 
 import { chartOf, deletingRegion, undoingRegion } from "./chart.ts";
 import type { LeafMeta, LeafOf, Read, Stated } from "./chart.ts";
-import type { CopyFacts, Lease, OperationOn, ShownPhase } from "./store.ts";
+import type { CopyFacts, ShownPhase } from "./store.ts";
 
 type HostError = NonNullable<CopyFacts["error"]>;
 
@@ -156,19 +156,6 @@ export type Leaf = LeafOf<typeof copy>;
 
 export type CopyRow = Stated<CopyFacts, Leaf>;
 
-const leasesOf = (
-  row: CopyRow,
-  kind: OperationOn<"copy">["kind"]
-): readonly Lease[] => {
-  const self: Lease = { resource: "copy", name: row.name, mode: "own" };
-
-  if (kind === "publish") {
-    return [{ resource: "machine", name: row.machine, mode: "share" }, self];
-  }
-
-  return [self];
-};
-
 export const copyChart = chartOf(
   copy,
   "copy",
@@ -179,6 +166,5 @@ export const copyChart = chartOf(
     name: row.name,
     host: executor ?? row.host,
     boot,
-    leases: leasesOf(row, kind),
   })
 );

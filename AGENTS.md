@@ -113,6 +113,8 @@ Each rule below came from review findings that repeated across PRs. Add a row wh
 | A preview stays read-only even with live tests enabled or a release tag selected. | `.github/boat-inventory.ts` and `.github/test-npm.sh` exercise the conflicting inputs offline. |
 | A missing Tart VM or a successful delete is not proof that its disk is gone. | `apps/host/tests/platform/tart/{tart,archives}.test.ts` check the instance directory. |
 | A loop or host step that outlives a request must not inherit its context. Clearing log fields still retains the request body. | `apps/server/tests/driver.test.ts` and `apps/host/tests/composition/routes.test.ts` check the running fiber. |
+| Listing snapshots must not read each disk again. | `apps/server/tests/snapshots.test.ts` checks which rows SQLite returns when listing. |
+| Refresh only the machines a list observed. | `apps/server/tests/machines.test.ts` counts the unrelated rows SQLite returns to a filtered list. |
 
 ## Boundaries
 
@@ -228,9 +230,10 @@ Layers are chosen only at an entry: each app's `main.ts` and the SDK's
   (`platform/boat/tombstones.ts`). Nothing else deletes for want of a claim, so a
   wiped or second store deletes nothing of another store's. The README's
   Leftovers at a provider says what that leaves.
-- **Leases are rows.** They are the `operations` table, taken in the write that
-  begins the operation, and a lease that refuses leaves that write undone. They
-  survive a restart, as the steps they guard do.
+- **Leases are rows.** Each operation owns its subject. A publish also shares
+  the builder named by its copy, even while the copy drains. Check both in the
+  write that begins the operation, so refusal writes nothing and a restart
+  retains every lease.
 - **A cut command is ended in its guest.** A session can disappear with the
   host, so the guest supervises ordinary commands. Build scripts and hooks belong to
   the host, which can still ask the verified guest to end them over a separate

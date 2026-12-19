@@ -1,4 +1,5 @@
 import path from "node:path";
+import { StatementSync } from "node:sqlite";
 
 import type { MachineState } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -17,7 +18,7 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Duration, Effect, Exit, Fiber, Option, Result } from "effect";
-import { expect } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 
 import { standard, doubled } from "./resources.ts";
 import {
@@ -1606,9 +1607,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* client.getMachine({ id: plain })).not.toHaveProperty(
           "labels"
         );
-        expect(
-          idsOf(yield* client.listMachines({ labels: { app: "web" } }))
-        ).toStrictEqual([dev]);
+        {
+          using reads = vi.spyOn(StatementSync.prototype, "all");
+          expect(
+            idsOf(yield* client.listMachines({ labels: { app: "web" } }))
+          ).toStrictEqual([dev]);
+
+          const rows = reads.mock.results.flatMap((result) =>
+            result.type === "return" ? result.value : []
+          );
+
+          expect(
+            rows.filter((row) => row["name"] === plain).length
+          ).toBeLessThanOrEqual(1);
+        }
+
         expect(
           idsOf(
             yield* client.listMachines({ labels: { env: "ci", app: "web" } })

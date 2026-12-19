@@ -9,7 +9,7 @@ import { notFound, readUntil } from "./store.ts";
 import type {
   Advanced,
   Interface as Store,
-  Lease,
+  Subject,
   Operation,
   OperationOn,
   Watched,
@@ -23,7 +23,7 @@ type Turned = "again" | "rest" | "retry" | "over";
 
 export interface Resource<
   R extends { readonly state: string },
-  K extends Lease["resource"],
+  K extends Subject,
 > {
   readonly chart: {
     readonly resource: K;
@@ -46,10 +46,7 @@ export interface Resource<
   ) => Effect.Effect<void, Internal>;
 }
 
-const ended = <
-  R extends { readonly state: string },
-  K extends Lease["resource"],
->(
+const ended = <R extends { readonly state: string }, K extends Subject>(
   resource: Resource<R, K>,
   by: Operation
 ) =>
@@ -63,10 +60,7 @@ const ended = <
     )
   );
 
-const looked = <
-  R extends { readonly state: string },
-  K extends Lease["resource"],
->(
+const looked = <R extends { readonly state: string }, K extends Subject>(
   resource: Resource<R, K>,
   found: R,
   latch: Latch.Latch,
@@ -96,10 +90,7 @@ const looked = <
     )
   );
 
-const polledFor = <
-  R extends { readonly state: string },
-  K extends Lease["resource"],
->(
+const polledFor = <R extends { readonly state: string }, K extends Subject>(
   resource: Resource<R, K>,
   found: R,
   op: OperationOn<K>,
@@ -137,10 +128,7 @@ const polledFor = <
     }
   }).pipe(Effect.annotateLogs({ operation: op.id, step: op.kind }));
 
-const followed = <
-  R extends { readonly state: string },
-  K extends Lease["resource"],
->(
+const followed = <R extends { readonly state: string }, K extends Subject>(
   resource: Resource<R, K>,
   name: string,
   found: R,
@@ -158,10 +146,7 @@ const followed = <
     yield* polledFor(resource, found, op, latch);
   });
 
-const turn = <
-  R extends { readonly state: string },
-  K extends Lease["resource"],
->(
+const turn = <R extends { readonly state: string }, K extends Subject>(
   resource: Resource<R, K>,
   name: string,
   latch: Latch.Latch,
@@ -203,7 +188,7 @@ const turn = <
 
 export const recording =
   <R, E>(
-    resource: Lease["resource"],
+    resource: Subject,
     applying: (name: string, event: E) => Effect.Effect<Advanced<R>, Internal>,
     drive: Driven["drive"]
   ) =>
@@ -255,10 +240,7 @@ interface Loop {
   pendingSweep: number;
 }
 
-export const driver = <
-  R extends { readonly state: string },
-  K extends Lease["resource"],
->(
+export const driver = <R extends { readonly state: string }, K extends Subject>(
   recheck: Duration.Duration,
   resource: Resource<R, K>,
   swept = false

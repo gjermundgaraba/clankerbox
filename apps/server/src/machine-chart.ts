@@ -560,7 +560,6 @@ export const machineChart = chartOf(
       name: row.name,
       host: row.host,
       boot,
-      leases: [{ resource: "machine", name: row.name, mode: "own" }],
     } as const;
 
     if (kind !== "resize") {
