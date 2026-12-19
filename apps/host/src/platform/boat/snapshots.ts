@@ -29,6 +29,24 @@ export const snapshots = (
 ) => {
   const read = (name: string) => api.saved(name).pipe(Effect.mapError(failed));
 
+  const track = (name: string, source: string, known: string | null) => {
+    let pinned = known;
+
+    return Effect.fnUntraced(function* (found: SavedSnapshot | undefined) {
+      if (
+        found?.name !== name ||
+        found.sourceSandboxId !== source ||
+        found.snapshotId === undefined ||
+        found.snapshotId === pinned
+      ) {
+        return;
+      }
+
+      yield* record(name, found.snapshotId, null);
+      pinned = found.snapshotId;
+    });
+  };
+
   const copySource = Effect.fn("Boat.copySource")(function* (copy: Sized) {
     const name = destination(copy);
     const held = yield* reservation(name);
@@ -97,21 +115,7 @@ export const snapshots = (
     }
 
     yield* reserve(name, machine.handle);
-    let pinned: string | undefined;
-
-    const pin = Effect.fnUntraced(function* (found: SavedSnapshot | undefined) {
-      if (
-        found?.name !== name ||
-        found.sourceSandboxId !== machine.handle ||
-        found.snapshotId === undefined ||
-        pinned === found.snapshotId
-      ) {
-        return;
-      }
-
-      yield* record(name, found.snapshotId, "pending");
-      pinned = found.snapshotId;
-    });
+    const pin = track(name, machine.handle, null);
 
     yield* api.save(machine.handle, name).pipe(
       Effect.tapError(() => forget(name)),
@@ -121,11 +125,7 @@ export const snapshots = (
     );
 
     const found = yield* untilRest(
-      read(name).pipe(
-        Effect.tap((current) =>
-          current?.status === "saving" ? pin(current) : Effect.void
-        )
-      ),
+      read(name).pipe(Effect.tap(pin)),
       (snapshot) => snapshot?.status !== "saving",
       Duration.millis(500)
     ).pipe(timeoutFail(savingWithin, failed));
@@ -162,7 +162,15 @@ export const snapshots = (
       return;
     }
 
-    const found = yield* read(name);
+    const inspect = read(name).pipe(
+      Effect.tap(
+        copy.unconfirmed === true
+          ? track(name, held.source, held.snapshotId)
+          : () => Effect.void
+      )
+    );
+
+    const found = yield* inspect;
 
     if (found === undefined) {
       if (held.phase === "pending") {
@@ -179,17 +187,13 @@ export const snapshots = (
       }
 
       if (found.status !== "ready" && found.status !== "failed") {
-        if (held.snapshotId === null && found.snapshotId !== undefined) {
-          yield* record(name, found.snapshotId, "pending");
-        }
-
         return yield* pending();
       }
 
       yield* record(name, found.snapshotId ?? null, "deleting");
       yield* api.unsave(name).pipe(Effect.mapError(failed));
 
-      if ((yield* read(name)) !== undefined) {
+      if ((yield* inspect) !== undefined) {
         return yield* pending();
       }
     }

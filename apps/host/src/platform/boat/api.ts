@@ -156,7 +156,11 @@ export type SshKey = typeof SshKey.Type;
 const SavedSnapshot = Schema.Struct({
   snapshotId: Schema.optionalKey(Schema.NonEmptyString),
   name: Schema.String,
-  status: Schema.String,
+  status: Schema.optionalKey(
+    Schema.String.pipe(
+      Schema.catchDecoding(() => Effect.succeedSome("unknown"))
+    )
+  ),
   sourceSandboxId: Schema.optionalKey(Schema.String),
 });
 
@@ -239,6 +243,7 @@ const uncertainSave = (error: ApiError) =>
     : error._tag !== "Refused" ||
       error.status >= 500 ||
       error.status === 408 ||
+      error.status === 409 ||
       error.code === "idempotency_in_progress";
 
 export const make = (

@@ -52,8 +52,9 @@ const claims = (db: DatabaseSync) => {
   const byName = db.prepare("SELECT * FROM saves WHERE name=?");
   const reserve = db.prepare("INSERT INTO saves(name,source) VALUES (?,?)");
 
-  const record = db.prepare(`UPDATE saves SET snapshotId=$id, phase=$phase
-     WHERE name=$name AND (snapshotId IS NULL OR snapshotId=$id) AND (phase='pending' OR $phase='deleting')`);
+  const record =
+    db.prepare(`UPDATE saves SET snapshotId=$id, phase=coalesce($phase,phase)
+     WHERE name=$name AND (snapshotId IS NULL OR snapshotId=$id) AND ($phase IS NULL OR phase='pending' OR $phase='deleting')`);
 
   const forget = db.prepare("DELETE FROM saves WHERE name=?");
 
@@ -74,7 +75,7 @@ const claims = (db: DatabaseSync) => {
     record: (
       name: string,
       snapshotId: string | null,
-      phase: typeof Phase.Type
+      phase: typeof Phase.Type | null
     ) =>
       sql(`record ${name}`, () => {
         if (record.run({ id: snapshotId, phase, name }).changes === 0) {

@@ -1990,6 +1990,13 @@ describe("a reserved Boat save", () => {
                   });
                 }
 
+                if (status === 409) {
+                  return Response.json(
+                    { code: "conflict", error: { code } },
+                    { status }
+                  );
+                }
+
                 return Response.json(
                   status === 429
                     ? { code, error: "rate or save" }
@@ -2033,7 +2040,7 @@ describe("a reserved Boat save", () => {
               sent = true;
 
               return Response.json(
-                { snapshot: { ...snapshot, status: "saving" } },
+                { snapshot: { ...snapshot, status: undefined } },
                 { status: 202 }
               );
             }
@@ -2054,6 +2061,51 @@ describe("a reserved Boat save", () => {
             "Internal"
           );
           expect(asked).not.toContain(`DELETE /saved-snapshots/${name}`);
+        })
+      )
+  );
+
+  it.effect(
+    "an ID first reported after DELETE protects the replacement on retry",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const replies = [
+            undefined,
+            undefined,
+            { ...snapshot, snapshotId: undefined },
+            snapshot,
+            { ...snapshot, snapshotId: "different" },
+          ];
+
+          const { runtime, asked } = yield* scriptedBoat((route) => {
+            if (route === `GET /saved-snapshots/${name}`) {
+              const next = replies.shift();
+
+              return next === undefined
+                ? undefined
+                : Response.json({ snapshot: next });
+            }
+
+            if (route === "GET /sandboxes/bx1") {
+              return sandboxIn("archived");
+            }
+
+            return route.includes("/saved-snapshots")
+              ? Response.json({})
+              : undefined;
+          });
+
+          expect(yield* outcome(runtime.publish(bx1, copy))).toBe("Internal");
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Conflict"
+          );
+          expect(yield* outcome(runtime.deleteCopy(uncertain))).toBe(
+            "Internal"
+          );
+          expect(
+            asked.filter((route) => route.startsWith("DELETE"))
+          ).toHaveLength(1);
         })
       )
   );
