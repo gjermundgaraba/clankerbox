@@ -329,6 +329,9 @@ export interface Interface {
     Internal
   >;
   readonly machines: Effect.Effect<readonly MachineRow[], Internal>;
+  readonly machinesNamed: (
+    names: readonly string[]
+  ) => Effect.Effect<readonly MachineRow[], Internal>;
   readonly peers: (
     host: string,
     except: string

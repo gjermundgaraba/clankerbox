@@ -735,6 +735,10 @@ export const open = (
       "SELECT * FROM machines ORDER BY created_at, name"
     );
 
+    const selectMachinesNamed = yield* prepare(
+      "SELECT * FROM machines WHERE name IN (SELECT value FROM json_each(?))"
+    );
+
     const selectMachine = yield* prepare(
       "SELECT * FROM machines WHERE name = ?"
     );
@@ -1649,6 +1653,12 @@ export const open = (
       machines: sql("list machines", () =>
         selectMachines.all().map((raw) => rowOf(raw))
       ).pipe(Effect.withSpan("Store.machines")),
+      machinesNamed: (names) =>
+        sql("refresh listed machines", () =>
+          selectMachinesNamed
+            .all(JSON.stringify(names))
+            .map((raw) => rowOf(raw))
+        ),
       peers: (host, except) =>
         sql("list peers", () =>
           selectPeers.all(host, except).map((raw) => peerOf(raw))

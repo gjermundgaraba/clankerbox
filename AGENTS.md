@@ -113,6 +113,7 @@ Each rule below came from review findings that repeated across PRs. Add a row wh
 | A preview stays read-only even with live tests enabled or a release tag selected. | `.github/boat-inventory.ts` and `.github/test-npm.sh` exercise the conflicting inputs offline. |
 | A loop or host step that outlives a request must not inherit its context. Clearing log fields still retains the request body. | `apps/server/tests/driver.test.ts` and `apps/host/tests/composition/routes.test.ts` check the running fiber. |
 | Listing snapshots must not read each disk again. | `apps/server/tests/snapshots.test.ts` checks which rows SQLite returns when listing. |
+| Refresh only the machines a list observed. | `apps/server/tests/machines.test.ts` counts the unrelated rows SQLite returns to a filtered list. |
 
 ## Boundaries
 

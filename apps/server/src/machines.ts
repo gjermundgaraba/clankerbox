@@ -1159,10 +1159,18 @@ export const make = (
               owner === undefined && labelledWith(labels, filter.labels)
           );
 
+          if (rows.length === 0) {
+            return [];
+          }
+
           const states = yield* readStates(hosts, rows);
 
+          const refreshed = yield* store.machinesNamed(
+            rows.map(({ name }) => name)
+          );
+
           const current = new Map(
-            (yield* store.machines).map((latest) => [latest.name, latest])
+            refreshed.map((latest) => [latest.name, latest])
           );
 
           return rows.flatMap((found) => {
