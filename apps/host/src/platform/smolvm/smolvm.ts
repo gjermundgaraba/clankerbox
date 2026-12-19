@@ -24,6 +24,7 @@ import {
   atLeast,
   CannotStart,
   Handle,
+  inTime,
   lastLines,
   missing,
   missingCopy,
@@ -44,7 +45,11 @@ import type {
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
 import { inUse } from "../../usage.ts";
-import { ArchiveSettings, openArchives } from "../archives/archives.ts";
+import {
+  ArchiveSettings,
+  failure as transferFailure,
+  openArchives,
+} from "../archives/archives.ts";
 import type { Archives } from "../archives/archives.ts";
 import { cliIn, expect, failure, files, searchPath } from "../process.ts";
 import * as Acl from "./acl.ts";
@@ -536,7 +541,9 @@ export const make = (
       observeEach(machines, (machine) => state(machine.handle));
 
     const requireStopped = Effect.fnUntraced(function* (machine: Target) {
-      const recorded = yield* status(machine.handle);
+      const recorded = yield* status(machine.handle).pipe(
+        inTime("smolvm builder status")
+      );
 
       if (recorded === "missing") {
         return yield* missing(traits.runtime, machine);
@@ -692,7 +699,7 @@ export const make = (
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/pack_export.rs#L1714-L1807
     // The helper defaults to at most 4 GiB of RAM:
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/pack_export.rs#L476-L521
-    const packed = (machine: Target, directory: string) =>
+    const packed = <E>(machine: Target, directory: string, timedOut: () => E) =>
       Effect.gen(function* () {
         const stub = path.join(directory, packStub);
 
@@ -700,7 +707,10 @@ export const make = (
           `couldn't create ${directory}`,
           fs.makeDirectory(directory, { recursive: true, mode: 0o700 })
         );
-        yield* call(
+        const what = `smolvm pack create ${machine.handle}`;
+
+        const ran = yield* run(
+          binary,
           [
             "pack",
             "create",
@@ -710,10 +720,19 @@ export const make = (
             "-o",
             stub,
           ],
-          `pack create ${machine.handle}`
+          what,
+          {
+            // smolvm boots the export helper in its own process group; a boot binary enables its parent-death watchdog.
+            // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/agent/manager.rs#L4416-L4430
+            SMOLVM_BOOT_BINARY: path.join(settings.prefix, "smolvm-bin"),
+            SMOLVM_PACK_STAGING: directory,
+            TMPDIR: directory,
+          }
         );
+
+        yield* expect(ran, what);
         yield* removeAll(stub);
-      });
+      }).pipe(timeoutFail("1 hour", timedOut));
 
     // A create from a pack takes the sizes and network a create from an image does, the
     // pack's own sizes only its defaults:
@@ -822,7 +841,7 @@ export const make = (
         const pack = path.join(directory, packStub + packSuffix);
 
         const archive = yield* Effect.andThen(
-          packed(machine, directory),
+          packed(machine, directory, () => transferFailure("interrupted")),
           storage.publish(output, pack, progress)
         ).pipe(
           Effect.ensuring(
@@ -876,7 +895,14 @@ export const make = (
         const handle = copyName(copy);
 
         yield* requireStopped(machine);
-        yield* packed(machine, storedAt(handle)).pipe(
+        yield* packed(
+          machine,
+          storedAt(handle),
+          () =>
+            new Internal({
+              message: `smolvm pack create ${machine.handle} timed out after one hour`,
+            })
+        ).pipe(
           Effect.onError(() =>
             leftBehind(
               `remove incomplete copy ${copy.name}`,

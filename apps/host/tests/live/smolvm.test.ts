@@ -1,4 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  globSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -7,7 +13,15 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
 import type { Sizes } from "@gjermundgaraba/clankerbox-sdk";
-import { Context, Duration, Effect, Layer, Stream } from "effect";
+import {
+  Context,
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Schedule,
+  Stream,
+} from "effect";
 import { expect } from "vite-plus/test";
 
 import { hostLayer } from "../../src/composition/host.ts";
@@ -64,17 +78,58 @@ const onHost = Effect.gen(function* () {
   );
 
   return {
+    state,
     runtime: Context.get(context, Runtime),
     operations: Context.get(context, Operations),
   };
 });
+
+// https://github.com/smol-machines/smolvm/blob/v1.37.7/src/pack_export.rs#L942-L981
+const exportHelper = (state: string) => {
+  const root = path.join(
+    Smolvm.pathsIn(state).dataDir,
+    ".cache",
+    "smolvm",
+    "vms"
+  );
+
+  return Effect.sync(() => {
+    const [marker] = globSync("*/.export-scratch", { cwd: root });
+
+    if (marker === undefined) {
+      return;
+    }
+
+    const dir = path.join(root, path.dirname(marker));
+
+    if (
+      !existsSync(path.join(dir, "agent.sock")) ||
+      !existsSync(path.join(dir, "agent.pid"))
+    ) {
+      return;
+    }
+
+    const pid = Number(
+      readFileSync(path.join(dir, "agent.pid"), "utf8").split("\n")[0]
+    );
+
+    return pid > 0 ? pid : undefined;
+  }).pipe(
+    Effect.repeat({
+      until: (pid) => pid !== undefined,
+      schedule: Schedule.spaced("50 millis"),
+    }),
+    Effect.timeout("2 minutes"),
+    Effect.flatMap(Effect.fromNullishOr)
+  );
+};
 
 describe.runIf(live)("the smolvm runtime on a host, live", () => {
   it.live(
     "a stopped builder publishes /root and /workspace in a pack that boots after the builder is deleted",
     () =>
       Effect.gen(function* () {
-        const { runtime, operations } = yield* onHost;
+        const { state, runtime, operations } = yield* onHost;
         const held = new Map<string, Handle>();
         const kept = new Map<string, Handle>();
         let sequence = 0;
@@ -262,6 +317,22 @@ describe.runIf(live)("the smolvm runtime on a host, live", () => {
           machine: refOf("builder", held.get("builder"), grown),
         });
         expect(yield* stateOf("builder")).toBe("stopped");
+
+        const packing = yield* Effect.forkChild(
+          runtime.publish(target("builder"), refOf("cut"))
+        );
+
+        const helper = yield* exportHelper(state);
+        expect(packing.pollUnsafe()).toBeUndefined();
+        expect(yield* Smolvm.processEnded(helper)).toBe(false);
+        yield* Fiber.interrupt(packing);
+        yield* Smolvm.processEnded(helper).pipe(
+          Effect.repeat({
+            until: (gone) => gone,
+            schedule: Schedule.spaced("100 millis"),
+          }),
+          Effect.timeout("30 seconds")
+        );
 
         const build = "build";
 

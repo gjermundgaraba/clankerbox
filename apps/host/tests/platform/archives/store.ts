@@ -32,26 +32,38 @@ export const space = Effect.fnUntraced(function* (
 
 export const storage = () => {
   const objects = new Map<string, Uint8Array>();
-  const uploads = new Map<string, Uint8Array>();
+  const uploads = new Map<string, Map<number, Uint8Array>>();
 
   const store: Store = {
     scope: "tenant",
     initiate: (instance) =>
       Effect.sync(() => {
         const id = `upload-${instance}`;
-        uploads.set(id, new Uint8Array());
+        uploads.set(id, new Map());
 
         return id;
       }),
-    part: (_, id, _part, chunk) =>
+    part: (_, id, part, chunk) =>
       Effect.sync(() => {
-        uploads.set(id, chunk);
+        uploads.get(id)?.set(part, chunk);
 
-        return "etag";
+        return String(part);
       }),
-    complete: (instance, id) =>
+    complete: (instance, id, tags) =>
       Effect.sync(() => {
-        objects.set(instance, uploads.get(id) ?? new Uint8Array());
+        const parts = uploads.get(id);
+
+        const chunks = tags.map((tag, at) => {
+          const chunk = parts?.get(at + 1);
+
+          if (chunk === undefined || tag !== String(at + 1)) {
+            throw new Error("missing or out-of-order part");
+          }
+
+          return chunk;
+        });
+
+        objects.set(instance, Buffer.concat(chunks));
         uploads.delete(id);
       }),
     abort: (_, id) =>

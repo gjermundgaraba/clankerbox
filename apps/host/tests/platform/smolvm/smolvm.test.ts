@@ -227,7 +227,7 @@ layer(NodeServices.layer)((it) => {
   });
 
   it.effect(
-    "every smolvm call runs the prefix's wrapper in one fixed environment, and nothing else",
+    "smolvm runs the prefix's wrapper without inheriting the host environment",
     () =>
       Effect.gen(function* () {
         const settings = yield* prepared();
