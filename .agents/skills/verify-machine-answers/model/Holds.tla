@@ -113,26 +113,35 @@ Apply ==
                          deliveries, cancelsInFlight, requests, nextOp, hostVars, worldVars>>
      ELSE Decide
 
+Drive ==
+  \/ /\ Crash /\ probe' = NoProbe /\ UNCHANGED usage
+  \/ /\ UNCHANGED <<usage, probe>>
+     /\ \/ AtRest /\ probe = NoProbe /\ Drift
+        \/ Read /\ Phase(row) # "failed" /\ faults' = faults
+        \/ Apply \/ Revive
+        \/ Send \/ Deliver \/ HostStep \/ Collect
+        \/ HostFail /\ Pending # {}
+        \/ \E k \in Everyone : Answer(k)
+
+Track ==
+  /\ revision' = IF row' = row THEN revision ELSE revision + 1
+  /\ readAt' = IF read' = NoRead THEN 0 ELSE IF read = NoRead THEN revision ELSE readAt
+
+FairDriver ==
+  /\ WF_vars(Apply) /\ WF_vars(Revive)
+  /\ WF_vars(Read /\ Phase(row) # "failed" /\ faults' = faults)
+  /\ WF_vars(Send) /\ WF_vars(Deliver) /\ WF_vars(HostStep) /\ WF_vars(Collect)
+
 HeldNext ==
   /\ \/ \E i \in Tokens : Hold(i) \/ Release(i) \/ Promote(i) \/ ConfirmExit(i)
      \/ Arrive
      \/ Reverse
-     \/ /\ Crash /\ probe' = NoProbe /\ UNCHANGED usage
-     \/ /\ UNCHANGED <<usage, probe>>
-        /\ \/ AtRest /\ probe = NoProbe /\ Drift
-           \/ Read /\ Phase(row) # "failed" /\ faults' = faults
-           \/ Apply \/ Revive
-           \/ Send \/ Deliver \/ HostStep \/ Collect
-           \/ HostFail /\ Pending # {}
-           \/ \E k \in Everyone : Answer(k)
-  /\ revision' = IF row' = row THEN revision ELSE revision + 1
-  /\ readAt' = IF read' = NoRead THEN 0 ELSE IF read = NoRead THEN revision ELSE readAt
+     \/ Drive
+  /\ Track
 
 HeldSpec ==
   /\ HeldInit /\ [][HeldNext]_all
-  /\ WF_vars(Apply) /\ WF_vars(Revive)
-  /\ WF_vars(Read /\ Phase(row) # "failed" /\ faults' = faults)
-  /\ WF_vars(Send) /\ WF_vars(Deliver) /\ WF_vars(HostStep) /\ WF_vars(Collect)
+  /\ FairDriver
 
 Reversed == drift = "reversed" /\ revision = 1 /\ row.desired = "stopped" /\ vm = "running"
 
