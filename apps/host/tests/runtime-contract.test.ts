@@ -143,6 +143,8 @@ runtimeContract({
   }).pipe(Effect.provide(NodeServices.layer), Effect.orDie),
 });
 
+const tartImage = "ghcr.io/cirruslabs/macos-sequoia-base:latest";
+
 runtimeContract({
   name: "Tart adapter's",
   runsNoGuest:
@@ -153,10 +155,11 @@ runtimeContract({
     dropAnswer:
       "tart is a CLI on this host, whose answer is its exit status, which no connection can lose",
   },
-  image: "ghcr.io/cirruslabs/macos-sequoia-base:latest",
+  image: tartImage,
   sizes: { cpu: 4, memoryMiB: 8192, diskGiB: 60 },
   fixture: Effect.gen(function* () {
     const { mac, runtime } = yield* tartAdapter;
+    mac.vms.set(tartImage, "stopped");
 
     let refusing = false;
 

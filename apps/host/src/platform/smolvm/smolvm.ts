@@ -24,6 +24,7 @@ import {
   atLeast,
   CannotStart,
   Handle,
+  inTime,
   lastLines,
   missing,
   missingCopy,
@@ -38,13 +39,17 @@ import type {
   MachineState,
   Observed,
   Sizes,
-  Sizing,
   SharedCopies,
   Target,
 } from "../../runtime.ts";
 import type { HostSettings } from "../../settings.ts";
 import { inUse } from "../../usage.ts";
-import { ArchiveSettings, openArchives } from "../archives/archives.ts";
+import {
+  ArchiveSettings,
+  failure as transferFailure,
+  localError,
+  openArchives,
+} from "../archives/archives.ts";
 import type { Archives } from "../archives/archives.ts";
 import { cliIn, expect, failure, files, searchPath } from "../process.ts";
 import * as Acl from "./acl.ts";
@@ -232,9 +237,7 @@ const decodeStatus = Schema.decodeUnknownEffect(
 const unknownTo = (native: string): string => `Error: vm not found: ${native}`;
 
 const decodeList = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Array(Schema.Struct({ name: Schema.String, state: Schema.String }))
-  )
+  Schema.fromJsonString(Schema.Array(Schema.Struct({ name: Schema.String })))
 );
 
 // `pack create -o` names the executable stub, and the pack is beside it with this suffix:
@@ -251,11 +254,20 @@ const seedBuilder = /^image-seed-[0-9a-f]{16}-(?<pid>[1-9]\d{0,6})$/u;
 
 const pidLimit = 2 ** 22;
 
-const seedCaller = (name: string): number | undefined => {
-  const pid = Number(seedBuilder.exec(name)?.groups?.["pid"]);
+const isSeed = (name: string) => {
+  const match = seedBuilder.exec(name);
 
-  return pid < pidLimit ? pid : undefined;
+  return match !== null && Number(match.groups?.["pid"]) < pidLimit;
 };
+
+const sizeFlags = ({ cpu, memoryMiB, diskGiB }: Sizes) => [
+  "--cpus",
+  String(cpu),
+  "--mem",
+  String(memoryMiB),
+  "--storage",
+  String(diskGiB),
+];
 
 // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/cli/vm_common.rs#L3562
 const decodeSizes = Schema.decodeUnknownEffect(
@@ -298,9 +310,6 @@ const leftBehind = (
   work.pipe(
     Effect.catch((error) => Effect.logWarning(`${what}: ${error.message}`))
   );
-
-const given = (flag: string, size: number | undefined) =>
-  size === undefined ? [] : [flag, String(size)];
 
 export const processEnded = (pid: number): Effect.Effect<boolean> =>
   Effect.match(
@@ -536,7 +545,9 @@ export const make = (
       observeEach(machines, (machine) => state(machine.handle));
 
     const requireStopped = Effect.fnUntraced(function* (machine: Target) {
-      const recorded = yield* status(machine.handle);
+      const recorded = yield* status(machine.handle).pipe(
+        inTime("smolvm builder status")
+      );
 
       if (recorded === "missing") {
         return yield* missing(traits.runtime, machine);
@@ -692,7 +703,7 @@ export const make = (
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/pack_export.rs#L1714-L1807
     // The helper defaults to at most 4 GiB of RAM:
     // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/pack_export.rs#L476-L521
-    const packed = (machine: Target, directory: string) =>
+    const packed = <E>(machine: Target, directory: string, timedOut: () => E) =>
       Effect.gen(function* () {
         const stub = path.join(directory, packStub);
 
@@ -700,7 +711,10 @@ export const make = (
           `couldn't create ${directory}`,
           fs.makeDirectory(directory, { recursive: true, mode: 0o700 })
         );
-        yield* call(
+        const what = `smolvm pack create ${machine.handle}`;
+
+        const ran = yield* run(
+          binary,
           [
             "pack",
             "create",
@@ -710,10 +724,19 @@ export const make = (
             "-o",
             stub,
           ],
-          `pack create ${machine.handle}`
+          what,
+          {
+            // smolvm boots the export helper in its own process group; a boot binary enables its parent-death watchdog.
+            // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/agent/manager.rs#L4416-L4430
+            SMOLVM_BOOT_BINARY: path.join(settings.prefix, "smolvm-bin"),
+            SMOLVM_PACK_STAGING: directory,
+            TMPDIR: directory,
+          }
         );
+
+        yield* expect(ran, what);
         yield* removeAll(stub);
-      });
+      }).pipe(timeoutFail("1 hour", timedOut));
 
     // A create from a pack takes the sizes and network a create from an image does, the
     // pack's own sizes only its defaults:
@@ -731,15 +754,10 @@ export const make = (
             "--name",
             handle,
             ...source,
-            "--cpus",
-            String(machine.cpu),
-            "--mem",
-            String(machine.memoryMiB),
+            ...sizeFlags(machine),
             "--net",
             "--net-backend",
             "virtio-net",
-            "--storage",
-            String(machine.diskGiB),
           ],
           `machine create ${handle}`
         ),
@@ -751,26 +769,9 @@ export const make = (
       return { handle, sizes: { cpu, memoryMiB, diskGiB } };
     });
 
-    const updated = (native: string, to: Sizing) => {
-      const flags = [
-        ...given("--cpus", to.cpu),
-        ...given("--mem", to.memoryMiB),
-        ...given("--storage", to.diskGiB),
-      ];
-
-      return flags.length === 0
-        ? Effect.void
-        : Effect.asVoid(
-            call(
-              ["machine", "update", "--name", native, ...flags],
-              `machine update ${native}`
-            )
-          );
-    };
-
     const heldMib = Effect.gen(function* () {
       const held = (yield* listed).flatMap(({ name }) =>
-        seedCaller(name) === undefined ? [] : [scopeName(name)]
+        isSeed(name) ? [scopeName(name)] : []
       );
 
       if (held.length === 0) {
@@ -822,7 +823,11 @@ export const make = (
         const pack = path.join(directory, packStub + packSuffix);
 
         const archive = yield* Effect.andThen(
-          packed(machine, directory),
+          packed(machine, directory, () => transferFailure("interrupted")).pipe(
+            Effect.catchTag("Internal", (error) =>
+              Effect.fail(localError(error))
+            )
+          ),
           storage.publish(output, pack, progress)
         ).pipe(
           Effect.ensuring(
@@ -876,7 +881,14 @@ export const make = (
         const handle = copyName(copy);
 
         yield* requireStopped(machine);
-        yield* packed(machine, storedAt(handle)).pipe(
+        yield* packed(
+          machine,
+          storedAt(handle),
+          () =>
+            new Internal({
+              message: `smolvm pack create ${machine.handle} timed out after one hour`,
+            })
+        ).pipe(
           Effect.onError(() =>
             leftBehind(
               `remove incomplete copy ${copy.name}`,
@@ -929,7 +941,12 @@ export const make = (
         )
       ),
       resize: Effect.fn("Smolvm.resize")((machine, to) =>
-        updated(machine.handle, to)
+        Effect.asVoid(
+          call(
+            ["machine", "update", "--name", machine.handle, ...sizeFlags(to)],
+            `machine update ${machine.handle}`
+          )
+        )
       ),
       sizes: Effect.fn("Smolvm.sizes")((machine) => {
         const native = machine.handle;

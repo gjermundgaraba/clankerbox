@@ -1,5 +1,6 @@
 import {
   appendFileSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -44,6 +45,8 @@ const unpack = Schema.decodeSync(
 );
 
 interface Hooks {
+  macOS?: Reply;
+  hardware?: Reply;
   imported?: (vm: string) => void;
 
   kickstart?: (vm: string) => void;
@@ -123,10 +126,10 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
 
   const logOf = (vm: string) => path.join(jobsDir(stateDir), `${vm}.log`);
 
+  const files = ["config.json", "nvram.bin", "disk.img"];
+
   const held = (vm: string) =>
-    existsSync(path.join(dirOf(vm), "config.json")) &&
-    existsSync(path.join(dirOf(vm), "nvram.bin")) &&
-    existsSync(path.join(dirOf(vm), "disk.img"));
+    files.every((file) => existsSync(path.join(dirOf(vm), file)));
 
   let pids = 5000;
 
@@ -171,7 +174,7 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
     set: (vm: string, state: VmState) => {
       mkdirSync(dirOf(vm), { recursive: true });
 
-      for (const file of ["config.json", "nvram.bin", "disk.img"]) {
+      for (const file of files) {
         if (!existsSync(path.join(dirOf(vm), file))) {
           writeFileSync(path.join(dirOf(vm), file), "");
         }
@@ -288,21 +291,35 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
 
       // https://github.com/openai/tart/blob/2.42.0/Sources/tart/Commands/Clone.swift#L180
       case "clone": {
-        const hooked = hooks.clone?.(vm, rest[1] ?? "");
+        const target = rest[1] ?? "";
+        const hooked = hooks.clone?.(vm, target);
 
         if (hooked !== undefined) {
           return hooked;
         }
 
-        if (vms.has(rest[1] ?? "")) {
+        if (!held(vm)) {
+          return { exitCode: 2, stderr: `VM "${vm}" does not exist` };
+        }
+
+        if (existsSync(dirOf(target))) {
           return {
             exitCode: 1,
-            stderr: `Error: VM "${rest[1] ?? ""}" already exists, use --overwrite to replace it\n`,
+            stderr: `Error: VM "${target}" already exists, use --overwrite to replace it\n`,
           };
         }
 
-        vms.set(rest[1] ?? "", "stopped");
-        diskBytes.set(rest[1] ?? "", diskBytes.get(vm) ?? baseDiskBytes);
+        mkdirSync(dirOf(target));
+
+        for (const file of files) {
+          copyFileSync(
+            path.join(dirOf(vm), file),
+            path.join(dirOf(target), file)
+          );
+        }
+
+        diskBytes.set(target, diskBytes.get(vm) ?? baseDiskBytes);
+        sizes.set(target, sizes.get(vm) ?? { CPU: 4, Memory: 8192 });
 
         return undefined;
       }
@@ -409,7 +426,7 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
           return hooks.delete(vm);
         }
 
-        if (!held(vm)) {
+        if (!existsSync(path.join(dirOf(vm), "config.json"))) {
           return {
             exitCode: 2,
             stderr: `the specified VM "${vm}" does not exist\n`,
@@ -437,8 +454,10 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
 
     switch (command) {
       case "print": {
-        if (hooks.print?.(label) !== undefined) {
-          return hooks.print(label);
+        const answer = hooks.print?.(label);
+
+        if (answer !== undefined) {
+          return answer;
         }
 
         if (!jobs.has(label)) {
@@ -558,14 +577,16 @@ export const scriptedMac = (stateDir: string, tart = binary) => {
       }
 
       case "/usr/bin/sw_vers": {
-        return { stdout: "26.2\n" };
+        return hooks.macOS ?? { stdout: "26.2\n" };
       }
 
       case "/usr/bin/osascript": {
-        return {
-          stdout:
-            call.args.at(-1) === "bW9kZWw=" ? "supported\n" : "unsupported\n",
-        };
+        return (
+          hooks.hardware ?? {
+            stdout:
+              call.args.at(-1) === "bW9kZWw=" ? "supported\n" : "unsupported\n",
+          }
+        );
       }
 
       case tart: {

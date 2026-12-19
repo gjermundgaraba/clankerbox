@@ -227,7 +227,7 @@ layer(NodeServices.layer)((it) => {
   });
 
   it.effect(
-    "every smolvm call runs the prefix's wrapper in one fixed environment, and nothing else",
+    "smolvm runs the prefix's wrapper without inheriting the host environment",
     () =>
       Effect.gen(function* () {
         const settings = yield* prepared();
@@ -554,11 +554,11 @@ layer(NodeServices.layer)((it) => {
             "2",
             "--mem",
             "2048",
+            "--storage",
+            "20",
             "--net",
             "--net-backend",
             "virtio-net",
-            "--storage",
-            "20",
           ],
           ["machine", "start", "--name", "cbx-dev-01234567"],
         ]);
@@ -1471,7 +1471,7 @@ layer(NodeServices.layer)((it) => {
 
         yield* admitted([]);
 
-        model.orphanVmm("image-seed-0123456789abcdef-4242");
+        model.vms.set("image-seed-0123456789abcdef-4242", { state: "created" });
 
         const refused = yield* Effect.flip(admitted([]));
 
@@ -1480,7 +1480,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a stopped builder packs its workspace without booting, and a new machine boots from the pack at its own sizes",
+    "a stopped builder packs without booting, and a new machine boots from the pack at its own sizes",
     () =>
       Effect.gen(function* () {
         const model = smolvmModel();

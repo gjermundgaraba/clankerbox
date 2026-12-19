@@ -106,8 +106,10 @@ Each: what Tart does, where, and what of ours depends on it.
 - Delete's exit codes: `VMDoesNotExist` and `VMNotRunning` exit 2, anything else
   1 (`RuntimeError`'s `exitCode`, VMStorageHelper.swift); a running
   VM exits 1 from 2.40.0.
-  Ours: delete treats 2 as gone, and on 1 forces the VM off
-  (`tart stop --timeout 0`) and deletes again.
+  A damaged VM can fail Tart's lookup while its disk still exists. Ours:
+  on 1, force a machine off (`tart stop --timeout 0`) and retry. Neither 0 nor
+  2 proves removal: check for a surviving command and the instance directory,
+  even when undo found no VM.
 - One control-socket accept error no longer disables `tart exec` until restart
   (`ControlSocketAcceptErrorHandler`, ControlSocket.swift; from 2.40.1).
 
@@ -159,7 +161,8 @@ Each: what Tart does, where, and what of ours depends on it.
   Ours: the core stops a running VM before it resizes it, on every runtime,
   once it refused a smaller disk, and the control plane starts it again; `resize` passes the vCPUs, memory and disk the
   request names, a create from a base sets all three, and a clone sets only
-  those that differ from its build's (`sizeFlags`); `set`
+  those that differ from its build's. Skip `--disk-size` when `tart get`
+  reports the requested GiB to avoid the ASIF shrink refusal. `set`
   makes `minimumRefusal` `Unsizable`, for a create too;
   `sizes` can use the last confirmed capacity for a null `Disk` only when
   `State` is `running` and `DiskFormat` is `asif`. After an interrupted or
@@ -199,13 +202,14 @@ Each: what Tart does, where, and what of ours depends on it.
   | `ps -axo pid=,ucomm=,args=` | 19 ms | 21 ms | 20 ms |
   | a VM directory's entries, read in Node | < 0.1 ms | < 0.1 ms | < 0.1 ms |
 
-  Ours: the host runs no `tart list`, and `tart get` only in `sizes`. It reads
+  Ours: the host runs no `tart list`, and uses `tart get` to measure a disk or
+  inspect a shared snapshot, never to check whether a VM runs. It reads
   a VM as Tart's `state` does (VMDirectory.swift): a VM at all when its
   directory under the home's `vms/` (`VMStorageLocal`'s `baseURL`) holds the
   files `initialized` asks for (`layout`), running while a `tart run` holds the
   lock on its `config.json` (`running`, PIDLock.swift), and stopped
   otherwise (`stateWith`), including VMs Tart reads as suspended.
-  `Home.countsAsVm` reads the directory, and
+  `countsAsVm` reads the directory, and
   `locks.ts` asks who holds each VM's lock with `fcntl(F_GETLK)`, as Tart's
   `PIDLock.pid` does, through macOS's `/usr/bin/perl`, since Node has no
   `fcntl`: one Perl for every VM a read asks about, packing `struct flock` as
@@ -433,7 +437,7 @@ times, and the disk's capacity and format)
   edits after eviction and restart. Record the archive size and both timings.
 - When `VMDirectory.swift`'s `state`, `layout` or `PIDLock` changed, re-time
   the reads above against a private home padded with stopped clones of the
-  base, and check that `Home.countsAsVm` and `running` still read what `tart list`
+  base, and check that `countsAsVm` and `running` still read what `tart list`
   does, a VM run by hand outside its job included.
 
 ## After

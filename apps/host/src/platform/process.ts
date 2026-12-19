@@ -41,23 +41,6 @@ export const files = <A>(
     (error) => new Internal({ message: `${what}: ${describe(error)}` })
   );
 
-const commandIn =
-  (env: Readonly<Record<string, string | undefined>>, detached: boolean) =>
-  (
-    file: string,
-    args: readonly string[],
-    stdin: ChildProcess.CommandInput,
-    stderr: ChildProcess.CommandOutput = "pipe"
-  ) =>
-    ChildProcess.make(file, args, {
-      env,
-      extendEnv: false,
-      stdin,
-      stderr,
-      detached,
-      forceKillAfter: Duration.seconds(5),
-    });
-
 export const cliIn = (
   env: Readonly<Record<string, string | undefined>>,
   { detached = true }: { readonly detached?: boolean } = {}
@@ -65,19 +48,37 @@ export const cliIn = (
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-    const command = commandIn(env, detached);
+    const options = {
+      env,
+      extendEnv: false,
+      detached,
+      forceKillAfter: Duration.seconds(5),
+    };
 
-    const run = (file: string, args: readonly string[], what: string) =>
+    const run = (
+      file: string,
+      args: readonly string[],
+      what: string,
+      extra?: Readonly<Record<string, string>>
+    ) =>
       Effect.scoped(
-        Effect.flatMap(spawner.spawn(command(file, args, "ignore")), (handle) =>
-          Effect.all(
-            {
-              exitCode: handle.exitCode,
-              stdout: Stream.mkString(Stream.decodeText(handle.stdout)),
-              stderr: Stream.mkString(Stream.decodeText(handle.stderr)),
-            },
-            { concurrency: "unbounded" }
-          )
+        Effect.flatMap(
+          spawner.spawn(
+            ChildProcess.make(file, args, {
+              ...options,
+              env: { ...env, ...extra },
+              stdin: "ignore",
+            })
+          ),
+          (handle) =>
+            Effect.all(
+              {
+                exitCode: handle.exitCode,
+                stdout: Stream.mkString(Stream.decodeText(handle.stdout)),
+                stderr: Stream.mkString(Stream.decodeText(handle.stderr)),
+              },
+              { concurrency: "unbounded" }
+            )
         )
       ).pipe(
         Effect.mapError(
@@ -96,7 +97,13 @@ export const cliIn = (
 
       return Effect.map(
         Effect.mapError(
-          spawner.spawn(command(file, args, input, "ignore")),
+          spawner.spawn(
+            ChildProcess.make(file, args, {
+              ...options,
+              stdin: input,
+              stderr: "ignore",
+            })
+          ),
           failed
         ),
         (handle) => ({

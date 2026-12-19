@@ -16,14 +16,15 @@ import type { CannotStart, SharedCopies } from "../../runtime.ts";
 import { inTime } from "../../runtime.ts";
 import {
   bounded,
+  cachedError,
   failure,
   hash,
   localName,
   localError,
 } from "../archives/archives.ts";
 import type { Archives, Materialized } from "../archives/archives.ts";
-import type { cliIn, Ran } from "../process.ts";
-import type { Home } from "./home.ts";
+import type { cliIn } from "../process.ts";
+import * as Home from "./home.ts";
 import * as Tvm from "./tvm.ts";
 import type { Source } from "./tvm.ts";
 
@@ -65,14 +66,10 @@ const access = () => failure("access");
 export const make = Effect.fnUntraced(function* (
   open: Open,
   host: string,
-  home: Home,
+  home: Home.Home,
   release: string,
   run: Effect.Success<ReturnType<typeof cliIn>>["run"],
-  call: (
-    args: readonly string[],
-    what: string,
-    ok?: readonly number[]
-  ) => Effect.Effect<Ran, Internal>,
+  call: Home.Call,
   idle: (name: string) => Effect.Effect<void, Internal>
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -101,16 +98,14 @@ export const make = Effect.fnUntraced(function* (
     ).pipe(inTime("Tart import removal"), Effect.mapError(access));
 
     if (exitCode === 2) {
-      if (
-        yield* fs.exists(home.runLock(vm)).pipe(Effect.mapError(localError))
-      ) {
-        return yield* access();
-      }
+      yield* home.absent(home.runLock(vm)).pipe(Effect.mapError(access));
 
       yield* fs
         .remove(home.directory(vm), { recursive: true, force: true })
         .pipe(Effect.mapError(localError));
     }
+
+    yield* home.absent(home.directory(vm)).pipe(Effect.mapError(access));
   });
 
   const remove = (key: string) =>
@@ -146,11 +141,14 @@ export const make = Effect.fnUntraced(function* (
 
       const file = ready(key);
 
-      const entry = yield* fs
-        .readFileString(file)
-        .pipe(Effect.flatMap(readRecord), Effect.option);
+      const entry = yield* fs.readFileString(file).pipe(
+        Effect.flatMap(readRecord),
+        Effect.catchTag("SchemaError", () => Effect.undefined),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+        Effect.mapError(localError)
+      );
 
-      if (Option.isNone(entry)) {
+      if (entry === undefined) {
         yield* remove(key);
         continue;
       }
@@ -158,7 +156,7 @@ export const make = Effect.fnUntraced(function* (
       const { mtime } = yield* fs.stat(file).pipe(Effect.mapError(localError));
       idleEntries.push({
         key,
-        bytes: entry.value.bytes,
+        bytes: entry.bytes,
         time: Option.getOrUndefined(mtime)?.getTime() ?? 0,
       });
       files.delete(path.basename(file));
@@ -176,19 +174,28 @@ export const make = Effect.fnUntraced(function* (
     return idleEntries;
   });
 
-  const inspect = (vm: string) =>
-    call(["get", vm, "--format", "json"], `get ${vm}`).pipe(
-      Effect.mapError(integrity),
-      Effect.flatMap(({ stdout }) =>
-        Tvm.inspect(fs, home.directory(vm), stdout, release)
-      )
+  const inspect = (vm: string, expected?: Source["descriptor"]) =>
+    Tvm.inspect(
+      fs,
+      home.directory(vm),
+      Home.get(call, vm).pipe(Effect.mapError(localError)),
+      release,
+      expected?.disk
     );
 
   const verify = Effect.fnUntraced(function* (
     vm: string,
     expected: Source["descriptor"]
   ) {
-    const actual = yield* inspect(vm).pipe(Effect.mapError(integrity));
+    const actual = yield* inspect(vm, expected).pipe(
+      Effect.mapError((error) => {
+        if (error._tag === "PlatformError") {
+          return cachedError(error);
+        }
+
+        return error.reason === "incompatible" ? integrity() : error;
+      })
+    );
 
     if (!Equal.equals(actual, expected)) {
       return yield* integrity();
@@ -198,15 +205,7 @@ export const make = Effect.fnUntraced(function* (
   });
 
   const transfer = (action: "export" | "import", from: string, to: string) =>
-    call([action, from, to], action).pipe(
-      Effect.mapError(({ message }) => {
-        if (/ENOSPC|EDQUOT|no space left|disk full/iu.test(message)) {
-          return failure("space");
-        }
-
-        return action === "import" ? integrity() : access();
-      })
-    );
+    call([action, from, to], action).pipe(Effect.mapError(localError));
 
   const install = Effect.fnUntraced(function* (copy: Source, file: string) {
     const key = localName(copy);
@@ -229,7 +228,7 @@ export const make = Effect.fnUntraced(function* (
     const file = ready(key);
 
     if (
-      (yield* fs.readFileString(file).pipe(Effect.mapError(integrity))) !==
+      (yield* fs.readFileString(file).pipe(Effect.mapError(cachedError))) !==
       record(copy)
     ) {
       return yield* integrity();
@@ -266,7 +265,13 @@ export const make = Effect.fnUntraced(function* (
 
   const publish: SharedCopies["publish"] = Effect.fnUntraced(
     function* (machine, output, progress) {
-      const descriptor = yield* inspect(machine.handle).pipe(bounded);
+      const descriptor = yield* inspect(machine.handle).pipe(
+        Effect.catchTag("PlatformError", (error) =>
+          Effect.fail(localError(error))
+        ),
+        bounded
+      );
+
       yield* supported(descriptor.hardwareModel);
 
       const compatibility = yield* Tvm.encode(descriptor).pipe(

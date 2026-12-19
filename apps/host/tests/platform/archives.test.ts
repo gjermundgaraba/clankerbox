@@ -381,6 +381,20 @@ layer(NodeFileSystem.layer)((it) => {
         const publisher = yield* host();
         const source = yield* publisher.publish(output, file, quiet);
         const path = yield* Effect.scoped(publisher.acquire(source, quiet));
+
+        const unknown = yield* host({
+          length: () => Effect.succeed(Number.NaN),
+        });
+
+        expect((yield* Effect.flip(unknown.probe(source))).reason).toBe(
+          "access"
+        );
+        yield* fs.remove(path);
+        expect(
+          (yield* Effect.flip(Effect.scoped(publisher.acquire(source, quiet))))
+            .reason
+        ).toBe("integrity");
+        yield* Effect.scoped(publisher.acquire(source, quiet));
         yield* write(path, "fake");
         const folder = `${dir}/archives`;
         yield* write(`${folder}/left.partial.smolmachine`, "pa");

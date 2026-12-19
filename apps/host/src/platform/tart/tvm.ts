@@ -5,11 +5,13 @@ import { TransferFailed } from "@gjermundgaraba/clankerbox-sdk";
 import { Duration, Effect, Exit, Schema, Stream } from "effect";
 import type { FileSystem } from "effect";
 
-import { inTime } from "../../runtime.ts";
+import { stateReadWait, timeoutFail } from "../../runtime.ts";
 import type { SharedCopies } from "../../runtime.ts";
-import { hash } from "../archives/archives.ts";
+import { hash, failure, localError } from "../archives/archives.ts";
 import { expect } from "../process.ts";
 import type { cliIn } from "../process.ts";
+import { standaloneFiles } from "./home.ts";
+import type { Info } from "./home.ts";
 
 export const format = "tvm:1";
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
@@ -75,16 +77,6 @@ const configuration = Schema.decodeUnknownEffect(
   { onExcessProperty: "error" }
 );
 
-const stopped = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      State: Schema.Literal("stopped"),
-      DiskFormat: standalone.diskFormat,
-      Disk: positive,
-    })
-  )
-);
-
 const hardwareProbe = `function run(argv) {
   ObjC.import("Foundation")
   const bundle = $.NSBundle.bundleWithPath("/System/Library/Frameworks/Virtualization.framework")
@@ -113,22 +105,30 @@ export const compatibility = Effect.fnUntraced(function* (
   const read = (binary: string, args: readonly string[]) =>
     run(binary, args, binary).pipe(
       Effect.flatMap((ran) => expect(ran, binary)),
-      Effect.map(({ stdout }) => stdout.trim())
+      Effect.map(({ stdout }) => stdout.trim()),
+      Effect.mapError(localError)
     );
 
   const host = yield* Effect.cachedWithTTL(
-    Effect.all([
-      read("/usr/bin/uname", ["-m"]),
-      read("/usr/bin/sw_vers", ["-productVersion"]),
-    ]),
+    Effect.gen(function* () {
+      const arch = yield* read("/usr/bin/uname", ["-m"]);
+      const os = yield* read("/usr/bin/sw_vers", ["-productVersion"]);
+
+      if (
+        !["arm64", "x86_64"].includes(arch) ||
+        !/^\d+(?:\.\d+){0,2}$/u.test(os)
+      ) {
+        return yield* failure("access");
+      }
+
+      return arch === "arm64" && Number(os.split(".")[0]) >= 26;
+    }),
     (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero)
   );
 
   const supported = Effect.fnUntraced(
     function* (hardwareModel: string) {
-      const [arch, os] = yield* host;
-
-      if (arch !== "arm64" || !(Number(os.split(".")[0]) >= 26)) {
+      if (!(yield* host)) {
         return yield* incompatible();
       }
 
@@ -140,12 +140,15 @@ export const compatibility = Effect.fnUntraced(function* (
         hardwareModel,
       ]);
 
-      if (answer !== "supported") {
+      if (answer === "unsupported" || answer === "invalid") {
         return yield* incompatible();
       }
+
+      if (answer !== "supported") {
+        return yield* failure("access");
+      }
     },
-    inTime("Tart hardware check"),
-    Effect.mapError(incompatible)
+    timeoutFail(stateReadWait, () => failure("interrupted"))
   );
 
   const source = Effect.fnUntraced(function* (
@@ -172,59 +175,89 @@ export const compatibility = Effect.fnUntraced(function* (
 });
 
 const configBudget = 64 * 1024;
-const files = new Set(["disk.img", "nvram.bin", "config.json", "control.sock"]);
+const files = new Set([...standaloneFiles, "control.sock"]);
 
-export const inspect = Effect.fnUntraced(function* (
-  fs: FileSystem.FileSystem,
-  dir: string,
-  info: string,
-  release: string
-) {
-  const { Disk } = yield* stopped(info);
+export const inspect = Effect.fnUntraced(
+  function* (
+    fs: FileSystem.FileSystem,
+    dir: string,
+    info: Effect.Effect<Info, TransferFailed>,
+    release: string,
+    expectedDisk?: string
+  ) {
+    const entries = yield* fs.readDirectory(dir);
 
-  const entries = yield* fs.readDirectory(dir);
-
-  if (entries.some((name) => !files.has(name))) {
-    return yield* incompatible();
-  }
-
-  const size = Effect.fnUntraced(function* (name: string) {
-    const stat = yield* fs.lstat(path.join(dir, name));
-
-    if (stat.type !== "File" || stat.size === 0n) {
+    if (
+      !standaloneFiles.every((name) => entries.includes(name)) ||
+      entries.some((name) => !files.has(name))
+    ) {
       return yield* incompatible();
     }
 
-    return Number(stat.size);
-  });
+    const size = Effect.fnUntraced(function* (name: string) {
+      const stat = yield* fs.lstat(path.join(dir, name));
 
-  if ((yield* size("config.json")) > configBudget) {
-    return yield* incompatible();
-  }
+      if (stat.type !== "File" || stat.size === 0n) {
+        return yield* incompatible();
+      }
 
-  const { macAddress: _macAddress, ...config } = yield* fs
-    .readFileString(path.join(dir, "config.json"))
-    .pipe(Effect.flatMap(configuration));
+      return Number(stat.size);
+    });
 
-  const digest = Effect.fnUntraced(function* (name: string) {
-    const sha = createHash("sha256");
-    yield* fs
-      .stream(path.join(dir, name), { chunkSize: 4 * 1024 * 1024 })
-      .pipe(Stream.runForEach((chunk) => Effect.sync(() => sha.update(chunk))));
+    if ((yield* size("config.json")) > configBudget) {
+      return yield* incompatible();
+    }
 
-    return sha.digest("hex");
-  });
+    const { macAddress: _macAddress, ...config } = yield* fs
+      .readFileString(path.join(dir, "config.json"))
+      .pipe(Effect.flatMap(configuration));
 
-  return {
-    release,
-    arch: config.arch,
-    diskFormat: config.diskFormat,
-    hardwareModel: config.hardwareModel,
-    capacityGB: Disk,
-    expanded:
-      (yield* size("disk.img")) + (yield* size("nvram.bin")) + configBudget,
-    config: hash(JSON.stringify(config)),
-    disk: yield* digest("disk.img"),
-    nvram: yield* digest("nvram.bin"),
-  };
-}, Effect.mapError(incompatible));
+    const expanded =
+      (yield* size("disk.img")) + (yield* size("nvram.bin")) + configBudget;
+
+    const { Disk, DiskFormat, State } = yield* info;
+
+    if (State !== "stopped") {
+      return yield* failure("interrupted");
+    }
+
+    if (DiskFormat !== "asif") {
+      return yield* incompatible();
+    }
+
+    const digest = Effect.fnUntraced(function* (name: string) {
+      const sha = createHash("sha256");
+      yield* fs
+        .stream(path.join(dir, name), { chunkSize: 4 * 1024 * 1024 })
+        .pipe(
+          Stream.runForEach((chunk) => Effect.sync(() => sha.update(chunk)))
+        );
+
+      return sha.digest("hex");
+    });
+
+    if (Disk === null || Disk <= 0) {
+      if (
+        expectedDisk !== undefined &&
+        (yield* digest("disk.img")) !== expectedDisk
+      ) {
+        return yield* failure("integrity");
+      }
+
+      return yield* failure("access");
+    }
+
+    return {
+      release,
+      arch: config.arch,
+      diskFormat: config.diskFormat,
+      hardwareModel: config.hardwareModel,
+      capacityGB: Disk,
+      expanded,
+      config: hash(JSON.stringify(config)),
+      disk: yield* digest("disk.img"),
+      nvram: yield* digest("nvram.bin"),
+    };
+  },
+  Effect.catchTag("SchemaError", () => Effect.fail(incompatible()))
+);

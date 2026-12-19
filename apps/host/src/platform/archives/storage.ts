@@ -4,7 +4,7 @@ import type { FileSystem } from "effect";
 
 import type { Progress } from "../../runtime.ts";
 import type { Archive } from "./transfer.ts";
-import { localError, localName, verify } from "./transfer.ts";
+import { cachedError, localError, localName, verify } from "./transfer.ts";
 
 type Operation<A> = Effect.Effect<A, TransferFailed>;
 
@@ -77,7 +77,7 @@ export const files = (
       const path = pathOf(localName(source));
       yield* verify(
         source,
-        fs.stream(path).pipe(Stream.mapError(localError)),
+        fs.stream(path).pipe(Stream.mapError(cachedError)),
         progress
       );
       yield* validate(path);

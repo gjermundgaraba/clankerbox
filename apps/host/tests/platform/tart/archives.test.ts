@@ -1,14 +1,23 @@
-import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  mkdirSync,
+} from "node:fs";
 import path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { assert, expect } from "vite-plus/test";
 
 import { archives } from "../../../src/platform/archives/archives.ts";
 import { machineName, make } from "../../../src/platform/tart/tart.ts";
+import { stateReadWait } from "../../../src/runtime.ts";
 import { scriptedMac } from "../../scripted-mac.ts";
 import type { ScriptedMac } from "../../scripted-mac.ts";
 import { space, storage } from "../archives/store.ts";
@@ -121,6 +130,28 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
+    "an inconclusive hardware check doesn't rule out a host or poison the next probe",
+    () =>
+      Effect.gen(function* () {
+        const { b, open, publish } = yield* fixture();
+        const copy = yield* publish;
+        const { shared } = yield* open(b);
+        const probe = shared.probe(copy);
+        b.hooks.macOS = { stdout: "26.junk" };
+        expect((yield* Effect.flip(probe)).reason).toBe("access");
+        delete b.hooks.macOS;
+        b.hooks.hardware = { exitCode: 1 };
+        expect((yield* Effect.flip(probe)).reason).toBe("access");
+        b.hooks.hardware = { hangs: true };
+        const waiting = yield* Effect.forkChild(Effect.flip(probe));
+        yield* TestClock.adjust(stateReadWait);
+        expect((yield* Fiber.join(waiting)).reason).toBe("interrupted");
+        delete b.hooks.hardware;
+        yield* probe;
+      })
+  );
+
+  it.effect(
     "two private clones share one verified import across restart and reject changed warm content",
     () =>
       Effect.gen(function* () {
@@ -168,6 +199,12 @@ layer(NodeServices.layer)((it) => {
           b.spawner.calls.filter(({ args }) => args[0] === "import")
         ).toHaveLength(1);
 
+        const disk = (vm: string) => path.join(b.dirOf(vm), "disk.img");
+        const contents = (vm: string) => readFileSync(disk(vm), "utf8");
+        expect(contents(first.handle)).toBe("disk");
+        writeFileSync(disk(first.handle), "private");
+        expect(contents(second.handle)).toBe("disk");
+        expect(contents(cached)).toBe("disk");
         b.vms.delete(second.handle);
         const archive = objects.get(copy.instance);
         assert.isDefined(archive);
@@ -180,13 +217,29 @@ layer(NodeServices.layer)((it) => {
           expect(yield* Effect.flip(use)).toMatchObject({
             reason: "integrity",
           });
-          expect(b.vms.keys()).toStrictEqual([first.handle]);
+          expect(existsSync(b.dirOf(cached))).toBe(false);
         });
 
+        b.hooks.get = () => ({ exitCode: 1, stderr: "diskutil unavailable" });
+        expect(yield* Effect.flip(use)).toMatchObject({ reason: "access" });
+        delete b.hooks.get;
         const warm = yield* use;
+        expect(contents(warm.handle)).toBe("disk");
+        expect(contents(first.handle)).toBe("private");
         b.vms.delete(warm.handle);
-        writeFileSync(path.join(b.dirOf(cached), "disk.img"), "edit");
+        b.hooks.get = () => ({
+          stdout: JSON.stringify({
+            CPU: 4,
+            Memory: 8192,
+            Disk: null,
+            DiskFormat: "asif",
+            State: "stopped",
+          }),
+        });
+        expect(yield* Effect.flip(use)).toMatchObject({ reason: "access" });
+        writeFileSync(disk(cached), "edit");
         yield* damaged;
+        delete b.hooks.get;
 
         objects.set(copy.instance, archive);
         b.hooks.imported = (vm) => {
@@ -198,10 +251,16 @@ layer(NodeServices.layer)((it) => {
 
         yield* damaged;
         delete b.hooks.imported;
+        b.vms.delete((yield* use).handle);
+        writeFileSync(path.join(b.dirOf(cached), "config.json"), "{");
+        b.hooks.get = () => ({ exitCode: 1, stderr: "invalid JSON" });
+        yield* damaged;
+        delete b.hooks.get;
         const repaired = yield* use;
         b.vms.delete(repaired.handle);
-        writeFileSync(path.join(b.dirOf(cached), "nvram.bin"), "n");
+        rmSync(path.join(b.dirOf(cached), "nvram.bin"));
         yield* damaged;
+        expect(contents((yield* use).handle)).toBe("disk");
       })
   );
 
@@ -247,7 +306,12 @@ layer(NodeServices.layer)((it) => {
         const source = b.vms.keys().find((vm) => vm !== made.handle);
         assert.isDefined(source);
         const partial = path.join(staged, marker.replace(".ready", ".partial"));
-        rmSync(path.join(staged, marker));
+        const record = path.join(staged, marker);
+        rmSync(record);
+        mkdirSync(record);
+        expect(yield* Effect.flip(open(b))).toMatchObject({ reason: "access" });
+        expect(b.vms.has(source)).toBe(true);
+        rmSync(record, { recursive: true });
         writeFileSync(partial, "partial");
         b.vms.set(source.replace("mac", "other"), "stopped");
 

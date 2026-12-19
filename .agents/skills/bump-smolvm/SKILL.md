@@ -48,12 +48,12 @@ as it is.
 
 **The environment**
 
-- Every smolvm call, and so every VM, runs with one environment
+- Every smolvm call, and so every VM, starts with the same environment
   (`environment` in `smolvm.ts`): a fixed `PATH` (`searchPath`), `HOME` and
   `SMOLVM_DATA_DIR` at `<stateDir>/smolvm` (one inventory per host),
   `SMOLVM_AGENT_ROOTFS` in the prefix, `SMOLVM_EGRESS_FLOOR=strict`,
   `SMOLVM_VM_USE_SCOPE=1`, `SMOLVM_OOM_VICTIM_ORDER=0`, `SMOLVM_USAGE=0` and
-  `NO_COLOR=1`; never `SMOLVM_BOOT_BINARY` or `SMOLVM_MACHINE_NAME` (the
+  `NO_COLOR=1`; never `SMOLVM_MACHINE_NAME` (the
   default of every `--name`, `ENV_SMOLVM_MACHINE_NAME`, src/data/consts.rs).
   The claims below give each variable's reason; re-check the set as a whole,
   and any variable the target adds.
@@ -452,7 +452,10 @@ as it is.
   src/agent/launcher.rs; read in `start_via_subprocess`), but for `machine
   start`, which never arms it (`watch_parent: Some(false)`,
   src/cli/vm_common.rs); `machine run` without `--detach` arms it whatever
-  the environment. Ours: never set, and the host never runs `machine run`.
+  the environment. Ours: set only for `pack create`. Its helper runs
+  in its own process group, so killing the command alone won't stop it.
+  Recheck that a cut export's helper exits before another export reaps
+  abandoned scratch disks (`reap_stale_export_scratch`, src/pack_export.rs).
 - As root each VM runs as its own uid from 2000000 up, with only the kvm group
   and no capabilities (`VM_UID_BASE`, `allocate_vm_uid`, `drop_privileges`,
   src/process.rs), in a 0700 directory. The uid
@@ -544,6 +547,10 @@ as it is.
   behind. Check whether the export still drops xattrs, including
   `security.capability` (guest `tar` without `--xattrs`,
   crates/smolvm-agent/src/main.rs).
+- Check where both the export and the compressed copy are staged
+  (src/cli/pack.rs and crates/smolvm-pack/src/packer.rs). Ours: set
+  `SMOLVM_PACK_STAGING` and `TMPDIR` for the command so its temporary files
+  stay with its output, even when interrupted.
 - `machine create --from` takes the requested sizes, network and ports over
   the pack's defaults (src/machine_spec.rs). Check that a clone boots without
   publishing ports and leaves the pack usable for the next clone.

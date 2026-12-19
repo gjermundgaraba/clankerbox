@@ -14,7 +14,14 @@ export type { Materialized } from "./storage.ts";
 
 export type { Store } from "./store.ts";
 
-export { bounded, failure, hash, localError, localName } from "./transfer.ts";
+export {
+  bounded,
+  cachedError,
+  failure,
+  hash,
+  localError,
+  localName,
+} from "./transfer.ts";
 
 export const ArchiveSettings = Schema.Struct({
   endpoint: Schema.String.check(
@@ -58,7 +65,7 @@ export const archives = Effect.fnUntraced(function* <
       yield* local.check(source);
       const length = yield* store.length(source.instance);
 
-      if (length === undefined) {
+      if (length === undefined || !Number.isSafeInteger(length) || length < 0) {
         return yield* failure("access");
       }
 
