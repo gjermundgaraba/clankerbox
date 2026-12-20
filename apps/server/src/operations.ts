@@ -65,12 +65,14 @@ export const poll = (
   Effect.gen(function* () {
     if (cut) {
       yield* Effect.ignore(
-        hosts.call(op.host, (api) => api.cancelOperation({ id: op.id }))
+        hosts.operation(op.host, "change", (send) =>
+          send((api) => api.cancelOperation({ id: op.id }))
+        )
       );
     }
 
-    const report = yield* hosts.call(op.host, (api) =>
-      api.waitOperation({ id: op.id })
+    const report = yield* hosts.operation(op.host, "wait", (send) =>
+      send((api) => api.waitOperation({ id: op.id }))
     );
 
     const known = received(op, report);
@@ -90,16 +92,18 @@ export const poll = (
       } as const;
     }
 
-    const built = yield* step;
-
     return yield* hosts
-      .call(op.host, (api) =>
-        api.runOperation({
-          id: op.id,
-          boot: op.boot,
-          sequence: op.sequence,
-          step: built,
-        })
+      .operation(op.host, "change", (send) =>
+        Effect.flatMap(step, (built) =>
+          send((api) =>
+            api.runOperation({
+              id: op.id,
+              boot: op.boot,
+              sequence: op.sequence,
+              step: built,
+            })
+          )
+        )
       )
       .pipe(
         Effect.map((sent) => received(op, sent) ?? unreachable),
@@ -124,5 +128,7 @@ export const poll = (
 
 export const collect = (hosts: Hosts, op: Operation): Effect.Effect<void> =>
   Effect.ignore(
-    hosts.call(op.host, (api) => api.collectOperation({ id: op.id }))
+    hosts.operation(op.host, "change", (send) =>
+      send((api) => api.collectOperation({ id: op.id }))
+    )
   );

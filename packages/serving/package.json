@@ -2,7 +2,7 @@
   "name": "@clankerbox/serving",
   "version": "0.0.0",
   "private": true,
-  "description": "The guarded, journaled server the control plane and a host each listen with, and the callers file and tokens it takes",
+  "description": "The guarded control plane listener, host connections and private credentials",
   "type": "module",
   "exports": {
     ".": "./src/serving.ts",

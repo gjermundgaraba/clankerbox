@@ -8,14 +8,15 @@ node=$(command -v node)
 
 sockets=$(sudo mktemp -d /run/cbx.XXXXXXXX)
 state=$(sudo mktemp -d /srv/cbx.XXXXXXXX)
+plane=$(sudo mktemp -d /srv/cbx.XXXXXXXX)
+sudo install -m 600 /dev/null "$plane/hosts"
 mkdir -p "$dir/home/.config/clankerbox"
 cat > "$dir/host.json" <<JSON
-{ "id": "smolvm-1", "listen": { "socket":"$sockets/host" }, "stateDir": "$state",
+{ "id": "smolvm-1", "controlPlane": { "socket":"$sockets/server" }, "stateDir": "$state",
   "bases": { "ubuntu": "$image" }, "runtime": { "smolvm": { "prefix": "$prefix" } } }
 JSON
 cat > "$dir/server.json" <<JSON
-{ "listen": { "socket":"$sockets/server" }, "stateDir": "state",
-  "hosts": [{ "id": "smolvm-1", "socket":"$sockets/host" }] }
+{ "listen": { "socket":"$sockets/server" }, "stateDir": "$plane" }
 JSON
 echo "{\"socket\":\"$sockets/server\"}" > "$dir/home/.config/clankerbox/config.json"
 
@@ -32,18 +33,33 @@ stop() {
 finish() {
   stop "$server"
   stop "$host"
-  echo "--- host log"; tail -60 "$dir/host.log"
+  echo "--- host log"; tail -60 "$dir/host.log" | sed '/^clankerbox-server host approve /d'
   echo "--- server log"; tail -30 "$dir/server.log"
 }
 
 start_host() {
-  sudo "$node" apps/host/dist/clankerbox-host.mjs --config "$dir/host.json" >> "$dir/host.log" 2>&1 &
+  sudo "$node" apps/host/dist/clankerbox-host.mjs "$@" --config "$dir/host.json" >> "$dir/host.log" 2>&1 &
   host=$!
 }
 
-start_host
+state_modes() {
+  sudo stat -c '%n %u:%g %a' "$state" "$state/control" "$state/control/identity" "$state/control/host.lock" "$plane" "$sockets"
+  test "$(sudo stat -c '%u:%a' "$state/control")" = 0:700
+  test "$(sudo stat -c '%u:%a' "$state/control/identity")" = 0:600
+}
+
 start_server
+: > "$dir/host.log"
+start_host join
 trap finish EXIT
+
+for _ in $(seq 60); do
+  verifier=$(sed -nE 's/^clankerbox-server host approve smolvm-1 ([0-9a-f]{64}) --config server[.]json$/\1/p' "$dir/host.log")
+  [[ -n "$verifier" ]] && break
+  sleep 1
+done
+[[ "$verifier" =~ ^[0-9a-f]{64}$ ]]
+sudo "$node" apps/server/dist/clankerbox-server.mjs host approve smolvm-1 "$verifier" --config "$dir/server.json"
 
 cb() { sudo env HOME="$dir/home" XDG_CONFIG_HOME="$dir/home/.config" "$node" apps/cli/dist/clankerbox.mjs "$@"; }
 
@@ -55,15 +71,14 @@ wait_until_host_listed_up() {
   cb hosts --json | jq -e '.hosts[0].state == "up"'
 }
 wait_until_host_listed_up
+state_modes
 
-for socket in "$sockets/server" "$sockets/host"; do
-  "$node" --input-type=module - "$socket" <<'JS'
+"$node" --input-type=module - "$sockets/server" <<'JS'
 import {connect} from "node:net";
 connect(process.argv[2]).on("connect", () => process.exit(1)).on("error", error => {
   if (error.code !== "EACCES") throw error;
 });
 JS
-done
 cat > "$dir/web.yaml" <<'YAML'
 source: {type: base, platform: linux, name: ubuntu}
 cpu: 3
@@ -142,6 +157,8 @@ wait_until_reclaimed() {
 
 cb snapshot build "$dir/web.yaml"
 original=$(native_copy)
+sudo stat -c '%n %u:%g %a' "$state/copies" "$original" "$original/machine.smolmachine"
+test "$(sudo stat -c '%u:%a' "$original")" = 0:700
 create() { cb create --snapshot web "$@" --cpu 2 --memory-mib 2048 --disk-gib 20 --json | jq -er .id; }
 first=$(create --hooks flush)
 cb get "$first" --json | jq -e '.startup == {"_tag":"notReady", "hook":"start", "reason":{"_tag":"exit", "status":23}}'
@@ -235,8 +252,10 @@ cb start "$first" --json | jq -e '.startup._tag == "ready"'
 test "$(cb exec "$first" -- cat /home/admin/stage)" = "$(printf 'finished\nstopped')"
 test "$(cb exec "$first" -- cat /root/marker /workspace/marker)" = "$(printf 'root-marker\nworkspace-marker')"
 stop "$host"
+state_modes
 start_host
 wait_until_host_listed_up
+state_modes
 cb exec "$first" -- uname -smr
 cb exec "$first" -- cat /etc/os-release
 test "$(cb exec "$first" -- cat /var/lib/clankerbox/machine-id)" = "$first"

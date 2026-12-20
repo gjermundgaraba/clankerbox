@@ -1,45 +1,67 @@
-import type { Server } from "node:http";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
-import { stoppingStatus } from "@clankerbox/host-contract";
-import { serve } from "@clankerbox/serving";
-import type { Listener } from "@clankerbox/serving";
-import type { HostError } from "@gjermundgaraba/clankerbox-sdk";
-import { Layer } from "effect";
-import type { FileSystem, Path } from "effect";
-import type { HttpServer } from "effect/http";
+import { connectHost } from "@clankerbox/serving";
+import { Effect, Layer, Predicate } from "effect";
+import type { FileSystem, Path, Redacted } from "effect";
 
 import * as Operations from "../operations.ts";
-import type { CannotStart, Runtime } from "../runtime.ts";
-import type { HostSettings } from "../settings.ts";
+import { CannotStart } from "../runtime.ts";
+import type { Runtime } from "../runtime.ts";
+import type { ControlPlane, HostSettings } from "../settings.ts";
+import { controlDir } from "./identity.ts";
 import { routes } from "./routes.ts";
 
-const refuseUnrouted = (server: Server) => {
-  let listenersBeforeRoutes = Infinity;
+const sqliteBusy = 5;
 
-  server.once("listening", () => {
-    listenersBeforeRoutes = server.listenerCount("request");
+const lockState = Effect.fnUntraced(function* (stateDir: string) {
+  const failed = (cause: unknown) =>
+    new CannotStart({
+      message:
+        Predicate.hasProperty(cause, "errcode") && cause.errcode === sqliteBusy
+          ? `another host process holds state dir ${stateDir}`
+          : `cannot lock host state at ${stateDir}: ${String(cause)}`,
+    });
+
+  const lock = yield* Effect.acquireRelease(
+    Effect.try({
+      try: () => {
+        const dir = controlDir(stateDir);
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+        return new DatabaseSync(path.join(dir, "host.lock"), {
+          timeout: 0,
+        });
+      },
+      catch: failed,
+    }),
+    (db) =>
+      Effect.sync(() => {
+        db.close();
+      })
+  );
+
+  yield* Effect.try({
+    try: () => {
+      lock.exec("BEGIN EXCLUSIVE");
+    },
+    catch: failed,
   });
-
-  server.on("request", (_request, response) => {
-    const routesTakenOff =
-      server.listenerCount("request") <= listenersBeforeRoutes;
-
-    if (routesTakenOff) {
-      response.writeHead(stoppingStatus, { connection: "close" }).end();
-    }
-  });
-};
+});
 
 export const hostLayer = <E, R>(
   config: HostSettings,
   runtime: Layer.Layer<Runtime, E, R>,
-  listen: Listener
+  destination: ControlPlane,
+  token: Redacted.Redacted
 ): Layer.Layer<
-  HttpServer.HttpServer | Operations.Operations | Runtime,
-  HostError | CannotStart | E,
+  Operations.Operations | Runtime,
+  CannotStart | E,
   R | FileSystem.FileSystem | Path.Path
 > =>
-  serve("host", listen, routes(config), refuseUnrouted).pipe(
+  connectHost(config.id, destination, token, routes(config)).pipe(
     Layer.provideMerge(Operations.layer(config)),
-    Layer.provideMerge(runtime)
+    Layer.provideMerge(runtime),
+    Layer.provide(Layer.effectDiscard(lockState(config.stateDir)))
   );

@@ -3,7 +3,6 @@ import { Effect, FileSystem, Redacted, Schema } from "effect";
 import { describeFileError } from "./describe.ts";
 import { Invalid } from "./errors.ts";
 import { BuildScript, secretKind, tokenPrefix } from "./resources.ts";
-import type { TokenKind } from "./resources.ts";
 
 const validScript = Schema.is(BuildScript.fields.script);
 
@@ -57,12 +56,12 @@ const heldAs = {
 } as const;
 
 /**
- * Reads a token file for `kind`'s hop, the token alone with any whitespace around it, as
+ * Reads a client token file, the token alone with any whitespace around it, as
  * `clankerbox-server token add` prints it. A SHA-256 in its place, or the other hop's token, is `Invalid`, saying so.
  */
 export const readToken = (
   path: string,
-  kind: TokenKind
+  kind: "caller"
 ): Effect.Effect<Redacted.Redacted, Invalid, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -80,7 +79,7 @@ export const readToken = (
     const token = text.trim();
     const held = secretKind(token);
 
-    if (held !== kind) {
+    if (held !== "caller") {
       return yield* new Invalid({
         message: `token ${path} holds ${held === undefined ? "no token" : heldAs[held]}, where it needs ${heldAs[kind]}, ${tokenPrefix[kind]} and 64 lowercase hex digits as \`clankerbox-server token add\` prints`,
         file: path,

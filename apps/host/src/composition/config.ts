@@ -1,20 +1,20 @@
-import { ListenerFile, readListener } from "@clankerbox/serving";
-import type { Listener } from "@clankerbox/serving";
 import {
   describeFileError,
   describeIssues,
   HostId,
   Invalid,
 } from "@gjermundgaraba/clankerbox-sdk";
+import { checkSocket } from "@gjermundgaraba/clankerbox-sdk/node";
 import { Effect, FileSystem, Path, Schema } from "effect";
 
+import { ControlPlane } from "../settings.ts";
 import type { HostSettings } from "../settings.ts";
 import { isRuntimeKey, runtimes, settingsOf } from "./runtimes.ts";
 import type { ChosenRuntime, RuntimeKey } from "./runtimes.ts";
 
 const HostConfigFile = Schema.Struct({
   id: HostId,
-  listen: ListenerFile,
+  controlPlane: ControlPlane,
   stateDir: Schema.String,
   bases: Schema.Record(Schema.String, Schema.String),
   runtime: Schema.Record(Schema.String, Schema.Unknown),
@@ -23,7 +23,7 @@ const HostConfigFile = Schema.Struct({
 type HostConfigFile = typeof HostConfigFile.Type;
 
 export interface HostConfig extends HostSettings {
-  readonly listen: Listener;
+  readonly controlPlane: ControlPlane;
   readonly runtime: ChosenRuntime;
 }
 
@@ -99,7 +99,7 @@ const resolveFiles = (
 const resolveConfig = (
   decoded: HostConfigFile,
   directory: string
-): Effect.Effect<HostConfig, Invalid, FileSystem.FileSystem | Path.Path> =>
+): Effect.Effect<HostConfig, Invalid, Path.Path> =>
   Effect.gen(function* () {
     const path = yield* Path.Path;
     const relative = (given: string) => path.resolve(directory, given);
@@ -125,7 +125,14 @@ const resolveConfig = (
 
     return {
       id: decoded.id,
-      listen: yield* readListener(decoded.listen, relative),
+      controlPlane:
+        "socket" in decoded.controlPlane
+          ? {
+              socket: (yield* checkSocket(
+                relative(decoded.controlPlane.socket)
+              )).path,
+            }
+          : decoded.controlPlane,
       runtime: {
         name: runtime.name,
         settings: resolveFiles(runtime.settings, relative),

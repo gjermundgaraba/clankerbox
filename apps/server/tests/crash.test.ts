@@ -22,6 +22,7 @@ import { DateTime, Duration, Effect, Latch, Option, Schedule } from "effect";
 import { HttpClient, HttpClientError } from "effect/http";
 import { expect, vi } from "vite-plus/test";
 
+import { update } from "../src/composition/membership.ts";
 import { machineChart } from "../src/machine-chart.ts";
 import { freshBoot } from "./chart-rows.ts";
 import { doubled, expanded } from "./resources.ts";
@@ -37,32 +38,29 @@ import {
   leaveHook,
   marker,
   pause,
-  plane,
   request,
   seed,
   sessionAt,
   restartedHost,
   running,
+  verifierOf,
   web,
 } from "./support.ts";
 import type { Started } from "./support.ts";
 
-const killedPlane = (options?: Parameters<typeof plane>[0]) =>
+const killedPlane = (options?: Parameters<typeof running>[0]) =>
   Effect.gen(function* () {
-    const planned = yield* plane(options);
-    const first = yield* planned.start();
+    const first = yield* running(options);
     const client = yield* clientOf(first.url);
     const asking = yield* clientOf(first.url, { noWait: true });
-    const { fake } = planned.hosts[0]!;
+    const { fake } = first.hosts[0]!;
     yield* seed(client);
     fake.calls.length = 0;
 
     const restart = Effect.gen(function* () {
       yield* first.crash;
 
-      const second = yield* planned.start();
-
-      yield* Effect.addFinalizer(() => second.crash);
+      const second = yield* first.start();
 
       return {
         ...second,
@@ -79,7 +77,7 @@ const killedPlane = (options?: Parameters<typeof plane>[0]) =>
       };
     });
 
-    return { planned, first, client, asking, fake, restart };
+    return { first, client, asking, fake, restart };
   });
 
 const counted = (calls: readonly string[], call: string) =>
@@ -102,6 +100,61 @@ const unsent = (
   });
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
+  it.effect(
+    "terminal holds beyond one host's session budget still allow input and release after restart",
+    () =>
+      Effect.gen(function* () {
+        const { first, client, restart } = yield* killedPlane();
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        const terminals = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const link = yield* sessionAt(first.url, id);
+
+            return yield* Effect.forEach(
+              Array.from({ length: 17 }),
+              () =>
+                runTerminal(link, {
+                  argv: ["sh", "-c", "read done; exit 19"],
+                  keepAwake: true,
+                }),
+              { concurrency: 4 }
+            );
+          })
+        );
+
+        const held = yield* first.store.commandHolds("", 20);
+        expect(held).toHaveLength(terminals.length);
+        const last = held.at(-1)!.session;
+
+        const second = yield* restart;
+        const link = yield* sessionAt(second.url, id);
+
+        const left = (count: number) =>
+          Effect.repeat(second.store.commandHolds("", 20), {
+            until: (page) => page.length === count,
+            schedule: Schedule.spaced(100),
+          });
+
+        yield* sendTerminal(link, { id: last }, Buffer.from("end\n"));
+        const live = yield* left(held.length - 1);
+        expect(live.some((row) => row.session === last)).toBe(false);
+
+        for (const terminal of terminals) {
+          if (terminal.id !== last) {
+            yield* sendTerminal(link, terminal, Buffer.from("end\n"));
+          }
+        }
+
+        yield* left(0);
+        yield* second.client.stopMachine({ id });
+      }),
+    75_000
+  );
+
   it.effect(
     "a committed launcher dies on disconnect without running and a dispatched command protects the machine across restart",
     () =>
@@ -196,8 +249,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "restart preserves guest refusals on start and build receipts without private builder details",
     () =>
       Effect.gen(function* () {
-        const { planned, client, restart } = yield* killedPlane();
-        const { operations } = planned.hosts[0]!;
+        const { first, client, restart } = yield* killedPlane();
+        const { operations } = first.hosts[0]!;
         const { machine } = yield* client.createMachine(request);
         yield* client.stopMachine({ id: machine.id });
         const wait = vi.spyOn(operations, "wait");
@@ -260,8 +313,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a restart mid-make keeps the selected initializer but not its inputs, even on replay",
     () =>
       Effect.gen(function* () {
-        const { client, asking, fake, restart, planned } = yield* killedPlane();
-        const file = path.join(planned.dir, "initialized");
+        const { client, asking, fake, restart, first } = yield* killedPlane();
+        const file = path.join(first.dir, "initialized");
         const requestId = "make";
         const hooks = "web";
 
@@ -365,11 +418,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       `loss before the ${hook} checkpoint blocks that command; loss after it resumes past it`,
       () =>
         Effect.gen(function* () {
-          const { first, planned, asking, client, fake, restart } =
-            yield* killedPlane();
+          const { first, asking, client, fake, restart } = yield* killedPlane({
+            recheck: Duration.millis(200),
+          });
 
-          const [host] = planned.hosts;
-          const file = path.join(planned.dir, "runs");
+          const [host] = first.hosts;
+          const file = path.join(first.dir, "runs");
 
           const command = (name: string) =>
             marker(
@@ -447,8 +501,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "an identical retry failure consumes permission before observation; replay recovers the frozen result",
     () =>
       Effect.gen(function* () {
-        const { client, asking, fake, planned, restart } = yield* killedPlane();
-        const file = path.join(planned.dir, "runs");
+        const { client, asking, fake, first, restart } = yield* killedPlane({
+          recheck: Duration.millis(200),
+        });
+
+        const file = path.join(first.dir, "runs");
 
         const id = yield* createHooked(client, {
           name: "web",
@@ -531,6 +588,61 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
+    "restoring a revoked host recovers its builder and cleans up without a second make on either host",
+    () =>
+      Effect.gen(function* () {
+        const { client, hosts, host, registry, store, stateDir, url } =
+          yield* withClient({
+            hosts: [{ id: "a" }, { id: "b" }],
+          });
+
+        const asking = yield* clientOf(url, { noWait: true });
+        const creating = host.fake.holdNext("create");
+        const { id } = yield* asking.createSnapshot(web);
+        yield* creating.entered;
+
+        const [builder] = yield* store.machines;
+        const step = store.operationOn("machine", builder!.name);
+        const original = Option.getOrThrow(yield* step);
+        yield* update(stateDir, { action: "revoke", id: host.id });
+        yield* eventually(client.listHosts(), (members) =>
+          members.some(
+            (row) => row.id === host.id && row.state === "unreachable"
+          )
+        );
+
+        yield* creating.release;
+        expect(yield* host.operations.wait(original.id)).toMatchObject({
+          boot: original.boot,
+          status: "done",
+        });
+        expect(Option.getOrThrow(yield* step)).toStrictEqual(original);
+        expect(yield* client.getOperation({ id })).toMatchObject({
+          status: "building",
+        });
+
+        yield* update(stateDir, {
+          action: "restore",
+          id: host.id,
+          verifier: verifierOf(host.token),
+        });
+        expect(yield* client.followOperation({ id })).toMatchObject({
+          id,
+          status: "published",
+        });
+        expect((yield* registry.read(host.id)).boot).toBe(original.boot);
+        expect(
+          hosts.flatMap((member) => callsTo(member, "create"))
+        ).toStrictEqual([`create ${builder!.name}`]);
+        yield* eventually(store.machines, (rows) => rows.length === 0);
+        expect(host.fake.machines.size).toBe(0);
+        expect((yield* host.operations.wait(original.id)).status).toBe(
+          "absent"
+        );
+      })
+  );
+
+  it.effect(
     "a control plane killed mid-delete finishes it, deleting once",
     () =>
       Effect.gen(function* () {
@@ -584,7 +696,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "after a restart, two lost stop replies resolve to a refusal and an accepted operation",
     () =>
       Effect.gen(function* () {
-        const { first, client, restart } = yield* killedPlane();
+        const { first, client, restart } = yield* killedPlane({
+          recheck: Duration.millis(500),
+        });
 
         const {
           machine: { id },
@@ -796,11 +910,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "an unsent stop survives a restart, but replay cannot restore its private environment",
     () =>
       Effect.gen(function* () {
-        const { client, asking, first, fake, planned, restart } =
-          yield* killedPlane();
+        const { client, asking, first, fake, restart } = yield* killedPlane();
 
-        const host = planned.hosts[0]!;
-        const file = path.join(planned.dir, "leave");
+        const host = first.hosts[0]!;
+        const file = path.join(first.dir, "leave");
 
         const id = yield* createHooked(client, {
           name: "web",
@@ -836,8 +949,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a resize recorded but never sent when the control plane died runs without restarting a VM that has since stopped",
     () =>
       Effect.gen(function* () {
-        const { client, first, fake, planned, restart } = yield* killedPlane();
-        const [host] = planned.hosts;
+        const { client, first, fake, restart } = yield* killedPlane();
+        const [host] = first.hosts;
 
         const {
           machine: { id: dev },
@@ -870,7 +983,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "after a lost resize the new allocation is recovered and a restricted VM is stopped again",
     () =>
       Effect.gen(function* () {
-        const { asking, client, fake, planned } = yield* killedPlane();
+        const { asking, client, fake, first } = yield* killedPlane();
 
         const {
           machine: { id },
@@ -888,7 +1001,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         fake.resizedTo(id, measured);
         fake.machines.get(id)!.state = "restricted";
-        yield* restartedHost(planned.hosts[0]!);
+        yield* restartedHost(first.hosts[0]!);
 
         const done = yield* eventually(
           client.getOperation({ id: operation.id }),
@@ -950,9 +1063,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a save reserved before a control plane crash reaches the same host boot exactly once",
     () =>
       Effect.gen(function* () {
-        const planned = yield* plane();
-        const host = planned.hosts[0]!;
-        const first = yield* planned.start();
+        const first = yield* running({ recheck: Duration.millis(200) });
+        const host = first.hosts[0]!;
         const asking = yield* clientOf(first.url, { noWait: true });
         const { wait } = host.operations;
 
@@ -974,7 +1086,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* first.crash;
         pending.mockRestore();
         const saving = host.fake.holdNext("publish");
-        const second = yield* planned.start();
+        const second = yield* first.start();
         yield* saving.entered;
         vi.spyOn(second.store, "advanceSnapshot").mockReturnValue(Effect.never);
         yield* saving.release;
@@ -983,8 +1095,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         );
         yield* second.crash;
         yield* host.dispose;
-        const third = yield* planned.start();
-        yield* Effect.addFinalizer(() => third.crash);
+        const third = yield* first.start();
         const client = yield* clientOf(third.url);
         expect(yield* client.followOperation({ id })).toMatchObject({
           status: "published",
@@ -992,8 +1103,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
         yield* third.crash;
         const back = yield* restartedHost(host);
-        const fourth = yield* planned.start();
-        yield* Effect.addFinalizer(() => fourth.crash);
+        const fourth = yield* first.start();
         const resumed = yield* clientOf(fourth.url);
 
         const operation = yield* eventually(
@@ -1016,12 +1126,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a completed upload whose report the publisher lost never replaces the name, and only the publisher clears its reservation",
     () =>
       Effect.gen(function* () {
-        const { planned, first, asking, fake, restart } = yield* killedPlane({
+        const { first, asking, fake, restart } = yield* killedPlane({
           hosts: [{ id: "a" }, { id: "b" }],
           runtime: { runtime: { shared: true } },
         });
 
-        const host = planned.hosts[0]!;
+        const host = first.hosts[0]!;
 
         const original = Option.getOrThrow(
           yield* first.store.current(web.name)
@@ -1068,9 +1178,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "restart can dispatch an unsent builder only when all its inputs are still available",
     () =>
       Effect.gen(function* () {
-        const planned = yield* plane();
-        const host = planned.hosts[0]!;
-        const first = yield* planned.start();
+        const first = yield* running({ recheck: Duration.millis(200) });
+        const host = first.hosts[0]!;
         const asking = yield* clientOf(first.url, { noWait: true });
 
         const blocked = vi
@@ -1094,8 +1203,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* first.crash;
         blocked.mockRestore();
         expect(callsTo(host, "create")).toStrictEqual([]);
-        const second = yield* planned.start();
-        yield* Effect.addFinalizer(() => second.crash);
+        const second = yield* first.start();
         const client = yield* clientOf(second.url);
 
         for (const { id, status } of [
@@ -1125,8 +1233,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a create pinned before snapshot deletion can still clone its disk after a restart",
     () =>
       Effect.gen(function* () {
-        const { client, first, fake, planned, restart } = yield* killedPlane();
-        const [host] = planned.hosts;
+        const { client, first, fake, restart } = yield* killedPlane();
+        const [host] = first.hosts;
 
         const {
           machine: { id: dev },
@@ -1297,11 +1405,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a control plane that starts while a host is down comes up, and its machines wait for it",
     () =>
       Effect.gen(function* () {
-        const { client, planned, restart } = yield* killedPlane({
+        const { client, first, restart } = yield* killedPlane({
           recheck: Duration.millis(100),
         });
 
-        const [host] = planned.hosts;
+        const [host] = first.hosts;
 
         const {
           machine: { id: dev },

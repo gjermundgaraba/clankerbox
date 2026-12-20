@@ -10,14 +10,12 @@ import { Client, version, versionHeader } from "@gjermundgaraba/clankerbox-sdk";
 import * as NodeClient from "@gjermundgaraba/clankerbox-sdk/node";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
-import { Redacted, Duration, Effect, Fiber, Layer, Logger } from "effect";
+import { Redacted, Duration, Effect, Fiber, Logger } from "effect";
 import { expect } from "vite-plus/test";
 
-import { serverLayer } from "../../src/composition/server.ts";
 import {
   clientOf,
   firstHost,
-  plane,
   request,
   seed,
   sessionAt,
@@ -38,15 +36,14 @@ layer(NodeServices.layer, { excludeTestServices: true })(
         const lines: Array<readonly [string, string]> = [];
 
         const { client } = yield* withClient({ logger: heard(lines) });
+        lines.length = 0;
 
         yield* seed(client);
         yield* client.createMachine(request);
         yield* client.listMachines();
         yield* Effect.flip(client.getMachine({ id: "nope" }));
 
-        expect(
-          lines.filter(([, message]) => !message.startsWith("Listening"))
-        ).toStrictEqual([]);
+        expect(lines).toStrictEqual([]);
       })
     );
 
@@ -205,7 +202,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
               stopped === "host" ? host.dispose : crash
             );
 
-            yield* launch.release;
+            yield* launch.interrupted.pipe(Effect.timeout(1500));
 
             expect(Duration.toMillis(took)).toBeLessThan(5000);
             expect(yield* Fiber.join(opening)).toMatchObject({
@@ -271,11 +268,10 @@ layer(NodeServices.layer, { excludeTestServices: true })(
       "a wait reads on through a stop and a restart of the control plane, and ends where it asked",
       () =>
         Effect.gen(function* () {
-          const planned = yield* plane();
-          const first = yield* planned.start();
+          const first = yield* running();
           const client = yield* clientOf(first.url);
           yield* seed(client);
-          const stopping = firstHost(planned).fake.holdNext("stop");
+          const stopping = firstHost(first).fake.holdNext("stop");
 
           const {
             machine: { id: dev },
@@ -287,9 +283,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           yield* Effect.sleep(Duration.millis(300));
           yield* first.crash;
 
-          const second = yield* planned.start(Number(new URL(first.url).port));
-
-          yield* Effect.addFinalizer(() => second.crash);
+          yield* first.start();
           yield* stopping.release;
 
           expect((yield* Fiber.join(wait)).machine).toMatchObject({
@@ -302,26 +296,20 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 );
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-  it.effect("the Node client reaches both management sockets", () =>
-    Effect.gen(function* () {
-      const dir = yield* scratch;
+  it.effect(
+    "the Node client and host reach the same private management socket",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* scratch;
 
-      const planned = yield* plane({
-        runtime: { listen: { socket: path.join(dir, "host") } },
-      });
+        const listen = { socket: path.join(dir, "plane") };
+        yield* running(listen);
 
-      const listen = { socket: path.join(dir, "plane") };
-      yield* Layer.build(
-        serverLayer(planned.settings, listen).pipe(
-          Layer.provide(NodeClient.http)
-        )
-      );
+        const made = yield* Effect.flatMap(Client.Client, (client) =>
+          Effect.andThen(seed(client), client.createMachine(request))
+        ).pipe(Effect.provide(NodeClient.layer(listen)));
 
-      const made = yield* Effect.flatMap(Client.Client, (client) =>
-        Effect.andThen(seed(client), client.createMachine(request))
-      ).pipe(Effect.provide(NodeClient.layer(listen)));
-
-      expect(made.machine.state).toBe("running");
-    })
+        expect(made.machine.state).toBe("running");
+      })
   );
 });

@@ -1,19 +1,17 @@
-import {
-  HostHttp,
-  HostSession,
-  memberPath,
-  stoppingStatus,
-} from "@clankerbox/host-contract";
+import { HostHttp, HostSession, memberPath } from "@clankerbox/host-contract";
 import type { HostInfo } from "@clankerbox/host-contract";
 import {
   HostError,
-  Client,
+  versionHeader,
   readTimeout,
   release,
   version,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { Host, Invalid, Sizes } from "@gjermundgaraba/clankerbox-sdk";
-import { sessionClient } from "@gjermundgaraba/clankerbox-sdk/session-http";
+import type { Host, Internal, Sizes } from "@gjermundgaraba/clankerbox-sdk";
+import {
+  sessionClient,
+  hostSessionWait,
+} from "@gjermundgaraba/clankerbox-sdk/session-http";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import {
@@ -22,12 +20,12 @@ import {
   Data,
   Duration,
   Effect,
-  Layer,
   Schema,
   Stream,
+  Semaphore,
 } from "effect";
-import type { HttpClient } from "effect/http";
-import { HttpClientError } from "effect/http";
+import type { Scope } from "effect";
+import { HttpClient, HttpClientRequest, HttpClientError } from "effect/http";
 
 export type FreshBoot = Brand.Branded<string, "FreshBoot">;
 
@@ -35,10 +33,11 @@ const freshBoot = Brand.nominal<FreshBoot>();
 
 export type Fresh = HostInfo & { readonly boot: FreshBoot };
 
-export type Member = Client.Connection & {
+export interface Member {
   readonly id: string;
   readonly draining: boolean;
-};
+  readonly eligible: (source: "base" | "copy") => boolean;
+}
 
 interface Failed {
   readonly host: string;
@@ -56,20 +55,84 @@ export type Unreachable = Unanswered | Incompatible | Unsent;
 
 export const probeConcurrency = 8;
 
-const hostApi = (member: Member) =>
-  Effect.gen(function* () {
-    const transport = yield* Client.transport(member, "host");
-    const url = new URL(transport.baseUrl);
-    url.pathname = url.pathname.replace(/\/$/u, "") + memberPath(member.id);
-    const options = { ...transport, baseUrl: url.origin + url.pathname };
+export const linkTo = Effect.fnUntraced(function* (
+  id: string,
+  clients: Record<
+    "read" | "session" | "watch" | "wait" | "change",
+    HttpClient.HttpClient
+  >,
+  lanes: {
+    readonly wait: number;
+    readonly change: number;
+    readonly watch: number;
+  },
+  valid: () => boolean
+) {
+  const options = {
+    baseUrl: `http://host.invalid${memberPath(id)}`,
+    transformClient: HttpClient.mapRequest(
+      HttpClientRequest.setHeader(versionHeader, version)
+    ),
+  };
+
+  const actions = (client: HttpClient.HttpClient) =>
+    Effect.provideService(
+      ActionHttp.client(HostHttp, options),
+      HttpClient.HttpClient,
+      client
+    );
+
+  const session = (client: HttpClient.HttpClient) =>
+    Effect.provideService(
+      sessionClient(options, HostSession),
+      HttpClient.HttpClient,
+      client
+    );
+
+  const observers = yield* Semaphore.make(lanes.watch);
+  let demand = 0;
+
+  const turn = Effect.gen(function* () {
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        demand += 1;
+      }),
+      () =>
+        Effect.sync(() => {
+          demand -= 1;
+        })
+    );
+    yield* observers.takeScoped(1);
 
     return {
-      ...(yield* ActionHttp.client(HostHttp, options)),
-      session: yield* sessionClient(options, HostSession),
+      rotate: Effect.repeat(Effect.sleep("5 seconds"), {
+        until: () => demand > lanes.watch,
+      }),
     };
   });
 
-type HostApi = Effect.Success<ReturnType<typeof hostApi>>;
+  return {
+    valid,
+    api: {
+      ...(yield* actions(clients.read)),
+      session: yield* session(clients.session),
+    },
+    watch: yield* session(clients.watch),
+    turn,
+    wait: {
+      permits: yield* Semaphore.make(lanes.wait),
+      api: yield* actions(clients.wait),
+    },
+    change: {
+      permits: yield* Semaphore.make(lanes.change),
+      api: yield* actions(clients.change),
+    },
+  };
+});
+
+export type Link = Effect.Success<ReturnType<typeof linkTo>>;
+
+type HostApi = Link["api"];
 
 export type Reached =
   | {
@@ -88,8 +151,33 @@ export const unread = (problem: {
 }): "incompatible" | "unreachable" =>
   problem._tag === "Incompatible" ? "incompatible" : "unreachable";
 
+type Send = <A, E, R>(
+  run: (api: Link["wait"]["api"]) => Effect.Effect<A, E, R>
+) => Effect.Effect<A, Extract<E, HostError> | Unreachable, R>;
+
 export interface Interface {
-  readonly members: readonly Member[];
+  readonly watch: (host: string) => Effect.Effect<
+    {
+      readonly rotate: Effect.Effect<void>;
+      readonly open: (
+        input: typeof HostSession.input.Type
+      ) => ReturnType<typeof openWatch>;
+    },
+    Unreachable,
+    Scope.Scope
+  >;
+  readonly operation: <A, E, R>(
+    host: string,
+    lane: "wait" | "change",
+    run: (send: Send) => Effect.Effect<A, E, R>
+  ) => Effect.Effect<A, E | Unreachable, R>;
+  readonly fleet: Effect.Effect<
+    {
+      readonly members: readonly Member[];
+      readonly revoked: readonly string[];
+    },
+    Internal
+  >;
   readonly call: <A, E, R>(
     host: string,
     run: (api: HostApi) => Effect.Effect<A, E, R>,
@@ -103,7 +191,9 @@ export interface Interface {
     sizes: Sizes,
     candidates: readonly Member[]
   ) => Stream.Stream<Reached>;
-  readonly reachAll: Effect.Effect<readonly Reached[]>;
+  readonly reachAll: (
+    members: readonly Member[]
+  ) => Effect.Effect<readonly Reached[]>;
 }
 
 export class Hosts extends Context.Service<Hosts, Interface>()(
@@ -162,15 +252,9 @@ const unexpected = (reason: Reply) => {
     : `it replied HTTP ${status} with a body the control plane couldn't read`;
 };
 
-const replied = (host: string, reason: Reply) =>
-  reason.response.status === stoppingStatus &&
-  reason.response.headers["content-type"] === undefined
-    ? `host ${host} is stopping: it replied HTTP 503 with no body, as a host's server does to each request while the host stops`
-    : `host ${host} didn't answer as the host contract says: ${unexpected(reason)}`;
-
 const unusable = (host: string, error: unknown): Unreachable => {
   if (Schema.is(Action.Forbidden)(error)) {
-    return new Unsent({
+    return new Incompatible({
       host,
       message: `host ${host} refused the call: ${error.message}`,
     });
@@ -179,14 +263,7 @@ const unusable = (host: string, error: unknown): Unreachable => {
   if (Schema.isSchemaError(error)) {
     return new Incompatible({
       host,
-      message: `host ${host} answers in another contract than this control plane's: ${error.message.replaceAll(/\s*\n\s*/gu, " ")}`,
-    });
-  }
-
-  if (Schema.is(Action.Unauthenticated)(error)) {
-    return new Unanswered({
-      host,
-      message: `host ${host} refused the control plane's token: ${error.message}; its entry in the config must name the token whose hash is in the host's callers`,
+      message: `host ${host} answers in another contract than this control plane's`,
     });
   }
 
@@ -211,6 +288,13 @@ const unusable = (host: string, error: unknown): Unreachable => {
     }
 
     case "TransportError": {
+      if (error.reason.cause === "busy" || error.reason.cause === "closed") {
+        return new Unsent({
+          host,
+          message: `host ${host} has no stream available`,
+        });
+      }
+
       return new Unanswered({
         host,
         message: `host ${host} didn't answer: the connection to it failed`,
@@ -223,7 +307,7 @@ const unusable = (host: string, error: unknown): Unreachable => {
     case "EmptyBodyError": {
       return new Unanswered({
         host,
-        message: replied(host, error.reason),
+        message: `host ${host} didn't answer as the host contract says: ${unexpected(error.reason)}`,
         logOnly,
       });
     }
@@ -250,156 +334,199 @@ export const bounded = <A, E, R>(
       })
     : answer;
 
+const lost = (host: string) =>
+  new Unanswered({
+    host,
+    message: `host ${host} disconnected before answering`,
+  });
+
+const checked = <A, E, R>(
+  host: string,
+  link: Link,
+  answer: Effect.Effect<A, E, R>
+): Effect.Effect<A, Extract<E, HostError> | Unreachable, R> =>
+  answer.pipe(
+    Effect.catchIf(
+      (error: E): error is Extract<E, HostError> => isHostError(error),
+      Effect.fail,
+      (error) => Effect.fail(unusable(host, error))
+    ),
+    Effect.matchEffect({
+      onSuccess: (result) =>
+        link.valid() ? Effect.succeed(result) : Effect.fail(lost(host)),
+      onFailure: (error) => Effect.fail(link.valid() ? error : lost(host)),
+    })
+  );
+
+const openWatch = (
+  host: string,
+  link: Link,
+  input: typeof HostSession.input.Type
+) => bounded(host, checked(host, link, link.watch(input)), hostSessionWait);
+
+export const probe = Effect.fnUntraced(function* (
+  host: string,
+  link: Link,
+  sizes?: Sizes
+) {
+  const info = yield* checked(
+    host,
+    link,
+    link.api.readHost(sizes === undefined ? {} : { sizes })
+  ).pipe(
+    Effect.catchTag("Invalid", ({ message }) =>
+      Effect.fail(
+        new Incompatible({
+          host,
+          message: `host ${host} refused the read: ${message}`,
+        })
+      )
+    )
+  );
+
+  if (release(info.version) !== release(version)) {
+    return yield* new Incompatible({
+      host,
+      message: `host ${host} runs clankerbox ${info.version}, and this control plane ${version}; their major.minor must match, so upgrade them together`,
+    });
+  }
+
+  if (info.id !== host) {
+    return yield* new Incompatible({
+      host,
+      message: `host ${host} calls itself ${info.id}; its approved ID must match`,
+    });
+  }
+
+  return { ...info, boot: freshBoot(info.boot) };
+});
+
 export const make = (
-  members: readonly Member[]
-): Effect.Effect<Interface, Invalid, HttpClient.HttpClient> =>
-  Effect.gen(function* () {
-    const apis = new Map(
-      yield* Effect.forEach(members, (member) =>
-        Effect.map(hostApi(member), (api) => [member.id, api] as const)
+  fleet: Interface["fleet"],
+  lookup: (id: string) => Link | Incompatible | undefined
+): Interface => {
+  const unanswered = new Set<string>();
+
+  const report = (problem: Unreachable) => {
+    const { host, message, logOnly } = problem;
+    const line = logOnly === undefined ? message : `${message} (${logOnly})`;
+
+    if (unanswered.has(host)) {
+      return Effect.logDebug(line);
+    }
+
+    unanswered.add(host);
+
+    return Effect.logWarning(line);
+  };
+
+  const answered = (host: string) =>
+    unanswered.delete(host)
+      ? Effect.logInfo(`host ${host} answers again`)
+      : Effect.void;
+
+  const connected = (host: string, readOnly = false) =>
+    Effect.suspend((): Effect.Effect<Link, Unreachable> => {
+      const link = lookup(host);
+
+      if (link === undefined || link instanceof Incompatible) {
+        return Effect.fail(
+          link && readOnly
+            ? link
+            : new Unsent({
+                host,
+                message: link?.message ?? `host ${host} is not connected`,
+              })
+        );
+      }
+
+      return Effect.succeed(link);
+    }).pipe(Effect.tapError(report));
+
+  const noted = <A, E, R>(host: string, effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.tap(() => answered(host)),
+      Effect.tapError((error) =>
+        error instanceof Unsent ||
+        error instanceof Unanswered ||
+        error instanceof Incompatible
+          ? report(error)
+          : answered(host)
       )
     );
 
-    const refusals = new Map<string, Unsent>();
-    const unanswered = new Set<string>();
+  const using = <A, E, R>(
+    host: string,
+    send: (link: Link) => Effect.Effect<A, E | Unreachable, R>,
+    within: Duration.Duration = readTimeout,
+    readOnly = false
+  ): Effect.Effect<A, E | Unreachable, R> =>
+    Effect.flatMap(connected(host, readOnly), (link) =>
+      noted(host, bounded(host, send(link), within))
+    );
 
-    const answered = (host: string) =>
-      Effect.suspend(() =>
-        unanswered.delete(host)
-          ? Effect.logInfo(`host ${host} answers again`)
-          : Effect.void
-      );
+  const watch: Interface["watch"] = Effect.fnUntraced(function* (host: string) {
+    const link = yield* connected(host);
+    const { rotate } = yield* link.turn;
 
-    const unanswering = (error: Unreachable) =>
-      Effect.suspend(() => {
-        const { host, message, logOnly } = error;
-
-        if (error._tag !== "Unanswered") {
-          refusals.set(host, new Unsent({ host, message }));
-        }
-
-        const line =
-          logOnly === undefined ? message : `${message} (${logOnly})`;
-
-        if (unanswered.has(host)) {
-          return Effect.logDebug(line);
-        }
-
-        unanswered.add(host);
-
-        return Effect.logWarning(line);
-      });
-
-    const reaching = <A, E, R>(
-      host: string,
-      run: (api: HostApi) => Effect.Effect<A, E, R>,
-      within: Duration.Duration = readTimeout
-    ): Effect.Effect<A, Extract<E, HostError> | Unreachable, R> =>
-      Effect.suspend(
-        (): Effect.Effect<A, Extract<E, HostError> | Unreachable, R> => {
-          const api = apis.get(host);
-
-          return api === undefined
-            ? Effect.fail(
-                new Unsent({
-                  host,
-                  message: `host ${host} isn't in the control plane's config`,
-                })
-              )
-            : bounded(
-                host,
-                run(api).pipe(
-                  Effect.catchIf(
-                    (error: E): error is Extract<E, HostError> =>
-                      isHostError(error),
-                    Effect.fail,
-                    (error) => Effect.fail(unusable(host, error))
-                  )
-                ),
-                within
-              );
-        }
-      );
-
-    const call: Interface["call"] = (host, run, within) =>
-      Effect.suspend(() => {
-        const refused = refusals.get(host);
-
-        return refused === undefined
-          ? reaching(host, run, within).pipe(
-              Effect.tap(() => answered(host)),
-              Effect.tapError((error) =>
-                isHostError(error) ? answered(host) : unanswering(error)
-              )
-            )
-          : Effect.fail(refused);
-      });
-
-    const read = (host: string, sizes?: Sizes) =>
-      Effect.gen(function* () {
-        const info = yield* reaching(host, (api) =>
-          api.readHost(sizes === undefined ? {} : { sizes })
-        ).pipe(
-          Effect.catchTag(["Invalid", "Unsent"], ({ _tag, message }) =>
-            Effect.fail(
-              new Incompatible({
-                host,
-                message:
-                  _tag === "Unsent"
-                    ? message
-                    : `host ${host} refused the read: ${message}`,
-              })
-            )
-          )
-        );
-
-        if (release(info.version) !== release(version)) {
-          return yield* new Incompatible({
-            host,
-            message: `host ${host} runs clankerbox ${info.version}, and this control plane ${version}; their major.minor must match, so upgrade them together`,
-          });
-        }
-
-        if (info.id !== host) {
-          return yield* new Incompatible({
-            host,
-            message: `host ${host} calls itself ${info.id}; its entry in the config must use that ID`,
-          });
-        }
-
-        return { ...info, boot: freshBoot(info.boot) };
-      }).pipe(
-        Effect.tap(() => {
-          refusals.delete(host);
-
-          return answered(host);
-        }),
-        Effect.tapError(unanswering)
-      );
-
-    const reach = (member: Member, sizes?: Sizes) =>
-      Effect.match(read(member.id, sizes), {
-        onSuccess: (info): Reached => ({ member, info, problem: undefined }),
-        onFailure: (problem): Reached => ({ member, info: undefined, problem }),
-      });
+    if (!link.valid()) {
+      return yield* lost(host);
+    }
 
     return {
-      members,
-      call,
-      read,
-      reachAll: Effect.forEach(members, (member) => reach(member), {
-        concurrency: probeConcurrency,
-      }),
-      checkSizes: (sizes, candidates) =>
-        Stream.fromIterable(candidates).pipe(
-          Stream.mapEffect((member) => reach(member, sizes), {
-            concurrency: probeConcurrency,
-          })
-        ),
-    } satisfies Interface;
+      rotate,
+      open: (input: typeof HostSession.input.Type) =>
+        noted(host, openWatch(host, link, input)),
+    };
   });
 
-export const layer = (
-  members: readonly Member[]
-): Layer.Layer<Hosts, Invalid, HttpClient.HttpClient> =>
-  Layer.effect(Hosts, make(members));
+  const read: Interface["read"] = (host, sizes) =>
+    using(host, (link) => probe(host, link, sizes), readTimeout, true);
+
+  const call: Interface["call"] = (host, run, within) =>
+    using(host, (link) => checked(host, link, run(link.api)), within);
+
+  const reach = (member: Member, sizes?: Sizes) =>
+    Effect.match(read(member.id, sizes), {
+      onSuccess: (info): Reached => ({ member, info, problem: undefined }),
+      onFailure: (problem): Reached => ({ member, info: undefined, problem }),
+    });
+
+  return {
+    fleet,
+    watch,
+    operation: (host, lane, run) =>
+      using(
+        host,
+        (link) =>
+          link[lane].permits.withPermit(
+            Effect.gen(function* () {
+              if (!link.valid()) {
+                return yield* lost(host);
+              }
+
+              return yield* run((ask) =>
+                bounded(
+                  host,
+                  checked(host, link, ask(link[lane].api)),
+                  readTimeout
+                )
+              );
+            })
+          ),
+        Duration.infinity
+      ),
+    call,
+    read,
+    reachAll: (members) =>
+      Effect.forEach(members, (member) => reach(member), {
+        concurrency: probeConcurrency,
+      }),
+    checkSizes: (sizes, candidates) =>
+      Stream.fromIterable(candidates).pipe(
+        Stream.mapEffect((member) => reach(member, sizes), {
+          concurrency: probeConcurrency,
+        })
+      ),
+  };
+};

@@ -102,7 +102,7 @@ const finishing = (store: Interface, { resource, name }: Begin) =>
   store.advance(resource, name, (current) => ({ next: current, finish: true }));
 
 const removing = (store: Interface, name: string) =>
-  store.advance("machine", name, () => ({ next: "removed", finish: false }));
+  store.advance("machine", name, () => ({ next: "removed", finish: true }));
 
 const runningRead = {
   seen: "running",
@@ -112,7 +112,10 @@ const runningRead = {
   unexpectedState: failure,
 } as const;
 
-const placement = { builder: {} };
+const placement = {
+  builder: {},
+  candidates: [{ id: "linux", draining: false, eligible: () => true }],
+};
 
 const firstRead = (id: string) =>
   ({ ...runningRead, seen: "missing", id }) as const;
@@ -808,6 +811,54 @@ layer(NodeServices.layer)((it) => {
         }
       })
   );
+  it.effect(
+    "a placement lost before the write records nothing and cannot invalidate a previously admitted request",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* open({ stateDir: yield* stateIn });
+        let available = false;
+
+        const candidates = [
+          { id: "linux", draining: false, eligible: () => available },
+        ];
+
+        const submit = store.submit(
+          { id: "create", requestId: "create", original: "machine" },
+          {
+            command: "create",
+            row: row("dev"),
+            read: firstRead("machine"),
+            candidates,
+          },
+          () => Effect.die("unexpected probe")
+        );
+
+        const accept = store.acceptBuild(
+          {
+            requestId: "build",
+            target: "web",
+            original: "recipe",
+            effective: "input",
+          },
+          { ...row("builder"), owner: "build" },
+          firstRead("build"),
+          { candidates, builder: {} }
+        );
+
+        expect((yield* Effect.flip(submit))._tag).toBe("Conflict");
+        expect((yield* Effect.flip(accept))._tag).toBe("Conflict");
+        expect(yield* store.machines).toStrictEqual([]);
+        expect(yield* store.findReceipt("create")).toStrictEqual(Option.none());
+        expect(yield* store.findReceipt("build")).toStrictEqual(Option.none());
+        available = true;
+        const machine = yield* submit;
+        const build = yield* accept;
+        available = false;
+        expect((yield* submit).id).toBe(machine.id);
+        expect((yield* accept).id).toBe(build.id);
+      })
+  );
+
   it.effect(
     "build receipts last seven days from failure, not submission or cleanup",
     () =>
@@ -1567,6 +1618,32 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
+    "a shared copy and the host executing its cleanup both retain their binding",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* open({ stateDir: yield* stateIn });
+        yield* insertCopy(
+          store,
+          copy("shared", { host: "publisher", state: "deleting.due" })
+        );
+
+        const cleanup = {
+          ...copyOperation("shared", "deleteCopy"),
+          host: "executor",
+        };
+
+        yield* beginning(store, cleanup);
+        expect(yield* store.referencedHosts).toStrictEqual(
+          new Set(["publisher", "executor"])
+        );
+        yield* finishing(store, cleanup);
+        expect(yield* store.referencedHosts).toStrictEqual(
+          new Set(["publisher"])
+        );
+      })
+  );
+
+  it.effect(
     "a step waits for the oldest conflicting owner or reader, never another reader",
     () =>
       Effect.gen(function* () {
@@ -1778,6 +1855,7 @@ layer(NodeServices.layer)((it) => {
               { id: "create", requestId: "create", original: "input" },
               {
                 command: "create",
+                candidates: placement.candidates,
                 row: row("dev", { hooks: "api" }),
                 read: observation("first"),
               },

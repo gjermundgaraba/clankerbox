@@ -358,6 +358,7 @@ type Injection<O extends Operation> =
   | { readonly kind: "die"; readonly message: string }
   | {
       readonly kind: "hold";
+      readonly interrupted: Deferred.Deferred<undefined>;
       readonly entered: Deferred.Deferred<undefined>;
       readonly until: Deferred.Deferred<undefined>;
       readonly runsOn: boolean;
@@ -511,7 +512,13 @@ export const fakeRuntime = (options: FakeOptions) => {
             ending
           );
 
-          return injection.runsOn ? held : restore(held);
+          return injection.runsOn
+            ? held
+            : restore(held).pipe(
+                Effect.onInterrupt(() =>
+                  Deferred.succeed(injection.interrupted, undefined)
+                )
+              );
         }
 
         if (injection.kind === "die") {
@@ -1262,8 +1269,10 @@ export const fakeRuntime = (options: FakeOptions) => {
       const until = Deferred.makeUnsafe<undefined>();
       const entered = Deferred.makeUnsafe<undefined>();
 
+      const interrupted = Deferred.makeUnsafe<undefined>();
       inject(operation, {
         kind: "hold",
+        interrupted,
         entered,
         until,
         runsOn: hold?.runsOn ?? false,
@@ -1271,6 +1280,7 @@ export const fakeRuntime = (options: FakeOptions) => {
       });
 
       return {
+        interrupted: Deferred.await(interrupted),
         release: Deferred.succeed(until, undefined),
         entered: Deferred.await(entered),
       };

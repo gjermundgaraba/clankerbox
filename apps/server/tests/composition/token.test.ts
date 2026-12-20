@@ -20,29 +20,25 @@ import {
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
-    "token add prints one credential of the chosen kind and stores only its hash",
+    "token add prints one caller credential and stores only its hash",
     () =>
       Effect.gen(function* () {
-        for (const kind of ["caller", "host"] as const) {
-          const file = path.join(yield* scratch, "callers");
+        const file = path.join(yield* scratch, "callers");
 
-          const printed = yield* Command.runWith(tokenCommand, {
-            version: "test",
-          })(["add", "laptop", "--kind", kind, "--callers", file]).pipe(
-            Effect.andThen(TestConsole.logLines),
-            Effect.provide(Layer.fresh(TestConsole.layer))
-          );
+        const printed = yield* Command.runWith(tokenCommand, {
+          version: "test",
+        })(["add", "laptop", "--callers", file]).pipe(
+          Effect.andThen(TestConsole.logLines),
+          Effect.provide(Layer.fresh(TestConsole.layer))
+        );
 
-          expect(printed).toHaveLength(1);
-          const secret = String(printed[0]);
-          expect(secret).toMatch(
-            kind === "caller" ? /^cbx_[0-9a-f]{64}$/u : /^cbxh_[0-9a-f]{64}$/u
-          );
-          expect(
-            callerInConstantTime(yield* readCallers(file), secret)?.name
-          ).toBe("laptop");
-          expect(yield* read(file)).not.toContain(secret);
-        }
+        expect(printed).toHaveLength(1);
+        const secret = String(printed[0]);
+        expect(secret).toMatch(/^cbx_[0-9a-f]{64}$/u);
+        expect(
+          callerInConstantTime(yield* readCallers(file), secret)?.name
+        ).toBe("laptop");
+        expect(yield* read(file)).not.toContain(secret);
       })
   );
   it.effect(
@@ -54,13 +50,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const unended = path.join(dir, "unended");
 
         yield* write(commented, "# the laptops\n");
-        yield* addCaller(commented, "laptop", "caller");
+        yield* addCaller(commented, "laptop");
 
-        const first = yield* addCaller(unended, "laptop", "caller");
+        const first = yield* addCaller(unended, "laptop");
         const kept = yield* read(unended);
 
         yield* write(unended, kept.trimEnd());
-        yield* addCaller(unended, "orbs", "caller");
+        yield* addCaller(unended, "orbs");
 
         expect(yield* read(commented)).toMatch(
           /^# the laptops\nlaptop [0-9a-f]{64}\n$/u
@@ -83,20 +79,18 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const file = path.join(yield* scratch, "callers");
 
-        yield* addCaller(file, "laptop", "caller");
+        yield* addCaller(file, "laptop");
 
         const before = yield* read(file);
 
         const refusal = (name: string) =>
-          Effect.match(addCaller(file, name, "caller"), {
+          Effect.match(addCaller(file, name), {
             onFailure: ({ message }) => message,
             onSuccess: () => expect.fail("accepted an invalid caller name"),
           });
 
         expect(yield* refusal("laptop")).toContain("already names laptop");
-        expect(yield* refusal("my laptop")).toContain(
-          "the name my laptop isn't"
-        );
+        expect(yield* refusal("my laptop")).toContain("the caller name isn't");
 
         const hash = "ab".repeat(32);
 
@@ -114,11 +108,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       const file = path.join(yield* scratch, "callers");
       const names = Array.from({ length: 8 }, (_, index) => `laptop-${index}`);
 
-      yield* addCaller(file, "first", "caller");
+      yield* addCaller(file, "first");
 
       const tokens = yield* Effect.forEach(
         names,
-        (name) => addCaller(file, name, "caller"),
+        (name) => addCaller(file, name),
         {
           concurrency: "unbounded",
         }

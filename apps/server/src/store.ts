@@ -37,6 +37,7 @@ import { Context, Effect, Schema, SchemaGetter } from "effect";
 import type { DateTime, Duration, Latch, Scope, Option } from "effect";
 
 import type { CopyRow } from "./copy-chart.ts";
+import type { Member } from "./hosts.ts";
 import type { Read, MachineRow } from "./machine-chart.ts";
 
 export type { MachineState } from "@clankerbox/host-contract";
@@ -205,6 +206,7 @@ export interface CommandIdentity {
 }
 
 export interface Placement {
+  readonly candidates: readonly Member[];
   readonly builder?: Builder;
 }
 
@@ -222,6 +224,7 @@ export type Submission<
 } & (
   | {
       readonly command: "create";
+      readonly candidates: readonly Member[];
       readonly row: MachineRow;
       readonly read: Read;
     }
@@ -321,6 +324,7 @@ export interface Interface {
     ReadonlyArray<{ readonly name: string; readonly id: string }>,
     Internal
   >;
+  readonly referencedHosts: Effect.Effect<ReadonlySet<string>, Internal>;
   readonly machines: Effect.Effect<readonly MachineRow[], Internal>;
   readonly machinesNamed: (
     names: readonly string[]

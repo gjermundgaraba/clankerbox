@@ -1,6 +1,7 @@
 import type { MachineState } from "@clankerbox/host-contract";
 import type {
   CapacityReport,
+  Host,
   Internal,
   Unreported,
   Usage,
@@ -8,7 +9,7 @@ import type {
 import { Array as Arr, Cause, DateTime, Effect } from "effect";
 import type { Duration } from "effect";
 
-import { probeConcurrency, unread } from "./hosts.ts";
+import { listed, probeConcurrency, unread } from "./hosts.ts";
 import type { FreshBoot, Interface as Hosts, Reached } from "./hosts.ts";
 import { machineChart } from "./machine-chart.ts";
 import type { MachineRow } from "./machine-chart.ts";
@@ -16,18 +17,55 @@ import { readOn } from "./machine-view.ts";
 import { charged, mayHoldVm } from "./steps.ts";
 import type { Interface as Store } from "./store.ts";
 
+const inventory = Effect.fnUntraced(function* (store: Store, hosts: Hosts) {
+  const { members, revoked } = yield* hosts.fleet;
+
+  const referenced =
+    revoked.length === 0 ? undefined : yield* store.referencedHosts;
+
+  const unavailable = revoked
+    .filter((id) => referenced?.has(id) === true)
+    .map((host): Unreported => ({
+      host,
+      state: "unreachable",
+      problem: `Host ${host} is revoked but still referenced`,
+    }));
+
+  return { members, unavailable };
+});
+
+export const listHosts = Effect.fnUntraced(function* (
+  store: Store,
+  hosts: Hosts
+) {
+  const { members, unavailable } = yield* inventory(store, hosts);
+  const reached = yield* hosts.reachAll(members);
+
+  return [
+    ...reached.map(listed),
+    ...unavailable.map(({ host, state, problem }): Host => ({
+      id: host,
+      state,
+      problem,
+      bases: [],
+    })),
+  ];
+});
+
 export const capacity = (
   store: Store,
   hosts: Hosts
 ): Effect.Effect<CapacityReport, Internal> =>
   Effect.gen(function* () {
+    const { members, unavailable } = yield* inventory(store, hosts);
+
     const rows = Map.groupBy(
       (yield* store.machines).filter(mayHoldVm),
       ({ host }) => host
     );
 
     const replies = yield* Effect.forEach(
-      hosts.members,
+      members,
       ({ id: host }) =>
         Effect.andThen(hosts.read(host), () =>
           hosts.call(host, (api) =>
@@ -49,7 +87,7 @@ export const capacity = (
 
     const [usage, unreported] = Arr.separate(replies);
 
-    return { usage: usage.flat(), unreported };
+    return { usage: usage.flat(), unreported: [...unreported, ...unavailable] };
   });
 
 interface Pass {
@@ -73,7 +111,10 @@ export const recheckHosts = (
       );
     const rows = yield* store.machines;
 
-    return { rows, reached: yield* hosts.reachAll };
+    return {
+      rows,
+      reached: yield* hosts.reachAll((yield* hosts.fleet).members),
+    };
   });
 
 export interface Swept extends Pick<MachineRow, "instance" | "revision"> {

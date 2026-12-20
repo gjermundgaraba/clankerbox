@@ -3,7 +3,6 @@ import { StatementSync } from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { testHost } from "@gjermundgaraba/clankerbox-host/testing";
 import { Client, Internal, newRequestId } from "@gjermundgaraba/clankerbox-sdk";
 import type { SnapshotRequest } from "@gjermundgaraba/clankerbox-sdk";
 import { http } from "@gjermundgaraba/clankerbox-sdk/node";
@@ -14,10 +13,7 @@ import {
   readDirectory,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import {
-  callerToken,
-  hostToken,
-} from "@gjermundgaraba/clankerbox-sdk/testing/tls";
+import { callerToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   Duration,
   Deferred,
@@ -37,12 +33,11 @@ import {
   clientOf,
   eventually,
   firstHost,
-  plane,
+  running,
   request,
   restartedHost,
   seed,
   sessionAt,
-  started,
   web,
   withClient,
 } from "./support.ts";
@@ -93,14 +88,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "two requests race for the last slot, lose a reply and restart mid-build without a second execution",
     () =>
       Effect.gen(function* () {
-        const plan = yield* plane({
+        const first = yield* running({
           runtime: { runtime: { ramBudgetMib: standard.memoryMiB } },
         });
 
-        const host = firstHost(plan);
-        const first = yield* plan.start();
+        const host = firstHost(first);
         const client = yield* clientOf(first.url, { noWait: true });
-        const { runs, go, script } = slowScript(plan.dir);
+        const { runs, go, script } = slowScript(first.dir);
 
         const finish = {
           script: `#!/bin/sh\ntest -n "$TOKEN" && echo finish >>"${runs}"\n`,
@@ -157,37 +151,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* Fiber.interrupt(lost);
         yield* first.crash;
 
-        const wrong = yield* testHost({ id: "other" });
-
-        const misplaced = yield* started(
-          {
-            ...plan.settings,
-            hosts: [
-              {
-                id: host.id,
-                url: wrong.url,
-                token: hostToken,
-                draining: false,
-              },
-            ],
-            callers: undefined,
-          },
-          0,
-          undefined
-        );
-
-        yield* Effect.addFinalizer(() => misplaced.crash);
-        const checking = yield* clientOf(misplaced.url);
-        expect(yield* checking.listHosts()).toMatchObject([
-          { id: host.id, state: "incompatible" },
-        ]);
-        expect(yield* checking.getOperation({ id })).toMatchObject({
-          status: "building",
-        });
-        yield* misplaced.crash;
-
-        const second = yield* plan.start();
-        yield* Effect.addFinalizer(() => second.crash);
+        const second = yield* first.start();
         const asking = yield* clientOf(second.url, { noWait: true });
         expect(
           (yield* asking.createSnapshot({
@@ -503,15 +467,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a child build can be joined offline; losing its beforeSnapshot report fails both requests without replay or replacement",
     () =>
       Effect.gen(function* () {
-        const plan = yield* plane({ recheck: Duration.millis(100) });
-        const host = firstHost(plan);
-        const first = yield* plan.start();
+        const first = yield* running({ recheck: Duration.millis(100) });
+        const host = firstHost(first);
         yield* seed(yield* clientOf(first.url), {
           ...web,
           build: marked("old"),
         });
         const asking = yield* clientOf(first.url, { noWait: true });
-        const { runs, go, script } = slowScript(plan.dir);
+        const { runs, go, script } = slowScript(first.dir);
 
         const recipe = {
           ...web,
@@ -536,8 +499,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* write(go, "");
         expect((yield* host.operations.wait(step.id)).status).toBe("done");
         yield* host.dispose;
-        const second = yield* plan.start();
-        yield* Effect.addFinalizer(() => second.crash);
+        const second = yield* first.start();
         const joining = yield* clientOf(second.url, { noWait: true });
         const requestId = newRequestId();
         expect(
@@ -572,9 +534,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a lost save report after restart never causes a second save or reclaims the current disk",
     () =>
       Effect.gen(function* () {
-        const plan = yield* plane({ recheck: Duration.millis(100) });
-        const host = firstHost(plan);
-        const first = yield* plan.start();
+        const first = yield* running({ recheck: Duration.millis(100) });
+        const host = firstHost(first);
         yield* seed(yield* clientOf(first.url), {
           ...web,
           build: marked("old"),
@@ -597,8 +558,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* saving.release;
         expect((yield* host.operations.wait(step.id)).status).toBe("done");
         yield* restartedHost(host);
-        const second = yield* plan.start();
-        yield* Effect.addFinalizer(() => second.crash);
+        const second = yield* first.start();
         const client = yield* clientOf(second.url);
         const failed = yield* cleaned(client, replacement.id);
         expect(failed).toMatchObject({ status: "failed", step: "save" });

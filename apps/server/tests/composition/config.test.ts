@@ -4,20 +4,16 @@ import { mintToken } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Effect, Redacted } from "effect";
+import { Effect } from "effect";
 import type { Schema } from "effect";
 import { expect } from "vite-plus/test";
 
-import { loadConfig } from "../../src/composition/config.ts";
+import { loadConfig, loadStateDir } from "../../src/composition/config.ts";
 import { defaultFailedRowsLast, defaultRecheck } from "../../src/settings.ts";
 
 const config = {
   listen: { socket: "server.sock" },
   stateDir: "state",
-  hosts: [
-    { id: "linux", socket: "linux.sock" },
-    { id: "mac", socket: "mac.sock", draining: true },
-  ],
 };
 
 const load = (contents: Schema.Json) =>
@@ -38,7 +34,7 @@ const guarded = (dir: string) =>
 
 layer(NodeServices.layer)((it) => {
   it.effect(
-    "a server config resolves its state dir against its own directory, and a host drains only when it says so",
+    "a server config resolves its socket and state directory relative to the file",
     () =>
       Effect.gen(function* () {
         const { file, loaded } = yield* load(config);
@@ -46,18 +42,6 @@ layer(NodeServices.layer)((it) => {
         expect(yield* loaded).toStrictEqual({
           listen: { socket: path.resolve(file, "../server.sock") },
           stateDir: path.join(file, "..", "state"),
-          hosts: [
-            {
-              id: "linux",
-              socket: path.resolve(file, "../linux.sock"),
-              draining: false,
-            },
-            {
-              id: "mac",
-              socket: path.resolve(file, "../mac.sock"),
-              draining: true,
-            },
-          ],
           idleStopSeconds: undefined,
           recheck: defaultRecheck,
           failedRowsLast: defaultFailedRowsLast,
@@ -76,23 +60,6 @@ layer(NodeServices.layer)((it) => {
     })
   );
 
-  it.effect("a host listed twice is Invalid, naming it", () =>
-    Effect.gen(function* () {
-      const { file, loaded } = yield* load({
-        ...config,
-        hosts: [
-          { id: "linux", socket: "a" },
-          { id: "linux", socket: "b" },
-        ],
-      });
-
-      const error = yield* Effect.flip(loaded);
-
-      expect([error._tag, error.file]).toStrictEqual(["Invalid", file]);
-      expect(error.message).toContain("host linux is listed twice");
-    })
-  );
-
   it.effect(
     "a config that isn't one is Invalid and names its file: bad JSON, a wrong field, an unknown one",
     () =>
@@ -106,16 +73,14 @@ layer(NodeServices.layer)((it) => {
           { ...config, listen: { ...config.listen, port: 0 } },
           { ...config, listen: { ...config.listen, address: "0.0.0.0" } },
           { ...config, listen: { ...config.listen, port: 65_536 } },
-          { ...config, hosts: [{ id: "not a host id", socket: "a" }] },
-          { ...config, hosts: [{ id: "linux" }] },
-          { listen: config.listen, hosts: config.hosts },
+          { ...config, hosts: [{ id: "linux", socket: "linux.sock" }] },
+          { listen: config.listen },
           { ...config, authorizedKeys: "id.pub" },
           { ...config, idleStopSeconds: 0 },
           { ...config, idleStopSeconds: 1.5 },
           { ...config, idleStopSeconds: Number.MAX_SAFE_INTEGER },
           { ...config, recheck: 30 },
           { ...config, hookTimeout: 45 },
-          { ...config, hosts: [{ ...config.hosts[0], kind: "linux" }] },
         ];
 
         for (const { file, loaded } of [
@@ -131,33 +96,18 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "even loopback needs TLS and a nonempty callers file; host URLs need HTTPS and a token",
+    "loopback still needs TLS and a nonempty callers file to serve, but not to manage membership",
     () =>
       Effect.gen(function* () {
         const address = { address: "127.0.0.1", port: 8585 };
         const tls = { cert: "cert.pem", key: "key.pem" };
         const listen = { ...address, tls, callers: "callers" };
 
-        const host = {
-          id: "linux",
-          url: "https://127.0.0.1:8484",
-          token: "linux.token",
-        };
-
-        const token = mintToken("host", "plane");
-
-        const { file, loaded } = yield* load({
-          ...config,
-          listen,
-          hosts: [host],
-        });
-
+        const { file, loaded } = yield* load({ ...config, listen });
         const dir = path.dirname(file);
+        expect(yield* loadStateDir(file)).toBe(path.join(dir, "state"));
+
         yield* guarded(dir);
-        yield* write(
-          path.join(dir, "linux.token"),
-          Redacted.value(token.token)
-        );
         yield* write(path.join(dir, "callers"), "");
         expect((yield* Effect.flip(loaded))._tag).toBe("Invalid");
         yield* write(
@@ -170,7 +120,6 @@ layer(NodeServices.layer)((it) => {
             tls: { cert: "a certificate", key: "a key" },
             callers: [{ name: "cli" }],
           },
-          hosts: [{ ...host, token: token.token }],
         });
 
         for (const invalid of [
@@ -190,20 +139,9 @@ layer(NodeServices.layer)((it) => {
           );
           expect((yield* Effect.flip(result.loaded)).file).toBe(result.file);
         }
-
-        for (const invalid of [
-          { id: "linux", url: host.url },
-          { ...host, url: "http://127.0.0.1" },
-        ]) {
-          const result = yield* load({ ...config, hosts: [invalid] });
-          yield* write(
-            path.resolve(result.file, "../linux.token"),
-            Redacted.value(token.token)
-          );
-          expect((yield* Effect.flip(result.loaded)).file).toBe(result.file);
-        }
       })
   );
+
   it.effect("a config that can't be read is Invalid and names its file", () =>
     Effect.gen(function* () {
       const file = path.join(yield* scratch, "missing.json");

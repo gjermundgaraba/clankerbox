@@ -1,15 +1,15 @@
 ---
 name: verify-clankerbox
-description: Prove a clankerbox change the way a user sees it, by driving the built `clankerbox` CLI, from a scratch HOME, against a real control plane over real hosts served on the fake runtime. Use after changing a command, the client, a contract, routes, the server or a host, to show the change working end to end before calling it done, or to kill the control plane or a host mid-step; not a proof of anything smolvm or Tart does.
+description: Drive the built clankerbox CLI against a real control plane and outbound hosts on fake runtimes. Use after changing a command, client, contract, route, server or host, or to cut a link or kill either process mid-step; not a test of real VMs.
 ---
 
 # Verify clankerbox
 
 The user's surface is the `clankerbox` CLI talking to a control plane over a private Unix socket.
-`apps/host/tests/serve.ts` serves a real host (operations, routes, HTTP) over the
-fake runtime the host's tests use, and `apps/server/tests/serve.ts` a real
-control plane (store, loops, routes, HTTP) over those hosts, with real HTTP
-between them. The CLI is the built `apps/cli/dist/clankerbox.mjs`, run with
+`apps/host/tests/serve.ts` runs a real host over the tests' fake runtime.
+Each host dials the control plane (`apps/server/tests/serve.ts`) through
+its own private Unix proxy. The proxy can cut one link without stopping
+either process. The CLI is the built `apps/cli/dist/clankerbox.mjs`, run with
 `HOME` set to a scratch directory the server made. It reads its default config
 path there, never yours.
 
@@ -37,14 +37,17 @@ $S/cleanup.sh "$RUN"
 
 ## Launch
 
-`launch.sh [fleet] [ram-budget-mib] [hosts]` records the tree of the sources
-it builds, builds the Rust guest and CLI, makes a fresh run directory under `$TMPDIR`,
-starts the hosts and the control plane in the background and waits until they
-serve. It prints the control plane's socket path on stderr and the run directory on
-stdout. On failure it stops the processes it started and prints the evidence
+`launch.sh [fleet] [ram-budget-mib] [hosts]` records the source tree,
+builds the Rust guest, CLI and server, then starts the control plane and
+hosts in a fresh directory under `$TMPDIR`. Each fake host generates a test
+credential. Launch approves each verifier in fleet order with the built
+server CLI, then runs [Doctor](#doctor) until all hosts are up in that order.
+
+Launch prints the control plane's socket path on stderr and the run directory
+on stdout. On failure it stops the processes it started and prints the evidence
 directory on stderr. Check the logs there before launching another run.
-Each launch is a new run: runs never share a directory, a host's or the
-control plane's socket or evidence.
+Runs share neither sockets nor state. Never publish the run directory:
+it contains the hosts' test credentials.
 
 The fleet is a runtime, `smolvm` by default, with `hosts` of it, 1 by default:
 `launch.sh smolvm 8192 2`. Or it is `runtime:count` entries, comma-separated,
@@ -72,16 +75,14 @@ A host runs `apps/host/tests/<runtime>/serve.ts` where its runtime has one, and
 Each serve program reads its settings from the environment `launch.sh` and
 `fault.sh start-host` run it in.
 
-The budget applies to each `smolvm` host, and other runtimes ignore it. The
-control plane lists its hosts as it finds them in `hosts/`, not in the fleet's
-order. A host
-is draining while `hosts/<id>.draining` exists. The control plane checks for
-the file at each placement and each `hosts` read.
+The budget applies to each `smolvm` host. Other runtimes ignore it.
+To change live membership, use the [operator commands](features/README.md#change-the-live-fleet)
+against `$RUN/server.json`, not another server or a copy of its state.
 
 While it serves, the run directory holds `runtime` (the first host's runtime,
 whose base the recipes name), `server.ready` and `server.url` (the control
-plane's socket path), `server.pid`, `hosts/<id>.url`, `hosts/<id>.pid` and
-`hosts/<id>.runtime`, `home` (the path of the scratch HOME), `recipes/`,
+plane's socket path), `server.pid`, `hosts/<id>.pid` and `hosts/<id>.gate.pid`
+(host and proxy), `hosts/<id>.runtime`, `home` (the path of the scratch HOME), `recipes/`,
 `server-state`, `runtimes/<id>` (what a fake runtime keeps on disk, which
 outlives its host as a real runtime's does) and `evidence/`.
 `evidence/` holds:
@@ -92,6 +93,7 @@ outlives its host as a real runtime's does) and `evidence/`.
 | `build.log`         | the build's output                                                    |
 | `server.log`        | the control plane's log, warnings included                            |
 | `host-<id>.log`     | that host's log                                                       |
+| `gate-<id>.log`     | that host's proxy errors                                              |
 | `runtime-calls.txt` | on `smolvm`, `tart` and `fixed` only, one line per runtime call, such as `stop <id>`; `find <name>` when an operation searches for a machine without a handle, not during bulk status or capacity reads |
 | `transcript.txt`    | each `cb.sh` command as a JSON argv, its output and `[exit N]`, and each fault |
 | `boat-calls.txt` | on `boat`, one line per call the fake API answers, `METHOD /path STATUS` with no body, and `dropped` where `drop-answer` lost the answer |
@@ -114,8 +116,9 @@ machine from either snapshot runs neither build script.
 
 ## Doctor
 
-`$S/cb.sh "$RUN" hosts --json` is the one check to run first, and again when
-anything looks off. It's healthy with exit 0 and each host `up`, with
+Run `"$S/cb.sh" "$RUN" hosts --json` first and whenever anything looks off.
+Launch records this check in the transcript, including any early reads
+while the hosts are connecting. It's healthy with exit 0 and each host `up`, with
 `runtimeVersion` `fake` on a fake runtime, and its adapter's API version on
 `boat`. Exit 3 is `cb.sh` refusing: launch a new run.
 
@@ -144,11 +147,17 @@ launch a new run. A control plane that is down answers `Unavailable`, exit 1.
 
 ## Faults
 
+`fault.sh <run> disconnect-host <id>` stops just that proxy. It cuts the
+current link and blocks retries until `fault.sh <run> reconnect-host <id>`
+starts the proxy again. Check `cb hosts --json` for `unreachable`, then
+`up` after reconnect. Wait for the host to redial after a reconnect or
+restart: a running process alone doesn't prove the link is up.
+
 `fault.sh <run> kill-server` sends `KILL` to the control plane and
 `fault.sh <run> start-server` starts it again with the same socket path and state.
 `fault.sh <run> kill-host <id>` kills a host, `fault.sh <run> stop-host <id>`
 stops it with `TERM`, as its unit's stop does, and `fault.sh <run> start-host <id>`
-starts either again at the same address under a new `boot`. `stop-host` waits for
+starts it again with the same credential under a new `boot`. `stop-host` waits for
 the host to exit. A `boat` host exits only once each step in
 flight has ended, which a rented step bounds at 10 minutes.
 `fault.sh <run> freeze-host <id>` sends `STOP` to a host, so every call to it
@@ -214,9 +223,13 @@ cb operation lookup second --json
 cb operation follow "$op" --json
 ```
 
+Repeat on a fresh run, replacing `kill-server` with `disconnect-host smolvm-1`
+and `start-server` with `reconnect-host smolvm-1`. Confirm the host is
+unreachable before `setup-go` and that neither PID changed.
+
 Both requests must identify one operation, even with no room for another builder.
-The host reports build progress on its next poll. Check `runtime-calls.txt` for one `create <builder>`,
-`publish <copy>` and `delete <builder>`. Check `operation get` again for
+The control plane polls the original operation after the link returns. Check
+`runtime-calls.txt` for one `create <builder>`, `publish <copy>` and `delete <builder>`. Check `operation get` again for
 `cleanupPending: false`. The served tests in `apps/server/tests/snapshots.test.ts`
 count script executions and cut an acceptance reply. `apps/server/tests/crash.test.ts`
 also interrupts publication and cleanup.
@@ -231,13 +244,14 @@ A proof is the transcript of your commands, plus:
   `evidence/boat-calls.txt` and `evidence/boat-requests.jsonl`;
 - **errors by tag** in `--json`.
 
-Drive only the CLI, plus `fault.sh`. Don't call a host's routes or read the
-database. Failures in the runtime itself belong in `apps/host/tests/`. Report the
-evidence directory and its `sources` with the result.
+Drive only the CLIs and `fault.sh`. Save the server CLI commands and
+results alongside the transcript. Don't call a host's routes or read
+the database. Failures in the runtime itself belong in `apps/host/tests/`.
+Report the evidence directory and its `sources` with the result.
 
 ## Cleanup
 
-`cleanup.sh <run>` stops the control plane, the hosts and any fake provider API
+`cleanup.sh <run>` stops the control plane, hosts, proxies and any fake provider API
 this run started, and only while each PID still runs `serve.ts` for this run. It deletes nothing
 itself. A stopped host removes its scratch directory under `$TMPDIR`, and a host
 killed with `fault.sh` leaves it behind. Run it after every run, failed ones
@@ -246,7 +260,8 @@ reported the evidence.
 
 ## What this does not prove
 
-The fake stands in for the VM, so this proves none of:
+The harness supplies test identities, not production join or local identity
+checks. The fake stands in for the VM, so this proves none of:
 
 - a VM's boot or stop under smolvm or Tart;
 - Boxd's hosted behavior, including whether a disconnect ends guest work;

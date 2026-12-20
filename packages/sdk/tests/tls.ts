@@ -27,12 +27,9 @@ Or00F56KAODq96ryOPx6s9+84Z9jvCBNY0YkV09aa3ppZ47QYY1fHypY
 setDefaultCACertificates([...getCACertificates(), testTls.cert]);
 
 export const callerToken = Redacted.make(`cbx_${"a".repeat(64)}`);
-export const hostToken = Redacted.make(`cbxh_${"b".repeat(64)}`);
+export const hostToken = Redacted.make(`cbxj_${"b".repeat(64)}`);
 
-export const postTo = (
-  prefix: "api" | "host",
-  defaults: Record<string, string>
-) =>
+export const postTo = (defaults: Record<string, string>) =>
   Effect.fnUntraced(function* (
     url: string,
     name: string,
@@ -41,7 +38,7 @@ export const postTo = (
   ) {
     const client = HttpClient.withScope(yield* HttpClient.HttpClient);
     const upgrade = name === "session";
-    const path = upgrade ? "/session" : `/${prefix}/${name}`;
+    const path = upgrade ? "/session" : `/api/${name}`;
 
     const response = yield* client.post(`${url}${path}`, {
       headers: upgrade

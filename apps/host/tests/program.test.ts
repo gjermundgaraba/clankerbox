@@ -1,148 +1,244 @@
 import path from "node:path";
 
-import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
+import { Client } from "@gjermundgaraba/clankerbox-sdk";
+import { exec, http, session } from "@gjermundgaraba/clankerbox-sdk/node";
 import {
   chmod,
   read,
   scratch,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Duration, Effect, Layer, Schedule } from "effect";
+import {
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Schedule,
+  Stream,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vite-plus/test";
 
-import { connected } from "../src/connection.ts";
-import { Runtime } from "../src/runtime.ts";
 import { image, fakeBoat } from "./fake-boat.ts";
-import { hostClient, runningCommand } from "./operations-kit.ts";
 import { initialSizes } from "./sizes.ts";
 
-const installed = process.env["CLANKERBOX_HOST_PROGRAM"];
+const program = (app: "host" | "server", installed: string | undefined) =>
+  installed !== undefined && installed !== ""
+    ? { command: installed, args: [] }
+    : {
+        command: "vpx",
+        args: [path.join(import.meta.dirname, "../..", app, "src", "main.ts")],
+      };
 
-const program =
-  installed === undefined || installed === ""
-    ? ["vpx", path.join(import.meta.dirname, "..", "src", "main.ts")]
-    : [installed];
+const hostProgram = program("host", process.env["CLANKERBOX_HOST_PROGRAM"]);
+
+const serverProgram = program(
+  "server",
+  process.env["CLANKERBOX_SERVER_PROGRAM"]
+);
 
 const stopBound = Duration.seconds(3);
 
-layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-  it.effect(
-    "on SIGTERM the host ends a session command with TERM before exiting 130",
-    () =>
-      Effect.gen(function* () {
-        const dir = yield* scratch;
+const approval =
+  /^clankerbox-server host approve boat (?<verifier>[a-f0-9]{64}) --config server\.json$/u;
 
-        const fake = yield* fakeBoat({ dir: path.join(dir, "boat") });
+const approve = Effect.fnUntraced(function* (
+  stdout: ChildProcessSpawner.ChildProcessHandle["stdout"],
+  serverConfig: string
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const received = yield* Deferred.make<string>();
 
-        const machine = {
-          name: "dev",
-          instance: "1".repeat(32),
-          ...initialSizes,
-        };
+  const lines = yield* stdout.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.runForEach((line) => {
+      const verifier = approval.exec(line)?.groups?.["verifier"];
 
-        const { handle } = yield* Effect.gen(function* () {
-          const runtime = yield* Runtime;
+      return verifier === undefined
+        ? Effect.void
+        : Deferred.succeed(received, verifier);
+    }),
+    Effect.forkScoped
+  );
 
-          const made = yield* runtime.make(machine, { _tag: "image", image });
+  const verifier = yield* Effect.raceFirst(
+    Deferred.await(received),
+    Effect.andThen(Fiber.join(lines), Effect.die("join printed no approval"))
+  );
 
-          const { provision } = yield* connected(runtime);
-          yield* provision({ ...machine, handle: made.handle });
-
-          return made;
-        }).pipe(
-          Effect.provide(
-            fake.layer.pipe(Layer.provide(NodeHttpClient.layerNodeHttp))
-          )
-        );
-
-        const root = yield* Effect.orDie(
-          Effect.fromNullishOr(fake.sandboxes.get(handle)?.root)
-        );
-
-        const ssh = path.join(root, "ssh");
-        yield* write(
-          ssh,
-          [
-            "#!/bin/sh",
-            'export CLANKERBOX_ROOT="${0%/*}"',
-            "for remote; do :; done",
-            'sudo() { shift 2; exec "$@"; }',
-            'eval "$remote"',
-          ].join("\n")
-        );
-        yield* chmod(ssh, 0o700);
-
-        const listen = { socket: path.join(dir, "host.sock") };
-        const config = path.join(dir, "host.json");
-        const termed = path.join(dir, "termed");
-
-        yield* write(path.join(dir, "key"), `${fake.apiKey}\n`);
-        yield* write(
-          config,
-          JSON.stringify({
-            id: "boat",
-            listen,
-            stateDir: "state",
-            bases: { ubuntu: image },
-            runtime: {
-              boat: {
-                apiKeyFile: path.join(dir, "key"),
-                api: fake.url,
-              },
-            },
-          })
-        );
-
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const [command = "", ...args] = program;
-
-        const host = yield* spawner.spawn(
-          ChildProcess.make(command, [...args, "--config", config], {
-            env: {
-              PATH: `${root}:${process.env["PATH"]}`,
-            },
-            extendEnv: true,
-            forceKillAfter: stopBound,
-          })
-        );
-
-        const api = yield* hostClient(listen, "boat");
-
-        yield* api.readHost({}).pipe(
-          Effect.retry({
-            schedule: Schedule.spaced(Duration.millis(100)),
-            times: 600,
-          }),
-          Effect.catch(() =>
-            Effect.die("the host program never answered readHost")
-          )
-        );
-
-        yield* runningCommand(
-          api,
-          { ...machine, handle },
-          `echo termed >"${termed}"; exit 0`
-        );
-
-        const [took, code] = yield* Effect.timed(
-          Effect.andThen(
-            host.kill({ forceKillAfter: stopBound }),
-            Effect.match(host.exitCode, {
-              onFailure: ({ message }) => message,
-              onSuccess: (exited) => exited,
-            })
-          )
-        );
-
-        expect(code).toBe(130);
-        expect(Duration.toMillis(took)).toBeLessThan(
-          Duration.toMillis(stopBound)
-        );
-        expect(yield* read(termed)).toBe("termed\n");
-      }),
-    120_000
+  return yield* spawner.exitCode(
+    ChildProcess.make(serverProgram.command, [
+      ...serverProgram.args,
+      "host",
+      "approve",
+      "boat",
+      verifier,
+      "--config",
+      serverConfig,
+    ])
   );
 });
+
+const startCommand = Effect.fnUntraced(function* (
+  controlPlane: { readonly socket: string },
+  termed: string
+) {
+  const client = yield* Client.make(controlPlane);
+  yield* client.listHosts().pipe(
+    Effect.filterOrFail(
+      ([boat]) => boat?.state === "up",
+      () => "host offline"
+    ),
+    Effect.retry({
+      schedule: Schedule.spaced(Duration.millis(100)),
+      times: 600,
+    })
+  );
+
+  yield* client.createSnapshot({
+    name: "web",
+    source: { type: "base", platform: "linux", name: "ubuntu" },
+    ...initialSizes,
+  });
+
+  const { machine } = yield* client.createMachine({
+    snapshot: "web",
+    ...initialSizes,
+  });
+
+  const connected = yield* session(controlPlane, machine.id);
+  const ready = yield* Deferred.make<undefined>();
+
+  const command = yield* Effect.forkScoped(
+    exec(connected, {
+      argv: [
+        "/bin/sh",
+        "-c",
+        `trap 'echo termed >"$1"; exit 0' TERM; echo ready; sleep 30 & wait`,
+        "command",
+        termed,
+      ],
+      stdout: () => Effect.asVoid(Deferred.succeed(ready, undefined)),
+      stderr: () => Effect.void,
+    })
+  );
+
+  yield* Effect.raceFirst(
+    Deferred.await(ready),
+    Effect.andThen(
+      Fiber.join(command),
+      Effect.die("command exited before ready")
+    )
+  );
+});
+
+layer(Layer.merge(NodeServices.layer, http), { excludeTestServices: true })(
+  (it) => {
+    it.effect(
+      "on SIGTERM the host ends a session command with TERM before exiting 130",
+      () =>
+        Effect.gen(function* () {
+          const dir = yield* scratch;
+          const fake = yield* fakeBoat({ dir: path.join(dir, "boat") });
+
+          const ssh = path.join(dir, "ssh");
+          yield* write(
+            ssh,
+            [
+              "#!/bin/sh",
+              "for remote; do",
+              '  case "$remote" in HostKeyAlias=bx_*) export CLANKERBOX_ROOT="${0%/*}/boat/sandboxes/${remote#*=}" ;; esac',
+              "done",
+              'test -d "${CLANKERBOX_ROOT:?}" || exit 1',
+              'PATH="${0%/*}/boat/bin:$PATH" exec /bin/sh -c "$remote"',
+            ].join("\n")
+          );
+          yield* chmod(ssh, 0o700);
+
+          const controlPlane = { socket: path.join(dir, "server.sock") };
+          const serverConfig = path.join(dir, "server.json");
+          const stateDir = path.join(dir, "server");
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.makeDirectory(stateDir, { mode: 0o700 });
+          yield* fs.writeFileString(path.join(stateDir, "hosts"), "", {
+            mode: 0o600,
+          });
+          yield* write(
+            serverConfig,
+            JSON.stringify({ listen: controlPlane, stateDir })
+          );
+
+          const config = path.join(dir, "host.json");
+          const termed = path.join(dir, "termed");
+
+          yield* write(path.join(dir, "key"), `${fake.apiKey}\n`);
+          yield* write(
+            config,
+            JSON.stringify({
+              id: "boat",
+              controlPlane,
+              stateDir: "state",
+              bases: { ubuntu: image },
+              runtime: {
+                boat: {
+                  apiKeyFile: path.join(dir, "key"),
+                  api: fake.url,
+                },
+              },
+            })
+          );
+
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+          const host = yield* spawner.spawn(
+            ChildProcess.make(
+              hostProgram.command,
+              [...hostProgram.args, "join", "--config", config],
+              {
+                env: {
+                  PATH: `${dir}:${process.env["PATH"]}`,
+                },
+                extendEnv: true,
+                forceKillAfter: stopBound,
+              }
+            )
+          );
+
+          expect(yield* approve(host.stdout, serverConfig)).toBe(0);
+          yield* spawner.spawn(
+            ChildProcess.make(
+              serverProgram.command,
+              [...serverProgram.args, "--config", serverConfig],
+              {
+                forceKillAfter: stopBound,
+              }
+            )
+          );
+
+          yield* startCommand(controlPlane, termed);
+
+          const [took, code] = yield* Effect.timed(
+            Effect.andThen(
+              host.kill({ forceKillAfter: stopBound }),
+              Effect.match(host.exitCode, {
+                onFailure: ({ message }) => message,
+                onSuccess: (exited) => exited,
+              })
+            )
+          );
+
+          expect(code).toBe(130);
+          expect(Duration.toMillis(took)).toBeLessThan(
+            Duration.toMillis(stopBound)
+          );
+          expect(yield* read(termed)).toBe("termed\n");
+        }),
+      120_000
+    );
+  }
+);

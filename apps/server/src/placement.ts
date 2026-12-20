@@ -34,6 +34,17 @@ export const stillNeeded = (next: MachineRow | "removed") =>
     ((next.state === "undoing.due" || next.state === "undoing.sent") &&
       next.error?._tag === "Capacity"));
 
+export const eligible = (
+  candidates: readonly Member[],
+  host: string,
+  source: MachineRow["source"]
+) =>
+  candidates.some(
+    (member) =>
+      member.id === host &&
+      member.eligible(source.type === "base" ? "base" : "copy")
+  );
+
 export const placeBase = Effect.fnUntraced(function* (
   hosts: Hosts,
   sizes: Sizes,
@@ -46,7 +57,7 @@ export const placeBase = Effect.fnUntraced(function* (
     readonly platform: Platform;
     readonly binding?: string;
   },
-  members: readonly Member[] = hosts.members
+  members: readonly Member[]
 ) {
   const [candidates, reasons] = Arr.partition(members, (member) =>
     member.draining
@@ -88,7 +99,7 @@ export const placeBase = Effect.fnUntraced(function* (
   );
 
   if (Option.isSome(chosen)) {
-    return chosen.value;
+    return { ...chosen.value, candidates };
   }
 
   const message = `no available ${platform} host offers base ${base} at the requested size: ${reasons.join("; ")}`;

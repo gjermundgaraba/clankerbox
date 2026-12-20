@@ -9,6 +9,7 @@ sources() {
     cd "$repo" &&
       GIT_INDEX_FILE=$index git add -A -- apps/cli/src apps/cli/vite.config.ts \
         ':(glob)packages/*/src/**' packages/sdk/tests \
+        .agents/skills/verify-clankerbox/scripts apps/server/vite.config.ts \
         apps/guest rust-toolchain.toml apps/host/src apps/host/tests apps/server/src apps/server/tests \
         ':(glob)**/package.json' pnpm-lock.yaml pnpm-workspace.yaml \
         tsconfig.base.json ':(exclude)*.test.ts' &&
@@ -75,6 +76,16 @@ start() {
     sleep 0.25
   done
   unset starting
+}
+
+start_gate() {
+  [ -e "$run/hosts/${1:?host id}.runtime" ] || return 1
+  if serving "$run/hosts/$1.gate.pid" >/dev/null; then
+    echo "host $1 proxy already running" >&2
+    return 1
+  fi
+  start "$run/hosts/$1.gate.pid" "$evidence/gate-$1.log" \
+    apps/server/tests/gate/serve.ts "$run" "$1"
 }
 
 start_host() {

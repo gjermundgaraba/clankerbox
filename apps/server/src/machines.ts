@@ -89,7 +89,7 @@ import {
 } from "./machine-view.ts";
 import { collect, cutShort, poll, unreported } from "./operations.ts";
 import type { TerminalReport } from "./operations.ts";
-import { beforeAdmission, placeBase } from "./placement.ts";
+import { beforeAdmission, eligible, placeBase } from "./placement.ts";
 import { machineStep, identityOf, refOf, others, copyRefOf } from "./steps.ts";
 import { notFound, readUntil, Store } from "./store.ts";
 import type {
@@ -418,7 +418,7 @@ export const make = (
       held: CopyRow,
       machine: MachineRef,
       builder: boolean,
-      remaining: readonly Member[] = hosts.members
+      remaining: readonly Member[]
     ) {
       const refusal = cloneRefusal(held, machine, `snapshot ${name}`);
 
@@ -427,6 +427,12 @@ export const make = (
       }
 
       if (held.handle?._tag !== "verified") {
+        if (!remaining.some((member) => member.id === held.host)) {
+          return yield* new Action.Unavailable({
+            message: `Host ${held.host} is unavailable`,
+          });
+        }
+
         const local = yield* answering(hosts, held.host, machine);
 
         return yield* checkHost(local, name, held, machine, builder);
@@ -469,16 +475,28 @@ export const make = (
     });
 
     const fallbackFor = Effect.fnUntraced(function* (found: MachineRow) {
+      const placement = store.placement(found.name);
+
       if (
         found.error?._tag !== "Capacity" ||
         found.state !== "undoing.sent" ||
-        store.placement(found.name) === undefined
+        placement === undefined
       ) {
         return;
       }
 
-      const index = hosts.members.findIndex(({ id }) => id === found.host);
-      const untried = hosts.members.slice(index + 1);
+      const { candidates } = placement;
+      const index = candidates.findIndex(({ id }) => id === found.host);
+
+      if (index === -1) {
+        return;
+      }
+
+      const untried = candidates
+        .slice(index + 1)
+        .filter((member) =>
+          member.eligible(found.source.type === "base" ? "base" : "copy")
+        );
 
       if (untried.length === 0) {
         return;
@@ -546,7 +564,13 @@ export const make = (
               event.type === "reported" &&
               event.status === "done" &&
               event.fallback !== undefined &&
-              !canPlace(record.owner)
+              (!canPlace(record.owner) ||
+                ("host" in event.fallback &&
+                  !eligible(
+                    store.placement(name)?.candidates ?? [],
+                    event.fallback.host,
+                    record.source
+                  )))
             ) {
               const { fallback: _fallback, ...ended } = event;
 
@@ -758,6 +782,10 @@ export const make = (
 
     const requested = recording("machine", applying, drive);
 
+    const fleet = hosts.fleet.pipe(
+      Effect.mapError(({ message }) => new Action.Unavailable({ message }))
+    );
+
     const resolve = Effect.fnUntraced(function* (
       origin: SnapshotSource,
       sizes: Sizes
@@ -765,14 +793,14 @@ export const make = (
       const { name } = origin;
 
       if (origin.type === "base") {
-        const { source, info } = yield* beforeAdmission(
-          placeBase(hosts, sizes, origin)
+        const { source, info, candidates } = yield* beforeAdmission(
+          placeBase(hosts, sizes, origin, (yield* fleet).members)
         );
 
         return {
           source,
           platform: origin.platform,
-          place: () => Effect.succeed(info),
+          place: () => Effect.succeed({ info, candidates }),
         };
       }
 
@@ -789,7 +817,14 @@ export const make = (
         source: { type: "snapshot", name, copy: held.name } as const,
         platform: held.platform,
         place: (machine: MachineRef, builder: boolean) =>
-          beforeAdmission(placeCopy(name, held, machine, builder)).pipe(
+          beforeAdmission(
+            Effect.flatMap(fleet, ({ members: candidates }) =>
+              Effect.map(
+                placeCopy(name, held, machine, builder, candidates),
+                (info) => ({ info, candidates })
+              )
+            )
+          ).pipe(
             Effect.catchTag("Missing", () => {
               const error = new NotBuilt({
                 snapshot: name,
@@ -823,7 +858,7 @@ export const make = (
 
       const instance = newId();
 
-      const info = yield* resolved.place(
+      const { info, candidates } = yield* resolved.place(
         { ...sizes, name, instance },
         owner !== undefined
       );
@@ -865,7 +900,7 @@ export const make = (
         unexpectedState: unexpectedState(created, "unknown"),
       } as const;
 
-      return { created, first };
+      return { created, first, candidates };
     });
 
     const probe = (found: MachineRow, to?: Sizes) =>
@@ -971,12 +1006,13 @@ export const make = (
         return (yield* lookup) ?? (yield* placement.failure);
       }
 
-      const { created, first } = placement.success;
+      const { created, first, candidates } = placement.success;
 
       return yield* submit(requestId, original, {
         command: "create",
         row: created,
         read: first,
+        candidates,
         ...(env === undefined ? {} : { env }),
       });
     });
@@ -1052,10 +1088,11 @@ export const make = (
         return (yield* join) ?? (yield* placement.failure);
       }
 
-      const { created, first } = placement.success;
+      const { created, first, candidates } = placement.success;
 
       return yield* store
         .acceptBuild(identity, { ...created, owner }, first, {
+          candidates,
           builder,
         })
         .pipe(

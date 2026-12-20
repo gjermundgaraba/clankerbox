@@ -6,14 +6,13 @@ import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Effect, Logger } from "effect";
 
-import { loadConfig } from "../src/composition/config.ts";
 import { fakeRuntime } from "./fake-runtime.ts";
 import type { FakeRuntimeName } from "./fake-runtime.ts";
 import { runServe, serveHost, taking } from "./serving.ts";
 import { presets, image as ubuntu, startHost } from "./support.ts";
 
 const usage =
-  "usage: serve.ts <run-dir> <host-id> [smolvm|tart|fixed] [ram-budget-mib], with CLANKERBOX_FAKE_FAIL_FIND (names whose search fails) and CLANKERBOX_HOST_CONFIG (a host config whose listener and credentials the host takes) optional";
+  "usage: serve.ts <run-dir> <host-id> [smolvm|tart|fixed] [ram-budget-mib], with CLANKERBOX_FAKE_FAIL_FIND (names whose search fails) optional";
 
 const [runArg, idArg, runtimeArg = "smolvm", budgetArg] = process.argv.slice(2);
 
@@ -56,23 +55,17 @@ runServe(
     const [base, image] = offered[runtime];
     const evidence = path.join(run, "evidence");
 
-    return yield* serveHost(run, id, (socket) =>
+    return yield* serveHost(run, id, (controlPlane, token) =>
       Effect.gen(function* () {
         const dir = path.join(yield* scratch, "host");
         const kept = path.join(run, "runtimes", id);
-
-        const file = process.env["CLANKERBOX_HOST_CONFIG"];
-
-        const listen =
-          file === undefined
-            ? { socket }
-            : (yield* loadConfig(file).pipe(Effect.orDie)).listen;
 
         const host = yield* startHost(dir, {
           id,
           as: runtime,
           bases: new Map([[base, image]]),
-          listen,
+          controlPlane,
+          token,
           logger: Logger.consolePretty({ colors: false }),
           http: NodeHttpClient.layerNodeHttp,
           fake: fakeRuntime({
@@ -103,7 +96,6 @@ runServe(
         const { stopsOnItsOwn, owned } = presets[runtime];
 
         return {
-          url: host.url,
           runtime,
           take: taking({
             name: `host ${id}`,

@@ -52,7 +52,7 @@ import type { Checked, Intent } from "../commands.ts";
 import { copyChart } from "../copy-chart.ts";
 import type { MachineRow, Read } from "../machine-chart.ts";
 import { machineChart } from "../machine-chart.ts";
-import { stillNeeded } from "../placement.ts";
+import { eligible, stillNeeded } from "../placement.ts";
 import type { ServerSettings } from "../settings.ts";
 import {
   CannotStart,
@@ -552,6 +552,17 @@ type Tables = {
   readonly [K in Subject]: Table<Rows[K], OperationOn<K>>;
 };
 
+const placementConflict = (
+  { host, source }: MachineRow,
+  candidates: Placement["candidates"]
+) =>
+  eligible(candidates, host, source)
+    ? undefined
+    : new Conflict({
+        id: host,
+        message: `host ${host} changed during placement; try again`,
+      });
+
 export type Owner = Pick<ServerSettings, "stateDir" | "idleStopSeconds">;
 
 export const open = (
@@ -632,6 +643,10 @@ export const open = (
 
     const selectPeers = yield* prepare(
       "SELECT name,instance,handle,cpu,memory_mib,reserved_mib,disk_gib,state FROM machines WHERE host=? AND name<>?"
+    );
+
+    const owners = yield* prepare(
+      "SELECT host FROM machines UNION SELECT host FROM copies UNION SELECT host FROM operations"
     );
 
     const insertHold = yield* prepare(
@@ -1547,7 +1562,9 @@ export const open = (
         let next: MachineRow | "removed";
 
         if (submission.command === "create") {
-          const changedSource = sourceChanged(submission.row.source);
+          const changedSource =
+            sourceChanged(submission.row.source) ??
+            placementConflict(submission.row, submission.candidates);
 
           if (changedSource !== undefined) {
             return changedSource;
@@ -1561,7 +1578,9 @@ export const open = (
           }
 
           next = insert(submission.row, submission.read, definition);
-          commit.push(() => placements.set(name, {}));
+          commit.push(() =>
+            placements.set(name, { candidates: submission.candidates })
+          );
         } else {
           const refuse = (error: MachineRefusal) => {
             const refusal = located(error, {
@@ -1664,6 +1683,17 @@ export const open = (
                 write.resource === resource && write.name === name,
             }),
             Effect.asVoid
+          )
+      ),
+      referencedHosts: sql(
+        "read host references",
+        () =>
+          new Set(
+            owners
+              .all()
+              .map((raw) =>
+                Schema.decodeUnknownSync(Schema.String)(raw["host"])
+              )
           )
       ),
       machines: sql("list machines", () =>
@@ -1957,7 +1987,9 @@ export const open = (
       acceptBuild: Effect.fn("Store.acceptBuild")(
         (identity, row, read, placement) =>
           transaction(db, "accept build", (afterCommit) => {
-            const joined = join(identity, row.source);
+            const joined =
+              join(identity, row.source) ??
+              placementConflict(row, placement.candidates);
 
             if (joined !== undefined) {
               return joined;

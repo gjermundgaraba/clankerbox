@@ -206,8 +206,8 @@ export default config({
             allow: [
               "^@gjermundgaraba/clankerbox-sdk/node$",
               "^\\./[a-z-]+\\.ts$",
-              "^node:(crypto|fs|http|https|net)$",
-              "^@effect/platform-node/NodeHttpServer$",
+              "^node:(crypto|fs|http|http2|https|net|stream)$",
+              "^@effect/platform-node/(NodeHttpClient|NodeHttpServer|NodeSocket)$",
               "^effect$",
               "^effect/(http|socket)$",
               "^@gjermundgaraba/clankerbox-sdk/session-http$",
@@ -215,7 +215,7 @@ export default config({
               "^@gjermundgaraba/effect-actions/Action$",
             ],
             because:
-              "serving is the guarded server the control plane and a host each listen with, over Node's HTTP and Effect's router, and the callers and tokens it takes; it never loads a client, a runtime or the host contract",
+              "serving connects hosts to the guarded control plane over Node HTTP; neither a runtime nor the host contract belongs here",
           },
         ],
       },

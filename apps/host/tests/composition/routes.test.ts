@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
 
-import { HostHttp, HostInfo, Report } from "@clankerbox/host-contract";
+import {
+  HostHttp,
+  HostInfo,
+  memberPath,
+  Report,
+} from "@clankerbox/host-contract";
 import type { HostAction, hostActionsByName } from "@clankerbox/host-contract";
-import { mintToken, readCallers } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import {
@@ -11,17 +15,15 @@ import {
   version,
   versionHeader,
 } from "@gjermundgaraba/clankerbox-sdk";
-import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { hostToken, postTo } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
-import * as Action from "@gjermundgaraba/effect-actions/Action";
+import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   Context,
+  Deferred,
   Effect,
   Exit,
   Fiber,
   Logger,
   Option,
-  Redacted,
   References,
   Schedule,
   Schema,
@@ -32,17 +34,10 @@ import { expect } from "vite-plus/test";
 import { image as boatImage } from "../fake-boat.ts";
 import { startBoatHost } from "../rented.ts";
 import { initialSizes } from "../sizes.ts";
-import { testHost, image, presets } from "../support.ts";
+import { image, presets } from "../support.ts";
+import { send, serve } from "./member.ts";
 
-const serve = (options?: Parameters<typeof testHost>[0]) =>
-  Effect.map(testHost(options), (host) => ({
-    ...host,
-    url: `${host.url}/members/${host.id}`,
-  }));
-
-const authorized = { authorization: `Bearer ${Redacted.value(hostToken)}` };
-
-const versioned = (sent: string) => ({ ...authorized, [versionHeader]: sent });
+const versioned = (sent: string) => ({ [versionHeader]: sent });
 
 const bump = (part: 1 | 2) =>
   version
@@ -52,39 +47,39 @@ const bump = (part: 1 | 2) =>
 
 const routes = [...HostHttp.actions, { name: "session" }] as const;
 
-const post = postTo("host", versioned(version));
+type Member = Pick<Effect.Success<ReturnType<typeof serve>>, "server" | "id">;
+
+const post = (
+  host: Member,
+  name: string,
+  body: unknown,
+  headers: Record<string, string> = versioned(version),
+  prefix = memberPath(host.id)
+) =>
+  name === "session"
+    ? send(host.server, "POST", `${prefix}/session`, body, {
+        connection: "Upgrade",
+        upgrade: "clankerbox-session",
+        ...headers,
+      })
+    : send(host.server, "POST", `${prefix}/host/${name}`, body, headers);
 
 const decodeReport = Schema.decodeUnknownSync(Schema.fromJsonString(Report));
-
-const decodeUnauthenticated = Schema.decodeUnknownSync(
-  Schema.fromJsonString(Action.Unauthenticated)
-);
-
-const bearer = (token: Redacted.Redacted) => `Bearer ${Redacted.value(token)}`;
-
-const callersFile = (...lines: string[]) =>
-  Effect.gen(function* () {
-    const file = `${yield* scratch}/callers`;
-
-    yield* write(file, `${lines.join("\n")}\n`);
-
-    return file;
-  });
 
 const decodeInvalid = Schema.decodeUnknownSync(Schema.fromJsonString(Invalid));
 
 const decodeHost = Schema.decodeUnknownSync(Schema.fromJsonString(HostInfo));
 
-const bootOf = (url: string) =>
-  Effect.map(post(url, "readHost", {}), ({ body }) => decodeHost(body).boot);
+const bootOf = (host: Member) =>
+  Effect.map(post(host, "readHost", {}), ({ body }) => decodeHost(body).boot);
 
 const deliver = (
-  url: string,
+  host: Member,
   operation: Omit<Body<"runOperation">, "boot">,
   headers?: Record<string, string>
 ) =>
-  Effect.flatMap(bootOf(url), (boot) =>
-    post(url, "runOperation", { ...operation, boot }, headers)
+  Effect.flatMap(bootOf(host), (boot) =>
+    post(host, "runOperation", { ...operation, boot }, headers)
   );
 
 const target = { name: "dev", instance: "0123456789abcdef0123456789abcdef" };
@@ -132,8 +127,8 @@ const bodiesFor = (boot: string) => {
   return { ...actions, session: { machine: dev } };
 };
 
-const finished = (url: string, id: string) =>
-  Effect.map(post(url, "waitOperation", { id }), ({ body }) =>
+const finished = (host: Member, id: string) =>
+  Effect.map(post(host, "waitOperation", { id }), ({ body }) =>
     decodeReport(body)
   );
 
@@ -142,8 +137,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a host tells the control plane what it needs of it, the image each base names included",
     () =>
       Effect.gen(function* () {
-        const { url, operations } = yield* serve();
-        const answer = yield* post(url, "readHost", {});
+        const host = yield* serve();
+        const { operations } = host;
+        const answer = yield* post(host, "readHost", {});
 
         expect(decodeHost(answer.body)).toStrictEqual({
           id: "smolvm",
@@ -160,13 +156,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "an operation runs over the routes, is reported, and is forgotten once collected",
     () =>
       Effect.gen(function* () {
-        const { url, fake, operations } = yield* serve();
-        const sent = yield* deliver(url, made("op-1"));
-        const done = yield* finished(url, "op-1");
+        const host = yield* serve();
+        const { fake, operations } = host;
+        const sent = yield* deliver(host, made("op-1"));
+        const done = yield* finished(host, "op-1");
 
-        yield* post(url, "collectOperation", { id: "op-1" });
+        yield* post(host, "collectOperation", { id: "op-1" });
 
-        const gone = yield* finished(url, "op-1");
+        const gone = yield* finished(host, "op-1");
 
         expect(sent.status).toBe(200);
         expect(decodeReport(sent.body).id).toBe("op-1");
@@ -178,13 +175,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
   it.effect("a report carries the failure, typed, over the route", () =>
     Effect.gen(function* () {
-      const { url, fake } = yield* serve();
+      const host = yield* serve();
+      const { fake } = host;
 
       fake.failNext("create", new Internal({ message: "no disk" }));
 
-      yield* deliver(url, made("op-1"));
+      yield* deliver(host, made("op-1"));
 
-      const report = yield* finished(url, "op-1");
+      const report = yield* finished(host, "op-1");
 
       expect(report.status).toBe("failed");
       expect(report.error).toBeInstanceOf(Internal);
@@ -193,11 +191,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
   it.effect("an older operation for the same machine answers Conflict", () =>
     Effect.gen(function* () {
-      const { url } = yield* serve();
+      const host = yield* serve();
 
-      yield* deliver(url, made("op-1", 2));
+      yield* deliver(host, made("op-1", 2));
 
-      const lower = yield* deliver(url, made("op-2", 1));
+      const lower = yield* deliver(host, made("op-2", 1));
 
       expect(lower.status).toBe(409);
       expect(lower.body).toContain('"_tag":"Conflict"');
@@ -206,14 +204,15 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
   it.effect("cancel over the route cuts a step short", () =>
     Effect.gen(function* () {
-      const { url, fake } = yield* serve();
+      const host = yield* serve();
+      const { fake } = host;
       const { entered } = fake.holdNext("create");
 
-      yield* deliver(url, made("op-1"));
+      yield* deliver(host, made("op-1"));
       yield* entered;
-      yield* post(url, "cancelOperation", { id: "op-1" });
+      yield* post(host, "cancelOperation", { id: "op-1" });
 
-      expect((yield* finished(url, "op-1")).status).toBe("cancelled");
+      expect((yield* finished(host, "op-1")).status).toBe("cancelled");
     })
   );
 
@@ -221,26 +220,26 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a read answers each machine's state, and capacity and sizes what the runtime holds",
     () =>
       Effect.gen(function* () {
-        const { url } = yield* serve();
+        const host = yield* serve();
 
-        yield* deliver(url, made("op-1"));
+        yield* deliver(host, made("op-1"));
 
-        const { outcome } = yield* finished(url, "op-1");
+        const { outcome } = yield* finished(host, "op-1");
 
         const ref = {
           ...dev,
           handle: outcome.handle,
         };
 
-        const states = yield* post(url, "readMachines", {
+        const states = yield* post(host, "readMachines", {
           machines: [target, { name: "gone", instance: dev.instance }],
         });
 
-        const sizes = yield* post(url, "readSizes", {
+        const sizes = yield* post(host, "readSizes", {
           target: { ...target, handle: outcome.handle },
         });
 
-        const capacity = yield* post(url, "readCapacity", { machines: [ref] });
+        const capacity = yield* post(host, "readCapacity", { machines: [ref] });
 
         expect(JSON.parse(states.body)).toStrictEqual([
           { name: "dev", state: "running" },
@@ -260,32 +259,34 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const logged: string[] = [];
 
-        const { url, fake } = yield* serve({
+        const host = yield* serve({
           logger: Logger.make(({ message, logLevel }) =>
             logged.push(`${logLevel} ${[message].flat().join(" ")}`)
           ),
         });
 
-        yield* deliver(url, made("op-1"));
+        yield* deliver(host, made("op-1"));
 
-        const { outcome } = yield* finished(url, "op-1");
+        const { outcome } = yield* finished(host, "op-1");
 
-        yield* post(url, "readHost", {});
-        yield* post(url, "collectOperation", { id: "op-1" });
+        yield* post(host, "readHost", {});
+        yield* post(host, "collectOperation", { id: "op-1" });
 
-        fake.failNextObserve(new Internal({ message: "smolvm didn't answer" }));
+        host.fake.failNextObserve(
+          new Internal({ message: "smolvm didn't answer" })
+        );
 
-        const failed = yield* post(url, "readMachines", {
+        const failed = yield* post(host, "readMachines", {
           machines: [
             { name: "dev", instance: dev.instance, handle: outcome.handle },
           ],
         });
 
-        const refused = yield* deliver(url, made("op-2", 1));
+        const refused = yield* deliver(host, made("op-2", 1));
 
-        fake.dieNextObserve();
+        host.fake.dieNextObserve();
 
-        const died = yield* post(url, "readMachines", {
+        const died = yield* post(host, "readMachines", {
           machines: [
             { name: "dev", instance: dev.instance, handle: outcome.handle },
           ],
@@ -295,7 +296,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           500, 409, 500,
         ]);
         expect(logged).toStrictEqual([
-          expect.stringMatching(/^Info Listening on /u),
           "Info make machine dev done, operation op-1",
           expect.stringMatching(
             /^Error a request answered Internal .*smolvm didn't answer/su
@@ -321,7 +321,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           readonly hasRequest: boolean;
         }> = [];
 
-        const { url, fake } = yield* serve({
+        const host = yield* serve({
           logger: Logger.make(({ message, fiber }) =>
             logged.push({
               line: [message].flat().join(" "),
@@ -339,16 +339,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ),
         });
 
-        fake.failNext(
+        host.fake.failNext(
           "create",
           new Internal({
             message: "builder exited 1; its last output:\nTOKEN=one\ntwo",
           })
         );
 
-        yield* deliver(url, made("op-1"));
+        yield* deliver(host, made("op-1"));
 
-        const { error } = yield* finished(url, "op-1");
+        const { error } = yield* finished(host, "op-1");
 
         const step = logged.filter(({ line }) => line.includes("op-1"));
 
@@ -370,11 +370,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
   it.effect("a malformed operation is refused and runs nothing", () =>
     Effect.gen(function* () {
-      const { url, fake } = yield* serve();
+      const host = yield* serve();
+      const { fake } = host;
 
       const operation = made("op-1");
 
-      const tooLong = yield* post(url, "runOperation", {
+      const tooLong = yield* post(host, "runOperation", {
         ...operation,
         step: {
           ...operation.step,
@@ -392,12 +393,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "every action refuses Origin and missing or incompatible versions; session upgrades also refuse the wrong protocol",
     () =>
       Effect.gen(function* () {
-        const { url, fake } = yield* serve();
-        const bodies = bodiesFor(yield* bootOf(url));
+        const host = yield* serve();
+        const { fake } = host;
+        const bodies = bodiesFor(yield* bootOf(host));
 
         const refusals = [
           {
-            headers: authorized,
+            headers: {},
             says: `no ${versionHeader} header; this host runs clankerbox ${version}`,
           },
           {
@@ -405,37 +407,31 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             says: `this host runs clankerbox ${version} and the caller is ${bump(1)}; their major.minor must match`,
           },
           {
-            headers: { ...versioned(version), origin: url },
-            says: `this host takes no request that carries Origin, as a browser's does, and this one carries ${url}`,
+            headers: { ...versioned(version), origin: "https://example.com" },
+            says: `this host takes no request that carries Origin, as a browser's does, and this one carries https://example.com`,
           },
         ];
 
-        const { origin } = new URL(url);
-        const wrong = `${origin}/members/other`;
-
         for (const { name } of routes) {
-          expect((yield* post(origin, name, bodies[name])).status, name).toBe(
-            404
-          );
-          expect((yield* post(wrong, name, bodies[name])).status, name).toBe(
-            403
-          );
           expect(
-            (yield* post(wrong, name, bodies[name], {
-              [versionHeader]: version,
-            })).status,
+            (yield* post(host, name, bodies[name], undefined, "")).status,
             name
-          ).toBe(401);
+          ).toBe(404);
+          expect(
+            (yield* post(host, name, bodies[name], undefined, "/members/other"))
+              .status,
+            name
+          ).toBe(403);
 
           for (const { headers, says } of refusals) {
-            const answer = yield* post(url, name, bodies[name], headers);
+            const answer = yield* post(host, name, bodies[name], headers);
 
             expect(answer.status, name).toBe(400);
             expect(decodeInvalid(answer.body).message, name).toContain(says);
           }
         }
 
-        const wrongProtocol = yield* post(url, "session", bodies.session, {
+        const wrongProtocol = yield* post(host, "session", bodies.session, {
           ...versioned(version),
           upgrade: "clankerbox-session-v2",
         });
@@ -445,7 +441,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const calls = [...fake.calls];
         const observed = [...fake.observed];
-        const served = yield* post(url, "runOperation", bodies.runOperation);
+        const served = yield* post(host, "runOperation", bodies.runOperation);
 
         expect(calls).toStrictEqual([]);
         expect(observed).toStrictEqual([]);
@@ -453,90 +449,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       })
   );
 
-  it.effect(
-    "with callers, every action refuses a missing or invalid bearer token with 401, as does a session upgrade",
-    () =>
-      Effect.gen(function* () {
-        const linux = mintToken("host", "cp");
-        const mac = mintToken("host", "cp");
-
-        const misplaced = mintToken("caller", "cli");
-        const file = yield* callersFile(linux.line, misplaced.line);
-
-        const { url, fake, dispose } = yield* serve({
-          callers: yield* readCallers(file),
-        });
-
-        const bodies = bodiesFor("never read");
-
-        const refusals = [
-          { authorization: undefined, says: "carries none" },
-          {
-            authorization: bearer(misplaced.token),
-            says: "no caller with this token",
-          },
-          {
-            authorization: bearer(mac.token),
-            says: "no caller with this token",
-          },
-          {
-            authorization: `Basic ${Redacted.value(linux.token)}`,
-            says: "carries none",
-          },
-        ];
-
-        for (const { name } of routes) {
-          for (const { authorization, says } of refusals) {
-            const answer = yield* post(
-              url,
-              name,
-              bodies[name],
-              authorization === undefined
-                ? { [versionHeader]: version }
-                : { ...versioned(version), authorization }
-            );
-
-            expect(answer.status, name).toBe(401);
-            expect(decodeUnauthenticated(answer.body).message, name).toContain(
-              says
-            );
-          }
-        }
-
-        expect(fake.calls).toStrictEqual([]);
-        expect(fake.observed).toStrictEqual([]);
-
-        yield* write(file, mac.line);
-
-        const served = yield* post(
-          url,
-          "readHost",
-          {},
-          {
-            ...versioned(version),
-            authorization: bearer(linux.token),
-          }
-        );
-
-        expect(served.status).toBe(200);
-        yield* dispose;
-        const restarted = yield* serve({ callers: yield* readCallers(file) });
-        expect(
-          (yield* post(
-            restarted.url,
-            "readHost",
-            {},
-            { ...versioned(version), authorization: bearer(linux.token) }
-          )).status
-        ).toBe(401);
-      })
-  );
-
   it.effect("a request of the host's release at another patch is served", () =>
     Effect.gen(function* () {
-      const { url } = yield* serve();
+      const host = yield* serve();
 
-      const answer = yield* deliver(url, made("op-1"), versioned(bump(2)));
+      const answer = yield* deliver(host, made("op-1"), versioned(bump(2)));
 
       expect(answer.status).toBe(200);
     })
@@ -546,43 +463,36 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a step whose caller disconnects still finishes and is reported",
     () =>
       Effect.gen(function* () {
-        const { url, fake } = yield* serve();
+        const host = yield* serve();
+        const { fake } = host;
         const { release, entered } = fake.holdNext("create");
 
-        yield* deliver(url, made("op-1"));
+        yield* deliver(host, made("op-1"));
         yield* entered;
 
-        const waiting = yield* Effect.forkChild(
-          Effect.tryPromise(
-            async (signal) =>
-              await fetch(`${url}/host/waitOperation`, {
-                method: "POST",
-                headers: {
-                  "content-type": "application/json",
+        const reading = yield* Deferred.make<undefined>();
+        host.server.once("request", (request) => {
+          request.once("end", () => {
+            Deferred.doneUnsafe(reading, Effect.undefined);
+          });
+        });
+        const waiting = yield* Effect.forkChild(finished(host, "op-1"));
 
-                  ...versioned(version),
-                },
-                body: JSON.stringify({ id: "op-1" }),
-                signal,
-              })
-          )
-        );
-
-        yield* Effect.sleep("20 millis");
+        yield* Deferred.await(reading);
         yield* Fiber.interrupt(waiting);
 
         expect(Exit.hasInterrupts(yield* Fiber.await(waiting))).toBe(true);
 
         yield* release;
 
-        expect((yield* finished(url, "op-1")).status).toBe("done");
+        expect((yield* finished(host, "op-1")).status).toBe("done");
         expect(fake.calls).toContain("create dev");
       })
   );
 });
 
-const ended = (url: string, id: string) =>
-  finished(url, id).pipe(
+const ended = (host: Member, id: string) =>
+  finished(host, id).pipe(
     Effect.repeat({
       until: ({ status }) => status !== "running",
       schedule: Schedule.spaced("50 millis"),
@@ -596,11 +506,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const host = yield* startBoatHost(yield* scratch);
         const { fake } = host;
-        const url = `${host.url}/members/boat`;
 
-        yield* deliver(url, made("op-1", 1, boatImage));
+        yield* deliver(host, made("op-1", 1, boatImage));
 
-        const { handle } = (yield* ended(url, "op-1")).outcome;
+        const { handle } = (yield* ended(host, "op-1")).outcome;
 
         const machine = {
           ...dev,
@@ -609,22 +518,22 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const stop = { _tag: "stop", machine } as const;
 
-        yield* deliver(url, { id: "op-2", sequence: 2, step: stop });
-        yield* ended(url, "op-2");
+        yield* deliver(host, { id: "op-2", sequence: 2, step: stop });
+        yield* ended(host, "op-2");
 
-        yield* deliver(url, {
+        yield* deliver(host, {
           id: "op-3",
           sequence: 3,
           step: { _tag: "start", wake: true, machine, machines: [] },
         });
         yield* host.resumed;
-        yield* deliver(url, { id: "op-4", sequence: 4, step: stop });
+        yield* deliver(host, { id: "op-4", sequence: 4, step: stop });
 
-        const held = yield* finished(url, "op-3");
+        const held = yield* finished(host, "op-3");
 
         yield* host.settle;
 
-        const stopped = yield* ended(url, "op-4");
+        const stopped = yield* ended(host, "op-4");
 
         expect([held.status, stopped.status]).toStrictEqual([
           "running",
