@@ -30,6 +30,10 @@ layer(NodeServices.layer)((it) => {
         const file = `${dir}/identity`;
         yield* Effect.flip(identity(settings));
 
+        yield* chmod(stateDir, 0o701);
+        yield* Effect.flip(enroll({ ...settings, runtime: { name: "boat" } }));
+        yield* chmod(stateDir, 0o700);
+
         const command = yield* enroll(settings);
         const secret = Redacted.value(yield* identity(settings));
         expect(secret).toMatch(/^cbxj_[0-9a-f]{64}$/u);
