@@ -572,17 +572,24 @@ Keep credentials out of the disk: every machine and child snapshot gets a copy.
 
 ## Deploy
 
-Install each package in a versioned prefix; VMs never reference it, so a release replaces it while machines run. Its bin runs the `node` on the service's `PATH`, which must be one its `engines.node` allows.
+For a versioned deployment, use a separate prefix instead of the default [global install](#install). Put its `bin` first on your `PATH` before joining. VMs never reference the prefix, so a release can replace it while machines run.
 
 ```sh
 npm install --global --prefix /opt/clankerbox/<version> @gjermundgaraba/clankerbox-host@<version>
 ```
 
-Use the same config, account and CA trust as [during join](#join-and-approve). If you use `NODE_EXTRA_CA_CERTS`, set its absolute path in the service environment too. The host exits 130 on SIGINT or SIGTERM and 1 on failure.
+The host exits 130 on SIGINT or SIGTERM and 1 on failure.
 
 ### Linux service
 
-For smolvm, save this as `/etc/systemd/system/clankerbox-host.service` with the installed version in `ExecStart`. Run as root:
+For smolvm, run these checks as root in the shell where you joined. Use the two absolute paths they print in `ExecStart` in place of the examples. This keeps the same Node and host even if systemd has a different `PATH`.
+
+```sh
+command -v node
+command -v clankerbox-host
+```
+
+Save as `/etc/systemd/system/clankerbox-host.service`. Keep the same CA trust as [during join](#join-and-approve). For example, for a private CA add `Environment=NODE_EXTRA_CA_CERTS=/etc/clankerbox/ca.pem` under `[Service]` with the actual path.
 
 ```ini
 [Unit]
@@ -592,7 +599,7 @@ After=network-online.target
 
 [Service]
 Type=exec
-ExecStart=/opt/clankerbox/<version>/bin/clankerbox-host --config /etc/clankerbox/smolvm-1.json
+ExecStart=/usr/bin/node /usr/local/bin/clankerbox-host --config /etc/clankerbox/smolvm-1.json
 KillMode=mixed
 TimeoutStopSec=300
 SuccessExitStatus=130
@@ -617,7 +624,7 @@ A boat host reads its account's limits before it serves anything. While its prov
 
 A host's log holds one info line for each step it ends, done, cancelled or failed with its error's first line, annotated with its `operation`, its `step` and its machine or snapshot; an error for a step that died, with its cause; a warning for what a host went on past, such as a leftover it couldn't remove; and no line for a request it answered: the control plane reads and polls each host every few seconds. A request that answers `Internal`, or fails as no declared error does, logs an error with its cause; any other answer, `Unavailable` and a 404 for a path that names no action included, logs at debug; one cut short, by its caller or by the host's stop, logs nothing. `--log-level debug` on `ExecStart` logs every response too, with its method, path and status.
 
-**The control plane** runs in the same kind of unit, as any user that owns its `stateDir`, with `ExecStart=/opt/clankerbox/<version>/bin/clankerbox-server --config /etc/clankerbox/server.json`. It runs no VMs and can share a box with a host, or run on a separate machine. Keep a backup of its `stateDir`: with the file gone, the VMs run on with nothing that knows them.
+**The control plane** runs in the same kind of unit, as any user that owns its `stateDir`, with `ExecStart=/usr/bin/node /usr/local/bin/clankerbox-server --config /etc/clankerbox/server.json` and your actual Node and server paths. It runs no VMs and can share a box with a host, or run on a separate machine. Keep a backup of its `stateDir`: with the file gone, the VMs run on with nothing that knows them.
 
 **Boat host state.** Stop the old host before upgrading. Keep the same host ID, boat account and `stateDir`. Back up and restore the complete directory with the host stopped. On first use, the host copies any surviving retirement keys from `boat/tombstones.json` into `boat/boat.db`, leaving the old file intact. Only the database is authoritative afterward. Don't downgrade or mix backups. A nonempty development `boat/saves` directory, a different host ID in the database or a missing database after initialization stops startup. Keep the files intact rather than resetting state.
 
@@ -633,7 +640,7 @@ Start the control plane again, and delete each leftover in the provider's consol
 
 ### Mac service
 
-Use a LaunchAgent in the same GUI login as [the Tart profile](#mac-with-tart). For the default Tart home and system CA trust, create the agent once from the shell where you joined. This saves absolute paths; update them if you move Node or the host. If you set `TART_HOME` or a custom CA, add those settings under `EnvironmentVariables` before loading.
+Use a LaunchAgent in the same GUI login as [the Tart profile](#mac-with-tart). Create the agent once from the shell where you joined, using the npm install above. This saves absolute paths; update them if you move Node or the host. The example uses the default Tart home and Node's default CA bundle, not the macOS Keychain. If you rely on `TART_HOME`, `NODE_EXTRA_CA_CERTS` or `NODE_USE_SYSTEM_CA`, set the same values under `EnvironmentVariables` before loading.
 
 ```sh
 (

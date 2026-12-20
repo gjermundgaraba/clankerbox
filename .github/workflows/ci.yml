@@ -105,6 +105,17 @@ jobs:
       - run: vp run --filter ./apps/host --fail-if-no-match build
       - name: Check all packaged binaries and run the Apple Silicon guest and Clankermux
         run: bash .github/packed-guests.sh
+      - name: Check the README LaunchAgent without loading it
+        shell: bash
+        run: |
+          export HOME="$RUNNER_TEMP/test operator"
+          mkdir "$HOME"
+          ln -s /usr/bin/false "$HOME/clankerbox-host"
+          export PATH="$HOME:$PATH"
+          sed -n '/^### Mac service$/,/^```$/p' README.md | sed '1,/^```sh$/d; /^```$/d' | bash
+          plutil -convert json -o - "$HOME/Library/LaunchAgents/io.clankerbox.host.plist" |
+            jq -e --arg node "$(command -v node)" '
+              .ProgramArguments == [$node, ($ENV.HOME + "/clankerbox-host"), "--config", ($ENV.HOME + "/.clankerbox/host.json")]'
       - name: Cut the host link during a native guest download on the fake runtime
         env:
           TMPDIR: /tmp
