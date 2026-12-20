@@ -59,13 +59,17 @@ const opening = (stateDir: string) =>
 
 const stateIn = Effect.map(scratch, (dir) => path.join(dir, "state"));
 
-const previousFormat = 0x63_62_78_84;
+const beforePublications = 0x63_62_78_84;
+const beforeIdleWake = 0x63_62_78_85;
 
-const beforePublications = (stateDir: string) => {
+const downgrade = (stateDir: string, format: number) => {
   using db = new DatabaseSync(path.join(stateDir, databaseFile));
-  db.exec(`DROP TABLE publications;
-    DROP TABLE tcp_cursor;
-    PRAGMA application_id = ${previousFormat};`);
+  db.exec(`ALTER TABLE machines DROP COLUMN idle_stopped;
+    PRAGMA application_id = ${format};`);
+
+  if (format === beforePublications) {
+    db.exec("DROP TABLE publications; DROP TABLE tcp_cursor;");
+  }
 };
 
 const formatOf = (stateDir: string) => {
@@ -1149,7 +1153,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "upgrading for endpoints keeps whole machines and the build fingerprint key",
+    "upgrading keeps machines and the build key without enabling wake",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
@@ -1165,6 +1169,11 @@ layer(NodeServices.layer)((it) => {
             resize: { cpu: 2, memoryMiB: 1024, diskGiB: 20 },
             platform: "macos",
           }),
+          row("stopped", {
+            state: "made.settled",
+            desired: "stopped",
+            createdAt: DateTime.makeUnsafe("2026-10-04T12:00:30Z"),
+          }),
           row("copy", {
             createdAt: DateTime.makeUnsafe("2026-10-04T12:01:00Z"),
             state: "undone",
@@ -1178,18 +1187,26 @@ layer(NodeServices.layer)((it) => {
           }).pipe(Effect.as(store.fingerprint("build")))
         );
 
-        beforePublications(stateDir);
+        for (const format of [beforePublications, beforeIdleWake]) {
+          downgrade(stateDir, format);
 
-        const [listed, one] = yield* withStore(stateDir, (store) => {
-          expect(store.fingerprint("build")).toBe(fingerprint);
+          const [listed, one, held] = yield* withStore(stateDir, (store) => {
+            expect(store.fingerprint("build")).toBe(fingerprint);
 
-          return Effect.all([store.machines, store.findMachine("copy")]);
-        });
+            return Effect.all([
+              store.machines,
+              store.findMachine("copy"),
+              store.holdMachine({ id: "stopped" }),
+            ]);
+          });
 
-        expect(formatOf(stateDir)).toBe(applicationId);
+          expect(held.idleStopped).toBeUndefined();
 
-        expect(listed).toStrictEqual(rows);
-        expect(Option.getOrUndefined(one)).toStrictEqual(rows[1]);
+          expect(formatOf(stateDir)).toBe(applicationId);
+
+          expect(listed).toStrictEqual(rows);
+          expect(Option.getOrUndefined(one)).toStrictEqual(rows[2]);
+        }
       })
   );
 
@@ -1401,13 +1418,13 @@ layer(NodeServices.layer)((it) => {
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
         yield* withStore(stateDir, (store) => store.machines);
-        beforePublications(stateDir);
+        downgrade(stateDir, beforePublications);
         yield* write(
           path.join(stateDir, `${databaseFile}.key`),
           "x".repeat(32)
         );
         expect((yield* opening(stateDir))._tag).toBe("CannotStart");
-        expect(formatOf(stateDir)).toBe(previousFormat);
+        expect(formatOf(stateDir)).toBe(beforePublications);
       })
   );
 

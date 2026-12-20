@@ -235,7 +235,8 @@ export type Submission<
       readonly holdId?: string;
       readonly force?: boolean;
     } & (
-      | { readonly command: "start" | "stop" | "delete" | "retry" }
+      | { readonly command: "start"; readonly idleOnly?: true }
+      | { readonly command: "stop" | "delete" | "retry" }
       | { readonly command: "resize"; readonly sizes: Sizes }
     ))
 );

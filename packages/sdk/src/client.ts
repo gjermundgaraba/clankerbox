@@ -31,7 +31,7 @@ import {
   Unavailable,
   Unconfirmed,
 } from "./errors.ts";
-import type { ClankerboxError } from "./errors.ts";
+import type { Busy, ClankerboxError } from "./errors.ts";
 import { withMachine } from "./holds.ts";
 import { newRequestId } from "./ids.ts";
 import { version, versionHeader } from "./release.ts";
@@ -201,6 +201,9 @@ type Payload<N extends ServerAction> = N extends Submissions | "saveHooks"
  * change revokes all holds even if it later fails. A no-op keeps them.
  * Forced deletion destroys the working disk even if someone is using it.
  *
+ * Use withMachine for visitors. Calling startMachine directly with idleOnly
+ * requires a live holdId and refuses a running machine instead of joining it.
+ *
  * Project startup failure is a successful operation with `machine.startup._tag` of `notReady`.
  */
 export type Interface = {
@@ -219,6 +222,8 @@ export type Interface = {
 } & {
   /**
    * Hold through acquisition and the callback's scope, always waiting for startup.
+   * With idleOnly, join a running machine or start one stopped for inactivity.
+   * This mode waits for a competing start or an earlier stop. Neither mode retries the callback.
    * A request ID identifies only a possible start. It never deduplicates the
    * callback. Check effects before repeating work after losing a hold.
    */
@@ -700,6 +705,39 @@ export const make = (
     const acquire = withMachine({
       ...usage,
       startMachine: submission("startMachine", false),
+      followBlocker: bounding((deadline) =>
+        Effect.fnUntraced(function* (
+          id: string,
+          busy: Busy,
+          allowStop: boolean
+        ) {
+          const { operationId } = busy;
+
+          if (operationId === undefined) {
+            return yield* busy;
+          }
+
+          const op = yield* send(
+            "getOperation",
+            { id: operationId },
+            operationId,
+            { deadline }
+          );
+
+          if (
+            op.id !== operationId ||
+            !("machine" in op) ||
+            op.machine.id !== id ||
+            !(op.command === "start" || (allowStop && op.command === "stop"))
+          ) {
+            return yield* busy;
+          }
+
+          yield* follow("getOperation", operationId, deadline, op);
+
+          return op.command;
+        })
+      ),
     });
 
     return {

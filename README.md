@@ -27,7 +27,7 @@ Machines stay on the host that made them. [Shared snapshots](#share-snapshots) l
 
 The control plane is one instance over one SQLite file. Back up its state directory: it is the only record of what exists.
 
-**Before upgrading**, check [which existing machines the new host can update](#updating-existing-machines). The first start with support for published ports upgrades the previous database format in place, even if publishing is disabled. Back up the state directory first. The old server won't read the upgraded database. Other incompatible formats are refused. If you must replace an incompatible installation, save your work and remove its resources with the old installation first. A new state directory does not import or clean up old resources. Anything left at a provider can still cost money.
+**Before upgrading**, check [which existing machines the new host can update](#updating-existing-machines). Back up the state directory first. On startup the server upgrades either of the previous two database formats in place. Older servers won't read the upgraded database. Machines already stopped at upgrade need an explicit start: there's no record of which stops were automatic. Other incompatible formats are refused. If you must replace an incompatible installation, save your work and remove its resources with the old installation first. A new state directory does not import or clean up old resources. Anything left at a provider can still cost money.
 
 The npm packages are `@gjermundgaraba/clankerbox` (the CLI), `@gjermundgaraba/clankerbox-server`, `@gjermundgaraba/clankerbox-host`, and the TypeScript SDK `@gjermundgaraba/clankerbox-sdk`. All four share a version. Upgrade the control plane and hosts together, using matching builds. A control plane refuses a client or host of another `major.minor`. When the initial host read detects a mismatch, `clankerbox hosts` shows `incompatible` and the reason under `PROBLEM`; placement skips that host. With mixed builds of the same `major.minor`, a host can pass that read but refuse operations, leaving work pending.
 
@@ -836,6 +836,31 @@ program.pipe(
 - Pass `env: { TOKEN: token }` to `createSnapshot`, `createMachine`, `startMachine`, `retryMachine`, `stopMachine`, `resizeMachine` or `deleteMachine`. It belongs to that operation alone.
 - To [configure hooks](#named-machine-hooks), use `client.saveHooks({ name: "api", beforeStop: { argv: ["flush"], timeoutSeconds: 30 } })` and `client.getHooks({ id: "api" })`. Pass `hooks: "api"` to `client.createMachine`. The SDK rejects unknown create fields, including `hook` and unrelated metadata, before sending the request. Machine reads show the name, not the commands. Check `machine.startup?._tag` separately from VM state. After diagnosing `notReady`, call `client.retryMachine({ id })`.
 - `client.listMachines()` lists every machine and takes `{ labels }` to filter by labels.
+
+### Wake for an authorized connection
+
+To let someone reuse an SSH alias or bookmark after idle stop, point it at **your app**, not a [published port](#publish-a-guest-port). Before taking a hold, authenticate the visitor and check access to that service. Keep the fleet credential in the app. Bind the route to one control plane and the machine ID returned by a successful create. Never retarget it to a replacement.
+
+```ts
+yield *
+  client.withMachine({ id: route.machineId, idleOnly: true, env }, (machine) =>
+    Effect.gen(function* () {
+      if (machine.startup?._tag === "notReady") {
+        return yield* Effect.fail(machine.startup);
+      }
+
+      const session = yield* NodeClient.session(connection, machine.id);
+      const tcp = yield* session.connect(route.port);
+      yield* relayAuthorizedRequest(route, tcp);
+    })
+  );
+```
+
+Here the app supplies the port and relay. For SSH it can instead run a fixed guest command such as `sshd -i` with `NodeClient.exec`. Keep guest authentication and host key verification. Give visitors only the service stream, never the machine session.
+
+- `idleOnly` joins a running machine or wakes one stopped by the idle timer. A manual stop, even of an already idle-stopped machine, prevents automatic wake. Omit the option for ordinary acquisition, which can undo a manual stop.
+- Simultaneous visits wait for the same start and hold independently. Only the winning start uses its caller's fresh environment. [Start the service at boot](#starting-a-service) and check readiness. A running machine doesn't guarantee a listener.
+- Recheck access before handing over the stream. Keep the callback open even during quiet SSH or WebSocket use. Cancel on disconnect or withdrawal. An accepted start can still complete. After the last hold ends, the full idle interval applies.
 
 ### Connect to a guest port
 

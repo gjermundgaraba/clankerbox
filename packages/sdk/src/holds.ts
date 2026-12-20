@@ -1,7 +1,16 @@
 import { Clock, Effect, Fiber } from "effect";
 
 import type { Interface } from "./client.ts";
-import { Busy, HoldLost, located, Missing, Unavailable } from "./errors.ts";
+import {
+  Busy,
+  HoldLost,
+  Internal,
+  located,
+  Missing,
+  Unavailable,
+  WrongState,
+} from "./errors.ts";
+import type { ClankerboxError } from "./errors.ts";
 import { isResting } from "./resources.ts";
 import type { Machine } from "./resources.ts";
 
@@ -52,7 +61,7 @@ export const reserve = Effect.fnUntraced(function* (
   const clock = yield* Clock.Clock;
   let elapsed = elapsedSinceNow(clock);
 
-  const { holdId, lifetimeSeconds } = yield* Effect.acquireRelease(
+  const { holdId, lifetimeSeconds, ...hint } = yield* Effect.acquireRelease(
     client.holdMachine({ id, viewer: viewer ?? false }),
     (hold) => release(client, id, hold.holdId)
   );
@@ -111,12 +120,12 @@ export const reserve = Effect.fnUntraced(function* (
       : Effect.fail(lost)
   );
 
-  return { holdId, check, lost: Fiber.join(renewal) };
+  return { holdId, ...hint, check, lost: Fiber.join(renewal) };
 });
 
 const readyOrStart = (
   machine: Machine,
-  start: ReturnType<Interface["startMachine"]>
+  start?: ReturnType<Interface["startMachine"]>
 ) => {
   const { id, phase, state, desired, startup } = machine;
 
@@ -162,32 +171,94 @@ const readyOrStart = (
     return Effect.succeed(machine);
   }
 
-  return Effect.map(start, (operation) => operation.machine);
+  if (start !== undefined) {
+    return Effect.map(start, (operation) => operation.machine);
+  }
+
+  return Effect.fail(
+    machine.error
+      ? located(machine.error, { id, action: "getMachine" })
+      : new WrongState({
+          id,
+          machine: id,
+          state,
+          action: "holdMachine",
+          message: `machine ${id} is ${state} (${phase}); only an idle stop permits automatic start`,
+        })
+  );
 };
 
+type Acquisition = Holds &
+  Pick<Interface, "getMachine" | "startMachine"> & {
+    readonly followBlocker: (
+      id: string,
+      busy: Busy,
+      allowStop: boolean
+    ) => Effect.Effect<"start" | "stop", ClankerboxError>;
+  };
+
 export const withMachine =
-  (
-    client: Holds & Pick<Interface, "getMachine" | "startMachine">
-  ): Interface["withMachine"] =>
+  (client: Acquisition): Interface["withMachine"] =>
   (input, use) =>
     Effect.gen(function* () {
-      const { id } = input;
-      const hold = yield* reserve(client, id);
+      const { id, idleOnly } = input;
+      let followed: "start" | "stop" | undefined;
+
+      const hold = yield* reserve(client, id).pipe(
+        Effect.retry({
+          while: Effect.fnUntraced(function* (error) {
+            if (!idleOnly || error._tag !== "Busy" || followed === "start") {
+              return false;
+            }
+
+            followed = yield* client.followBlocker(
+              id,
+              error,
+              followed === undefined
+            );
+
+            return true;
+          }),
+        })
+      );
 
       let wake: string | undefined;
 
-      const work = Effect.gen(function* () {
-        const current = yield* client.getMachine({ id });
+      const start = Effect.gen(function* () {
         yield* hold.check;
+        wake = input.requestId;
+
+        return yield* client.startMachine({ ...input, holdId: hold.holdId });
+      });
+
+      const work = Effect.gen(function* () {
+        if (idleOnly && hold.idleStopped && followed !== "start") {
+          yield* start.pipe(
+            Effect.catchTags({
+              Busy: (error) => client.followBlocker(id, error, false),
+              NotIdle: () => Effect.void,
+            })
+          );
+        }
+
+        const current = yield* client.getMachine({ id });
+
+        if (current.id !== id) {
+          return yield* new Internal({
+            id,
+            action: "getMachine",
+            message: "unexpected machine reply",
+          });
+        }
 
         const machine = yield* readyOrStart(
           current,
-          Effect.suspend(() => {
-            wake = input.requestId;
-
-            return client.startMachine({ ...input, holdId: hold.holdId });
-          })
+          idleOnly ? undefined : start
         );
+
+        if (idleOnly) {
+          yield* client.renewHold({ id, holdId: hold.holdId });
+        }
 
         wake = undefined;
         yield* hold.check;

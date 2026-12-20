@@ -13,6 +13,7 @@ import {
   HostError,
   HookCommands,
   NotFound,
+  NotIdle,
   SnapshotOperation,
   Transfer,
 } from "@gjermundgaraba/clankerbox-sdk";
@@ -85,7 +86,8 @@ import type {
 export const databaseFile = "server.db";
 
 const beforePublications = 0x63_62_78_84;
-export const applicationId = 0x63_62_78_85;
+const beforeIdleWake = 0x63_62_78_85;
+export const applicationId = 0x63_62_78_86;
 
 const lifetimeSeconds = 180;
 const holdLifetime = Duration.toMillis(Duration.seconds(lifetimeSeconds));
@@ -267,7 +269,9 @@ const publicationSchema = `CREATE TABLE publications (
     UNIQUE(machine,instance,guest_port,mode)
   ) STRICT;
   CREATE TABLE tcp_cursor(port INTEGER NOT NULL) STRICT;
-  INSERT INTO tcp_cursor VALUES(0);
+  INSERT INTO tcp_cursor VALUES(0);`;
+
+const idleWakeSchema = `ALTER TABLE machines ADD COLUMN idle_stopped INTEGER NOT NULL DEFAULT 0;
   PRAGMA application_id = ${applicationId};`;
 
 const isSqliteError = (
@@ -352,7 +356,11 @@ const initialize = (
         db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get() === undefined,
     }));
 
-    if (id === applicationId || id === beforePublications) {
+    if (
+      id === applicationId ||
+      id === beforeIdleWake ||
+      id === beforePublications
+    ) {
       return id;
     }
 
@@ -367,6 +375,7 @@ const initialize = (
       db.exec(schema);
       db.prepare("INSERT INTO build_key VALUES(?)").run(digest);
       db.exec(publicationSchema);
+      db.exec(idleWakeSchema);
     });
 
     return applicationId;
@@ -1000,11 +1009,28 @@ export const open = (
       return yield* keyFailure();
     }
 
-    if (format === beforePublications) {
-      yield* transaction(db, "add publications", () => {
-        db.exec(publicationSchema);
+    if (format !== applicationId) {
+      yield* transaction(db, "upgrade database", () => {
+        if (format === beforePublications) {
+          db.exec(publicationSchema);
+        }
+
+        db.exec(idleWakeSchema);
       });
     }
+
+    const idleStop = yield* prepare(
+      "SELECT 1 FROM machines WHERE name=? AND idle_stopped=1"
+    );
+
+    const canWake = (row: MachineRow) =>
+      row.desired === "stopped" &&
+      row.state === "made.settled" &&
+      idleStop.get(row.name) !== undefined;
+
+    const markIdle = yield* prepare(
+      "UPDATE machines SET idle_stopped=$idle WHERE name=$name AND idle_stopped<>$idle"
+    );
 
     const publications = `SELECT machine AS id,instance,endpoint_id AS endpointId,guest_port AS guestPort,mode,port
       FROM publications`;
@@ -1589,6 +1615,7 @@ export const open = (
 
           if ("next" in decision) {
             const id = newId();
+            markIdle.run({ name, idle: 1 });
             accept(id, name, "stop", decision.next, commit);
             accepted.push({ name, id });
           } else {
@@ -1674,7 +1701,10 @@ export const open = (
 
           const { holdId } = submission;
 
-          if (holdId !== undefined && !live(name, holdId)) {
+          const guarded =
+            submission.command === "start" && submission.idleOnly === true;
+
+          if (holdId === undefined ? guarded : !live(name, holdId)) {
             return refuse(holdLost(name));
           }
 
@@ -1682,6 +1712,14 @@ export const open = (
 
           if (row instanceof NotFound || row instanceof Busy) {
             return refuse(row);
+          }
+
+          if (guarded && !canWake(row)) {
+            return refuse(
+              new NotIdle({
+                message: `machine ${name} is not stopped by the idle timer`,
+              })
+            );
           }
 
           const decision = commandOn(
@@ -1705,6 +1743,10 @@ export const open = (
 
           if ("refused" in decision) {
             return refuse(decision.refused);
+          }
+
+          if (command === "start" || command === "stop") {
+            markIdle.run({ name, idle: 0 });
           }
 
           if ("satisfied" in decision) {
@@ -1861,7 +1903,11 @@ export const open = (
 
           schedule(id);
 
-          return Result.succeed({ holdId, lifetimeSeconds });
+          return Result.succeed({
+            holdId,
+            lifetimeSeconds,
+            ...(canWake(row) ? { idleStopped: true as const } : {}),
+          });
         });
 
         return yield* Effect.fromResult(result);

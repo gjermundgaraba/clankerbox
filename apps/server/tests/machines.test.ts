@@ -17,7 +17,7 @@ import {
   scratch,
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Duration, Effect, Exit, Fiber, Option, Result } from "effect";
+import { Duration, Effect, Exit, Fiber, Latch, Option, Result } from "effect";
 import { expect, vi } from "vite-plus/test";
 
 import { standard, doubled } from "./resources.ts";
@@ -1404,6 +1404,124 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           status: "succeeded",
           machine: { id, state: "running" },
         });
+      })
+  );
+
+  it.effect(
+    "visitors arriving during idle stop, before admission and during boot share one start",
+    () =>
+      Effect.gen(function* () {
+        const { client, fake, store } = yield* served({
+          idleStopSeconds: 1,
+          recheck: Duration.millis(100),
+        });
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        const stopping = fake.holdNext("stop");
+        const boot = fake.holdNext("start");
+
+        const visit = (requestId: string) =>
+          client.withMachine({ id, idleOnly: true, requestId }, (machine) =>
+            Effect.succeed(machine.boots)
+          );
+
+        yield* stopping.entered;
+        const delayed = yield* Latch.make();
+        const resume = yield* Latch.make();
+        const { submit, findCommand } = store;
+        vi.spyOn(store, "submit").mockImplementationOnce((...args) =>
+          Effect.andThen(
+            delayed.open,
+            Effect.andThen(resume.await, submit(...args))
+          )
+        );
+        const follows = yield* Latch.make();
+        vi.spyOn(store, "findCommand").mockImplementationOnce((operation) =>
+          Effect.andThen(follows.open, findCommand(operation))
+        );
+        const first = yield* Effect.forkChild(visit("first"));
+        yield* follows.await;
+        yield* stopping.release;
+        yield* delayed.await;
+
+        const reserved = yield* Latch.make();
+        const submitted = yield* Latch.make();
+        vi.mocked(store.submit).mockImplementationOnce((...args) =>
+          reserved.open.pipe(
+            Effect.andThen(boot.entered),
+            Effect.andThen(submit(...args)),
+            Effect.ensuring(submitted.open)
+          )
+        );
+        const racing = yield* Effect.forkChild(visit("racing"));
+        yield* reserved.await;
+        const winner = yield* Effect.forkChild(visit("winner"));
+        yield* submitted.await;
+        const late = yield* Effect.forkChild(visit("late"));
+        expect(
+          yield* client.lookupRequest({ requestId: "racing" })
+        ).toMatchObject({ refused: { _tag: "Busy" } });
+        yield* boot.release;
+        const boots = yield* Fiber.join(winner);
+        yield* resume.open;
+        expect(yield* Fiber.join(first)).toBe(boots);
+        expect(yield* Fiber.join(racing)).toBe(boots);
+        expect(yield* Fiber.join(late)).toBe(boots);
+        expect(
+          yield* client.lookupRequest({ requestId: "first" })
+        ).toMatchObject({
+          refused: { _tag: "NotIdle" },
+        });
+        expect(
+          fake.calls.filter((call) => call === `start ${id}`)
+        ).toHaveLength(1);
+      })
+  );
+
+  it.effect(
+    "an explicit stop cancels idle wake even between the reservation and start",
+    () =>
+      Effect.gen(function* () {
+        const { client, fake, crash, start, machine } = yield* served({
+          idleStopSeconds: 1,
+          recheck: Duration.millis(100),
+        });
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        yield* eventually(
+          machine(id),
+          (m) => m.state === "stopped" && m.phase === "settled"
+        );
+        yield* crash;
+        yield* start();
+        const held = yield* client.holdMachine({ id });
+        expect(held.idleStopped).toBe(true);
+        expect(
+          yield* Effect.flip(client.startMachine({ id, idleOnly: true }))
+        ).toMatchObject({ _tag: "HoldLost" });
+        yield* client.stopMachine({ id });
+        const wake = { id, holdId: held.holdId, requestId: "visit" };
+        expect(
+          yield* Effect.flip(client.startMachine({ ...wake, idleOnly: true }))
+        ).toMatchObject({ _tag: "NotIdle" });
+        expect(yield* Effect.flip(client.startMachine(wake))).toMatchObject({
+          _tag: "Conflict",
+        });
+        yield* client.releaseHold({ id, holdId: held.holdId });
+        expect(
+          yield* Effect.flip(
+            client.withMachine({ id, idleOnly: true }, () =>
+              Effect.die("entered a stopped machine")
+            )
+          )
+        ).toMatchObject({ _tag: "WrongState", state: "stopped" });
+        expect(fake.machines.get(id)?.state).toBe("stopped");
       })
   );
 

@@ -162,7 +162,7 @@ interface Member {
   readonly token: Redacted.Redacted;
 }
 
-interface Options extends Pick<ServerSettings, "publish"> {
+interface Options extends Pick<ServerSettings, "publish" | "idleStopSeconds"> {
   readonly hosts?: ReadonlyArray<{
     readonly id: string;
     readonly as?: FakeRuntimeName;
@@ -252,6 +252,7 @@ export const running = Effect.fnUntraced(function* (options: Options = {}) {
   const settings: ServerSettings = {
     stateDir,
     ...(options.publish === undefined ? {} : { publish: options.publish }),
+    idleStopSeconds: options.idleStopSeconds,
     recheck: options.recheck ?? quiet,
     failedRowsLast: options.failedRowsLast ?? defaultFailedRowsLast,
   };

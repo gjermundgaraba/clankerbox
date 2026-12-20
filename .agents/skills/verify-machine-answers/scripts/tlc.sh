@@ -17,11 +17,9 @@ if [ ! -r "$jar" ]; then
   mv "$part" "$jar"
 fi
 
-module=MachineAnswers
-case $2 in
-  Holds.cfg | IdleStop.cfg) module=${2%.cfg} ;;
-esac
 cd "$dir"
+module=${2%.cfg}
+[ -f "$module.tla" ] || module=MachineAnswers
 exec java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -noGenerateSpecTE \
   -metadir "$dir/states" -cleanup -dumpTrace json "$dir/trace.json" \
   -config "$2" "$module.tla" >"$dir/tlc.out" 2>&1

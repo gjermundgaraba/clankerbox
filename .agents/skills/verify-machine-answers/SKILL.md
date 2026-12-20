@@ -1,6 +1,6 @@
 ---
 name: verify-machine-answers
-description: Model-check, with TLA+ and TLC, that a clankerbox machine request's answer is true under every interleaving of concurrent requests, a control plane crash, a host restart, a partition and lost, repeated or late delivery of operations. Use when a change touches apps/server/src/chart.ts, machine-chart.ts, machines.ts, driver.ts, operations.ts, machine-view.ts, commands.ts, the store's submit, holds, idle stops or advance, apps/host/src/operations.ts, or the SDK client's wait, before calling it done.
+description: Model-check, with TLA+ and TLC, that a clankerbox machine request's answer is true under every interleaving of concurrent requests, a control plane crash, a host restart, a partition and lost, repeated or late delivery of operations. Use when a change touches apps/server/src/chart.ts, machine-chart.ts, machines.ts, driver.ts, operations.ts, machine-view.ts, commands.ts, the store's submit, holds, idle stops, idle-only starts or advance, apps/host/src/operations.ts, or the SDK client's wait, before calling it done.
 ---
 
 # Verify machine answers
@@ -19,7 +19,10 @@ another command finishes. A refusal never becomes a command while the receipt
 is live. A disruptive change must displace all live holds with explicit force
 or refuse. Promoting a reservation to a command hold leaves no gap in
 protection. An idle stop needs a full interval without holds, even across a
-restart. A failed create leaves no VM behind, however late an old
+restart. An idle-only start needs its own live reservation and a settled
+idle stop at admission. Even a manual stop that finds the VM off
+cancels that permission.
+A failed create leaves no VM behind, however late an old
 delivery arrives. An operation runs at most once, however often it is
 delivered. The configs with `AllAnswered` also check that every request
 gets an answer. These checks cover the
@@ -40,8 +43,8 @@ recording an operation and sending it, or after the host finished and before
 the report was stored. `apps/server/tests/crash.test.ts` checks a few such
 orders. The model checks all of them.
 
-`model/MachineAnswers.tla` and its extensions `model/Holds.tla` and
-`model/IdleStop.tla` model one machine,
+`model/MachineAnswers.tla` and its extensions `model/Holds.tla`,
+`model/IdleStop.tla` and `model/IdleWake.tla` model one machine,
 its row, the operation in flight, the host's runner, the network, and the
 clients. Each chart transition is a lookup, `Row(row, event, op)`, in
 `model/Chart.tla`,
@@ -65,7 +68,7 @@ TLC checks these invariants and properties within the bounds below:
 | `OnceOnly`           | Each operation runs at most once, however often it is delivered                                              |
 | `FailedSays`         | A row resting `failed` carries its error                                                             |
 | `OpIsState`          | An operation is in flight exactly while the row's leaf has a step                                    |
-| `AuthorizedWake` | In `Drifting.cfg`, only a stopped read grants permission to wake. A lost report preserves it; a terminal report ends it. A repair may not power on a VM that stopped before the host acted. |
+| `AuthorizedWake` | Only a stopped read grants permission to wake. In `Drifting.cfg` a lost report preserves it; a terminal report ends it. A repair may not power on a VM that stopped before the host acted. |
 | `Guarded` | A restricted read leases no start or hook. A pending stop proceeds. A denied join or retry on a prepared machine fails without losing settlement or the hook cursor. A safe recheck clears the row error. |
 | `OnePass` | In both startup configs, each command leases the selected hook at most once. No lease without a pending command and no pending hook at rest on a made machine. |
 | `Checkpoint` | In both startup configs, a fresh running read permitting guest work on a prepared VM leases the hook. Only its successful report clears the cursor. Failure or loss blocks it. Either way, read again before answering. |
@@ -100,6 +103,14 @@ In `IdleStop.cfg`, TLC checks `OneCommand`, `CommandRows`, `NoHeldLease`,
 | `IdleOnly` | Only a settled machine wanted running can take an idle stop, once, after a full quiet interval. No live hold, force or displacement. |
 | `IdleAdmitted` | A settled machine wanted running without holds gets a pending idle stop unless a new hold intervenes. |
 | `IdleCompleted` | Under fair recovery an accepted idle stop gets a result, success or failure. |
+
+In `IdleWake.cfg`, TLC checks `OneCommand`, `StrictSuccess`, `OnceOnly`,
+`NoHeldLease`, `Guarded`, `Frozen`, `Fresh`, `AuthorizedWake` and:
+
+| Check | In plain words |
+| --- | --- |
+| `IdleOrigin` | The idle marker lasts from idle stop admission to the first accepted start or manual stop, including a no-op. Refusal, replay and restart leave it alone. |
+| `IdleAdmission` | A fresh request gets `HoldLost` without its reservation, or `Busy` if the reservation is live but the machine is busy. Only a settled idle stop admits a start, so at most one visitor wins. Other resting machines return `NotIdle`. |
 
 In `Drifting.cfg` and `RetryDrift.cfg`, `AnswerTrue` excuses two answers
 when the row hasn't learned of the fault: an answer that
@@ -153,8 +164,10 @@ state by state: the action, then what changed, mostly `row`, `vm`,
 `HeldNext`. Compare `holds`, `commands`, `requests` and the revision of each outstanding
 read or probe. In `IdleStop.cfg`, compare `leases` (time left per reservation)
 and `due` (time to the forecast) with `quiet`, the number of ticks spent
-without a hold, capped at the timeout. Map each action to its code with the
-coverage table.
+without a hold, capped at the timeout. In `IdleWake.cfg`, compare `idleStopped`
+with the requests: `automatic` is the idle stop, `manual` the competing stop
+and the token numbers identify the starts. Map each action to its code
+with the coverage table.
 
 ## Bounds and assumptions
 
@@ -173,8 +186,8 @@ A pass covers this scope, and only it:
   pending or blocked hook and `booting`. Without either entry the row stays
   unchanged. `resize`, `ran`, a report's `fallback` and the rest of what a report
   tells rest on `machine-chart.test.ts`.
-- **`Restricts` in `Drifting.cfg`, both startup configs, `Holds.cfg` and
-  `IdleStop.cfg`**: every observation of a running VM can independently deny
+- **`Restricts` in `Drifting.cfg`, both startup configs, `Holds.cfg`,
+  `IdleStop.cfg` and `IdleWake.cfg`**: every observation of a running VM can independently deny
   guest work, even indefinitely. This is not a power change or a read fault.
   A decision uses the observation it commits, not one lost in a crash. Provider
   metadata and the host's checks inside a step rest on tests. The model
@@ -240,6 +253,14 @@ A pass covers this scope, and only it:
   Time, recovery, driver work and continuously eligible sweeps are weakly fair.
   The model assumes one machine gets a turn. Clock arithmetic, page selection,
   config changes and arming at actual startup rest on tests.
+- **`IdleWake.cfg`**: start at one due sweep on an unheld running machine.
+  Two visitors can each reserve once and request an idle-only start even
+  without a hint, or after it goes stale. One ordinary or forced manual
+  stop can race either start, including a held probe. Requests can replay.
+  One control plane crash, one step failure and up to three operations.
+  Release includes expiry. No promotion, drift, host restart, partition,
+  dropped delivery or second idle interval. Check migration, reservation
+  hints, SDK joins and app authorization outside the model.
 - **`TwoClients.cfg`**: two clients beside the creator, with a crash and a
   partition and no other fault, and seven operations. Every invariant holds over
   every reachable state. A run takes about 1 minute. `AllAnswered` is not
@@ -291,8 +312,8 @@ A pass covers this scope, and only it:
   `ready` inside the same transition that writes the terminal row or removes
   it. `Answer` reads that result later. Concrete fingerprints, SQL, receipt
   and hold lifetimes and a wait ending on an outage rest on tests.
-  `Holds.cfg` and `IdleStop.cfg` model reservations. Only `Holds.cfg` models
-  replay and revocation.
+  `Holds.cfg` and `IdleWake.cfg` model reservations, replay and revocation.
+  `IdleStop.cfg` models reservations without replay or revocation.
 - **A step may begin over a cut link.** `Decide` records a make or a delete with
   the boot it last knew, where a loop reads the host first for the boot its `read`
   event carries, and rests when it can't. The model is the wider of the two.
@@ -336,6 +357,7 @@ Each model part stands for this code:
 | `Promote`, `ConfirmExit` | `platform/sqlite.ts` reservation consumption and command release |
 | `Refresh`, `Tick` | `platform/sqlite.ts` idle forecast on hold changes and the passage of time, independent of expired-row cleanup |
 | `Sweep`, `Record` | `platform/sqlite.ts` due selection and accepted command write, `commands.ts` ordinary stop admission |
+| `WakeNext`, `CanWake`, `Visit` | `platform/sqlite.ts` idle marker writes and conditional start admission in `submit` |
 | `Shown`, `Ready` | `machine-view.ts` projection of a live observation |
 | `Create`                         | `apps/server/src/machines.ts` `plan`, `store.submit`, `store.acceptBuild`                |
 | `Request`                        | `machine-chart.ts` `ask`, `retry`, `delete`; `commands.ts` `admission`, `commandOn`; `store.submit` |
@@ -422,6 +444,10 @@ change.
 | `idle-ignore-renewal`: renew without refreshing the forecast | model | `IdleStop.cfg` | `Countdown` |
 | `idle-forgotten`: skip sweeps after restart | model | `IdleStop.cfg` | `IdleAdmitted` |
 | `idle-missed-wake`: allow a pending step to go unsent after restart | model | `IdleStop.cfg` | `IdleCompleted` |
+| `noop-keeps-idle`: an already-satisfied manual stop leaves the marker set | model | `IdleWake.cfg` | `IdleOrigin` |
+| `refusal-clears-idle`: a refused request clears the marker | model | `IdleWake.cfg` | `IdleOrigin` |
+| `wake-after-manual`: admit on stopped settlement alone | model | `IdleWake.cfg` | `IdleAdmission` |
+| `wake-after-failure`: admit after an idle stop that failed | model | `IdleWake.cfg` | `IdleAdmission` |
 | `unguarded-delete`: delete ignores live holds | model | `Holds.cfg` | `ForceOnly` |
 | `held-stop-waits`: an ordinary held probe admits a stop after release | model | `Holds.cfg` | `ForceOnly` |
 | `force-keeps-token`: force displaces only the first token | model | `Holds.cfg` | `ForceOnly` |
@@ -465,9 +491,9 @@ and has it never see the VM.
 A held probe can settle without a report. If power returns externally,
 a conditional start must verify the new boot before it can succeed.
 
-Only `Holds.cfg` admits a request that stays at rest. There and in
-`IdleStop.cfg`, `Apply` also checks the revision. Unchanged sweeps
-and hold updates leave that revision alone.
+A held stop in `Holds.cfg` or `IdleWake.cfg` can stay at rest. In these
+configs and `IdleStop.cfg`, `Apply` also checks the revision. Unchanged
+sweeps and hold updates leave that revision alone.
 
 Repeat this kind of break whenever you add an invariant. A check you haven't
 seen fail proves nothing.

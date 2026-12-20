@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
+  globSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -18,7 +19,8 @@ interface Break {
     | "Drifting.cfg"
     | "Startup.cfg"
     | "Holds.cfg"
-    | "IdleStop.cfg";
+    | "IdleStop.cfg"
+    | "IdleWake.cfg";
   readonly file: string;
   readonly edits: ReadonlyArray<readonly [find: string, put: string]>;
   readonly violated: string;
@@ -36,20 +38,14 @@ const holds = `${skill}/model/Holds.tla`;
 
 const idle = `${skill}/model/IdleStop.tla`;
 
+const wake = `${skill}/model/IdleWake.tla`;
+
 const copied = [
   "apps/server/src/chart.ts",
   chart,
   "apps/server/tests/chart-rows.ts",
   "apps/server/tests/resources.ts",
-  answers,
-  holds,
-  idle,
-  `${skill}/model/Holds.cfg`,
-  `${skill}/model/IdleStop.cfg`,
-  `${skill}/model/MachineAnswers.cfg`,
-  `${skill}/model/TwoClients.cfg`,
-  `${skill}/model/Drifting.cfg`,
-  `${skill}/model/Startup.cfg`,
+  ...globSync(`${skill}/model/*.{cfg,tla}`, { cwd: root }),
   `${skill}/scripts/export-chart.ts`,
 ];
 
@@ -66,6 +62,8 @@ const modelBreak =
 const holdBreak = modelBreak(holds, "Holds.cfg");
 
 const idleBreak = modelBreak(idle, "IdleStop.cfg");
+
+const wakeBreak = modelBreak(wake, "IdleWake.cfg");
 
 const breaks: readonly Break[] = [
   modelBreak(answers, "IdleStop.cfg")(
@@ -141,6 +139,30 @@ const breaks: readonly Break[] = [
     edits: [[`WF_vars(Send)`, `WF_vars(Send /\\ crashes = 0)`]],
     violated: "IdleCompleted",
   },
+  wakeBreak(
+    "noop-keeps-idle",
+    `{"wait", "ready"}`,
+    `{"wait"}`,
+    "IdleOrigin"
+  ),
+  wakeBreak(
+    "refusal-clears-idle",
+    `{"wait", "ready"}`,
+    `{"wait", "ready", "done"}`,
+    "IdleOrigin"
+  ),
+  wakeBreak(
+    "wake-after-manual",
+    `idleStopped /\\ row.desired`,
+    `row.desired`,
+    "IdleAdmission"
+  ),
+  wakeBreak(
+    "wake-after-failure",
+    ` /\\ row.state = "made.settled"`,
+    "",
+    "IdleAdmission"
+  ),
   holdBreak(
     "unguarded-delete",
     `~force /\\ (Live # {} \\/ checking)`,
@@ -179,7 +201,7 @@ const breaks: readonly Break[] = [
   ),
   holdBreak(
     "revoked-wake",
-    `1 \\notin Renewable`,
+    `k \\notin Renewable`,
     `Renewable = {}`,
     "ConditionalWake"
   ),
@@ -197,8 +219,8 @@ const breaks: readonly Break[] = [
   ),
   holdBreak(
     "consumed-wake",
-    `1 \\notin Renewable`,
-    `1 \\notin Live`,
+    `k \\notin Renewable`,
+    `k \\notin Live`,
     "ConditionalWake"
   ),
   holdBreak(
