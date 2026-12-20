@@ -14,7 +14,7 @@ import { makeForward } from "./forward.ts";
 
 interface Route {
   readonly row: Publication;
-  readonly clients: Set<Socket>;
+  readonly lifetime: AbortController;
   readonly close: (() => void) | undefined;
 }
 
@@ -47,13 +47,6 @@ const listen = (server: Server, address: string, port: number) =>
     });
   });
 
-const track = (sockets: Set<Socket>, socket: Socket) => {
-  sockets.add(socket);
-  socket.once("close", () => {
-    sockets.delete(socket);
-  });
-};
-
 export const listeners = Effect.fnUntraced(function* ({ http }: Publishing) {
   const forward = yield* makeForward;
   const run = yield* FiberSet.makeRuntime<never, unknown, never>();
@@ -66,9 +59,7 @@ export const listeners = Effect.fnUntraced(function* ({ http }: Publishing) {
       routes.delete(endpointId);
       route.close?.();
 
-      for (const socket of route.clients) {
-        abort(socket);
-      }
+      route.lifetime.abort();
     }
   };
 
@@ -94,8 +85,7 @@ export const listeners = Effect.fnUntraced(function* ({ http }: Publishing) {
       return;
     }
 
-    track(route.clients, socket);
-    run(forward(socket, route.row, () => routes.get(endpointId) === route));
+    run(forward(socket, route.row), { signal: route.lifetime.signal });
   };
 
   const bind: Listeners["bind"] = Effect.fnUntraced(
@@ -150,7 +140,10 @@ export const listeners = Effect.fnUntraced(function* ({ http }: Publishing) {
 
     const connections = new Set<Socket>();
     server.on("connection", (socket) => {
-      track(connections, socket);
+      connections.add(socket);
+      socket.once("close", () => {
+        connections.delete(socket);
+      });
     });
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
@@ -173,7 +166,7 @@ export const listeners = Effect.fnUntraced(function* ({ http }: Publishing) {
     activate: (row, binding) => {
       routes.set(row.endpointId, {
         row,
-        clients: new Set(),
+        lifetime: new AbortController(),
         close: binding?.close,
       });
     },

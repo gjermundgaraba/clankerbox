@@ -22,7 +22,9 @@ export const makeForward = Effect.gen(function* () {
     lookup: ({ id, instance }: Instance) =>
       Effect.all({
         slots: Semaphore.make(bulkStreams),
-        dial: Effect.forkScoped(session(machines.session(id, instance))),
+        dial: Effect.forkScoped(
+          session(machines.session(id, instance), "published")
+        ),
       }),
   });
 
@@ -38,9 +40,6 @@ export const makeForward = Effect.gen(function* () {
     return yield* Fiber.join(dial);
   });
 
-  return (
-    socket: Socket,
-    target: Instance & { readonly guestPort: number },
-    valid: () => boolean
-  ) => Effect.ignore(bridge(socket, acquire(target), target.guestPort, valid));
+  return (socket: Socket, target: Instance & { readonly guestPort: number }) =>
+    Effect.ignore(bridge(socket, acquire(target), target.guestPort));
 });

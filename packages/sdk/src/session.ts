@@ -393,15 +393,19 @@ const ping = (client: ClientHttp2Session) =>
     });
   }).pipe(Effect.timeout(deadline));
 
-type Operations = Pick<Session, "open" | "connect">;
+type Operations = Pick<Session, "open" | "connect"> & {
+  readonly flush: Effect.Effect<void>;
+};
 
 const operations = (client: ClientHttp2Session): Operations => {
   let active = 0;
   let bulk = 0;
 
-  const flushLastStream = Effect.suspend(() =>
-    active === 0 ? Effect.ignore(ping(client)) : Effect.void
-  );
+  let completed = false;
+
+  const markComplete = Effect.sync(() => {
+    completed = true;
+  });
 
   const start = Effect.fnUntraced(function* (
     target: string | number,
@@ -460,6 +464,9 @@ const operations = (client: ClientHttp2Session): Operations => {
   }, Effect.uninterruptible);
 
   return {
+    flush: Effect.suspend(() =>
+      completed ? Effect.ignore(ping(client)) : Effect.void
+    ),
     open: (kind, traffic = "bulk") =>
       validKind(kind) ? start(kind, traffic) : new InvalidOperation(),
     connect: (port) =>
@@ -474,7 +481,7 @@ const operations = (client: ClientHttp2Session): Operations => {
 
           return {
             ...tcp,
-            result: Effect.andThen(tcp.result, flushLastStream),
+            result: Effect.andThen(tcp.result, markComplete),
           };
         })
       ),
@@ -553,7 +560,7 @@ const unavailable = Effect.fail(
 
 export const session = Effect.fnUntraced(function* <E>(
   open: Effect.Effect<Socket.Socket, E, Scope.Scope>,
-  usage?: Session[typeof holds]
+  usage?: Session[typeof holds] | "published"
 ): Effect.fn.Return<Session, E | SessionClosed, Scope.Scope> {
   const ready = yield* Deferred.make<Operations, E | SessionClosed>();
 
@@ -562,13 +569,20 @@ export const session = Effect.fnUntraced(function* <E>(
     Effect.forkScoped
   );
 
-  const link = yield* Deferred.await(ready).pipe(
+  const { flush, ...link } = yield* Deferred.await(ready).pipe(
     Effect.onError(() => Fiber.interrupt(worker))
   );
 
+  if (usage === "published") {
+    yield* Effect.addFinalizer(() => flush);
+  }
+
   return {
     ...link,
-    [holds]: usage ?? { viewer: unavailable, command: unavailable },
+    [holds]:
+      usage === "published" || usage === undefined
+        ? { viewer: unavailable, command: unavailable }
+        : usage,
     closed: Effect.asVoid(Fiber.await(worker)),
   };
 });

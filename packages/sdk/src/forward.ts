@@ -25,12 +25,8 @@ export const abort = (socket: Socket) => {
 
 const ioError = (error: unknown) => new Cause.UnknownError(error);
 
-const pump = Effect.fnUntraced(function* (
-  socket: Socket,
-  tcp: TcpConnection,
-  valid: () => boolean
-) {
-  if (socket.destroyed || !valid()) {
+const pump = Effect.fnUntraced(function* (socket: Socket, tcp: TcpConnection) {
+  if (socket.destroyed) {
     return yield* new SessionClosed();
   }
 
@@ -44,12 +40,9 @@ const pump = Effect.fnUntraced(function* (
     });
   });
 
-  const send = (bytes: Uint8Array) =>
-    valid() ? tcp.write(bytes) : Effect.interrupt;
-
   yield* Effect.all(
     [
-      Effect.andThen(Stream.runForEach(input, send), tcp.end),
+      Effect.andThen(Stream.runForEach(input, tcp.write), tcp.end),
       Effect.andThen(Stream.run(tcp.output, output), end),
       tcp.result,
     ],
@@ -60,8 +53,7 @@ const pump = Effect.fnUntraced(function* (
 export const bridge = <E>(
   socket: Socket,
   acquire: Effect.Effect<Session, E, Scope.Scope>,
-  guest: number,
-  valid: () => boolean = () => true
+  guest: number
 ) => {
   const failed = Deferred.makeUnsafe<
     never,
@@ -78,7 +70,7 @@ export const bridge = <E>(
   });
 
   const check = Effect.suspend(() =>
-    socket.destroyed || !valid() ? new SessionClosed() : Effect.void
+    socket.destroyed ? new SessionClosed() : Effect.void
   );
 
   return Effect.gen(function* () {
@@ -87,7 +79,7 @@ export const bridge = <E>(
     yield* check;
 
     yield* link.connect(guest).pipe(
-      Effect.flatMap((tcp) => pump(socket, tcp, valid)),
+      Effect.flatMap((tcp) => pump(socket, tcp)),
       Effect.raceFirst(Effect.andThen(link.closed, new SessionClosed()))
     );
   }).pipe(
