@@ -380,11 +380,28 @@ const validKind = Schema.is(
 
 const validPort = Schema.is(Port);
 
+const ping = (client: ClientHttp2Session) =>
+  Effect.callback<undefined, SessionClosed>((resume) => {
+    if (client.destroyed || client.closed) {
+      resume(new SessionClosed());
+
+      return;
+    }
+
+    client.ping((error) => {
+      resume(error ? new SessionClosed() : Effect.undefined);
+    });
+  }).pipe(Effect.timeout(deadline));
+
 type Operations = Pick<Session, "open" | "connect">;
 
 const operations = (client: ClientHttp2Session): Operations => {
   let active = 0;
   let bulk = 0;
+
+  const flushLastStream = Effect.suspend(() =>
+    active === 0 ? Effect.ignore(ping(client)) : Effect.void
+  );
 
   const start = Effect.fnUntraced(function* (
     target: string | number,
@@ -455,29 +472,17 @@ const operations = (client: ClientHttp2Session): Operations => {
           const tcp = yield* start(port, "bulk");
           yield* restore(tcp.accepted).pipe(Effect.onError(() => tcp.cancel));
 
-          return tcp;
+          return {
+            ...tcp,
+            result: Effect.andThen(tcp.result, flushLastStream),
+          };
         })
       ),
   };
 };
 
 const heartbeat = (client: ClientHttp2Session) =>
-  Effect.forever(
-    Effect.gen(function* () {
-      yield* Effect.sleep(deadline);
-      yield* Effect.callback<undefined, SessionClosed>((resume) => {
-        if (client.destroyed || client.closed) {
-          resume(new SessionClosed());
-
-          return;
-        }
-
-        client.ping((error) => {
-          resume(error ? new SessionClosed() : Effect.undefined);
-        });
-      }).pipe(Effect.timeout(deadline));
-    })
-  );
+  Effect.forever(Effect.andThen(Effect.sleep(deadline), ping(client)));
 
 const runSession = Effect.fnUntraced(function* <E>(
   open: Effect.Effect<Socket.Socket, E, Scope.Scope>,

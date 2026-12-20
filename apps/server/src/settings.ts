@@ -26,7 +26,14 @@ const TcpPublication = Schema.Struct({
 const HttpPublication = Schema.Struct({
   address: IpAddress,
   port: Port,
-  domain: Hostname.check(Schema.isMaxLength(216)),
+  domain: Hostname.check(
+    Schema.isMaxLength(216),
+    Schema.makeFilter(
+      (name) =>
+        URL.canParse(`https://endpoint.${name}/`) ||
+        "a domain for HTTPS subdomains"
+    )
+  ),
   cert: Schema.NonEmptyString,
   key: Schema.NonEmptyString,
 });

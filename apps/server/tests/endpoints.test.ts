@@ -98,12 +98,16 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect((yield* client.getMachine({ id })).state).toBe("stopped");
 
         yield* client.startMachine({ id });
-        const retry = yield* dial();
-        retry.end("client");
+
+        const retry = yield* visitor(
+          connect({ port, host: address, allowHalfOpen: true })
+        );
+
         const service = yield* guest.accept;
-        expect(yield* received(service)).toBe("client");
         service.end("guest");
         expect(yield* received(retry)).toBe("guest");
+        retry.end("client");
+        expect(yield* received(service)).toBe("client");
 
         yield* restored.crash;
         const disabled = yield* start({});

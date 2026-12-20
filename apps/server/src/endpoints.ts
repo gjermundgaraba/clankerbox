@@ -3,9 +3,7 @@ import {
   PublishingDisabled,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type {
-  actionsByName,
   BindFailed,
-  Declared,
   ListedEndpoint,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { Context, Effect, Layer, Option, Semaphore } from "effect";
@@ -15,13 +13,7 @@ import { madeMachine } from "./machines.ts";
 import type { Machines } from "./machines.ts";
 import type { Publishing } from "./settings.ts";
 import { CannotStart, Store } from "./store.ts";
-import type { Publication } from "./store.ts";
-
-type Action<
-  N extends "publishEndpoint" | "listEndpoints" | "unpublishEndpoint",
-> = (
-  request: (typeof actionsByName)[N]["input"]["Type"]
-) => Effect.Effect<(typeof actionsByName)[N]["success"]["Type"], Declared<N>>;
+import type { ActionHandler, Publication } from "./store.ts";
 
 interface Bound {
   readonly port: number;
@@ -43,9 +35,9 @@ export class Endpoints extends Context.Service<
   Endpoints,
   {
     readonly httpPort: number | undefined;
-    readonly publish: Action<"publishEndpoint">;
-    readonly list: Action<"listEndpoints">;
-    readonly unpublish: Action<"unpublishEndpoint">;
+    readonly publish: ActionHandler<"publishEndpoint">;
+    readonly list: ActionHandler<"listEndpoints">;
+    readonly unpublish: ActionHandler<"unpublishEndpoint">;
   }
 >()("@clankerbox/server/Endpoints") {}
 
@@ -153,7 +145,9 @@ const make = Effect.fnUntraced(function* (
 
   const changes = yield* Semaphore.make(1);
 
-  const publish: Action<"publishEndpoint"> = Effect.fn("Endpoints.publish")(
+  const publish: ActionHandler<"publishEndpoint"> = Effect.fn(
+    "Endpoints.publish"
+  )(
     function* (request) {
       const { instance } = yield* madeMachine(store, request.id);
       const target = { ...request, instance };

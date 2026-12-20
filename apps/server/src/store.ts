@@ -311,7 +311,7 @@ export type AdvanceOf<R, K extends Subject> = (
   decide: Decide<R, K>
 ) => Effect.Effect<Advanced<R>, Internal>;
 
-type HoldAction<N extends "holdMachine" | "renewHold" | "releaseHold"> = (
+export type ActionHandler<N extends keyof typeof actionsByName> = (
   input: (typeof actionsByName)[N]["input"]["Type"]
 ) => Effect.Effect<(typeof actionsByName)[N]["success"]["Type"], Declared<N>>;
 
@@ -387,9 +387,9 @@ export interface Interface {
   ) => Effect.Effect<Extract<Step, { _tag: "stop" }>["hook"], Internal>;
   readonly placement: (name: string) => Placement | undefined;
   readonly fingerprint: (input: string) => string;
-  readonly holdMachine: HoldAction<"holdMachine">;
-  readonly renewHold: HoldAction<"renewHold">;
-  readonly releaseHold: HoldAction<"releaseHold">;
+  readonly holdMachine: ActionHandler<"holdMachine">;
+  readonly renewHold: ActionHandler<"renewHold">;
+  readonly releaseHold: ActionHandler<"releaseHold">;
   readonly reservation: (
     input: Pick<CommandHold, "id" | "holdId">
   ) => Effect.Effect<MachineRow, PromotionError>;
