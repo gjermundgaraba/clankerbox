@@ -1,7 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { createServer } from "node:net";
-import type { Socket } from "node:net";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
@@ -19,14 +17,15 @@ import type { Operation, Session } from "@gjermundgaraba/clankerbox-sdk/node";
 import {
   Deferred,
   Effect,
+  Exit,
   Fiber,
   FileSystem,
-  Predicate,
-  Queue,
+  Scope,
   Stream,
 } from "effect";
 import { expect } from "vite-plus/test";
 
+import { loopback } from "./loopback.ts";
 import { sessionMachine, shippedMachine } from "./support.ts";
 
 const machine = Effect.gen(function* () {
@@ -270,40 +269,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { connect } = yield* sessionMachine;
-        const link = yield* connect;
-        const peers: Socket[] = [];
-        const accepted = yield* Queue.unbounded<Socket>();
-
-        const server = createServer({ allowHalfOpen: true }, (peer) => {
-          peers.push(peer);
-          Queue.offerUnsafe(accepted, peer);
-        });
-
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            server.close();
-
-            for (const peer of peers) {
-              peer.destroy();
-            }
-          })
-        );
-
-        const port = yield* Effect.promise(async () => {
-          server.listen(0, "127.0.0.1");
-          await once(server, "listening");
-          const address = server.address();
-
-          if (address === null || Predicate.isString(address)) {
-            throw new Error("expected a TCP listener");
-          }
-
-          return address.port;
-        });
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const link = yield* Scope.provide(connect, scope);
+        const { port, server, accept } = yield* loopback;
 
         const dial = Effect.gen(function* () {
           const tcp = yield* link.connect(port);
-          const peer = yield* Queue.take(accepted);
+          const peer = yield* accept;
 
           const received = Effect.promise(
             async () => await buffer(peer.iterator({ destroyOnReturn: false }))
@@ -343,16 +315,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const clientFirst = yield* dial;
 
-        for (const { tcp, received } of [guestFirst, clientFirst]) {
-          const reading = yield* Effect.forkChild(received);
-          yield* tcp.write(request);
-          yield* tcp.end;
-          expect((yield* Fiber.join(reading)).equals(request)).toBe(true);
-        }
-
+        const input = yield* Effect.forkChild(clientFirst.received);
+        yield* clientFirst.tcp.write(request);
+        yield* clientFirst.tcp.end;
+        expect((yield* Fiber.join(input)).equals(request)).toBe(true);
         clientFirst.peer.end(reply);
         expect((yield* bytes(clientFirst.tcp)).equals(reply)).toBe(true);
-        yield* guestFirst.tcp.result;
         yield* clientFirst.tcp.result;
 
         const cut = yield* dial;
@@ -371,6 +339,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           _tag: "OperationRefused",
           status: 502,
         });
+
+        yield* guestFirst.tcp.write(request);
+        yield* guestFirst.tcp.end;
+        yield* guestFirst.tcp.result;
+        yield* Scope.close(scope, Exit.void);
+        expect((yield* guestFirst.received).equals(request)).toBe(true);
       })
   );
 

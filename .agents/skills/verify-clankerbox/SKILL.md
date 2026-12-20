@@ -35,6 +35,9 @@ cb get "$id" --json
 $S/cleanup.sh "$RUN"
 ```
 
+To [publish a guest port](features/README.md#publish-a-guest-port), use the
+loopback-only setup there. Both modes are off at launch.
+
 ## Disconnect mid-download
 
 From the repo root, run `TMPDIR=/tmp .agents/skills/verify-clankerbox/scripts/reconnect.sh`

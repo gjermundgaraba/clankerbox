@@ -260,6 +260,7 @@ const decodeAcquisition = strictInput({
   ),
 });
 
+const decodePublication = strictInput(actions.publishEndpoint);
 const decodeSaveHooks = strictInput(actions.saveHooks);
 const decodeGetHooks = strictInput(actions.getHooks);
 
@@ -287,12 +288,16 @@ type CallContext = {
   readonly timedOut: string;
   readonly readOnly: boolean;
   readonly what: string;
-} & ({ readonly requestId: string } | { readonly check: string });
+} & ({ readonly recover: string } | { readonly check: string });
 
 const causeDetail = (error: HttpClientError.HttpClientError): string =>
   error.cause instanceof Error ? error.cause.message : error.message;
 
 const checkResource = (action: ServerAction, subject: string | undefined) => {
+  if (action === "unpublishEndpoint") {
+    return "repeat unpublish with the same endpoint ID to confirm removal";
+  }
+
   if (action === "holdMachine") {
     return "no work began; an unused hold may remain until it expires";
   }
@@ -310,6 +315,22 @@ const checkResource = (action: ServerAction, subject: string | undefined) => {
     : `read ${subject} to see`;
 };
 
+const recovery = (
+  action: ServerAction,
+  input: Input<ServerAction>,
+  subject: string | undefined
+) => {
+  if (action === "publishEndpoint" && "guestPort" in input) {
+    return {
+      recover: `guest port ${input.guestPort} may be public. Check clankerbox endpoints ${input.id} and unpublish unwanted endpoints by ID. An empty list can precede late delivery. Don't retry automatically or use this port privately while uncertain.`,
+    };
+  }
+
+  return !actions[action].readOnly && "requestId" in input
+    ? { recover: `look up request ${input.requestId}` }
+    : { check: checkResource(action, subject) };
+};
+
 const unanswered = (context: CallContext, detail: string): Unavailable => {
   if (context.readOnly) {
     return new Unavailable({
@@ -318,10 +339,7 @@ const unanswered = (context: CallContext, detail: string): Unavailable => {
     });
   }
 
-  const check =
-    "requestId" in context
-      ? `look up request ${context.requestId}`
-      : context.check;
+  const check = "recover" in context ? context.recover : context.check;
 
   return new Unavailable({
     message: `no usable reply from the control plane to ${context.what} (${detail}); the action may have run: ${check}`,
@@ -353,7 +371,7 @@ const fromHttp = (
 
   if (
     status !== undefined &&
-    ("requestId" in context || cutByStopOrProxy.has(status))
+    ("recover" in context || cutByStopOrProxy.has(status))
   ) {
     return unanswered(context, `HTTP ${status}`);
   }
@@ -562,9 +580,7 @@ export const make = (
             : `timed out after ${Duration.format(timeout)}`,
           readOnly: actions[name].readOnly,
           what: subject === undefined ? name : `${name} ${subject}`,
-          ...(!actions[name].readOnly && "requestId" in input
-            ? { requestId: input.requestId }
-            : { check: checkResource(name, subject) }),
+          ...recovery(name, input, subject),
         });
       });
 
@@ -702,6 +718,17 @@ export const make = (
       getCapacity: (input) => send("getCapacity", input ?? {}),
       listSnapshots: (input) => send("listSnapshots", input ?? {}),
       listMachines: (input) => send("listMachines", input ?? {}),
+      publishEndpoint: bounding(
+        (deadline) => (input: Payload<"publishEndpoint">) =>
+          Effect.flatMap(decodePublication(input), (request) =>
+            send("publishEndpoint", request, request.id, { deadline })
+          )
+      ),
+      listEndpoints: (input) => send("listEndpoints", input, input.id),
+      unpublishEndpoint: bounding(
+        (deadline) => (input: Payload<"unpublishEndpoint">) =>
+          send("unpublishEndpoint", input, input.endpointId, { deadline })
+      ),
       getSnapshot: (input) => send("getSnapshot", input, input.id),
       getHooks: (input) =>
         Effect.flatMap(decodeGetHooks(input), (request) =>

@@ -43,7 +43,7 @@ const compositionImports = [
 
 const localModule = "^\\.\\.?/(?!tests/)[a-z-]+";
 
-const nodeAdapters = ["session", "exec", "files", "terminal"];
+const nodeAdapters = ["forward", "session", "exec", "files", "terminal"];
 const nodeModules = ["node", ...nodeAdapters];
 const nodeSdk = nodeModules.map((name) => `packages/sdk/src/${name}.ts`);
 
@@ -172,7 +172,11 @@ export default config({
         "fence/allowed-imports": [
           "error",
           {
-            allow: [`${localModule}(/[a-z-]+)?\\.ts$`, ...compositionImports],
+            allow: [
+              `${localModule}(/[a-z-]+)?\\.ts$`,
+              ...compositionImports,
+              "^@gjermundgaraba/clankerbox-sdk/forward$",
+            ],
             because:
               "server composition assembles the server's own files over Node, Effect, the SDK and serving; it reaches a host only over the network, and another app or a test-only dependency never ships in the server",
           },
@@ -333,7 +337,7 @@ export default config({
           "error",
           {
             allow: [
-              "^@gjermundgaraba/clankerbox-sdk/node$",
+              "^@gjermundgaraba/clankerbox-sdk/(node|forward)$",
               "^\\./[a-z-]+(/[a-z-]+)?\\.ts$",
               "^node:",
               "^@effect/platform-node/",
@@ -356,8 +360,8 @@ export default config({
               `^\\./(api|client|errors|guest-options|holds|resources|session-http|${nodeAdapters.join("|")})\\.ts$`,
               "^effect$",
               "^@gjermundgaraba/clankermux/proto$",
-              "^@effect/platform-node/(NodeHttpClient|NodeSocket)$",
-              "^node:(fs|http2|path|stream)$",
+              "^@effect/platform-node/(NodeHttpClient|NodeSocket|NodeSink|NodeStream)$",
+              "^node:(fs|http2|net|path|stream|tls)$",
               "^effect/socket$",
             ],
             because:

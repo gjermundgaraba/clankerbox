@@ -81,6 +81,9 @@ export interface StubServerOptions {
 
 const stubRuntime = RuntimeName.make("stub");
 
+const requiresPublishing = () =>
+  Effect.die("use a served control plane for publishing");
+
 export const machine = (id: string, fields?: Partial<Machine>): Machine => ({
   id,
   runtime: stubRuntime,
@@ -506,6 +509,9 @@ export const stubServer = (options: StubServerOptions = {}) => {
             )
       );
     },
+    publishEndpoint: requiresPublishing,
+    listEndpoints: requiresPublishing,
+    unpublishEndpoint: requiresPublishing,
     holdMachine: () =>
       recording(
         "holdMachine",

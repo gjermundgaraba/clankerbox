@@ -4,6 +4,7 @@ import { Console, Effect, Stdio } from "effect";
 import { CliOutput, Command, Primitive } from "effect/cli";
 
 import { jsonError } from "./command.ts";
+import { endpoints, publish, unpublish } from "./endpoints.ts";
 import { file } from "./files.ts";
 import { forward } from "./forward.ts";
 import { getHooks, hooks, saveHooks } from "./hooks.ts";
@@ -34,6 +35,9 @@ export const actionCommands = {
   listMachines: machines,
   getMachine,
   createMachine: create,
+  publishEndpoint: publish,
+  listEndpoints: endpoints,
+  unpublishEndpoint: unpublish,
   holdMachine: hold,
   promoteTerminalHold: runTerminalCommand,
   renewHold: hold,
@@ -76,6 +80,9 @@ export const clankerbox = Command.make("clankerbox").pipe(
     terminal,
     file,
     forward,
+    publish,
+    endpoints,
+    unpublish,
   ])
 );
 

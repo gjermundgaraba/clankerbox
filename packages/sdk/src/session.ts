@@ -8,6 +8,7 @@ import {
   Data,
   Deferred,
   Effect,
+  Exit,
   Fiber,
   Latch,
   Predicate,
@@ -24,6 +25,7 @@ import { Port } from "./resources.ts";
 import { attach, pump } from "./session-http.ts";
 
 const streams = 16;
+export const bulkStreams = streams - 1;
 const chunk = 16 * 1024;
 const deadline = "10 seconds";
 
@@ -379,11 +381,32 @@ const validKind = Schema.is(
 
 const validPort = Schema.is(Port);
 
-type Operations = Pick<Session, "open" | "connect">;
+const ping = (client: ClientHttp2Session) =>
+  Effect.callback<undefined, SessionClosed>((resume) => {
+    if (client.destroyed || client.closed) {
+      resume(new SessionClosed());
+
+      return;
+    }
+
+    client.ping((error) => {
+      resume(error ? new SessionClosed() : Effect.undefined);
+    });
+  }).pipe(Effect.timeout(deadline));
+
+type Operations = Pick<Session, "open" | "connect"> & {
+  readonly flush: Effect.Effect<void>;
+};
 
 const operations = (client: ClientHttp2Session): Operations => {
   let active = 0;
   let bulk = 0;
+
+  let completed = false;
+
+  const markComplete = Effect.sync(() => {
+    completed = true;
+  });
 
   const start = Effect.fnUntraced(function* (
     target: string | number,
@@ -395,7 +418,7 @@ const operations = (client: ClientHttp2Session): Operations => {
 
     if (
       active >= streams ||
-      (traffic === "bulk" && bulk >= streams - 1) ||
+      (traffic === "bulk" && bulk >= bulkStreams) ||
       (client.state.outboundQueueSize ?? 0) >= streams * 2
     ) {
       return yield* new SessionBusy();
@@ -442,6 +465,9 @@ const operations = (client: ClientHttp2Session): Operations => {
   }, Effect.uninterruptible);
 
   return {
+    flush: Effect.suspend(() =>
+      completed ? Effect.ignore(ping(client)) : Effect.void
+    ),
     open: (kind, traffic = "bulk") =>
       validKind(kind) ? start(kind, traffic) : new InvalidOperation(),
     connect: (port) =>
@@ -454,29 +480,17 @@ const operations = (client: ClientHttp2Session): Operations => {
           const tcp = yield* start(port, "bulk");
           yield* restore(tcp.accepted).pipe(Effect.onError(() => tcp.cancel));
 
-          return tcp;
+          return {
+            ...tcp,
+            result: Effect.andThen(tcp.result, markComplete),
+          };
         })
       ),
   };
 };
 
 const heartbeat = (client: ClientHttp2Session) =>
-  Effect.forever(
-    Effect.gen(function* () {
-      yield* Effect.sleep(deadline);
-      yield* Effect.callback<undefined, SessionClosed>((resume) => {
-        if (client.destroyed || client.closed) {
-          resume(new SessionClosed());
-
-          return;
-        }
-
-        client.ping((error) => {
-          resume(error ? new SessionClosed() : Effect.undefined);
-        });
-      }).pipe(Effect.timeout(deadline));
-    })
-  );
+  Effect.forever(Effect.andThen(Effect.sleep(deadline), ping(client)));
 
 const runSession = Effect.fnUntraced(function* <E>(
   open: Effect.Effect<Socket.Socket, E, Scope.Scope>,
@@ -556,8 +570,12 @@ export const session = Effect.fnUntraced(function* <E>(
     Effect.forkScoped
   );
 
-  const link = yield* Deferred.await(ready).pipe(
+  const { flush, ...link } = yield* Deferred.await(ready).pipe(
     Effect.onError(() => Fiber.interrupt(worker))
+  );
+
+  yield* Effect.addFinalizer((exit) =>
+    Exit.isSuccess(exit) ? flush : Effect.void
   );
 
   return {

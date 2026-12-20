@@ -38,6 +38,7 @@ import { HttpServer } from "effect/http";
 import { advancing } from "../src/chart.ts";
 import { update } from "../src/composition/membership.ts";
 import { serverLayer } from "../src/composition/server.ts";
+import { Endpoints } from "../src/endpoints.ts";
 import * as Hosts from "../src/hosts.ts";
 import { machineChart } from "../src/machine-chart.ts";
 import type { MachineEvent } from "../src/machine-chart.ts";
@@ -161,7 +162,7 @@ interface Member {
   readonly token: Redacted.Redacted;
 }
 
-interface Options {
+interface Options extends Pick<ServerSettings, "publish"> {
   readonly hosts?: ReadonlyArray<{
     readonly id: string;
     readonly as?: FakeRuntimeName;
@@ -210,6 +211,7 @@ const started = Effect.fnUntraced(function* (
     url: HttpServer.formatAddress(
       Context.get(context, HttpServer.HttpServer).address
     ).replace("http:", "https:"),
+    httpPort: Context.get(context, Endpoints).httpPort,
     machines: Context.get(context, Machines.Machines),
     store: Context.get(context, Store),
     registry: Context.get(context, Hosts.Hosts),
@@ -249,6 +251,7 @@ export const running = Effect.fnUntraced(function* (options: Options = {}) {
 
   const settings: ServerSettings = {
     stateDir,
+    ...(options.publish === undefined ? {} : { publish: options.publish }),
     recheck: options.recheck ?? quiet,
     failedRowsLast: options.failedRowsLast ?? defaultFailedRowsLast,
   };
@@ -269,9 +272,11 @@ export const running = Effect.fnUntraced(function* (options: Options = {}) {
           (info) => Option.getOrUndefined(info)?.boot === boots.get(id)
         );
 
-  const start = Effect.fnUntraced(function* () {
+  const start = Effect.fnUntraced(function* (
+    publish: NonNullable<ServerSettings["publish"]> = settings.publish ?? {}
+  ) {
     current = yield* started(
-      settings,
+      { ...settings, publish },
       Number(new URL(first.url).port),
       options
     );

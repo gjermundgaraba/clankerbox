@@ -145,7 +145,8 @@ export interface Interface {
     input: Request<"promoteTerminalHold">
   ) => Effect.Effect<null, Declared<"promoteTerminalHold">>;
   readonly session: (
-    id: string
+    id: string,
+    expectedInstance?: string
   ) => Effect.Effect<Socket.Socket, typeof session.error.Type, Scope.Scope>;
   readonly capacity: Effect.Effect<CapacityReport, Internal>;
 }
@@ -229,7 +230,7 @@ const unmade = (found: MachineRow): NotMade | NotFound =>
       })
     : absent(found);
 
-const madeMachine = (
+export const madeMachine = (
   store: StoreInterface,
   name: string
 ): Effect.Effect<MachineRow, NotMade | NotFound | Internal> =>
@@ -1103,7 +1104,10 @@ export const make = (
         );
     });
 
-    const openSession = Effect.fn("Machines.session")(function* (id: string) {
+    const openSession = Effect.fn("Machines.session")(function* (
+      id: string,
+      expectedInstance?: string
+    ) {
       const read = madeMachine(store, id);
 
       const found = yield* readUntil(
@@ -1116,6 +1120,13 @@ export const make = (
             : written("machine", id),
         readTimeout
       );
+
+      if (
+        expectedInstance !== undefined &&
+        found.instance !== expectedInstance
+      ) {
+        return yield* notFound("machine", id);
+      }
 
       return yield* hosts
         .call(

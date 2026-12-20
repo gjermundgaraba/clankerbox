@@ -5,6 +5,7 @@ import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import { Effect, Layer } from "effect";
 
+import { Endpoints } from "../endpoints.ts";
 import { listHosts } from "../fleet.ts";
 import { Hosts } from "../hosts.ts";
 import { Machines } from "../machines.ts";
@@ -16,11 +17,15 @@ const app = Action.implement(
   Http.actions,
   Effect.gen(function* () {
     const machines = yield* Machines;
+    const endpoints = yield* Endpoints;
     const snapshots = yield* Snapshots;
     const hosts = yield* Hosts;
     const store = yield* Store;
 
     return {
+      publishEndpoint: endpoints.publish,
+      listEndpoints: endpoints.list,
+      unpublishEndpoint: endpoints.unpublish,
       listMachines: machines.list,
       getMachine: ({ id, holdSeconds }) => machines.get(id, holdSeconds),
       createMachine: (request) => machines.create(request),

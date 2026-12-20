@@ -157,3 +157,39 @@ Run `curl http://ADDRESS/` against the address it prints and expect `ok`.
 Ctrl-C ends the forward, not the service. Stop the machine to end the exec.
 For WebSocket checks, use a browser with a fresh profile and no fleet credentials.
 The fake shares the host’s network; only a real VM proves isolation.
+
+## Publish a guest port
+
+Use a fresh run. Reserve a loopback TLS port and TCP range outside the
+OS ephemeral range. The helper needs jq and OpenSSL with `-addext`. It restarts
+the plane with a one-day wildcard certificate. Keep its key inside the run;
+never install the certificate system-wide.
+
+```sh
+"$S/publishing.sh" "$RUN" 18443 20000 20001
+cb hosts --json
+```
+
+Wait for the host to come back up. Start the [HTTP service above](#forward-a-guest-port)
+and set `PORT` to the port it prints. Only publish synthetic services: any
+local user can reach them without a fleet credential.
+
+```sh
+address=$(cb publish "$id" "$PORT" --tcp)
+url=$(cb publish "$id" "$PORT" --http)
+cb endpoints "$id" --json
+curl --noproxy '*' "http://$address/"
+curl --noproxy '*' --cacert "$RUN/guest.crt" --connect-to :443:127.0.0.1:18443 "$url"
+cb unpublish "$(cb endpoints "$id" --json | jq -er '.endpoints[] | select(.mode=="http").endpointId')"
+```
+
+Expect `ok` from both. Repeat both curls after removal: only HTTPS fails.
+For SSH use a disposable server with a pinned host key.
+In a fresh browser profile trust only the test certificate for this run and
+map `*.guest.test:443` to the TLS listener. Check two pages on different
+guest ports and a WebSocket echo on each. Withdrawing one must close its
+connection without interrupting the other.
+
+Only [.github/smolvm-stop-start.sh](../../../../.github/smolvm-stop-start.sh)
+tests two real guests on the same port. The isolated CI runner reserves
+loopback TCP ports 20000–20001 for that check.

@@ -3,6 +3,8 @@ import type { Outcome, Step } from "@clankerbox/host-contract";
 import {
   Origin,
   Platform,
+  Port,
+  EndpointId,
   Desired,
   HostError,
   Labels,
@@ -245,7 +247,26 @@ export interface BuildIdentity {
   readonly effective: string;
 }
 
-export interface Publication {
+const publication = {
+  id: Schema.String,
+  instance: Schema.String,
+  endpointId: EndpointId,
+  guestPort: Port,
+};
+
+export const Publication = Schema.Union([
+  Schema.Struct({ ...publication, mode: Schema.Literal("tcp"), port: Port }),
+  Schema.Struct({ ...publication, mode: Schema.Literal("http") }),
+]);
+
+export type Publication = typeof Publication.Type;
+
+export type PublicationTarget = Pick<
+  Publication,
+  "id" | "instance" | "guestPort" | "mode"
+>;
+
+interface SnapshotPublication {
   readonly current: string | null;
   readonly writer: string | null;
   readonly output: CopyRow | undefined;
@@ -295,7 +316,7 @@ export type AdvanceOf<R, K extends Subject> = (
   decide: Decide<R, K>
 ) => Effect.Effect<Advanced<R>, Internal>;
 
-type HoldAction<N extends "holdMachine" | "renewHold" | "releaseHold"> = (
+export type ActionHandler<N extends keyof typeof actionsByName> = (
   input: (typeof actionsByName)[N]["input"]["Type"]
 ) => Effect.Effect<(typeof actionsByName)[N]["success"]["Type"], Declared<N>>;
 
@@ -339,6 +360,23 @@ export interface Interface {
   readonly insertMachine: (
     row: MachineRow
   ) => Effect.Effect<MachineRow, Conflict | Internal>;
+  readonly publication: (
+    target: PublicationTarget
+  ) => Effect.Effect<Option.Option<Publication>, Internal>;
+  readonly publications: (
+    id?: string
+  ) => Effect.Effect<readonly Publication[], Internal>;
+  readonly lastPublishedPort: Effect.Effect<number, Internal>;
+  readonly insertPublication: (
+    row: Publication,
+    activate: () => void
+  ) => Effect.Effect<void, NotFound | Internal>;
+  readonly removePublication: (
+    endpointId: string
+  ) => Effect.Effect<null, Internal>;
+  readonly onWithdrawal: (
+    withdraw: (endpointId: string) => void
+  ) => Effect.Effect<void, never, Scope.Scope>;
   readonly saveHooks: (
     input: typeof actionsByName.saveHooks.input.Type
   ) => Effect.Effect<SavedHooks, Conflict | Internal>;
@@ -354,9 +392,9 @@ export interface Interface {
   ) => Effect.Effect<Extract<Step, { _tag: "stop" }>["hook"], Internal>;
   readonly placement: (name: string) => Placement | undefined;
   readonly fingerprint: (input: string) => string;
-  readonly holdMachine: HoldAction<"holdMachine">;
-  readonly renewHold: HoldAction<"renewHold">;
-  readonly releaseHold: HoldAction<"releaseHold">;
+  readonly holdMachine: ActionHandler<"holdMachine">;
+  readonly renewHold: ActionHandler<"renewHold">;
+  readonly releaseHold: ActionHandler<"releaseHold">;
   readonly reservation: (
     input: Pick<CommandHold, "id" | "holdId">
   ) => Effect.Effect<MachineRow, PromotionError>;
@@ -430,7 +468,7 @@ export interface Interface {
   readonly advanceSnapshot: (
     name: string,
     decide: (
-      publication: Publication
+      publication: SnapshotPublication
     ) =>
       | { readonly current: string | null; readonly error?: HostError }
       | undefined

@@ -16,6 +16,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./node": "./src/node.ts",
+    "./forward": "./src/forward.ts",
     "./session-http": "./src/session-http.ts",
     "./terminal-hold": "./src/terminal.ts",
     "./testing/tls": "./tests/tls.ts",

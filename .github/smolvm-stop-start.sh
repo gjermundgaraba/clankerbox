@@ -16,7 +16,8 @@ cat > "$dir/host.json" <<JSON
   "bases": { "ubuntu": "$image" }, "runtime": { "smolvm": { "prefix": "$prefix" } } }
 JSON
 cat > "$dir/server.json" <<JSON
-{ "listen": { "socket":"$sockets/server" }, "stateDir": "$plane" }
+{ "listen": { "socket":"$sockets/server" }, "stateDir": "$plane",
+  "publish": { "tcp": { "address": "127.0.0.1", "host": "127.0.0.1", "firstPort": 20000, "lastPort": 20001 } } }
 JSON
 echo "{\"socket\":\"$sockets/server\"}" > "$dir/home/.config/clankerbox/config.json"
 
@@ -257,6 +258,13 @@ replacement=$(native_copy)
 cb snapshot delete web
 wait_until_reclaimed "$replacement"
 
+cb publish "$first" 22 --tcp >"$dir/first-address" &
+publishing=$!
+second_address=$(cb publish "$second" 22 --tcp)
+wait "$publishing"
+first_address=$(<"$dir/first-address")
+test "$first_address" != "$second_address"
+
 stop "$server"
 start_server
 wait_for_host up
@@ -274,6 +282,38 @@ cb exec "$first" -- cat /etc/os-release
 test "$(cb exec "$first" -- cat /var/lib/clankerbox/machine-id)" = "$first"
 test "$(cb exec "$first" -- sha256sum /var/lib/clankerbox/guest | cut -d ' ' -f 1)" = "$(cat apps/host/guests/linux-x64.sha256)"
 echo "Verified guest $(jq -r .version apps/host/package.json) after host reconnect"
+
+serve_id() {
+  rm -f "$dir/guest-ready"
+  cb exec "$1" --timeout 60s -- perl -MIO::Socket::INET -e '
+    my $server = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 22, Listen => 1, ReuseAddr => 1) or die $!;
+    $| = 1;
+    print "ready\n";
+    my $client = $server->accept or die $!;
+    open my $id, "<", "/var/lib/clankerbox/machine-id" or die $!;
+    my $body = <$id>;
+    while (<$client>) { last if /^\r?$/ }
+    print $client "HTTP/1.0 200 OK\r\n\r\n$body";
+  ' >"$dir/guest-ready" &
+  service=$!
+  for _ in {1..60}; do
+    [[ -s "$dir/guest-ready" ]] && break
+    sleep .25
+  done
+  grep -qx ready "$dir/guest-ready"
+}
+
+cb start "$second"
+serve_id "$first"
+first_service=$service
+serve_id "$second"
+test "$(curl --noproxy '*' --max-time 10 -fsS "http://$first_address/")" = "$first"
+test "$(curl --noproxy '*' --max-time 10 -fsS "http://$second_address/")" = "$second"
+wait "$first_service"
+wait "$service"
+cb unpublish "$(cb endpoints "$second" --json | jq -er '.endpoints[0].endpointId')"
+echo "Competing publications still served each guest's own ID on loopback port 22 after restart"
+
 cb exec "$first" -- sh -c 'echo different > /var/lib/clankerbox/instance'
 if cb exec "$first" --json -- touch /root/unverified > "$dir/refusal.json"; then exit 1; fi
 jq -e '.error.tag == "GuestUnavailable" and .error.reason == "identity" and .error.retryable == false' "$dir/refusal.json"
@@ -287,7 +327,6 @@ native=$(sm ls --json | jq -er --arg id "$first" '.[] | .name | select(startswit
 sm exec --name "$native" --user root -- sh -c 'test ! -e /root/unverified && test "$(cat /var/lib/clankerbox/instance)" = different'
 cb delete "$first"
 
-cb start "$second"
 operator revoke
 wait_for_host unreachable
 cb get "$second" --json | jq -e '.state == "unknown" and .phase == "waiting"'
@@ -394,22 +433,7 @@ if cb file download "$second" /root/marker - --user admin; then exit 1; fi
   jq -e '[.testResults[].assertionResults[] | select(.status == "passed")] | length == 1' "$dir/session.json"
   awk 'NR==1 { min=$1 } $1>max { max=$1 } $1<min { min=$1 } END { if (!NR) { print "No RSS samples for smolvm exec"; exit 1 } print "smolvm exec RSS (KiB):", min, "to", max, "over", NR, "samples" }' "$dir/bridge-rss"
 )
-cb exec "$second" --timeout 60s -- perl -MIO::Socket::INET -e '
-  my $server = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 22, Listen => 1) or die $!;
-  $| = 1;
-  print "ready\n";
-  my $client = $server->accept or die $!;
-  open my $id, "<", "/var/lib/clankerbox/machine-id" or die $!;
-  my $body = <$id>;
-  while (<$client>) { last if /^\r?$/ }
-  print $client "HTTP/1.0 200 OK\r\n\r\n$body";
-' >"$dir/guest-ready" &
-service=$!
-for _ in {1..60}; do
-  [[ -s "$dir/guest-ready" ]] && break
-  sleep .25
-done
-grep -qx ready "$dir/guest-ready"
+serve_id "$second"
 cb forward "$second" 22 >"$dir/address" &
 forward=$!
 for _ in {1..60}; do
