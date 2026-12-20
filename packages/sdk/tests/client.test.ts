@@ -6,6 +6,7 @@ import { TestClock } from "effect/testing";
 import { afterEach, describe, expect } from "vite-plus/test";
 
 import {
+  Busy,
   Client,
   Conflict,
   HoldLost,
@@ -58,6 +59,15 @@ const withClient = <A, E>(
     Effect.provide(transport(new Map([[new URL(url).origin, endpoint]])))
   );
 
+const failedVisit = (stub: StubServer) =>
+  withClient(stub, (client) =>
+    Effect.flip(
+      client.withMachine({ id: "dev", idleOnly: true }, () =>
+        Effect.die("unexpected work")
+      )
+    )
+  );
+
 const stoppedDev = machine("dev", { state: "stopped", desired: "stopped" });
 
 const sizes = { cpu: 4, memoryMiB: 8192, diskGiB: 80 };
@@ -85,6 +95,61 @@ describe("client", () => {
   });
 
   describe("withMachine", () => {
+    it.effect(
+      "an idle-only visitor sees failures from competing starts and stops but not unrelated changes",
+      () =>
+        Effect.gen(function* () {
+          const operationId = "blocking";
+
+          const busy = new Busy({
+            message: "busy",
+            operationId,
+            next: "follow",
+          });
+
+          for (const [command, id, tag] of [
+            ["start", "dev", "ScriptFailed"],
+            ["stop", "dev", "ScriptFailed"],
+            ["start", "another", "Busy"],
+            ["resize", "dev", "Busy"],
+          ] as const) {
+            const stub = server({
+              refuse: { holdMachine: busy },
+              replay: {
+                requestId: "change",
+                result: {
+                  command,
+                  id: operationId,
+                  machine: machine(id),
+                  status: "failed",
+                  error: scriptFailed,
+                },
+              },
+            });
+
+            expect(yield* failedVisit(stub)).toMatchObject({
+              _tag: tag,
+              id: "dev",
+              operationId,
+            });
+          }
+        })
+    );
+
+    it.effect(
+      "revocation before the first scheduled renewal blocks handoff",
+      () =>
+        Effect.gen(function* () {
+          const stub = server({
+            machines: [machine("dev", { startup: { _tag: "ready" } })],
+            refuse: { renewHold: new HoldLost({ message: "displaced" }) },
+          });
+
+          expect((yield* failedVisit(stub))._tag).toBe("HoldLost");
+          expect(stub.reservations()).toStrictEqual([]);
+        })
+    );
+
     it.effect(
       "a resume past the confirmed lifetime cannot report success before renewal wakes",
       () =>
