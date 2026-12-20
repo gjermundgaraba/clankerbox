@@ -2,7 +2,7 @@ import { lstatSync, unlinkSync } from "node:fs";
 import { IncomingMessage, Server as HttpServer } from "node:http";
 import { Server as HttpsServer } from "node:https";
 import { connect } from "node:net";
-import type { Socket as NetSocket } from "node:net";
+import type { Server as NetServer, Socket as NetSocket } from "node:net";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import {
@@ -329,25 +329,28 @@ class ClosingHttp extends HttpServer {
   }
 }
 
-class ClosingHttps extends HttpsServer {
-  readonly sockets = new Set<NetSocket>();
-
-  constructor(options: { readonly cert: string; readonly key: string }) {
-    super(options);
-    this.on("connection", (socket: NetSocket) => {
-      this.sockets.add(socket);
-      socket.once("close", () => {
-        this.sockets.delete(socket);
-      });
+export const trackConnections = (server: NetServer) => {
+  const sockets = new Set<NetSocket>();
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => {
+      sockets.delete(socket);
     });
-  }
+  });
+
+  return () => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+  };
+};
+
+class ClosingHttps extends HttpsServer {
+  readonly disconnect = trackConnections(this);
 
   override close(callback?: (error?: Error) => void) {
     super.close(callback);
-
-    for (const socket of this.sockets) {
-      socket.destroy();
-    }
+    this.disconnect();
 
     return this;
   }

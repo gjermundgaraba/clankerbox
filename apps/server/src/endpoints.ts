@@ -13,7 +13,7 @@ import { madeMachine } from "./machines.ts";
 import type { Machines } from "./machines.ts";
 import type { Publishing } from "./settings.ts";
 import { CannotStart, Store } from "./store.ts";
-import type { ActionHandler, Publication } from "./store.ts";
+import type { ActionHandler, Publication, PublicationTarget } from "./store.ts";
 
 interface Bound {
   readonly port: number;
@@ -61,18 +61,24 @@ const disabled = (mode: Publication["mode"]) =>
   });
 
 const nextPort = (tcp: NonNullable<Publishing["tcp"]>, last: number) => {
-  const port = tcp.firstPort === 0 ? 0 : Math.max(tcp.firstPort, last + 1);
+  const port = last === 0 ? tcp.firstPort : Math.max(tcp.firstPort, last + 1);
 
   return port <= tcp.lastPort
     ? Effect.succeed(port)
     : new PortsExhausted({
-        message: `no unused TCP port remains in ${tcp.firstPort}–${tcp.lastPort}; extend the range`,
+        message: `no TCP port remains above ${last} in ${tcp.firstPort}–${tcp.lastPort}; extend the range upward`,
       });
 };
 
+type OpenListeners = Effect.Effect<
+  Listeners,
+  CannotStart,
+  Scope.Scope | Machines
+>;
+
 const make = Effect.fnUntraced(function* (
   config: Publishing,
-  listen: Effect.Effect<Listeners, CannotStart, Scope.Scope | Machines>
+  listen: OpenListeners
 ) {
   const store = yield* Store;
   const listeners = yield* listen;
@@ -81,10 +87,7 @@ const make = Effect.fnUntraced(function* (
 
   for (const row of yield* store.publications()) {
     if (row.mode === "tcp" && tcp) {
-      if (
-        tcp.firstPort !== 0 &&
-        (row.port < tcp.firstPort || row.port > tcp.lastPort)
-      ) {
+      if (row.port < tcp.firstPort || row.port > tcp.lastPort) {
         return yield* new CannotStart({
           message: `published port ${row.port} is outside the configured TCP range`,
         });
@@ -104,36 +107,22 @@ const make = Effect.fnUntraced(function* (
     }
   }
 
-  const reserve = Effect.fnUntraced(function* (
-    target: Pick<Publication, "id" | "instance" | "guestPort" | "mode">
-  ) {
+  const create = Effect.fnUntraced(function* (target: PublicationTarget) {
     const endpointId = globalThis.crypto.randomUUID();
     const { mode } = target;
+    let binding: Bound | undefined;
+    let row: Publication;
 
     if (mode === "tcp" && tcp) {
       const port = yield* nextPort(tcp, yield* store.lastPublishedPort);
-      const binding = yield* listeners.bind(tcp.address, port, endpointId);
-
-      return {
-        row: { ...target, mode, endpointId, port: binding.port } as const,
-        binding,
-      };
+      binding = yield* listeners.bind(tcp.address, port, endpointId);
+      row = { ...target, mode, endpointId, port: binding.port };
+    } else if (mode === "http" && http) {
+      row = { ...target, mode, endpointId };
+    } else {
+      return yield* disabled(mode);
     }
 
-    if (mode === "http" && http) {
-      return {
-        row: { ...target, mode, endpointId } as const,
-        binding: undefined,
-      };
-    }
-
-    return yield* disabled(mode);
-  });
-
-  const create = Effect.fnUntraced(function* (
-    target: Parameters<typeof reserve>[0]
-  ) {
-    const { row, binding } = yield* reserve(target);
     yield* store
       .insertPublication(row, () => {
         listeners.activate(row, binding);
@@ -177,7 +166,5 @@ const make = Effect.fnUntraced(function* (
   });
 });
 
-export const layer = (
-  config: Publishing,
-  listen: Effect.Effect<Listeners, CannotStart, Scope.Scope | Machines>
-) => Layer.effect(Endpoints, make(config, listen));
+export const layer = (config: Publishing, listen: OpenListeners) =>
+  Layer.effect(Endpoints, make(config, listen));

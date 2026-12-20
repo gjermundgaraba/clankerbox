@@ -22,9 +22,7 @@ export const makeForward = Effect.gen(function* () {
     lookup: ({ id, instance }: Instance) =>
       Effect.all({
         slots: Semaphore.make(bulkStreams),
-        dial: Effect.forkScoped(
-          session(machines.session(id, instance), "published")
-        ),
+        dial: Effect.forkScoped(session(machines.session(id, instance))),
       }),
   });
 

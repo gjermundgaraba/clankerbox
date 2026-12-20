@@ -135,7 +135,7 @@ export class PublishingDisabled extends Schema.TaggedError<
   { httpApiStatus: 412 }
 ) {}
 
-/** All ports in the reserved TCP range have been assigned. Unpublishing never frees one. */
+/** No TCP port remains above the last assignment. Extend the range upward; unpublishing never frees a port. */
 export class PortsExhausted extends Schema.TaggedError<
   PortsExhausted,
   { readonly brand: unique symbol }

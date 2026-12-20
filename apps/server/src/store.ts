@@ -261,6 +261,11 @@ export const Publication = Schema.Union([
 
 export type Publication = typeof Publication.Type;
 
+export type PublicationTarget = Pick<
+  Publication,
+  "id" | "instance" | "guestPort" | "mode"
+>;
+
 interface SnapshotPublication {
   readonly current: string | null;
   readonly writer: string | null;
@@ -356,7 +361,7 @@ export interface Interface {
     row: MachineRow
   ) => Effect.Effect<MachineRow, Conflict | Internal>;
   readonly publication: (
-    target: Pick<Publication, "id" | "instance" | "mode" | "guestPort">
+    target: PublicationTarget
   ) => Effect.Effect<Option.Option<Publication>, Internal>;
   readonly publications: (
     id?: string

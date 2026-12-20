@@ -99,6 +99,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* client.startMachine({ id });
 
+        const sibling = yield* dial();
+        const stalled = yield* guest.accept;
+        stalled.on("error", () => {});
+
         const retry = yield* visitor(
           connect({ port, host: address, allowHalfOpen: true })
         );
@@ -106,8 +110,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const service = yield* guest.accept;
         service.end("guest");
         expect(yield* received(retry)).toBe("guest");
-        retry.end("client");
-        expect(yield* received(service)).toBe("client");
+        const upload = "client".repeat(192 * 1024);
+        retry.end(upload);
+        yield* closed(retry);
+        sibling.resetAndDestroy();
+        yield* closed(stalled);
+        expect(yield* received(service)).toBe(upload);
 
         yield* restored.crash;
         const disabled = yield* start({});
@@ -148,10 +156,10 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const first = yield* loopback;
         const second = yield* loopback;
-        const web = yield* publish(first.port);
+        const pendingRoute = yield* publish(first.port);
         const other = yield* publish(second.port);
-        assert(web.mode === "http" && other.mode === "http");
-        const name = new URL(web.url).hostname;
+        assert(pendingRoute.mode === "http" && other.mode === "http");
+        const pendingName = new URL(pendingRoute.url).hostname;
         const sibling = new URL(other.url).hostname;
 
         const dial = (servername: string) =>
@@ -166,12 +174,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             })
           );
 
-        for (const unknown of ["", `${name}.invalid`]) {
-          const refused = yield* dial(unknown);
-          refused.write(`GET / HTTP/1.1\r\nHost: ${name}\r\n\r\n`);
-          yield* closed(refused);
-        }
-
         const raw = yield* client.publishEndpoint({
           id,
           guestPort: first.port,
@@ -179,17 +181,30 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         assert(raw.mode === "tcp");
+
+        for (const unknown of [
+          "",
+          `${sibling}.invalid`,
+          `${raw.endpointId}.${http.domain}`,
+        ]) {
+          const refused = yield* dial(unknown);
+          refused.write(`GET / HTTP/1.1\r\nHost: ${sibling}\r\n\r\n`);
+          yield* closed(refused);
+        }
+
         const launch = host.fake.holdNext("exec");
         const blocked = yield* dial(sibling);
         yield* launch.entered;
 
         const pending = yield* Effect.forEach(
           Array.from({ length: bulkStreams }),
-          () => visitor(connect(raw.port, address))
+          () => dial(pendingName)
         );
 
         yield* Effect.raceAll(pending.map(closed));
-        yield* client.unpublishEndpoint({ endpointId: raw.endpointId });
+        yield* client.unpublishEndpoint({
+          endpointId: pendingRoute.endpointId,
+        });
         yield* Effect.forEach(pending, closed);
         yield* launch.release;
 
@@ -200,6 +215,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           await once(blocked, "readable");
         });
 
+        const web = yield* publish(first.port);
+        assert(web.mode === "http");
+        const name = new URL(web.url).hostname;
         const browser = yield* dial(name);
         const query = `POST /api/listMachines HTTP/1.1\r\nHost: ${sibling}\r\nOrigin: ${other.url}\r\nContent-Length: 2\r\n\r\n{}`;
         browser.write(query);
@@ -232,7 +250,17 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const asking = yield* clientOf(url, { noWait: true });
         yield* asking.deleteMachine({ id });
         expect(yield* client.listEndpoints({ id })).toStrictEqual([]);
-        yield* closed(yield* dial(name));
+        yield* Effect.promise(async () => {
+          const socket = connect(raw.port, address);
+
+          try {
+            await expect(once(socket, "connect")).rejects.toMatchObject({
+              code: "ECONNREFUSED",
+            });
+          } finally {
+            socket.destroy();
+          }
+        });
       })
   );
 });

@@ -14,7 +14,15 @@ import {
   writeFile,
 } from "@gjermundgaraba/clankerbox-sdk/node";
 import type { Operation, Session } from "@gjermundgaraba/clankerbox-sdk/node";
-import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Scope,
+  Stream,
+} from "effect";
 import { expect } from "vite-plus/test";
 
 import { loopback } from "./loopback.ts";
@@ -261,7 +269,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { connect } = yield* sessionMachine;
-        const link = yield* connect;
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const link = yield* Scope.provide(connect, scope);
         const { port, server, accept } = yield* loopback;
 
         const dial = Effect.gen(function* () {
@@ -306,16 +315,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         const clientFirst = yield* dial;
 
-        for (const { tcp, received } of [guestFirst, clientFirst]) {
-          const reading = yield* Effect.forkChild(received);
-          yield* tcp.write(request);
-          yield* tcp.end;
-          expect((yield* Fiber.join(reading)).equals(request)).toBe(true);
-        }
-
+        const input = yield* Effect.forkChild(clientFirst.received);
+        yield* clientFirst.tcp.write(request);
+        yield* clientFirst.tcp.end;
+        expect((yield* Fiber.join(input)).equals(request)).toBe(true);
         clientFirst.peer.end(reply);
         expect((yield* bytes(clientFirst.tcp)).equals(reply)).toBe(true);
-        yield* guestFirst.tcp.result;
         yield* clientFirst.tcp.result;
 
         const cut = yield* dial;
@@ -334,6 +339,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           _tag: "OperationRefused",
           status: 502,
         });
+
+        yield* guestFirst.tcp.write(request);
+        yield* guestFirst.tcp.end;
+        yield* guestFirst.tcp.result;
+        yield* Scope.close(scope, Exit.void);
+        expect((yield* guestFirst.received).equals(request)).toBe(true);
       })
   );
 

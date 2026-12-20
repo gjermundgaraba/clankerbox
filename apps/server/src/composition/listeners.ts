@@ -2,6 +2,7 @@ import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import { createServer as createTls } from "node:tls";
 
+import { trackConnections } from "@clankerbox/serving";
 import { BindFailed } from "@gjermundgaraba/clankerbox-sdk";
 import { abort } from "@gjermundgaraba/clankerbox-sdk/forward";
 import { Effect, FiberSet, Predicate } from "effect";
@@ -138,20 +139,11 @@ export const listeners = Effect.fnUntraced(function* ({ http }: Publishing) {
         }),
     });
 
-    const connections = new Set<Socket>();
-    server.on("connection", (socket) => {
-      connections.add(socket);
-      socket.once("close", () => {
-        connections.delete(socket);
-      });
-    });
+    const disconnect = trackConnections(server);
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         server.close();
-
-        for (const socket of connections) {
-          socket.destroy();
-        }
+        disconnect();
       })
     );
     httpPort = yield* listen(server, http.address, http.port).pipe(

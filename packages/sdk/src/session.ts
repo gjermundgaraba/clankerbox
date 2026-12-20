@@ -8,6 +8,7 @@ import {
   Data,
   Deferred,
   Effect,
+  Exit,
   Fiber,
   Latch,
   Predicate,
@@ -560,7 +561,7 @@ const unavailable = Effect.fail(
 
 export const session = Effect.fnUntraced(function* <E>(
   open: Effect.Effect<Socket.Socket, E, Scope.Scope>,
-  usage?: Session[typeof holds] | "published"
+  usage?: Session[typeof holds]
 ): Effect.fn.Return<Session, E | SessionClosed, Scope.Scope> {
   const ready = yield* Deferred.make<Operations, E | SessionClosed>();
 
@@ -573,16 +574,13 @@ export const session = Effect.fnUntraced(function* <E>(
     Effect.onError(() => Fiber.interrupt(worker))
   );
 
-  if (usage === "published") {
-    yield* Effect.addFinalizer(() => flush);
-  }
+  yield* Effect.addFinalizer((exit) =>
+    Exit.isSuccess(exit) ? flush : Effect.void
+  );
 
   return {
     ...link,
-    [holds]:
-      usage === "published" || usage === undefined
-        ? { viewer: unavailable, command: unavailable }
-        : usage,
+    [holds]: usage ?? { viewer: unavailable, command: unavailable },
     closed: Effect.asVoid(Fiber.await(worker)),
   };
 });

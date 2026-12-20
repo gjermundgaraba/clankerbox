@@ -36,7 +36,6 @@ const ServerConfigFile = Schema.Struct({
         (other) =>
           other !== undefined &&
           "port" in other &&
-          other.address === tcp.address &&
           other.port >= tcp.firstPort &&
           other.port <= tcp.lastPort
       ) || "reserve the TCP range separately from management and HTTPS"
