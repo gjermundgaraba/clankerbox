@@ -156,10 +156,13 @@ type Send = <A, E, R>(
 ) => Effect.Effect<A, Extract<E, HostError> | Unreachable, R>;
 
 export interface Interface {
-  readonly watch: (
-    host: string
-  ) => Effect.Effect<
-    Effect.Success<ReturnType<typeof observation>>,
+  readonly watch: (host: string) => Effect.Effect<
+    {
+      readonly rotate: Effect.Effect<void>;
+      readonly open: (
+        input: typeof HostSession.input.Type
+      ) => ReturnType<typeof openWatch>;
+    },
     Unreachable,
     Scope.Scope
   >;
@@ -355,19 +358,11 @@ const checked = <A, E, R>(
     })
   );
 
-const observation = Effect.fnUntraced(function* (host: string, link: Link) {
-  const { rotate } = yield* link.turn;
-
-  if (!link.valid()) {
-    return yield* lost(host);
-  }
-
-  return {
-    rotate,
-    open: (input: typeof HostSession.input.Type) =>
-      bounded(host, checked(host, link, link.watch(input)), hostSessionWait),
-  };
-});
+const openWatch = (
+  host: string,
+  link: Link,
+  input: typeof HostSession.input.Type
+) => bounded(host, checked(host, link, link.watch(input)), hostSessionWait);
 
 export const probe = Effect.fnUntraced(function* (
   host: string,
@@ -430,13 +425,8 @@ export const make = (
       ? Effect.logInfo(`host ${host} answers again`)
       : Effect.void;
 
-  const using = <A, E, R>(
-    host: string,
-    send: (link: Link) => Effect.Effect<A, E | Unreachable, R>,
-    within: Duration.Duration = readTimeout,
-    readOnly = false
-  ): Effect.Effect<A, E | Unreachable, R> =>
-    Effect.suspend((): Effect.Effect<A, E | Unreachable, R> => {
+  const connected = (host: string, readOnly = false) =>
+    Effect.suspend((): Effect.Effect<Link, Unreachable> => {
       const link = lookup(host);
 
       if (link === undefined || link instanceof Incompatible) {
@@ -450,8 +440,11 @@ export const make = (
         );
       }
 
-      return bounded(host, send(link), within);
-    }).pipe(
+      return Effect.succeed(link);
+    }).pipe(Effect.tapError(report));
+
+  const noted = <A, E, R>(host: string, effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
       Effect.tap(() => answered(host)),
       Effect.tapError((error) =>
         error instanceof Unsent ||
@@ -461,6 +454,31 @@ export const make = (
           : answered(host)
       )
     );
+
+  const using = <A, E, R>(
+    host: string,
+    send: (link: Link) => Effect.Effect<A, E | Unreachable, R>,
+    within: Duration.Duration = readTimeout,
+    readOnly = false
+  ): Effect.Effect<A, E | Unreachable, R> =>
+    Effect.flatMap(connected(host, readOnly), (link) =>
+      noted(host, bounded(host, send(link), within))
+    );
+
+  const watch: Interface["watch"] = Effect.fnUntraced(function* (host: string) {
+    const link = yield* connected(host);
+    const { rotate } = yield* link.turn;
+
+    if (!link.valid()) {
+      return yield* lost(host);
+    }
+
+    return {
+      rotate,
+      open: (input: typeof HostSession.input.Type) =>
+        noted(host, openWatch(host, link, input)),
+    };
+  });
 
   const read: Interface["read"] = (host, sizes) =>
     using(host, (link) => probe(host, link, sizes), readTimeout, true);
@@ -476,8 +494,7 @@ export const make = (
 
   return {
     fleet,
-    watch: (host) =>
-      using(host, (link) => observation(host, link), Duration.infinity),
+    watch,
     operation: (host, lane, run) =>
       using(
         host,

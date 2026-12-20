@@ -120,7 +120,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
     );
 
     it.effect(
-      "fences successes and refusals from an expired grant without hiding defects",
+      "fences late replies and waits for an actual answer before reporting recovery",
       () =>
         Effect.gen(function* () {
           const bug = new Error("a defect under the host API");
@@ -153,6 +153,19 @@ layer(NodeServices.layer, { excludeTestServices: true })(
 
             expect(late._tag).toBe("Unanswered");
           }
+
+          grant.live = true;
+          const lines: string[] = [];
+          yield* hosts.watch("old").pipe(
+            Effect.provide(
+              Logger.layer([
+                Logger.make(({ message }) => {
+                  lines.push(String(message));
+                }),
+              ])
+            )
+          );
+          expect(lines).toStrictEqual([]);
         })
     );
   }

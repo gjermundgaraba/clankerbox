@@ -126,23 +126,33 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           })
         );
 
-        expect(yield* first.store.commandHolds("", 20)).toHaveLength(
-          terminals.length
-        );
+        const held = yield* first.store.commandHolds("", 20);
+        expect(held).toHaveLength(terminals.length);
+        const last = held.at(-1)!.session;
+
         const second = yield* restart;
         const link = yield* sessionAt(second.url, id);
 
+        const left = (count: number) =>
+          Effect.repeat(second.store.commandHolds("", 20), {
+            until: (page) => page.length === count,
+            schedule: Schedule.spaced(100),
+          });
+
+        yield* sendTerminal(link, { id: last }, Buffer.from("end\n"));
+        const live = yield* left(held.length - 1);
+        expect(live.some((row) => row.session === last)).toBe(false);
+
         for (const terminal of terminals) {
-          yield* sendTerminal(link, terminal, Buffer.from("end\n"));
+          if (terminal.id !== last) {
+            yield* sendTerminal(link, terminal, Buffer.from("end\n"));
+          }
         }
 
-        yield* Effect.repeat(second.store.commandHolds("", 20), {
-          until: (page) => page.length === 0,
-          schedule: Schedule.spaced(100),
-        });
+        yield* left(0);
         yield* second.client.stopMachine({ id });
       }),
-    45_000
+    75_000
   );
 
   it.effect(
