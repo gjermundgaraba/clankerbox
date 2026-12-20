@@ -6,7 +6,7 @@ clankerbox gives people and coding agents persistent development machines. Build
 - A host runs one runtime: `smolvm` for Linux guests on Linux, `tart` for macOS guests on a Mac, [`boxd`](#boxd) for private Linux machines, or `boat` for Linux sandboxes in a [boat](https://boat.dev/) account.
 - Clients talk to one control plane, `clankerbox-server`. Ask for a snapshot by name and keep the machine ID it returns. You don't choose a host or track versions.
 - A [snapshot](#named-snapshots) starts from an operator base or another snapshot. A private builder runs the requested scripts, then stops. Only a successful save changes what new machines get. Rebuilding or deleting a snapshot never changes existing machines or child snapshots.
-- Use the same verified machine session to run commands, transfer files, share terminals and [reach a guest service](#reach-a-service-on-the-machine). No machine needs a published port.
+- Use the same verified machine session to run commands, transfer files, share terminals and [reach a guest service](#reach-a-service-on-the-machine). No machine needs a published port. To offer ordinary SSH or a browser URL, [publish a guest port](#publish-a-guest-port) explicitly.
 - Hosts connect out to the control plane. No host needs an inbound management port. See [Management access](#management-access).
 
 ## When something fails
@@ -27,7 +27,7 @@ Machines stay on the host that made them. [Shared snapshots](#share-snapshots) l
 
 The control plane is one instance over one SQLite file. Back up its state directory: it is the only record of what exists.
 
-**Before upgrading**, check [which existing machines the new host can update](#updating-existing-machines). The server refuses an incompatible database without migrating or erasing it. If you must replace an incompatible installation, save your work and remove its resources with the old installation first. A new state directory does not import or clean up old resources. Anything left at a provider can still cost money.
+**Before upgrading**, check [which existing machines the new host can update](#updating-existing-machines). The first start with support for published ports upgrades the previous database format in place, even if publishing is disabled. Back up the state directory first. The old server won't read the upgraded database. Other incompatible formats are refused. If you must replace an incompatible installation, save your work and remove its resources with the old installation first. A new state directory does not import or clean up old resources. Anything left at a provider can still cost money.
 
 The npm packages are `@gjermundgaraba/clankerbox` (the CLI), `@gjermundgaraba/clankerbox-server`, `@gjermundgaraba/clankerbox-host`, and the TypeScript SDK `@gjermundgaraba/clankerbox-sdk`. All four share a version. Upgrade the control plane and hosts together, using matching builds. A control plane refuses a client or host of another `major.minor`. When the initial host read detects a mismatch, `clankerbox hosts` shows `incompatible` and the reason under `PROBLEM`; placement skips that host. With mixed builds of the same `major.minor`, a host can pass that read but refuse operations, leaving work pending.
 
@@ -281,11 +281,11 @@ One process runs from one JSON config file:
 }
 ```
 
-- For `listen`, see [Management access](#management-access).
+- For `listen`, see [Management access](#management-access). For optional public listeners, see [Enable publication](#enable-publication).
 - Approval order is placement order. A base build needs a host offering that base and platform. A local snapshot needs its original host. A shared snapshot can supply a machine or child build on any compatible host with access to the same store.
 - `idleStopSeconds` sets the [idle interval](#hold-a-machine-through-a-block-of-work) for every working machine. Omit it for 30 minutes. Use a positive whole number of seconds. The control plane saves deadlines in UTC. Downtime counts, so keep the clock accurate. Changing the setting affects new countdowns, not saved deadlines.
 - The control plane checks for idle machines at startup and every 30 seconds. It accepts up to 32 stops per check, oldest deadlines first. A backlog or unreachable host can delay a stop. Follow the operation ID in the server log with `clankerbox operation get`. After a failed stop, check the machine: it may still be running and costing money. Retry explicitly.
-- `stateDir`, relative to the config, holds the host approvals in `hosts`, `server.db` and the private `server.db.key` used to compare build inputs without storing scripts. Back them up and restore them together. The server refuses an incompatible database rather than migrating or resetting it. Use a fresh directory for a new installation and reuse it on restart. One process holds it at a time.
+- `stateDir`, relative to the config, holds the host approvals in `hosts`, `server.db` and the private `server.db.key` used to compare build inputs without storing scripts. Back them up and restore them together. [Restore publications carefully](#enable-publication): an old backup can re-expose a service or forget a retired address. Use a fresh directory for a new installation and reuse it on restart. One process holds it at a time.
 
 On a new installation only, in the server config directory:
 
@@ -519,6 +519,30 @@ Open `http://127.0.0.1:3000` on your computer. Omit `--local` to choose a free p
 
 **Anyone who can reach that local port can use the service.** This can include other users on your computer and web pages. Forward only on a trusted device and keep the app's own access controls. The browser needs no fleet credentials. The forward carries TCP bytes unchanged, including HTTP headers and WebSocket upgrades. If you run your own SSH server in the guest, you can forward port 22 the same way. Configure logins and verify the server key yourself.
 
+### Publish a guest port
+
+**This makes the whole guest loopback port public.** Anyone who can reach the address can send bytes without fleet credentials, including to a different program that takes over the port later. Secure the service first. For private access, keep using [forwarding](#reach-a-service-on-the-machine) behind your own authorization check. A random URL isn't access control.
+
+After an operator [enables publication](#enable-publication), choose one mode per command:
+
+```sh
+clankerbox publish "$id" 22 --tcp
+# machines.example.com:20000
+ssh -p 20000 user@machines.example.com
+
+clankerbox publish "$id" 5173 --http
+# https://<endpoint-id>.guest.example/
+clankerbox endpoints "$id" --json
+clankerbox unpublish "$endpoint_id"
+```
+
+- TCP carries bytes unchanged. Run and secure your own SSH server, configure guest login keys and verify its host key independently. ClankerBox doesn't authenticate visitors or add encryption to raw TCP.
+- HTTPS terminates TLS and forwards HTTP/1.1 to the selected port, including WebSocket upgrades. The TLS server name selects the guest, not the HTTP Host header. The client controls every header and can even send non-HTTP bytes. Don't expose private virtual hosts or trust loopback or forwarded headers. Configure the app for the public HTTPS origin and WSS URL. For Vite, allow the exact name in `server.allowedHosts`.
+- Repeat publication to recover the address. A restart or stop/start keeps it, not open connections. Visitors **don't wake or hold** a machine. Idle stop can interrupt even an active SSH session or WebSocket. [Hold the machine](#hold-a-machine-through-a-block-of-work) separately when needed. If the machine or service isn't ready, reconnect after it's running.
+- If a reply is lost, keep the port secured. An empty list doesn't rule out late delivery. Unpublish by endpoint ID to withdraw the route and disconnect clients. An accepted machine delete does the same for all its endpoints. Already dispatched work may continue. Republishing gets a new ID and address.
+
+The SDK equivalents are `client.publishEndpoint({ id, guestPort: 22, mode: "tcp" })`, `client.listEndpoints({ id })` and `client.unpublishEndpoint({ endpointId })`. The CLI prints the address or, with `--json`, the endpoint including `endpointId`. Listing returns an array under `endpoints`.
+
 ### Shared terminals
 
 Use `terminal run` instead of `exec` when a program should keep running after you disconnect. It runs in a PTY, so stdout and stderr share one stream and the terminal can echo input. A relative `--cwd` starts from the account’s home directory. Keep the machine ID, account (root by default) and terminal ID. By default, a terminal takes no hold. No hold preserves a process across a reboot.
@@ -680,6 +704,36 @@ For [management access](#management-access) over HTTPS, allow the following conn
 | Each host | The control plane | its `listen.port` | steps, reads and sessions |
 
 A proxy terminating TLS is trusted with credentials and workloads. Protect its upstream and keep authorization headers and bodies out of logs. Don't add `Origin`: management routes reject browser requests. Forward HTTP/1.1 `Connection: Upgrade` and `Upgrade: clankerbox-host` for `GET /connect` and `Upgrade: clankerbox-session` for `POST /session` after stripping any mount prefix. Preserve the host and version headers. Pass bytes both ways without buffering and allow long-lived connections. A machine session gives operator access, not read-only terminal access.
+
+### Enable publication
+
+Off by default. Add either or both entries under `publish` in the control plane config. The example binds only to loopback for a separate TCP load balancer. Never expose the management listener, credentials or TLS keys through these routes.
+
+```json
+{
+  "publish": {
+    "tcp": {
+      "address": "127.0.0.1",
+      "host": "machines.example.com",
+      "firstPort": 20000,
+      "lastPort": 29999
+    },
+    "http": {
+      "address": "127.0.0.1",
+      "port": 8443,
+      "domain": "guest.example",
+      "cert": "guest.pem",
+      "key": "guest.key"
+    }
+  }
+}
+```
+
+- Point the TCP hostname at the edge and route each reserved port unchanged. Reserve that range exclusively, outside management, HTTPS and OS ephemeral ports. **Retired ports are never reused**: an old TCP client can't identify its intended guest. This example allows 10,000 new TCP publications over the installation's lifetime. Extend the range upward before exhaustion. A bind failure doesn't skip or replace a port.
+- Point wildcard DNS (`*.guest.example`) at the edge. Pass TLS from public port 443 to the HTTP publication listener without terminating it or adding headers. Supply a matching wildcard certificate and private key, relative to the config file. Use a different registrable domain from management, trusted apps and login cookies. Guest names have separate origins but share a site. Siblings can set parent-domain cookies. Use host-only `__Host-` cookies and verify origins; SameSite alone doesn't isolate siblings.
+- Protect listeners against floods. Published connections share one machine session per active machine, competing with private sessions for host capacity. Excess connections can fail.
+- Keep DNS and reserved ports stable. A conflict restoring a listener stops startup. To recover, omit that mode and restart. You can still list disabled publications and remove them by ID. Enabling the mode again restores remaining routes.
+- **After state loss or rollback**, leave both modes disabled. Inspect and remove restored publications before using fresh public addresses. A stale backup can restore withdrawn routes or assign a previously used port to a different guest. Never serve it behind the old addresses.
 
 ### Updating existing machines
 

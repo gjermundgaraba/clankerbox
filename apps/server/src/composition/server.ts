@@ -7,6 +7,7 @@ import type { HttpServer } from "effect/http";
 
 import { Authority } from "../authority.ts";
 import * as Copies from "../copies.ts";
+import * as Endpoints from "../endpoints.ts";
 import * as Hosts from "../hosts.ts";
 import * as Machines from "../machines.ts";
 import * as Sqlite from "../platform/sqlite.ts";
@@ -15,6 +16,7 @@ import * as Snapshots from "../snapshots.ts";
 import type { CannotStart, Store } from "../store.ts";
 import { layer as authority } from "./authority.ts";
 import { connections } from "./connections.ts";
+import { listeners } from "./listeners.ts";
 import { routes } from "./routes.ts";
 
 export const serverLayer = (
@@ -23,6 +25,7 @@ export const serverLayer = (
 ): Layer.Layer<
   | HttpServer.HttpServer
   | Machines.Machines
+  | Endpoints.Endpoints
   | Copies.Copies
   | Snapshots.Snapshots
   | Hosts.Hosts
@@ -34,7 +37,10 @@ export const serverLayer = (
     Effect.gen(function* () {
       const { hosts, join } = connections(yield* Authority);
 
+      const publishing = config.publish ?? {};
+
       return serve(listen, routes, join).pipe(
+        Layer.provideMerge(Endpoints.layer(publishing, listeners(publishing))),
         Layer.provideMerge(Snapshots.layer(config)),
         Layer.provideMerge(Copies.layer(config)),
         Layer.provideMerge(Machines.layer(config)),

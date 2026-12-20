@@ -3,10 +3,12 @@ import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import { Duration, Schema } from "effect";
 
 import {
+  BindFailed,
   Busy,
   Capacity,
   CheckFailed,
   Conflict,
+  EndpointMode,
   Held,
   HoldLost,
   Internal,
@@ -14,7 +16,10 @@ import {
   MachineRefusal,
   NotBuilt,
   NotFound,
+  NotMade,
   NotOffered,
+  PortsExhausted,
+  PublishingDisabled,
   TransferFailed,
   Unconfirmed,
   Unsizable,
@@ -23,13 +28,17 @@ import { Name, RequestId } from "./ids.ts";
 import {
   CapacityReport,
   CreateRequest,
+  Endpoint,
+  EndpointId,
   Hooks,
   Host,
+  ListedEndpoint,
   ListFilter,
   Machine,
   MachineOperation,
   OperationEnv,
   OperationResult,
+  Port,
   ResizeRequest,
   SavedHooks,
   Snapshot,
@@ -129,6 +138,36 @@ export const Http = ActionHttp.make(
         "Clone the current snapshot and prepare the machine. Failed preparation removes the VM. Failed project startup leaves the machine available for repair.",
       input: Schema.Struct({ ...CreateRequest.fields, requestId: RequestId }),
       success: MachineOperation,
+    }),
+    Action.make("publishEndpoint", {
+      ...write,
+      error: [
+        ...reading,
+        NotMade,
+        PublishingDisabled,
+        PortsExhausted,
+        BindFailed,
+      ] as const,
+      description:
+        "Make a guest loopback port public. Secure the service first: anyone who can reach this address can connect, even after the service changes.",
+      input: Schema.Struct({ id: Name, guestPort: Port, mode: EndpointMode }),
+      success: Endpoint,
+    }),
+    Action.make("listEndpoints", {
+      ...read,
+      error: listing,
+      description:
+        "List a machine's public addresses and disabled publications.",
+      input: ById,
+      success: Schema.Array(ListedEndpoint),
+    }),
+    Action.make("unpublishEndpoint", {
+      ...write,
+      error: listing,
+      description:
+        "Remove a public address by endpoint ID and disconnect its visitors. An absent endpoint is already removed.",
+      input: Schema.Struct({ endpointId: EndpointId }),
+      success: Schema.Null,
     }),
     Action.make("holdMachine", {
       ...write,

@@ -85,6 +85,30 @@ export const Port = Schema.Int.check(
   Schema.isBetween({ minimum: 1, maximum: 65_535 })
 );
 
+export const EndpointId = Schema.String.check(Schema.isUUID());
+
+const endpoint = { id: Name, endpointId: EndpointId, guestPort: Port };
+
+const tcp = { ...endpoint, mode: Schema.Literal("tcp"), port: Port };
+const http = { ...endpoint, mode: Schema.Literal("http") };
+
+/** A public address for a guest loopback port. Visitor authentication is up to the guest service. */
+export const Endpoint = Schema.Union([
+  Schema.Struct({ ...tcp, host: Schema.NonEmptyString }),
+  Schema.Struct({ ...http, url: Schema.NonEmptyString }),
+]);
+
+export type Endpoint = typeof Endpoint.Type;
+
+/** Disabling a listener hides its addresses but keeps the publications and their reserved ports. */
+export const ListedEndpoint = Schema.Union([
+  ...Endpoint.members,
+  Schema.Struct({ ...tcp, disabled: Schema.Literal(true) }),
+  Schema.Struct({ ...http, disabled: Schema.Literal(true) }),
+]);
+
+export type ListedEndpoint = typeof ListedEndpoint.Type;
+
 const decodeAddress = Schema.decodeUnknownResult(Schema.IpAddressFromString);
 
 export const IpAddress = Schema.String.check(

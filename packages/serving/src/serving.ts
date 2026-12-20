@@ -261,7 +261,7 @@ const TlsFiles = Schema.Struct({
   key: Schema.NonEmptyString,
 });
 
-const readTls = (
+export const readTls = (
   files: typeof TlsFiles.Type,
   resolve: (path: string) => string
 ): Effect.Effect<Tls, Invalid, FileSystem.FileSystem> =>

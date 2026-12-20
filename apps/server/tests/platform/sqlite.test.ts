@@ -15,6 +15,7 @@ import {
   write,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { DateTime, Effect, Fiber, Option, Schema } from "effect";
+import type { Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
@@ -42,7 +43,7 @@ import { standard, expanded } from "../resources.ts";
 
 const withStore = <A, E>(
   stateDir: string,
-  use: (store: Interface) => Effect.Effect<A, E>,
+  use: (store: Interface) => Effect.Effect<A, E, Scope.Scope>,
   idleStopSeconds?: number
 ) =>
   Effect.flatMap(open({ stateDir, idleStopSeconds }), use).pipe(
@@ -57,6 +58,23 @@ const opening = (stateDir: string) =>
   );
 
 const stateIn = Effect.map(scratch, (dir) => path.join(dir, "state"));
+
+const previousFormat = 0x63_62_78_84;
+
+const beforePublications = (stateDir: string) => {
+  using db = new DatabaseSync(path.join(stateDir, databaseFile));
+  db.exec(`DROP TABLE publications;
+    DROP TABLE tcp_cursor;
+    PRAGMA application_id = ${previousFormat};`);
+};
+
+const formatOf = (stateDir: string) => {
+  using db = new DatabaseSync(path.join(stateDir, databaseFile), {
+    readOnly: true,
+  });
+
+  return db.prepare("PRAGMA application_id").get()?.["application_id"];
+};
 
 const row = (name: string, fields?: Partial<MachineRow>): MachineRow => ({
   ...facts({ name }),
@@ -661,7 +679,7 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect("a storage failure rolls back forced deletion and every hold", () =>
+  it.effect("a failed delete keeps holds and publications", () =>
     Effect.gen(function* () {
       const stateDir = yield* stateIn;
       const id = "dev";
@@ -695,6 +713,22 @@ layer(NodeServices.layer)((it) => {
         Effect.gen(function* () {
           const requestId = "drop";
 
+          const endpoint = {
+            id,
+            instance: command.instance,
+            endpointId: crypto.randomUUID(),
+            mode: "http",
+            guestPort: 8080,
+          } as const;
+
+          let active = false;
+          yield* store.onWithdrawal(() => {
+            active = false;
+          });
+          yield* store.insertPublication(endpoint, () => {
+            active = true;
+          });
+
           const forced = store.submit(
             { id: "delete", requestId, original: "force" },
             {
@@ -706,6 +740,10 @@ layer(NodeServices.layer)((it) => {
           );
 
           expect((yield* Effect.flip(forced))._tag).toBe("Internal");
+          expect(yield* store.publication(endpoint)).toStrictEqual(
+            Option.some(endpoint)
+          );
+          expect(active).toBe(true);
           expect(yield* store.findReceipt(requestId)).toStrictEqual(
             Option.none()
           );
@@ -1111,7 +1149,7 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "machine rows round-trip whole, and a reopened database keeps them",
+    "upgrading for endpoints keeps whole machines and the build fingerprint key",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
@@ -1134,15 +1172,21 @@ layer(NodeServices.layer)((it) => {
           }),
         ];
 
-        yield* withStore(stateDir, (store) =>
+        const fingerprint = yield* withStore(stateDir, (store) =>
           Effect.forEach(rows, (given) => store.insertMachine(given), {
             discard: true,
-          })
+          }).pipe(Effect.as(store.fingerprint("build")))
         );
 
-        const [listed, one] = yield* withStore(stateDir, (store) =>
-          Effect.all([store.machines, store.findMachine("copy")])
-        );
+        beforePublications(stateDir);
+
+        const [listed, one] = yield* withStore(stateDir, (store) => {
+          expect(store.fingerprint("build")).toBe(fingerprint);
+
+          return Effect.all([store.machines, store.findMachine("copy")]);
+        });
+
+        expect(formatOf(stateDir)).toBe(applicationId);
 
         expect(listed).toStrictEqual(rows);
         expect(Option.getOrUndefined(one)).toStrictEqual(rows[1]);
@@ -1357,11 +1401,13 @@ layer(NodeServices.layer)((it) => {
       Effect.gen(function* () {
         const stateDir = yield* stateIn;
         yield* withStore(stateDir, (store) => store.machines);
+        beforePublications(stateDir);
         yield* write(
           path.join(stateDir, `${databaseFile}.key`),
           "x".repeat(32)
         );
         expect((yield* opening(stateDir))._tag).toBe("CannotStart");
+        expect(formatOf(stateDir)).toBe(previousFormat);
       })
   );
 
@@ -1384,15 +1430,43 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect("a removed row frees its name", () =>
+  it.effect("reusing a name rejects the old instance's publish", () =>
     Effect.gen(function* () {
       const stateDir = yield* stateIn;
 
       const rows = yield* withStore(stateDir, (store) =>
         Effect.gen(function* () {
-          yield* store.insertMachine(row("dev"));
+          const previous = yield* store.insertMachine(
+            row("dev", { state: "made.settled" })
+          );
+
+          const late = store.insertPublication(
+            {
+              id: previous.name,
+              instance: previous.instance,
+              endpointId: crypto.randomUUID(),
+              mode: "tcp",
+              port: 20_000,
+              guestPort: 22,
+            },
+            () => {
+              throw new Error("activated a stale route");
+            }
+          );
+
+          yield* store.submit(
+            { id: "delete", requestId: "remove", original: "remove" },
+            { command: "delete", name: "dev" },
+            () => Effect.die("unexpected probe")
+          );
+          expect((yield* Effect.flip(late))._tag).toBe("NotFound");
           yield* removing(store, "dev");
-          yield* store.insertMachine(row("dev"));
+          yield* store.insertMachine(
+            row("dev", { state: "made.settled", instance: "replacement" })
+          );
+          expect((yield* Effect.flip(late))._tag).toBe("NotFound");
+          expect(yield* store.lastPublishedPort).toBe(0);
+          expect(yield* store.publications()).toStrictEqual([]);
           yield* store.insertMachine(row("gone"));
           yield* removing(store, "gone");
           yield* removing(store, "gone");

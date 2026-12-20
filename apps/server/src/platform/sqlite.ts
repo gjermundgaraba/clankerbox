@@ -62,6 +62,7 @@ import {
   notFound,
   Operation,
   Operations,
+  Publication,
   Resize,
   Store,
 } from "../store.ts";
@@ -83,7 +84,8 @@ import type {
 
 export const databaseFile = "server.db";
 
-export const applicationId = 0x63_62_78_84;
+const beforePublications = 0x63_62_78_84;
+export const applicationId = 0x63_62_78_85;
 
 const lifetimeSeconds = 180;
 const holdLifetime = Duration.toMillis(Duration.seconds(lifetimeSeconds));
@@ -255,6 +257,19 @@ const schema = `CREATE TABLE hook_sets (
   ) STRICT;
   CREATE UNIQUE INDEX operation_on ON operations(resource,name);`;
 
+const publicationSchema = `CREATE TABLE publications (
+    endpoint_id TEXT PRIMARY KEY,
+    machine TEXT NOT NULL REFERENCES machines(name) ON DELETE CASCADE,
+    instance TEXT NOT NULL,
+    guest_port INTEGER NOT NULL,
+    port INTEGER UNIQUE,
+    mode TEXT AS (CASE WHEN port IS NULL THEN 'http' ELSE 'tcp' END),
+    UNIQUE(machine,instance,guest_port,mode)
+  ) STRICT;
+  CREATE TABLE tcp_cursor(port INTEGER NOT NULL) STRICT;
+  INSERT INTO tcp_cursor VALUES(0);
+  PRAGMA application_id = ${applicationId};`;
+
 const isSqliteError = (
   cause: unknown
 ): cause is Error & { readonly errcode: number } =>
@@ -329,7 +344,7 @@ const initialize = (
   db: DatabaseSync,
   file: string,
   initKey: Effect.Effect<string, CannotStart>
-): Effect.Effect<void, CannotStart | Internal> =>
+): Effect.Effect<number, CannotStart | Internal> =>
   Effect.gen(function* () {
     const { id, empty } = yield* sql("read its header", () => ({
       id: db.prepare("PRAGMA application_id").get()?.["application_id"],
@@ -337,8 +352,8 @@ const initialize = (
         db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get() === undefined,
     }));
 
-    if (id === applicationId) {
-      return;
+    if (id === applicationId || id === beforePublications) {
+      return id;
     }
 
     if (id !== 0 || !empty) {
@@ -351,8 +366,10 @@ const initialize = (
     yield* transaction(db, "initialize", () => {
       db.exec(schema);
       db.prepare("INSERT INTO build_key VALUES(?)").run(digest);
-      db.exec(`PRAGMA application_id = ${applicationId}`);
+      db.exec(publicationSchema);
     });
+
+    return applicationId;
   });
 
 const snakeCase = (field: string): string =>
@@ -469,6 +486,8 @@ const decodeReceipt = Schema.decodeUnknownSync(
     refused: Schema.NullOr(refusalColumn),
   })
 );
+
+const publicationOf = Schema.decodeUnknownSync(Publication);
 
 const commandHoldColumns = Schema.encodeSync(CommandHold);
 
@@ -615,7 +634,7 @@ export const open = (
       return { key, digest: createHash("sha256").update(key).digest("hex") };
     });
 
-    yield* initialize(
+    const format = yield* initialize(
       db,
       file,
       Effect.gen(function* () {
@@ -981,6 +1000,56 @@ export const open = (
       return yield* keyFailure();
     }
 
+    if (format === beforePublications) {
+      yield* transaction(db, "add publications", () => {
+        db.exec(publicationSchema);
+      });
+    }
+
+    const publications = `SELECT machine AS id,instance,endpoint_id AS endpointId,guest_port AS guestPort,mode,port
+      FROM publications`;
+
+    const allPublications = yield* prepare(publications);
+
+    const machinePublications = yield* prepare(
+      `${publications} WHERE machine=?`
+    );
+
+    const findPublication = yield* prepare(
+      `${publications} WHERE machine=? AND instance=? AND guest_port=? AND mode=?`
+    );
+
+    const insertPublication = yield* prepare(
+      "INSERT INTO publications(endpoint_id,machine,instance,guest_port,port) VALUES(?,?,?,?,?)"
+    );
+
+    const readCursor = yield* prepare("SELECT port FROM tcp_cursor");
+
+    const advanceCursor = yield* prepare(
+      "UPDATE tcp_cursor SET port=MAX(port,?)"
+    );
+
+    const deletePublication = yield* prepare(
+      "DELETE FROM publications WHERE endpoint_id=? RETURNING endpoint_id AS id"
+    );
+
+    const deletePublications = yield* prepare(
+      "DELETE FROM publications WHERE machine=? RETURNING endpoint_id AS id"
+    );
+
+    const withdrawals = new Set<(endpointId: string) => void>();
+
+    const withdraw = (deleted: readonly unknown[], commit: AfterCommit) => {
+      for (const raw of deleted) {
+        const { id } = idOf(raw);
+        commit.push(() => {
+          for (const notify of withdrawals) {
+            notify(id);
+          }
+        });
+      }
+    };
+
     const begun = (operation: Begin) => {
       insertOperation.run({
         ...operation,
@@ -1304,12 +1373,14 @@ export const open = (
           };
     };
 
-    const findMachine = Effect.fn("Store.findMachine")((name: string) =>
-      sql(`read ${name}`, () => {
-        const row = selectMachine.get(name);
+    const machineNamed = (name: string) => {
+      const raw = selectMachine.get(name);
 
-        return row === undefined ? Option.none() : Option.some(rowOf(row));
-      })
+      return raw === undefined ? undefined : rowOf(raw);
+    };
+
+    const findMachine = Effect.fn("Store.findMachine")((name: string) =>
+      sql(`read ${name}`, () => Option.fromNullishOr(machineNamed(name)))
     );
 
     const commandById = (id: string) => {
@@ -1456,18 +1527,15 @@ export const open = (
       return created;
     };
 
-    const admit = (name: string, intent: Intent) => {
-      const raw = selectMachine.get(name);
-
-      return admission(
+    const admit = (name: string, intent: Intent) =>
+      admission(
         name,
-        raw === undefined ? undefined : rowOf(raw),
+        machineNamed(name),
         Schema.decodeUnknownSync(Schema.UndefinedOr(Schema.String))(
           currentCommand.get(name)?.["id"]
         ),
         intent
       );
-    };
 
     const accept = (
       id: string,
@@ -1485,6 +1553,10 @@ export const open = (
 
       if (command === "stop" || command === "resize") {
         clearStop.run(name);
+      }
+
+      if (command === "delete") {
+        withdraw(deletePublications.all(name), commit);
       }
 
       startCommand.run(id, name, command, expectsEnv ? 1 : 0, null, null);
@@ -1717,6 +1789,59 @@ export const open = (
           () => sourceChanged(row.source) ?? insert(row, undefined)
         )
       ),
+      publication: ({ id, instance, guestPort, mode }) =>
+        sql("find publication", () => {
+          const raw = findPublication.get(id, instance, guestPort, mode);
+
+          return Option.map(Option.fromNullishOr(raw), publicationOf);
+        }),
+      publications: (id) =>
+        sql("list publications", () =>
+          (id === undefined
+            ? allPublications.all()
+            : machinePublications.all(id)
+          ).map((raw) => publicationOf(raw))
+        ),
+      lastPublishedPort: sql("read last published TCP port", () =>
+        Schema.decodeUnknownSync(Schema.Natural)(readCursor.get()?.["port"])
+      ),
+      insertPublication: (row, activate) =>
+        transaction(db, "publish endpoint", (commit) => {
+          const { id, instance, endpointId, guestPort } = row;
+          const machine = machineNamed(id);
+
+          if (
+            machine?.instance !== instance ||
+            machine.owner !== undefined ||
+            machineChart.stageOf(machine.state) !== "made"
+          ) {
+            return Result.fail(notFound("machine", id));
+          }
+
+          const port = row.mode === "tcp" ? row.port : null;
+          insertPublication.run(endpointId, id, instance, guestPort, port);
+
+          if (port !== null) {
+            advanceCursor.run(port);
+          }
+
+          commit.push(activate);
+
+          return Result.void;
+        }).pipe(Effect.flatMap(Effect.fromResult)),
+      removePublication: (endpointId) =>
+        transaction(db, "unpublish endpoint", (commit) => {
+          withdraw(deletePublication.all(endpointId), commit);
+
+          return null;
+        }),
+      onWithdrawal: (notify) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            withdrawals.add(notify);
+          }),
+          () => Effect.sync(() => withdrawals.delete(notify))
+        ),
       findCommand: (id) =>
         sql("read command", () => Option.fromNullishOr(commandById(id))),
       holdMachine: Effect.fn("Store.holdMachine")(function* ({ id, viewer }) {

@@ -124,6 +124,36 @@ export class NotBuilt extends Schema.TaggedError<
   { httpApiStatus: 412 }
 ) {}
 
+export const EndpointMode = Schema.Literals(["tcp", "http"]);
+
+export class PublishingDisabled extends Schema.TaggedError<
+  PublishingDisabled,
+  { readonly brand: unique symbol }
+>()(
+  "PublishingDisabled",
+  { message: Schema.String, mode: EndpointMode, ...where },
+  { httpApiStatus: 412 }
+) {}
+
+/** All ports in the reserved TCP range have been assigned. Unpublishing never frees one. */
+export class PortsExhausted extends Schema.TaggedError<
+  PortsExhausted,
+  { readonly brand: unique symbol }
+>()(
+  "PortsExhausted",
+  { message: Schema.String, ...where },
+  { httpApiStatus: 409 }
+) {}
+
+export class BindFailed extends Schema.TaggedError<
+  BindFailed,
+  { readonly brand: unique symbol }
+>()(
+  "BindFailed",
+  { message: Schema.String, port: Schema.Int, ...where },
+  { httpApiStatus: 409 }
+) {}
+
 /** The create or preparation of `machine` is still running. */
 export class NotMade extends Schema.TaggedError<
   NotMade,
@@ -360,6 +390,9 @@ export type MachineRefusal = typeof MachineRefusal.Type;
 
 export const clankerboxErrors = [
   ...hostErrors,
+  PublishingDisabled,
+  PortsExhausted,
+  BindFailed,
   Busy,
   Held,
   CheckFailed,
@@ -408,6 +441,9 @@ export const retryable = (error: ClankerboxError): boolean =>
       NotOffered: () => false,
       NotBuilt: () => false,
       NotMade: () => false,
+      PublishingDisabled: () => false,
+      PortsExhausted: () => false,
+      BindFailed: () => false,
       Missing: () => false,
       WrongState: () => false,
       Unsizable: () => false,

@@ -1,25 +1,19 @@
 #!/usr/bin/env node
 import { createServer } from "node:net";
-import type { Socket } from "node:net";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeSink from "@effect/platform-node/NodeSink";
-import * as NodeStream from "@effect/platform-node/NodeStream";
 import { Invalid } from "@gjermundgaraba/clankerbox-sdk";
+import { bridge } from "@gjermundgaraba/clankerbox-sdk/forward";
 import { http } from "@gjermundgaraba/clankerbox-sdk/node";
-import type { Session } from "@gjermundgaraba/clankerbox-sdk/node";
 import {
-  Cause,
   Console,
-  Deferred,
   Effect,
   FiberSet,
   Layer,
   Match,
   PlatformError,
   Predicate,
-  Stream,
 } from "effect";
 
 import { main } from "./clankerbox.ts";
@@ -48,68 +42,28 @@ const write: LocalProcess["Service"]["write"] = (method, chunk) =>
     });
   });
 
-const bridge = (socket: Socket, link: Session, guest: number) => {
-  const failed = Deferred.makeUnsafe<never, Cause.UnknownError>();
-
-  const io = {
-    evaluate: () => socket,
-    onError: (error: unknown) => new Cause.UnknownError(error),
-  };
-
-  socket.on("error", (error) => {
-    Deferred.doneUnsafe(failed, io.onError(error));
-  });
-
-  return Effect.gen(function* () {
-    const tcp = yield* link.connect(guest);
-    const input = NodeStream.fromReadable({ ...io, closeOnDone: false });
-
-    const output = NodeSink.fromWritable({ ...io, endOnDone: false });
-
-    const end = Effect.callback<undefined>((resume) => {
-      socket.end(() => {
-        resume(Effect.undefined);
-      });
-    });
-
-    yield* Effect.all(
-      [
-        Effect.andThen(Stream.runForEach(input, tcp.write), tcp.end),
-        Effect.andThen(Stream.run(tcp.output, output), end),
-        tcp.result,
-      ],
-      { concurrency: "unbounded" }
-    );
-  }).pipe(
-    Effect.raceFirst(Deferred.await(failed)),
-    Effect.scoped,
-    Effect.onError(() =>
-      Effect.sync(() => {
-        socket.resetAndDestroy();
-      })
-    ),
-    Effect.catch((error) => {
-      const reason = Match.value(error).pipe(
-        Match.tag(
-          "OperationRefused",
-          ({ status }) => `guest connection refused (${status})`
-        ),
-        Match.tag("SessionBusy", () => "session full"),
-        Match.orElse((failure) => failure.message || failure._tag)
-      );
-
-      return Console.error(`clankerbox: forward: ${reason}`);
-    })
-  );
-};
-
 const listen: Forward["Service"] = Effect.fnUntraced(
   function* (link, guest, local) {
     const run = yield* FiberSet.makeRuntime<never, unknown, never>();
     const host = "127.0.0.1";
 
     const server = createServer({ allowHalfOpen: true }, (socket) => {
-      run(bridge(socket, link, guest));
+      run(
+        bridge(socket, Effect.succeed(link), guest).pipe(
+          Effect.catch((error) => {
+            const reason = Match.value(error).pipe(
+              Match.tag(
+                "OperationRefused",
+                ({ status }) => `guest connection refused (${status})`
+              ),
+              Match.tag("SessionBusy", () => "session full"),
+              Match.orElse((failure) => failure.message || failure._tag)
+            );
+
+            return Console.error(`clankerbox: forward: ${reason}`);
+          })
+        )
+      );
     });
 
     yield* Effect.addFinalizer(() =>

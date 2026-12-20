@@ -69,6 +69,13 @@ layer(NodeServices.layer)((it) => {
 
         yield* write(unparsed, "{");
 
+        const tcp = {
+          address: "127.0.0.1",
+          host: "machines.example.com",
+          firstPort: 20_000,
+          lastPort: 30_000,
+        };
+
         const contents: readonly Schema.Json[] = [
           { ...config, listen: { ...config.listen, port: 0 } },
           { ...config, listen: { ...config.listen, address: "0.0.0.0" } },
@@ -80,6 +87,21 @@ layer(NodeServices.layer)((it) => {
           { ...config, idleStopSeconds: 1.5 },
           { ...config, idleStopSeconds: Number.MAX_SAFE_INTEGER },
           { ...config, recheck: 30 },
+          { ...config, publish: { tcp: { ...tcp, firstPort: 0 } } },
+          { ...config, publish: { tcp: { ...tcp, lastPort: 1234 } } },
+          {
+            ...config,
+            publish: {
+              tcp,
+              http: {
+                address: tcp.address,
+                port: tcp.firstPort,
+                domain: "guest.test",
+                cert: "cert.pem",
+                key: "key.pem",
+              },
+            },
+          },
           { ...config, hookTimeout: 45 },
         ];
 

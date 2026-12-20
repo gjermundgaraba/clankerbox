@@ -3,6 +3,8 @@ import type { Outcome, Step } from "@clankerbox/host-contract";
 import {
   Origin,
   Platform,
+  Port,
+  EndpointId,
   Desired,
   HostError,
   Labels,
@@ -245,7 +247,21 @@ export interface BuildIdentity {
   readonly effective: string;
 }
 
-export interface Publication {
+const publication = {
+  id: Schema.String,
+  instance: Schema.String,
+  endpointId: EndpointId,
+  guestPort: Port,
+};
+
+export const Publication = Schema.Union([
+  Schema.Struct({ ...publication, mode: Schema.Literal("tcp"), port: Port }),
+  Schema.Struct({ ...publication, mode: Schema.Literal("http") }),
+]);
+
+export type Publication = typeof Publication.Type;
+
+interface SnapshotPublication {
   readonly current: string | null;
   readonly writer: string | null;
   readonly output: CopyRow | undefined;
@@ -339,6 +355,23 @@ export interface Interface {
   readonly insertMachine: (
     row: MachineRow
   ) => Effect.Effect<MachineRow, Conflict | Internal>;
+  readonly publication: (
+    target: Pick<Publication, "id" | "instance" | "mode" | "guestPort">
+  ) => Effect.Effect<Option.Option<Publication>, Internal>;
+  readonly publications: (
+    id?: string
+  ) => Effect.Effect<readonly Publication[], Internal>;
+  readonly lastPublishedPort: Effect.Effect<number, Internal>;
+  readonly insertPublication: (
+    row: Publication,
+    activate: () => void
+  ) => Effect.Effect<void, NotFound | Internal>;
+  readonly removePublication: (
+    endpointId: string
+  ) => Effect.Effect<null, Internal>;
+  readonly onWithdrawal: (
+    withdraw: (endpointId: string) => void
+  ) => Effect.Effect<void, never, Scope.Scope>;
   readonly saveHooks: (
     input: typeof actionsByName.saveHooks.input.Type
   ) => Effect.Effect<SavedHooks, Conflict | Internal>;
@@ -430,7 +463,7 @@ export interface Interface {
   readonly advanceSnapshot: (
     name: string,
     decide: (
-      publication: Publication
+      publication: SnapshotPublication
     ) =>
       | { readonly current: string | null; readonly error?: HostError }
       | undefined

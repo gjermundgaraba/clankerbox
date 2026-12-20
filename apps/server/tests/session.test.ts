@@ -1,7 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { createServer } from "node:net";
-import type { Socket } from "node:net";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
@@ -16,17 +14,10 @@ import {
   writeFile,
 } from "@gjermundgaraba/clankerbox-sdk/node";
 import type { Operation, Session } from "@gjermundgaraba/clankerbox-sdk/node";
-import {
-  Deferred,
-  Effect,
-  Fiber,
-  FileSystem,
-  Predicate,
-  Queue,
-  Stream,
-} from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
 import { expect } from "vite-plus/test";
 
+import { loopback } from "./loopback.ts";
 import { sessionMachine, shippedMachine } from "./support.ts";
 
 const machine = Effect.gen(function* () {
@@ -271,39 +262,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const { connect } = yield* sessionMachine;
         const link = yield* connect;
-        const peers: Socket[] = [];
-        const accepted = yield* Queue.unbounded<Socket>();
-
-        const server = createServer({ allowHalfOpen: true }, (peer) => {
-          peers.push(peer);
-          Queue.offerUnsafe(accepted, peer);
-        });
-
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            server.close();
-
-            for (const peer of peers) {
-              peer.destroy();
-            }
-          })
-        );
-
-        const port = yield* Effect.promise(async () => {
-          server.listen(0, "127.0.0.1");
-          await once(server, "listening");
-          const address = server.address();
-
-          if (address === null || Predicate.isString(address)) {
-            throw new Error("expected a TCP listener");
-          }
-
-          return address.port;
-        });
+        const { port, server, accept } = yield* loopback;
 
         const dial = Effect.gen(function* () {
           const tcp = yield* link.connect(port);
-          const peer = yield* Queue.take(accepted);
+          const peer = yield* accept;
 
           const received = Effect.promise(
             async () => await buffer(peer.iterator({ destroyOnReturn: false }))

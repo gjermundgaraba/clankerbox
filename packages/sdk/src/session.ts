@@ -24,6 +24,7 @@ import { Port } from "./resources.ts";
 import { attach, pump } from "./session-http.ts";
 
 const streams = 16;
+export const bulkStreams = streams - 1;
 const chunk = 16 * 1024;
 const deadline = "10 seconds";
 
@@ -395,7 +396,7 @@ const operations = (client: ClientHttp2Session): Operations => {
 
     if (
       active >= streams ||
-      (traffic === "bulk" && bulk >= streams - 1) ||
+      (traffic === "bulk" && bulk >= bulkStreams) ||
       (client.state.outboundQueueSize ?? 0) >= streams * 2
     ) {
       return yield* new SessionBusy();
