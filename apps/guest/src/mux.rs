@@ -58,10 +58,10 @@ fn detach(server: &mut Command) -> io::Result<()> {
 }
 
 fn program(params: &mut Value, home: &Path) -> Result<(), Failure> {
-    let mut run: proto::RunParams = serde_json::from_value(params.take()).map_err(|_| INVALID)?;
-    if !run.interactive {
+    if !params["interactive"].is_boolean() {
         return Err(INVALID);
     }
+    let mut run: proto::RunParams = serde_json::from_value(params.take()).map_err(|_| INVALID)?;
     if let Some(cwd) = &mut run.cwd {
         *cwd = home
             .join(&*cwd)

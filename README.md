@@ -799,6 +799,14 @@ yield * tcp.result;
 
 For full-duplex protocols, read and write concurrently so neither side stalls waiting for the other to read. `end` finishes sending. The end of `output` means the peer finished sending, not that the connection closed cleanly. Wait for `result` after both directions finish. Even a clean close doesn't confirm what the service did with your bytes.
 
+### Run a detached command without a terminal
+
+Use `NodeClient.runCommand(session, { argv: ["make", "test"] })` to keep working after disconnect without a PTY. It accepts `user`, `cwd` and `env`, gives the program EOF on stdin and merges stdout and stderr. It takes no machine hold. Use `exec` for connected work or `runTerminal` for an interactive program.
+
+Save the machine ID and the returned `{ id, user?, log }`. On a new session to the same machine, pass that reference to `NodeClient.followTerminal(session, ref, { after: 0 })` for the [tail and exit](#shared-terminals). `log` is the path to the full output in the guest. To stop the command, call `NodeClient.stopTerminal(session, ref)` and follow until you see an exit.
+
+If the launch reply is lost, the command may be running without a known ID. Don't retry automatically.
+
 ### Attach a viewer
 
 Keep the machine connection in your application. Authenticate each viewer, choose the terminal and grant either `"watch"` or `"interact"` each time they connect. A watcher sees that terminal’s screen, history and metadata, including command arguments. An interactor can also type, paste and resize. Treat that as shell access with the account's privileges.

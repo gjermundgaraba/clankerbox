@@ -9,6 +9,8 @@ import {
   exec,
   followTerminal,
   inspectTerminal,
+  readFile,
+  runCommand,
   runTerminal,
   sendTerminal,
   stopTerminal,
@@ -274,6 +276,38 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         expect(done.exit).toStrictEqual({ code: 17 });
         yield* observeTerminal(observer, identity);
+      })
+  );
+
+  it.effect(
+    "a detached command reads EOF without a PTY and a new connection gets the merged log and exit",
+    () =>
+      Effect.gen(function* () {
+        const { connect } = yield* shippedMachine;
+
+        const ref = yield* Effect.scoped(
+          Effect.flatMap(connect, (link) =>
+            runCommand(link, {
+              argv: [
+                "sh",
+                "-ec",
+                "test ! -t 0; test ! -t 1; test ! -t 2; cat; echo out; echo err >&2; exit 23",
+              ],
+            })
+          )
+        );
+
+        const link = yield* connect;
+
+        const done = yield* followTerminal(link, ref, {
+          after: 0,
+          timeoutMs: 5000,
+        });
+
+        expect(done.exit).toStrictEqual({ code: 23 });
+        expect(Buffer.from(done.data).toString()).toBe("out\nerr\n");
+        const log = yield* readFile(link, { path: ref.log });
+        expect(Buffer.from(log)).toStrictEqual(Buffer.from(done.data));
       })
   );
 

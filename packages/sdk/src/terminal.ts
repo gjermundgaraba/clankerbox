@@ -166,13 +166,16 @@ const control = Effect.fnUntraced(function* <
   return response.result;
 }, Effect.scoped);
 
-const runRequest = Effect.fnUntraced(function* (options: typeof run.Type) {
+const runRequest = Effect.fnUntraced(function* (
+  options: typeof run.Type,
+  interactive: boolean
+) {
   const { user: account, argv, ...params } = yield* validate(run, options);
 
   return {
     user: account,
     method: "run" as const,
-    params: { ...params, argv: [...argv], interactive: true },
+    params: { ...params, argv: [...argv], interactive },
   };
 });
 
@@ -220,7 +223,7 @@ export const prepareTerminal = Effect.fnUntraced(function* (
   machine: Session,
   options: typeof run.Type
 ) {
-  const request = yield* runRequest(options);
+  const request = yield* runRequest(options, true);
   const { argv, cwd, env } = request.params;
   const target = requestFrame({ argv, env });
 
@@ -289,6 +292,41 @@ const runHeld = Effect.fnUntraced(function* (
   return ref;
 }, Effect.scoped);
 
+const runUnheld = Effect.fnUntraced(function* (
+  machine: Session,
+  options: typeof run.Type,
+  interactive: boolean
+) {
+  const {
+    user: account,
+    method,
+    params,
+  } = yield* runRequest(options, interactive);
+
+  const { session, log } = yield* control(
+    machine,
+    account,
+    method,
+    params,
+    started
+  );
+
+  return { ref: reference(session, account), log };
+});
+
+/**
+ * Launch without a PTY or machine hold. Stdin is EOF; stdout and stderr share a log.
+ * Save the result for followTerminal or stopTerminal. A lost reply doesn't rule out launch.
+ */
+export const runCommand = Effect.fn("Client.runCommand")(function* (
+  machine: Session,
+  options: typeof run.Type
+) {
+  const { ref, log } = yield* runUnheld(machine, options, false);
+
+  return { ...ref, log };
+});
+
 /**
  * Launch a detached PTY once. By default no hold is taken and a lost reply can
  * leave a running command without a known ID.
@@ -313,10 +351,7 @@ export const runTerminal = Effect.fn("Client.runTerminal")(function* (
     return yield* runHeld(machine, command);
   }
 
-  const { user: account, method, params } = yield* runRequest(command);
-  const { session } = yield* control(machine, account, method, params, started);
-
-  return reference(session, account);
+  return (yield* runUnheld(machine, command, true)).ref;
 });
 
 export const watchTerminal = Effect.fnUntraced(function* (

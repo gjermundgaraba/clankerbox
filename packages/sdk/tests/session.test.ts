@@ -11,7 +11,7 @@ import { expect } from "vite-plus/test";
 
 import { reserveCommand } from "../src/holds.ts";
 import { Client, HoldLost, Unconfirmed } from "../src/index.ts";
-import { attachTerminal, exec, runTerminal } from "../src/node.ts";
+import { attachTerminal, exec, runCommand, runTerminal } from "../src/node.ts";
 import { holds, session } from "../src/session.ts";
 import { elapsing, ticking } from "./clock.ts";
 import { stubServer, transport } from "./stub-server.ts";
@@ -247,6 +247,29 @@ const terminal = { id: "e831fdc6-5fe2-4cda-a82e-eff848fb2fd2" };
 
 const launch = { argv: ["test"], env: { TOKEN: "private" } } as const;
 const operator = { user: "dev" };
+
+it.effect(
+  "a lost command reply leaves the outcome unknown without replay",
+  () =>
+    Effect.gen(function* () {
+      const { client, guest } = yield* connected;
+      let launches = 0;
+      guest.on("stream", (stream) => {
+        stream.respond();
+        stream.once("end", () => {
+          launches += 1;
+          stream.close(constants.NGHTTP2_CANCEL);
+        });
+        stream.resume();
+      });
+
+      expect(yield* Effect.flip(runCommand(client, launch))).toMatchObject({
+        _tag: "OperationInterrupted",
+        outcome: "unknown",
+      });
+      expect(launches).toBe(1);
+    })
+);
 
 const unknownDispatch = {
   _tag: "TerminalDispatchUnknown",
