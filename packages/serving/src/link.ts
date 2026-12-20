@@ -10,10 +10,10 @@ import {
   boundedWrites,
 } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import { Deferred, Effect, Stream, Scheduler } from "effect";
-import type { HttpClient } from "effect/http";
 import type { Socket } from "effect/socket";
 
-import { client, limit } from "./streams.ts";
+import type { Clients } from "./streams.ts";
+import { clients, limit } from "./streams.ts";
 
 export const protocol = "clankerbox-host";
 export const path = "/connect";
@@ -96,9 +96,7 @@ const handshake = (server: Server, tunnel: Duplex) => {
 export interface Peer {
   readonly valid: () => boolean;
   readonly close: () => void;
-  readonly ready: (
-    client: HttpClient.HttpClient
-  ) => Effect.Effect<void, "unavailable">;
+  readonly ready: (clients: Clients) => Effect.Effect<void, "unavailable">;
   readonly revoked: Effect.Effect<void>;
 }
 
@@ -112,7 +110,7 @@ const control = (peer: Peer, tunnel: Duplex) => {
 
   const ready = Effect.suspend(() =>
     peer.valid() && (session.remoteSettings.maxConcurrentStreams ?? 0) >= limit
-      ? peer.ready(client(session, target, peer.valid))
+      ? Effect.flatMap(clients(session, target, peer.valid), peer.ready)
       : Effect.fail("unavailable" as const)
   );
 

@@ -1,6 +1,6 @@
-import { changes, waits } from "@clankerbox/serving";
+import { lanes } from "@clankerbox/serving";
 import type { Join } from "@clankerbox/serving";
-import { Effect, Semaphore } from "effect";
+import { Effect } from "effect";
 
 import type { Interface as Authority } from "../authority.ts";
 import * as Hosts from "../hosts.ts";
@@ -60,14 +60,9 @@ export const connections = (authority: Authority) => {
       valid,
       revoked: grant.revoked,
       close,
-      ready: (client) =>
+      ready: (clients) =>
         Effect.gen(function* () {
-          const link = {
-            client,
-            valid,
-            wait: yield* Semaphore.make(waits),
-            change: yield* Semaphore.make(changes),
-          };
+          const link = yield* Hosts.linkTo(id, clients, lanes, valid);
 
           const info = yield* Effect.result(Hosts.probe(id, link));
 

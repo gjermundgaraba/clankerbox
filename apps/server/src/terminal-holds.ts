@@ -1,14 +1,12 @@
 import { Busy, Unconfirmed } from "@gjermundgaraba/clankerbox-sdk";
 import type { actionsByName, Declared } from "@gjermundgaraba/clankerbox-sdk";
-import {
-  hostSessionWait,
-  sessionTimeout,
-} from "@gjermundgaraba/clankerbox-sdk/session-http";
+import { sessionTimeout } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import {
   session,
   watchTerminal,
   observeTerminal,
 } from "@gjermundgaraba/clankerbox-sdk/terminal-hold";
+import type { Scope } from "effect";
 import {
   Deferred,
   Effect,
@@ -47,46 +45,61 @@ export const terminalHolds = Effect.fnUntraced(function* (
   const pending = new Set<string>();
   const connections = yield* Semaphore.make(8);
 
-  const connect = (row: MachineRow) =>
-    session(
-      hosts.call(
-        row.host,
-        (api) => api.session({ machine: refOf(row) }),
-        hostSessionWait
-      )
+  const connect = Effect.fnUntraced(function* <A, E>(
+    row: MachineRow,
+    ready: (
+      link: Effect.Success<ReturnType<typeof session>>
+    ) => Effect.Effect<A, E, Scope.Scope>
+  ) {
+    const { open, rotate } = yield* hosts.watch(row.host);
+
+    const value = yield* session(open({ machine: refOf(row) })).pipe(
+      Effect.flatMap(ready),
+      (work) => connections.withPermit(work),
+      Effect.timeout(sessionTimeout)
     );
+
+    return { value, rotate };
+  });
 
   const release = (hold: CommandHold) =>
     store.endCommand(hold).pipe(Effect.retry(reconnect));
 
-  const reconnectTo = (hold: CommandHold) =>
-    store.commandMachine(hold).pipe(
-      Effect.flatMap(
-        Option.match({
-          onNone: () => Effect.undefined,
-          onSome: connect,
-        })
-      ),
-      Effect.timeout(sessionTimeout)
-    );
-
   const recover = (hold: CommandHold) =>
     Effect.gen(function* () {
-      const link = yield* connections.withPermit(reconnectTo(hold));
+      const row = yield* store.commandMachine(hold);
 
-      if (link !== undefined) {
-        yield* observeTerminal(link, hold);
+      if (Option.isNone(row)) {
+        return true;
+      }
+
+      const { value: link, rotate } = yield* connect(row.value, Effect.succeed);
+
+      const ended = yield* Effect.raceFirst(
+        Effect.as(observeTerminal(link, hold), true),
+        Effect.as(rotate, false)
+      );
+
+      if (ended) {
         yield* release(hold);
       }
-    }).pipe(Effect.scoped, Effect.retry(reconnect));
+
+      return ended;
+    }).pipe(
+      Effect.scoped,
+      Effect.retry(reconnect),
+      Effect.repeat({ until: Boolean }),
+      Effect.asVoid
+    );
 
   const watch = (request: Request, answer: Answer) =>
     Effect.gen(function* () {
       const row = yield* store.reservation(request);
 
-      const { identity, exited } = yield* connect(row).pipe(
-        Effect.flatMap((link) => watchTerminal(link, request)),
-        (open) => connections.withPermit(open),
+      const {
+        value: { identity, exited },
+        rotate,
+      } = yield* connect(row, (link) => watchTerminal(link, request)).pipe(
         Effect.timeout(sessionTimeout),
         Effect.mapError(
           () =>
@@ -102,7 +115,13 @@ export const terminalHolds = Effect.fnUntraced(function* (
       pending.delete(request.holdId);
       yield* Deferred.succeed(answer, null);
 
-      return { hold, ended: yield* Effect.isSuccess(exited) };
+      return {
+        hold,
+        ended: yield* Effect.raceFirst(
+          Effect.isSuccess(exited),
+          Effect.as(rotate, false)
+        ),
+      };
     }).pipe(Effect.scoped);
 
   const promote = (request: Request) =>

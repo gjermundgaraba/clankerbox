@@ -101,6 +101,51 @@ const unsent = (
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
+    "terminal holds beyond one host's session budget still allow input and release after restart",
+    () =>
+      Effect.gen(function* () {
+        const { first, client, restart } = yield* killedPlane();
+
+        const {
+          machine: { id },
+        } = yield* client.createMachine(request);
+
+        const terminals = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const link = yield* sessionAt(first.url, id);
+
+            return yield* Effect.forEach(
+              Array.from({ length: 17 }),
+              () =>
+                runTerminal(link, {
+                  argv: ["sh", "-c", "read done; exit 19"],
+                  keepAwake: true,
+                }),
+              { concurrency: 4 }
+            );
+          })
+        );
+
+        expect(yield* first.store.commandHolds("", 20)).toHaveLength(
+          terminals.length
+        );
+        const second = yield* restart;
+        const link = yield* sessionAt(second.url, id);
+
+        for (const terminal of terminals) {
+          yield* sendTerminal(link, terminal, Buffer.from("end\n"));
+        }
+
+        yield* Effect.repeat(second.store.commandHolds("", 20), {
+          until: (page) => page.length === 0,
+          schedule: Schedule.spaced(100),
+        });
+        yield* second.client.stopMachine({ id });
+      }),
+    45_000
+  );
+
+  it.effect(
     "a committed launcher dies on disconnect without running and a dispatched command protects the machine across restart",
     () =>
       Effect.gen(function* () {

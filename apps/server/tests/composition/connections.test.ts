@@ -155,7 +155,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
                       valid: () => live,
                       revoked: Effect.never,
                       close: () => undefined,
-                      ready: (client) =>
+                      ready: ({ read: client }) =>
                         Effect.withFiber((fiber) =>
                           Effect.asVoid(
                             Deferred.succeed(ready, {

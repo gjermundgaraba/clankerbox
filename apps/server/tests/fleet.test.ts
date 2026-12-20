@@ -3,7 +3,7 @@ import { cpSync, rmSync, unlinkSync } from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Semaphore, Duration, Effect, Option } from "effect";
+import { Duration, Effect, Option } from "effect";
 import { HttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
@@ -22,6 +22,7 @@ import {
   request,
   running,
   seed,
+  stubLink,
 } from "./support.ts";
 
 const fixed = { id: "fixed", as: "fixed" as const };
@@ -312,17 +313,14 @@ layer(NodeServices.layer)((it) => {
           })
         );
 
-        const permits = {
-          wait: yield* Semaphore.make(1),
-          change: yield* Semaphore.make(1),
-        };
+        const link = yield* stubLink("old", http);
 
         const hosts = Hosts.make(
           Effect.succeed({
             members: [{ id: "old", draining: false, eligible: () => true }],
             revoked: [],
           }),
-          () => ({ ...permits, client: http, valid: () => true })
+          () => link
         );
 
         yield* Machines.make({

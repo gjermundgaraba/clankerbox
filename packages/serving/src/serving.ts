@@ -653,4 +653,6 @@ export const connectHost = <E, R>(
     })
   );
 
-export { waits, changes } from "./streams.ts";
+export { lanes } from "./streams.ts";
+
+export type { Clients } from "./streams.ts";

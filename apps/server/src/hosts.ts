@@ -8,11 +8,23 @@ import {
   version,
 } from "@gjermundgaraba/clankerbox-sdk";
 import type { Host, Internal, Sizes } from "@gjermundgaraba/clankerbox-sdk";
-import { sessionClient } from "@gjermundgaraba/clankerbox-sdk/session-http";
+import {
+  sessionClient,
+  hostSessionWait,
+} from "@gjermundgaraba/clankerbox-sdk/session-http";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
-import { Brand, Context, Data, Duration, Effect, Schema, Stream } from "effect";
-import type { Semaphore } from "effect";
+import {
+  Brand,
+  Context,
+  Data,
+  Duration,
+  Effect,
+  Schema,
+  Stream,
+  Semaphore,
+} from "effect";
+import type { Scope } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientError } from "effect/http";
 
 export type FreshBoot = Brand.Branded<string, "FreshBoot">;
@@ -43,22 +55,84 @@ export type Unreachable = Unanswered | Incompatible | Unsent;
 
 export const probeConcurrency = 8;
 
-const hostApi = (id: string, client: HttpClient.HttpClient) =>
-  Effect.gen(function* () {
-    const options = {
-      baseUrl: `http://host.invalid${memberPath(id)}`,
-      transformClient: HttpClient.mapRequest(
-        HttpClientRequest.setHeader(versionHeader, version)
-      ),
-    };
+export const linkTo = Effect.fnUntraced(function* (
+  id: string,
+  clients: Record<
+    "read" | "session" | "watch" | "wait" | "change",
+    HttpClient.HttpClient
+  >,
+  lanes: {
+    readonly wait: number;
+    readonly change: number;
+    readonly watch: number;
+  },
+  valid: () => boolean
+) {
+  const options = {
+    baseUrl: `http://host.invalid${memberPath(id)}`,
+    transformClient: HttpClient.mapRequest(
+      HttpClientRequest.setHeader(versionHeader, version)
+    ),
+  };
+
+  const actions = (client: HttpClient.HttpClient) =>
+    Effect.provideService(
+      ActionHttp.client(HostHttp, options),
+      HttpClient.HttpClient,
+      client
+    );
+
+  const session = (client: HttpClient.HttpClient) =>
+    Effect.provideService(
+      sessionClient(options, HostSession),
+      HttpClient.HttpClient,
+      client
+    );
+
+  const observers = yield* Semaphore.make(lanes.watch);
+  let demand = 0;
+
+  const turn = Effect.gen(function* () {
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        demand += 1;
+      }),
+      () =>
+        Effect.sync(() => {
+          demand -= 1;
+        })
+    );
+    yield* observers.takeScoped(1);
 
     return {
-      ...(yield* ActionHttp.client(HostHttp, options)),
-      session: yield* sessionClient(options, HostSession),
+      rotate: Effect.repeat(Effect.sleep("5 seconds"), {
+        until: () => demand > lanes.watch,
+      }),
     };
-  }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+  });
 
-type HostApi = Effect.Success<ReturnType<typeof hostApi>>;
+  return {
+    valid,
+    api: {
+      ...(yield* actions(clients.read)),
+      session: yield* session(clients.session),
+    },
+    watch: yield* session(clients.watch),
+    turn,
+    wait: {
+      permits: yield* Semaphore.make(lanes.wait),
+      api: yield* actions(clients.wait),
+    },
+    change: {
+      permits: yield* Semaphore.make(lanes.change),
+      api: yield* actions(clients.change),
+    },
+  };
+});
+
+export type Link = Effect.Success<ReturnType<typeof linkTo>>;
+
+type HostApi = Link["api"];
 
 export type Reached =
   | {
@@ -78,10 +152,17 @@ export const unread = (problem: {
   problem._tag === "Incompatible" ? "incompatible" : "unreachable";
 
 type Send = <A, E, R>(
-  run: (api: HostApi) => Effect.Effect<A, E, R>
+  run: (api: Link["wait"]["api"]) => Effect.Effect<A, E, R>
 ) => Effect.Effect<A, Extract<E, HostError> | Unreachable, R>;
 
 export interface Interface {
+  readonly watch: (
+    host: string
+  ) => Effect.Effect<
+    Effect.Success<ReturnType<typeof observation>>,
+    Unreachable,
+    Scope.Scope
+  >;
   readonly operation: <A, E, R>(
     host: string,
     lane: "wait" | "change",
@@ -250,13 +331,6 @@ export const bounded = <A, E, R>(
       })
     : answer;
 
-export interface Link {
-  readonly wait: Semaphore.Semaphore;
-  readonly change: Semaphore.Semaphore;
-  readonly client: HttpClient.HttpClient;
-  readonly valid: () => boolean;
-}
-
 const lost = (host: string) =>
   new Unanswered({
     host,
@@ -266,28 +340,44 @@ const lost = (host: string) =>
 const checked = <A, E, R>(
   host: string,
   link: Link,
-  run: (api: HostApi) => Effect.Effect<A, E, R>
+  answer: Effect.Effect<A, E, R>
 ): Effect.Effect<A, Extract<E, HostError> | Unreachable, R> =>
-  Effect.flatMap(hostApi(host, link.client), run).pipe(
+  answer.pipe(
     Effect.catchIf(
       (error: E): error is Extract<E, HostError> => isHostError(error),
       Effect.fail,
       (error) => Effect.fail(unusable(host, error))
     ),
     Effect.matchEffect({
-      onSuccess: (answer) =>
-        link.valid() ? Effect.succeed(answer) : Effect.fail(lost(host)),
+      onSuccess: (result) =>
+        link.valid() ? Effect.succeed(result) : Effect.fail(lost(host)),
       onFailure: (error) => Effect.fail(link.valid() ? error : lost(host)),
     })
   );
+
+const observation = Effect.fnUntraced(function* (host: string, link: Link) {
+  const { rotate } = yield* link.turn;
+
+  if (!link.valid()) {
+    return yield* lost(host);
+  }
+
+  return {
+    rotate,
+    open: (input: typeof HostSession.input.Type) =>
+      bounded(host, checked(host, link, link.watch(input)), hostSessionWait),
+  };
+});
 
 export const probe = Effect.fnUntraced(function* (
   host: string,
   link: Link,
   sizes?: Sizes
 ) {
-  const info = yield* checked(host, link, (api) =>
-    api.readHost(sizes === undefined ? {} : { sizes })
+  const info = yield* checked(
+    host,
+    link,
+    link.api.readHost(sizes === undefined ? {} : { sizes })
   ).pipe(
     Effect.catchTag("Invalid", ({ message }) =>
       Effect.fail(
@@ -376,7 +466,7 @@ export const make = (
     using(host, (link) => probe(host, link, sizes), readTimeout, true);
 
   const call: Interface["call"] = (host, run, within) =>
-    using(host, (link) => checked(host, link, run), within);
+    using(host, (link) => checked(host, link, run(link.api)), within);
 
   const reach = (member: Member, sizes?: Sizes) =>
     Effect.match(read(member.id, sizes), {
@@ -386,18 +476,24 @@ export const make = (
 
   return {
     fleet,
+    watch: (host) =>
+      using(host, (link) => observation(host, link), Duration.infinity),
     operation: (host, lane, run) =>
       using(
         host,
         (link) =>
-          link[lane].withPermit(
+          link[lane].permits.withPermit(
             Effect.gen(function* () {
               if (!link.valid()) {
                 return yield* lost(host);
               }
 
               return yield* run((ask) =>
-                bounded(host, checked(host, link, ask), readTimeout)
+                bounded(
+                  host,
+                  checked(host, link, ask(link[lane].api)),
+                  readTimeout
+                )
               );
             })
           ),

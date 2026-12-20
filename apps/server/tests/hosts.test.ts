@@ -3,7 +3,6 @@ import { layer } from "@effect/vitest";
 import { Capacity } from "@gjermundgaraba/clankerbox-sdk";
 import { exec } from "@gjermundgaraba/clankerbox-sdk/node";
 import {
-  Semaphore,
   Deferred,
   Duration,
   Effect,
@@ -25,6 +24,7 @@ import {
   restartedHost,
   running,
   withClient,
+  stubLink,
 } from "./support.ts";
 
 layer(NodeServices.layer, { excludeTestServices: true })(
@@ -127,16 +127,9 @@ layer(NodeServices.layer, { excludeTestServices: true })(
           const client = HttpClient.make(() => Effect.die(bug));
           const grant = { live: true };
 
-          const permits = {
-            wait: yield* Semaphore.make(1),
-            change: yield* Semaphore.make(1),
-          };
+          const link = yield* stubLink("old", client, () => grant.live);
 
-          const hosts = Hosts.make(Effect.die("no inventory"), () => ({
-            ...permits,
-            client,
-            valid: () => grant.live,
-          }));
+          const hosts = Hosts.make(Effect.die("no inventory"), () => link);
 
           const exit = yield* Effect.exit(
             hosts.call("old", (api) => api.readHost({}))

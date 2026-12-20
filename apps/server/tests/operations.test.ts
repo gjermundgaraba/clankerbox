@@ -2,7 +2,7 @@ import type { Report } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { Capacity } from "@gjermundgaraba/clankerbox-sdk";
-import { Semaphore, Effect, Latch, Option, Schedule } from "effect";
+import { Effect, Latch, Option, Schedule } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { expect, vi } from "vite-plus/test";
 
@@ -11,7 +11,14 @@ import { poll } from "../src/operations.ts";
 import { machineStep } from "../src/steps.ts";
 import { flight } from "./chart-rows.ts";
 import { standard } from "./resources.ts";
-import { clientOf, request, seed, web, withClient } from "./support.ts";
+import {
+  clientOf,
+  request,
+  seed,
+  web,
+  withClient,
+  stubLink,
+} from "./support.ts";
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
@@ -170,14 +177,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             );
           });
 
-          const permits = {
-            wait: yield* Semaphore.make(1),
-            change: yield* Semaphore.make(1),
-          };
+          const link = yield* stubLink(op.host, http);
 
           const hosts = Hosts.make(
             Effect.die("no inventory during poll"),
-            () => ({ ...permits, client: http, valid: () => true })
+            () => link
           );
 
           const result = yield* poll(hosts, op, {

@@ -1,5 +1,6 @@
 import path from "node:path";
 
+import { lanes } from "@clankerbox/serving";
 import { hashToken, mintToken, readCallers } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { eventually, startHost } from "@gjermundgaraba/clankerbox-host/testing";
@@ -31,6 +32,7 @@ import {
   Option,
   Scope,
 } from "effect";
+import type { HttpClient } from "effect/http";
 import { HttpServer } from "effect/http";
 
 import { advancing } from "../src/chart.ts";
@@ -47,6 +49,24 @@ import type { Facts, Interface as StoreInterface } from "../src/store.ts";
 import { standard } from "./resources.ts";
 
 export { eventually, pause } from "@gjermundgaraba/clankerbox-host/testing";
+
+export const stubLink = (
+  id: string,
+  transport: HttpClient.HttpClient,
+  valid = () => true
+) =>
+  Hosts.linkTo(
+    id,
+    {
+      read: transport,
+      wait: transport,
+      change: transport,
+      session: transport,
+      watch: transport,
+    },
+    lanes,
+    valid
+  );
 
 export const quiet = Duration.hours(1);
 
