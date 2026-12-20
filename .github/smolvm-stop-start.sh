@@ -258,6 +258,13 @@ replacement=$(native_copy)
 cb snapshot delete web
 wait_until_reclaimed "$replacement"
 
+cb publish "$first" 22 --tcp >"$dir/first-address" &
+publishing=$!
+second_address=$(cb publish "$second" 22 --tcp)
+wait "$publishing"
+first_address=$(<"$dir/first-address")
+test "$first_address" != "$second_address"
+
 stop "$server"
 start_server
 wait_for_host up
@@ -300,14 +307,12 @@ cb start "$second"
 serve_id "$first"
 first_service=$service
 serve_id "$second"
-first_address=$(cb publish "$first" 22 --tcp)
-second_address=$(cb publish "$second" 22 --tcp)
 test "$(curl --noproxy '*' --max-time 10 -fsS "http://$first_address/")" = "$first"
 test "$(curl --noproxy '*' --max-time 10 -fsS "http://$second_address/")" = "$second"
 wait "$first_service"
 wait "$service"
 cb unpublish "$(cb endpoints "$second" --json | jq -er '.endpoints[0].endpointId')"
-echo "Both guests served their own machine ID on published loopback port 22"
+echo "Competing publications still served each guest's own ID on loopback port 22 after restart"
 
 cb exec "$first" -- sh -c 'echo different > /var/lib/clankerbox/instance'
 if cb exec "$first" --json -- touch /root/unverified > "$dir/refusal.json"; then exit 1; fi

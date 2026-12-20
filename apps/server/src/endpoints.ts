@@ -179,7 +179,7 @@ const make = Effect.fnUntraced(function* (
         rows.map((row) => show(config, row))
       ),
     unpublish: ({ endpointId }) =>
-      changes.withPermit(store.removePublication(endpointId)),
+      changes.withPermit(store.removePublication(endpointId.toLowerCase())),
   });
 });
 

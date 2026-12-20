@@ -113,7 +113,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* Effect.flip(publish)).toMatchObject({
           _tag: "PublishingDisabled",
         });
-        yield* client.unpublishEndpoint({ endpointId });
+        yield* client.unpublishEndpoint({
+          endpointId: endpointId.toUpperCase(),
+        });
         yield* disabled.crash;
         yield* start({ tcp: tcp(port) });
         expect(yield* Effect.flip(publish)).toMatchObject({
