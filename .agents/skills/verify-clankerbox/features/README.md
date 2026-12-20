@@ -52,6 +52,7 @@ Use the commands above up to the point each check needs. For a fresh run, build
 | Resize and capacity | `cb resize "$id" --cpu 4 --memory-mib 8192 --disk-gib 80`, `cb capacity --json` | A running machine stops, resizes and starts. A stopped one grows in place. A shrink is refused. Stopped machines use no RAM. |
 | RAM budget | `launch.sh smolvm 8192`; make a machine using all 8192 MiB, then another from the same snapshot | Second create: `Capacity`. Check the limit in `capacity --json`. |
 | Placement | `launch.sh smolvm 8192 2`; fill the first host and build a new name from the same base | The next host takes the build. A clone of the first snapshot still needs the first host. |
+| Interrupted download | [Run the link cut](../SKILL.md#disconnect-mid-download) | The same machine returns the complete file after the host reconnects without a restart. |
 | Link loss | On a two-host run, `"$S/fault.sh" "$RUN" disconnect-host smolvm-1`, then `cb hosts --json` and `cb capacity --json`. Repeat after `"$S/fault.sh" "$RUN" reconnect-host smolvm-1`. | Only that host becomes unreachable. After redial both answer again, with the same PIDs. Try it [mid-build](../SKILL.md#faults) too. |
 | Unreachable host | `fault.sh "$RUN" kill-host smolvm-2` on a two-host run | The host stops answering. A machine there reads `unknown`. |
 | Missing base | Give a snapshot recipe the base name `fedora` | `NotOffered`, no builder `create` in `runtime-calls.txt` (boat: no POST to /sandboxes). |
@@ -90,6 +91,34 @@ order. Build `web` and create a machine. Revoke its host with
 `unreachable`; the other host stays up. Restore the original binding with
 `operator restore smolvm-2 "$(cat "$RUN/hosts/smolvm-2.verifier")"`.
 Wait for `draining` and confirm the same machine still answers.
+
+For the same check on a real disk, CI runs `.github/smolvm-stop-start.sh`
+under KVM. It starts the service from the saved identity before approval.
+Check that the original machine answers with its own ID and private edit
+after revocation and restoration.
+
+## Mac behind NAT
+
+**Pending access.** Only with permission, use a disposable Apple Silicon Mac
+and a dedicated test control plane behind the intended HTTPS ingress. Keep
+all other hosts out: clients can't pick a host. Keep control-plane access
+from another network so you can observe the outage.
+
+1. [Join the Mac](../../../../README.md#mac-with-tart) without opening an
+   inbound port. Approve locally on the control plane. Check the exact ID,
+   runtime and base on the same `up` entry.
+2. Build a unique snapshot from `macos` with at least 130 GiB, create a
+   machine and upload a large random file. Start a download to stdout. After
+   receiving a prefix, disconnect only the Mac's uplink while bytes are
+   still arriving. Require exit 1 and a partial file, the host unreachable
+   and the machine unknown.
+3. Restore the uplink, not the processes. Require the same host back up.
+   Download again by the same machine ID and compare bytes. Stop and start
+   the machine and repeat the comparison.
+4. Revoke that host. Require an unreachable entry, unknown machine and a
+   refused new session. Restore the same verifier, check the file while
+   draining, then resume. Delete the machine and snapshot, verify removal,
+   stop the agent, revoke the test host and retire the test control plane.
 
 ## Renewable hold and idle-stop
 

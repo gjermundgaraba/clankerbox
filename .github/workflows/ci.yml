@@ -105,6 +105,10 @@ jobs:
       - run: vp run --filter ./apps/host --fail-if-no-match build
       - name: Check all packaged binaries and run the Apple Silicon guest and Clankermux
         run: bash .github/packed-guests.sh
+      - name: Cut the host link during a native guest download on the fake runtime
+        env:
+          TMPDIR: /tmp
+        run: .agents/skills/verify-clankerbox/scripts/reconnect.sh
       - name: Upgrade the native macOS guest with a live terminal
         working-directory: apps/host
         env:

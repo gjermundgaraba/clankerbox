@@ -35,6 +35,20 @@ cb get "$id" --json
 $S/cleanup.sh "$RUN"
 ```
 
+## Disconnect mid-download
+
+From the repo root, run `TMPDIR=/tmp .agents/skills/verify-clankerbox/scripts/reconnect.sh`
+with Bash, jq and Perl. This launches and stops its own run. It pauses the reader
+after one byte so the download can't finish before the link is cut. That command
+runs outside `cb.sh` because the wrapper buffers stdout until exit. Expect a
+failed download with a partial file, then an identical fresh download after
+redial. The script prints the path to the evidence. [Clean up](#cleanup)
+the run directory when you're done.
+
+CI runs this on macOS with a native guest program and a fake runtime. It
+doesn't test Tart or the public network. [The physical check](features/README.md#mac-behind-nat)
+needs separate access.
+
 ## Launch
 
 `launch.sh [fleet] [ram-budget-mib] [hosts]` records the source tree,

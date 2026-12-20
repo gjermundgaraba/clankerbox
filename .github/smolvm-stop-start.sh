@@ -59,18 +59,31 @@ for _ in $(seq 60); do
   sleep 1
 done
 [[ "$verifier" =~ ^[0-9a-f]{64}$ ]]
-sudo "$node" apps/server/dist/clankerbox-server.mjs host approve smolvm-1 "$verifier" --config "$dir/server.json"
+stop "$host"
+: > "$dir/host.log"
+start_host
+for _ in $(seq 60); do
+  grep -q 'waiting for authorization' "$dir/host.log" && break
+  sleep 1
+done
+grep -q 'waiting for authorization' "$dir/host.log"
+
+operator() {
+  sudo "$node" apps/server/dist/clankerbox-server.mjs host "$1" smolvm-1 "${@:2}" --config "$dir/server.json"
+}
+operator approve "$verifier"
 
 cb() { sudo env HOME="$dir/home" XDG_CONFIG_HOME="$dir/home/.config" "$node" apps/cli/dist/clankerbox.mjs "$@"; }
 
-wait_until_host_listed_up() {
+wait_for_host() {
   for _ in $(seq 60); do
-    if cb hosts --json 2>/dev/null | jq -e '.hosts[0].state == "up"' >/dev/null; then return; fi
+    if cb hosts --json 2>/dev/null | jq -e --arg state "$1" 'any(.hosts[]; .id == "smolvm-1" and .state == $state)' >/dev/null; then return; fi
     sleep 2
   done
-  cb hosts --json | jq -e '.hosts[0].state == "up"'
+  cb hosts --json
+  return 1
 }
-wait_until_host_listed_up
+wait_for_host up
 state_modes
 
 "$node" --input-type=module - "$sockets/server" <<'JS'
@@ -223,7 +236,7 @@ expect_held
 stop "$server"
 jq '.idleStopSeconds = 15' "$dir/server.json" > "$dir/idle.json"
 start_server "$dir/idle.json"
-wait_until_host_listed_up
+wait_for_host up
 wait_for_observer "$watcher"
 expect_held
 cb terminal send "$first" "$held" $'done\n'
@@ -233,7 +246,7 @@ echo "Terminal PID $leader kept its hold across exec, a switch to admin and serv
 
 stop "$server"
 start_server
-wait_until_host_listed_up
+wait_for_host up
 second=$(create)
 test "$first" != "$second"
 cb exec "$second" -- sh -c 'test ! -e /root/marker && test ! -e /workspace/marker && echo private > /root/marker && chmod 600 /root/marker && sync'
@@ -246,7 +259,7 @@ wait_until_reclaimed "$replacement"
 
 stop "$server"
 start_server
-wait_until_host_listed_up
+wait_for_host up
 
 cb start "$first" --json | jq -e '.startup._tag == "ready"'
 test "$(cb exec "$first" -- cat /home/admin/stage)" = "$(printf 'finished\nstopped')"
@@ -254,7 +267,7 @@ test "$(cb exec "$first" -- cat /root/marker /workspace/marker)" = "$(printf 'ro
 stop "$host"
 state_modes
 start_host
-wait_until_host_listed_up
+wait_for_host up
 state_modes
 cb exec "$first" -- uname -smr
 cb exec "$first" -- cat /etc/os-release
@@ -275,7 +288,17 @@ sm exec --name "$native" --user root -- sh -c 'test ! -e /root/unverified && tes
 cb delete "$first"
 
 cb start "$second"
+operator revoke
+wait_for_host unreachable
+cb get "$second" --json | jq -e '.state == "unknown" and .phase == "waiting"'
+if cb exec "$second" --json -- true > "$dir/refusal.json"; then exit 1; fi
+jq -e '.error.tag == "Unavailable" and .error.action == "session"' "$dir/refusal.json"
+operator restore "$verifier"
+wait_for_host draining
+test "$(cb exec "$second" -- cat /var/lib/clankerbox/machine-id)" = "$second"
 test "$(cb exec "$second" -- cat /root/marker)" = private
+operator resume
+wait_for_host up
 echo "Two machines kept independent edits across snapshot replacement, deletion and restart"
 
 native=$(sm ls --json | jq -er --arg id "$second" '.[] | .name | select(startswith("cbx-" + $id + "-"))')
