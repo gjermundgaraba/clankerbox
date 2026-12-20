@@ -95,21 +95,43 @@ Install the callers file on the control plane. Give the token file only to that 
 
 ## Run a host
 
-Check `controlPlane` before you join. Only the host stores its credential, but it sends it to that destination on every connection. Trust the control plane and any proxy terminating TLS.
+For a fresh host, [install the prerequisites](#install) and choose one profile below. With the paths and images shown, change just **`id`** (unique across the fleet) and **`controlPlane.url`**. Use the URL of your [running control plane](#run-the-control-plane), not the example. No inbound port, host certificate or server restart is needed.
 
-1. Run `clankerbox-host join --config host.json` to create the identity and start connecting. The printed approval command doesn't mean the host is ready.
-2. If you'll run the host as a service, stop the foreground process and start the service with `clankerbox-host --config host.json` **before approval**. Switching later can interrupt new work.
-3. Compare the ID and **full verifier** with the original host over a trusted channel. On the control plane, run the printed command with the actual server config path in place of `server.json`. Approval lets a host receive workloads and secrets.
-4. Check for `up` in `clankerbox hosts`.
+### Mac with Tart
 
-Normal startup never generates a replacement identity. To print the command again, stop the host first and repeat `join`. Keep the entire host state directory, the same provider account, runtime, ID and control plane. Don't copy the identity to a different host or erase it to resolve a mismatch.
+Use the logged-in Apple Silicon user, not root. Save this as `~/.clankerbox/host.json` in a new directory (`mkdir -m 700 ~/.clankerbox`). Keep it there: the state path is relative to this file.
 
-A host process runs one runtime from one JSON config file:
+```json
+{
+  "id": "mac-mini-1",
+  "controlPlane": { "url": "https://boxes.example.com" },
+  "stateDir": "state",
+  "bases": {
+    "macos": "ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9"
+  },
+  "runtime": { "tart": { "binary": "/opt/tart/2.42.0/tart" } }
+}
+```
+
+Check for macOS 26 or later, a GUI login and Softnet installed setuid root. The host checks the exact Tart release and Perl at startup. Pull the pinned base as that same user. Allow at least 130 GiB for this image (Xcode 27.2 on macOS 27).
+
+```sh
+cd ~/.clankerbox
+uname -m
+sw_vers -productVersion
+launchctl print "gui/$(id -u)" >/dev/null
+ls -l /usr/local/bin/softnet
+/opt/tart/2.42.0/tart pull "$(node -p 'require("./host.json").bases.macos')"
+```
+
+### Linux with smolvm
+
+As root on Linux x86-64, save this as `/etc/clankerbox/smolvm-1.json` under a private, root-owned directory. Use a dedicated state path outside home directories.
 
 ```json
 {
   "id": "smolvm-1",
-  "controlPlane": { "url": "https://100.64.0.1:8484" },
+  "controlPlane": { "url": "https://boxes.example.com" },
   "stateDir": "/srv/clankerbox/smolvm",
   "bases": {
     "ubuntu": "mirror.gcr.io/library/ubuntu@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7"
@@ -118,13 +140,35 @@ A host process runs one runtime from one JSON config file:
 }
 ```
 
+Check for KVM and the [memory cap](#install) before joining. The host checks the runtime version, templates and ACLs at startup, not the slice limit.
+
+```sh
+uname -sm
+test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm || echo "Check KVM access"
+systemctl show smolvm.slice -p MemoryMax
+```
+
+### Join and approve
+
+1. Check the exact URL and [TLS proxy](#network) first. The first connection can send the host credential **before approval**. Trust the endpoint and keep authorization headers out of logs.
+2. Run `clankerbox-host join --config "$HOME/.clankerbox/host.json"` on the Mac or `clankerbox-host join --config /etc/clankerbox/smolvm-1.json` on Linux. Save the printed approval line. It identifies the credential, not a ready runtime.
+3. Stop the foreground process with Ctrl-C **before approval**. Start the [Mac service](#mac-service) or [Linux service](#linux-service) with the same account and config, without `join`. Wait for `waiting for authorization` in the host log. Approval can admit work immediately.
+4. On the control plane, verify the ID and **all 64 hex digits** against the host over a trusted channel. Run `clankerbox-server host approve ID VERIFIER --config SERVER` locally with the verified values and the running server's config path. Never execute untrusted command text. This trusts the host with workloads and secrets. Never send a bearer token.
+5. From a [configured client](#use-the-cli), run `clankerbox hosts --json`. Look for **one entry** with your ID, `state` of `up`, the expected runtime and the base name under `bases`. Check the digest locally; the listing shows names only.
+
+If the host keeps waiting after approval, check the server config path, ID and verifier. A revoked host also gets refused: [restore](#run-the-control-plane) only if you trust the original host and its state. For TLS errors, check the certificate name and the service's CA trust. For protocol errors, check matching releases and [upgrade forwarding](#network).
+
+Normal startup never creates an identity. Keep the same ID, runtime, control plane and OS and provider accounts. Back up the entire host state directory. Don't copy the identity to another host or erase it to resolve a mismatch. To print the command again, stop the host first and repeat `join`. On an approved host, arrange downtime first: a stop cuts sessions and can interrupt steps. Draining alone still allows clones and other work.
+
+### Host settings
+
 - `id` is short and lowercase. Never reuse it for a different host.
 - `controlPlane` sets [management access](#management-access). An HTTPS URL may include a mount path but no userinfo, query or fragment.
 - `stateDir`, relative to the config, holds the private identity and the runtime's files. Start with mode `0700`, owned by the host account. Keep its `control` directory private (`0700`), including the identity (`0600`) and lock. On boat, create its parent directory before first startup. On smolvm it is at most 52 bytes and outside every home directory, such as `/srv/clankerbox/smolvm`.
 
   smolvm runs each VM under its own user. It can add search permission to the host state directory (`0701`), its installation prefix and their ancestors. Don't use any of those directories as the private directory for the control plane, its socket or credentials. Keep keys in a separate private directory with mode `0600` on the files.
 
-- `bases` maps names clients ask for to images. On smolvm and Tart, pin them by digest. Use the same digest on hosts offering the same base name. The reference images are smolvm's `ubuntu` above and Tart's `macos`, `ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9`, Cirrus's Xcode 27.2 on macOS 27, whose 140 GB ASIF disk takes a `diskGiB` of 130 or more: 130 GiB is the disk it already holds, which the host leaves as it is, as the 140 GB that GiB rounds up to falls below the bytes the ASIF disk holds, which Tart refuses as a shrink.
+- `bases` maps names to images. Pin smolvm and Tart images by digest. Use the same digest on hosts offering the same name. The Mac example already has a 140 GB ASIF disk: set `diskGiB` to 130 or more. At 130 the host leaves the disk alone because Tart would treat the rounded size as a shrink.
 - `runtime` names the host's one runtime, with its settings: `{ "smolvm": {prefix, archives?} }`, smolvm's install, `{ "tart": {binary, archives?} }`, the `tart` executable of a versioned install, [`boxd`](#boxd), or `{ "boat": {apiKeyFile, api?, environment?} }`, a boat account (see below).
 - A smolvm host admits machines up to its RAM budget: physical RAM less smolvm's own reserve for the host, 6% of it, but at least 8 GiB and at most a quarter. That is at most 94% of it, below `smolvm.slice`'s cap of 97% (see Install), which leaves room for each VM's own memory beside its guest's.
 
@@ -147,12 +191,6 @@ A boat host drives one boat account:
 - Boat also exposes the guest’s SSH server on a public address with key-only login. The host needs it for transport. Restrict login keys in images and builds. Boat resets firewall rules on each start.
 
 boat bills each provider call a step makes there, a make, start, stop, delete, resize or publication, so each provider call runs whole, its requests and its polls together. A host stop (see Deploy) cuts the step short as on any runtime, but only once the provider call in flight has ended. The time limit is 10 minutes except for the two-hour save.
-
-```sh
-clankerbox-host --config /etc/clankerbox/smolvm-1.json
-```
-
-The host exits 130 on SIGINT or SIGTERM and 1 when it fails.
 
 ### Boxd
 
@@ -534,13 +572,24 @@ Keep credentials out of the disk: every machine and child snapshot gets a copy.
 
 ## Deploy
 
-Install each package in a versioned prefix; VMs never reference it, so a release replaces it while machines run. Its bin runs the `node` on the service's `PATH`, which must be one its `engines.node` allows.
+For a versioned deployment, use a separate prefix instead of the default [global install](#install). Put its `bin` first on your `PATH` before joining. VMs never reference the prefix, so a release can replace it while machines run.
 
 ```sh
 npm install --global --prefix /opt/clankerbox/<version> @gjermundgaraba/clankerbox-host@<version>
 ```
 
-**smolvm**, as root, in a system unit:
+The host exits 130 on SIGINT or SIGTERM and 1 on failure.
+
+### Linux service
+
+For smolvm, run these checks as root in the shell where you joined. Use the two absolute paths they print in `ExecStart` in place of the examples. This keeps the same Node and host even if systemd has a different `PATH`.
+
+```sh
+command -v node
+command -v clankerbox-host
+```
+
+Save as `/etc/systemd/system/clankerbox-host.service`. Keep the same CA trust as [during join](#join-and-approve). For example, for a private CA add `Environment=NODE_EXTRA_CA_CERTS=/etc/clankerbox/ca.pem` under `[Service]` with the actual path.
 
 ```ini
 [Unit]
@@ -550,7 +599,7 @@ After=network-online.target
 
 [Service]
 Type=exec
-ExecStart=/opt/clankerbox/<version>/bin/clankerbox-host --config /etc/clankerbox/smolvm-1.json
+ExecStart=/usr/bin/node /usr/local/bin/clankerbox-host --config /etc/clankerbox/smolvm-1.json
 KillMode=mixed
 TimeoutStopSec=300
 SuccessExitStatus=130
@@ -561,6 +610,12 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
+```sh
+systemctl daemon-reload
+systemctl enable --now clankerbox-host.service
+journalctl -u clankerbox-host.service -n 20
+```
+
 VMs run in their own scopes, so restarting the unit leaves them running. `KillMode=mixed` sends a stop's SIGTERM to the host alone. The host cuts each step in flight, but lets a smolvm stop it has begun finish, as a SIGTERM to that smolvm call would leave it half done. The host closes each session and waits up to 15 s for the guest to confirm cleanup. It logs a warning if it cannot confirm, then goes on. Ending the runtime connection can take extra time. A host closes its outbound connection on shutdown. `TimeoutStopSec=300` bounds that wait, with room for smolvm's longest stop; systemd then kills what is left.
 
 **boat** runs in the same kind of unit, `KillMode=mixed` included, as any user that owns its `stateDir` and reads its key file, with `TimeoutStopSec=660`. A stop closes sessions as on smolvm, but waits for each provider call in flight, a sweep's deletes included, which runs whole for up to 10 minutes (see Run a host), so `TimeoutStopSec` must be above that. A host systemd kills mid-step leaves the step's calls to the provider part done, and once the host is back the control plane decides that step afresh, as after any host restart.
@@ -569,7 +624,7 @@ A boat host reads its account's limits before it serves anything. While its prov
 
 A host's log holds one info line for each step it ends, done, cancelled or failed with its error's first line, annotated with its `operation`, its `step` and its machine or snapshot; an error for a step that died, with its cause; a warning for what a host went on past, such as a leftover it couldn't remove; and no line for a request it answered: the control plane reads and polls each host every few seconds. A request that answers `Internal`, or fails as no declared error does, logs an error with its cause; any other answer, `Unavailable` and a 404 for a path that names no action included, logs at debug; one cut short, by its caller or by the host's stop, logs nothing. `--log-level debug` on `ExecStart` logs every response too, with its method, path and status.
 
-**The control plane** runs in the same kind of unit, as any user that owns its `stateDir`, with `ExecStart=/opt/clankerbox/<version>/bin/clankerbox-server --config /etc/clankerbox/server.json`. It runs no VMs and can share a box with a host, or run on a separate machine. Keep a backup of its `stateDir`: with the file gone, the VMs run on with nothing that knows them.
+**The control plane** runs in the same kind of unit, as any user that owns its `stateDir`, with `ExecStart=/usr/bin/node /usr/local/bin/clankerbox-server --config /etc/clankerbox/server.json` and your actual Node and server paths. It runs no VMs and can share a box with a host, or run on a separate machine. Keep a backup of its `stateDir`: with the file gone, the VMs run on with nothing that knows them.
 
 **Boat host state.** Stop the old host before upgrading. Keep the same host ID, boat account and `stateDir`. Back up and restore the complete directory with the host stopped. On first use, the host copies any surviving retirement keys from `boat/tombstones.json` into `boat/boat.db`, leaving the old file intact. Only the database is authoritative afterward. Don't downgrade or mix backups. A nonempty development `boat/saves` directory, a different host ID in the database or a missing database after initialization stops startup. Keep the files intact rather than resetting state.
 
@@ -583,9 +638,41 @@ sqlite3 -readonly <stateDir>/server.db 'SELECT instance FROM machines UNION SELE
 
 Start the control plane again, and delete each leftover in the provider's console or API. Don't delete a marked resource the query lists.
 
-**tart**, as the operator's user, in a LaunchAgent in its GUI session, with `KeepAlive` set to `{SuccessfulExit: false}` and `ExitTimeOut` to `60`; stop it with `launchctl bootout gui/<uid>/<label>`. A stop's SIGTERM ends the host once each `tart stop` it has begun has finished, a guest's shutdown taking about 6 s on a Mac, which the host bounds at 70 s. `ExitTimeOut` gives it that time, up to 60 s, the most launchd gives a LaunchAgent on macOS 27.2, which shows a larger value as 60: past it, or past launchd's default of 5 s, launchd kills the host mid-step, so the step's report is lost and the control plane decides it afresh once the host is back. A stop closes sessions as on smolvm, alongside the `tart` commands it waits for. launchd's SIGTERM reaches the host alone, and once it exits, what is left of its process group, its `tart exec`s among them, measured on macOS 27.2 with a job of that shape. Each boot of a machine, as the host makes or starts it, ends with the host setting the guest's clock to its own with `sudo date`, and naming the public resolvers `1.1.1.1` and `9.9.9.9` on each of the guest's network services that names none, as Softnet blocks the gateway's resolver the guest gets by DHCP. A new start request repeats these steps after a preparation failure. Joining a prepared running machine skips them. A machine from the base boots about two weeks behind. A service whose resolvers a build or a user set keeps them; machines from a snapshot keep the guest's. The clock keeps macOS's own time server, `time.apple.com`. Pull each base with `tart pull` as that user before its first build. Apple allows two running macOS VMs on a Mac, whoever runs them, so a Tart host counts toward them each of its machines that runs and every other `tart run` process `ps` shows on the Mac, in any Tart home: one of the host's own `tart`, whatever its file is named, or of an executable named `tart`, run through a link of any name too. `capacity` and each boot count the operator's own VMs too, and a Linux VM a Tart runs as well. `ps` shows the arguments of every user's processes, root's and the system's among them on macOS 27.2. A run it can't tell from `ps` isn't counted: one of another Tart home through a copy of Tart's executable under another name, or through some paths that hold a space, as `ps` joins a process's arguments with spaces. Nor is a macOS VM another program runs. A limit caught before cloning returns `Capacity`. If the Mac refuses a boot after cloning a shared snapshot, the create fails `Internal` instead of starting again elsewhere. Free a slot and retry with a fresh request ID. Other boots refused at the limit return `Capacity`. The host reads each machine as Tart does, from its VM's directory in the Tart home and the lock a `tart run` holds on the VM's `config.json`, which it reads with macOS's `/usr/bin/perl`, so a host refuses to start, naming it, where that Perl doesn't run, and from the VM's launchd job, never with `tart list`, so a read takes as long however many VMs and snapshots the home holds. A machine runs while its job starts or runs it or any process holds that lock, so one you stop and then `tart run` yourself, under any name, say to see its screen, reads running: the control plane's next check, which finds a machine asked to be stopped running, shuts it down, as a stop does.
+### Mac service
 
-**Network:** For [management access](#management-access) over HTTPS, allow the following connections. A local socket needs no network port.
+Use a LaunchAgent in the same GUI login as [the Tart profile](#mac-with-tart). Create the agent once from the shell where you joined, using the npm install above. This saves absolute paths; update them if you move Node or the host. The example uses the default Tart home and Node's default CA bundle, not the macOS Keychain. If you rely on `TART_HOME`, `NODE_EXTRA_CA_CERTS` or `NODE_USE_SYSTEM_CA`, set the same values under `EnvironmentVariables` before loading.
+
+```sh
+(
+  set -eu
+  mkdir -p "$HOME/Library/LaunchAgents"
+  agent="$HOME/Library/LaunchAgents/io.clankerbox.host.plist"
+  test ! -e "$agent"
+  plutil -create xml1 "$agent"
+  plutil -insert Label -string io.clankerbox.host "$agent"
+  plutil -insert ProgramArguments -array "$agent"
+  plutil -insert ProgramArguments.0 -string "$(command -v node)" "$agent"
+  plutil -insert ProgramArguments.1 -string "$(command -v clankerbox-host)" "$agent"
+  plutil -insert ProgramArguments.2 -string --config "$agent"
+  plutil -insert ProgramArguments.3 -string "$HOME/.clankerbox/host.json" "$agent"
+  plutil -insert KeepAlive -json '{"SuccessfulExit":false}' "$agent"
+  plutil -insert ExitTimeOut -integer 60 "$agent"
+  plutil -insert StandardOutPath -string "$HOME/.clankerbox/host.log" "$agent"
+  plutil -insert StandardErrorPath -string "$HOME/.clankerbox/host.log" "$agent"
+  plutil -lint "$agent"
+)
+```
+
+```sh
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/io.clankerbox.host.plist"
+tail -n 20 "$HOME/.clankerbox/host.log"
+```
+
+Stop with `launchctl bootout "gui/$(id -u)/io.clankerbox.host"`. A stop's SIGTERM ends the host once each `tart stop` it has begun has finished, a guest's shutdown taking about 6 s on a Mac, which the host bounds at 70 s. `ExitTimeOut` gives it that time, up to 60 s, the most launchd gives a LaunchAgent on macOS 27.2, which shows a larger value as 60: past it, or past launchd's default of 5 s, launchd kills the host mid-step, so the step's report is lost and the control plane decides it afresh once the host is back. A stop closes sessions as on smolvm, alongside the `tart` commands it waits for. launchd's SIGTERM reaches the host alone, and once it exits, what is left of its process group, its `tart exec`s among them, measured on macOS 27.2 with a job of that shape. Each boot of a machine, as the host makes or starts it, ends with the host setting the guest's clock to its own with `sudo date`, and naming the public resolvers `1.1.1.1` and `9.9.9.9` on each of the guest's network services that names none, as Softnet blocks the gateway's resolver the guest gets by DHCP. A new start request repeats these steps after a preparation failure. Joining a prepared running machine skips them. A machine from the base boots about two weeks behind. A service whose resolvers a build or a user set keeps them; machines from a snapshot keep the guest's. The clock keeps macOS's own time server, `time.apple.com`. Pull each base with `tart pull` as that user before its first build. Apple allows two running macOS VMs on a Mac, whoever runs them, so a Tart host counts toward them each of its machines that runs and every other `tart run` process `ps` shows on the Mac, in any Tart home: one of the host's own `tart`, whatever its file is named, or of an executable named `tart`, run through a link of any name too. `capacity` and each boot count the operator's own VMs too, and a Linux VM a Tart runs as well. `ps` shows the arguments of every user's processes, root's and the system's among them on macOS 27.2. A run it can't tell from `ps` isn't counted: one of another Tart home through a copy of Tart's executable under another name, or through some paths that hold a space, as `ps` joins a process's arguments with spaces. Nor is a macOS VM another program runs. A limit caught before cloning returns `Capacity`. If the Mac refuses a boot after cloning a shared snapshot, the create fails `Internal` instead of starting again elsewhere. Free a slot and retry with a fresh request ID. Other boots refused at the limit return `Capacity`. The host reads each machine as Tart does, from its VM's directory in the Tart home and the lock a `tart run` holds on the VM's `config.json`, which it reads with macOS's `/usr/bin/perl`, so a host refuses to start, naming it, where that Perl doesn't run, and from the VM's launchd job, never with `tart list`, so a read takes as long however many VMs and snapshots the home holds. A machine runs while its job starts or runs it or any process holds that lock, so one you stop and then `tart run` yourself, under any name, say to see its screen, reads running: the control plane's next check, which finds a machine asked to be stopped running, shuts it down, as a stop does.
+
+### Network
+
+For [management access](#management-access) over HTTPS, allow the following connections. A local socket needs no network port.
 
 | From | To | Port | For |
 | --- | --- | --- | --- |
