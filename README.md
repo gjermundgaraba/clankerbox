@@ -7,7 +7,7 @@ clankerbox gives people and coding agents persistent development machines. Build
 - Clients talk to one control plane, `clankerbox-server`. Ask for a snapshot by name and keep the machine ID it returns. You don't choose a host or track versions.
 - A [snapshot](#named-snapshots) starts from an operator base or another snapshot. A private builder runs the requested scripts, then stops. Only a successful save changes what new machines get. Rebuilding or deleting a snapshot never changes existing machines or child snapshots.
 - Use the same verified machine session to run commands, transfer files, share terminals and [reach a guest service](#reach-a-service-on-the-machine). No machine needs a published port.
-- Management connections use HTTPS with an operator-issued token or a private local Unix socket. See [Management access](#management-access).
+- Hosts connect out to the control plane. No host needs an inbound management port. See [Management access](#management-access).
 
 ## When something fails
 
@@ -16,7 +16,7 @@ clankerbox gives people and coding agents persistent development machines. Build
 | The control plane is down | Running machines keep running. Machine sessions and forwards disconnect. New requests fail `Unavailable`. A step a host already has runs to its end. |
 | The control plane comes back | It checks outstanding work by ID. If the builder still needed a script or environment lost in the restart, the build fails rather than guessing or repeating a script. |
 | A host is unreachable | Its machines read `unknown`, phase `waiting`. A resize or held stop that cannot be verified gets `CheckFailed` without scheduling work. An accepted request stays saved, and its wait reads on as through an outage of the control plane, ending `Unavailable` once the host has been unreachable for two minutes; it acts when the host is back. |
-| A host restarts | Its VMs stay up. A step it held ends, and the control plane decides afresh from the VM's state. A restart cuts open sessions. An interrupted command may have run. A host that is shutting down refuses new requests before they reach its runtime. A create it held is undone. If a crash leaves an image seed VM behind, smolvm checks for abandoned seeds at its next seed build. Their memory still counts against the host’s budget. |
+| A host restarts | Its VMs stay up. A step it held ends, and the control plane decides afresh from the VM's state. A restart cuts open sessions. An interrupted command may have run. A disconnected host cannot take new requests. A request lost during shutdown may have reached it. A create it held is undone. If a crash leaves an image seed VM behind, smolvm checks for abandoned seeds at its next seed build. Their memory still counts against the host’s budget. |
 | A guest cannot be verified | `GuestUnavailable` does not mean the disk is missing. Check the VM assignment (`identity`), [guest and host versions](#updating-existing-machines) (`version`), runtime access (`transport`) or guest startup and space for the update (`not-ready`). A failed start leaves the disk in place. Stop and delete still work without the guest, skipping any hook they cannot verify. |
 | A snapshot build fails | The last successful snapshot stays available. Follow the build by operation ID to distinguish its result from the current name. |
 | The host fails to make a VM | The control plane removes the VM, retrying on each recheck. The failed machine record expires a day after removal unless you delete it sooner. Use `operation get` with the operation ID for up to seven days after completion. |
@@ -78,36 +78,33 @@ Install the new release into its own prefix, as above, point `runtime.smolvm.pre
 
 ## Management access
 
-Choose separately for clients calling the control plane and the control plane calling each host. The caller gets full access to that API. Keep credentials and sockets out of guests and browsers. A private address, including loopback, does not replace authentication.
+Clients and hosts both dial the control plane. Keep credentials and sockets out of guests and browsers. A private address, including loopback, does not replace authentication.
 
-**Local socket.** Run both ends as the same OS account. Create a private directory owned by that account (mode `0700`). Use a socket path that resolves to at most 103 bytes. Keep the directory under trusted parents. For example, set `"listen": { "socket": "/run/clankerbox/server.sock" }` on the control plane and use `{ "socket": "/run/clankerbox/server.sock" }` as the CLI config. To use a local host, set its own `listen.socket` and use `{ "id": "smolvm-1", "socket": "/run/clankerbox/host.sock" }` in the control plane's `hosts`. No token or certificate is needed.
+**Local socket.** Run both ends as the same OS account. Create a private directory owned by that account (mode `0700`) under trusted parents. Use a socket path resolving to at most 103 bytes. Set `"listen": { "socket": "/run/clankerbox/server.sock" }` on the control plane. Use `{ "socket": "/run/clankerbox/server.sock" }` as the CLI config or as the host's `controlPlane`. Local clients need no token. Hosts still need approval.
 
 **HTTPS.** Set the listener's address, port, TLS certificate and private key (PEM files), and a nonempty file of authorized callers. Paths are relative to the config file. If Node does not already trust the issuing CA, set `NODE_EXTRA_CA_CERTS` on the calling process to the CA file. Use a certificate valid for the name or IP in the caller's URL.
 
-Provision each credential locally, in a private directory. For example, for one client and two hosts:
+For each client, run this in a private directory:
 
 ```sh
 umask 077
-clankerbox-server token add laptop --kind caller --callers server.callers > laptop.token
-clankerbox-server token add control --kind host --callers smolvm.callers > smolvm.token
-clankerbox-server token add control --kind host --callers tart.callers > tart.token
+clankerbox-server token add laptop --callers server.callers > laptop.token
 ```
 
-Install each `.callers` file on its listener and give the corresponding `.token` file only to that caller. The command prints the token once and appends only the name and token hash to the callers file. To revoke a credential, remove its line. Restart the listener after any change. If the file becomes empty the listener refuses to start.
+Install the callers file on the control plane. Give the token file only to that client. The command prints the token once and appends only the name and token hash to the callers file. To revoke a client, remove its line. Restart the control plane after changing callers. If the file becomes empty the HTTPS listener refuses to start.
 
 ## Run a host
+
+Run `clankerbox-host join --config host.json` to create the private host identity and start connecting. On the control plane, compare the ID and **full verifier** with the original host over a trusted channel before running the printed approval command. Replace `server.json` with the actual server config path. Approval lets a host receive workloads and secrets. The credential itself stays on the host.
+
+Check `clankerbox hosts` for readiness. Start the service subsequently with `clankerbox-host --config host.json`; it never generates a replacement identity. Repeating join shows the same approval command. Stop the existing process first. Keep the entire private state directory, the same provider account, runtime, ID and control plane. Don't copy the identity to a different host or erase it to resolve a mismatch.
 
 A host process runs one runtime from one JSON config file:
 
 ```json
 {
   "id": "smolvm-1",
-  "listen": {
-    "address": "100.64.0.10",
-    "port": 8484,
-    "tls": { "cert": "cert.pem", "key": "key.pem" },
-    "callers": "smolvm.callers"
-  },
+  "controlPlane": { "url": "https://100.64.0.1:8484" },
   "stateDir": "state",
   "bases": {
     "ubuntu": "mirror.gcr.io/library/ubuntu@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7"
@@ -116,9 +113,9 @@ A host process runs one runtime from one JSON config file:
 }
 ```
 
-- `id` is short and lowercase. The control plane's config names the host by it.
-- `listen` sets [management access](#management-access).
-- `stateDir`, relative to the config, holds the runtime's files. On boat, create its parent directory before first startup. On smolvm it is at most 52 bytes and outside every home directory, such as `/srv/clankerbox/smolvm`.
+- `id` is short and lowercase. Never reuse it for a different host.
+- `controlPlane` sets [management access](#management-access). An HTTPS URL may include a mount path but no userinfo, query or fragment.
+- `stateDir`, relative to the config, holds the private identity and the runtime's files. Use mode `0700`, owned by the host account. On boat, create its parent directory before first startup. On smolvm it is at most 52 bytes and outside every home directory, such as `/srv/clankerbox/smolvm`.
 - `bases` maps names clients ask for to images. On smolvm and Tart, pin them by digest. Use the same digest on hosts offering the same base name. The reference images are smolvm's `ubuntu` above and Tart's `macos`, `ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9`, Cirrus's Xcode 27.2 on macOS 27, whose 140 GB ASIF disk takes a `diskGiB` of 130 or more: 130 GiB is the disk it already holds, which the host leaves as it is, as the 140 GB that GiB rounds up to falls below the bytes the ASIF disk holds, which Tart refuses as a shrink.
 - `runtime` names the host's one runtime, with its settings: `{ "smolvm": {prefix, archives?} }`, smolvm's install, `{ "tart": {binary, archives?} }`, the `tart` executable of a versioned install, [`boxd`](#boxd), or `{ "boat": {apiKeyFile, api?, environment?} }`, a boat account (see below).
 - A smolvm host admits machines up to its RAM budget: physical RAM less smolvm's own reserve for the host, 6% of it, but at least 8 GiB and at most a quarter. That is at most 94% of it, below `smolvm.slice`'s cap of 97% (see Install), which leaves room for each VM's own memory beside its guest's.
@@ -234,29 +231,34 @@ One process runs from one JSON config file:
     "callers": "server.callers"
   },
   "stateDir": "state",
-  "idleStopSeconds": 1800,
-  "hosts": [
-    {
-      "id": "smolvm-1",
-      "url": "https://100.64.0.10:8484",
-      "token": "smolvm.token"
-    },
-    { "id": "tart-1", "url": "https://100.64.0.20:8484", "token": "tart.token" }
-  ]
+  "idleStopSeconds": 1800
 }
 ```
 
-- For `listen` and each host connection see [Management access](#management-access). For HTTPS, `token` is the path to that host's credential relative to this config.
-- `hosts` is in placement order. A base build needs a host offering that base and platform. A local snapshot needs its original host. A shared snapshot can supply a machine or child build on any compatible host with access to the same store.
-- `draining: true` excludes the host from new base builds. It still runs existing machines and accepts clones and child builds from its snapshots.
+- For `listen`, see [Management access](#management-access).
+- Approval order is placement order. A base build needs a host offering that base and platform. A local snapshot needs its original host. A shared snapshot can supply a machine or child build on any compatible host with access to the same store.
 - `idleStopSeconds` sets the [idle interval](#hold-a-machine-through-a-block-of-work) for every working machine. Omit it for 30 minutes. Use a positive whole number of seconds. The control plane saves deadlines in UTC. Downtime counts, so keep the clock accurate. Changing the setting affects new countdowns, not saved deadlines.
 - The control plane checks for idle machines at startup and every 30 seconds. It accepts up to 32 stops per check, oldest deadlines first. A backlog or unreachable host can delay a stop. Follow the operation ID in the server log with `clankerbox operation get`. After a failed stop, check the machine: it may still be running and costing money. Retry explicitly.
-- `stateDir`, relative to the config, holds `server.db` and the private `server.db.key` used to compare build inputs without storing scripts. Back them up and restore them together. The server refuses an incompatible database rather than migrating or resetting it. Use a fresh directory for a new installation and reuse it on restart. One process holds it at a time.
-- To add a host, add its line and restart the control plane. Machines keep running through the restart, and clients need nothing.
+- `stateDir`, relative to the config, holds the host approvals in `hosts`, `server.db` and the private `server.db.key` used to compare build inputs without storing scripts. Back them up and restore them together. The server refuses an incompatible database rather than migrating or resetting it. Use a fresh directory for a new installation and reuse it on restart. One process holds it at a time.
+
+On a new installation only, in the server config directory:
 
 ```sh
-clankerbox-server --config /etc/clankerbox/server.json
+mkdir -m 700 state
+(umask 077; set -C; : > state/hosts)
+clankerbox-server --config server.json
 ```
+
+Never recreate a missing approvals file. Restore the matching backup. The server refuses to start if a stored owner is missing. The server reads approvals every second. A failed check or three seconds without a fresh read stops new access and disconnects hosts. Correct the file; hosts retry automatically.
+
+Manage hosts locally with `clankerbox-server host` and `--config server.json`. These changes take effect without a restart.
+
+- `approve ID VERIFIER` adds a host. Repeating approval never restores or resumes one.
+- `reorder ID ...` names every non-revoked host in placement order.
+- `drain ID` excludes new base builds. Existing machines, clones and child builds from snapshots can still use the host. `resume ID` allows new base builds again.
+- `revoke ID` cuts access, not accepted work. It doesn't delete, stop or reassign machines. Hosts with remaining obligations still appear as unreachable. `restore ID VERIFIER` requires the same credential and restores the original host draining. Check it before resuming.
+
+**Upgrading from a host listener.** Stop new requests, finish pending work and back up the complete state on each side. Stop both services. Replace each host's `listen` with `controlPlane` and remove the server's static host list. Retire the old host credentials. Initialize the approvals file once for this cutover, preserving the database and key. Join each original host and approve it locally in the old order before restarting the server, restoring drain settings. A missing owner is a reason to stop and recover it, never to reset the database or approve a substitute.
 
 The control plane exits 130 on SIGINT or SIGTERM and 1 when it fails. It stops at once: a write it began commits whole, it cuts open sessions and held reads as a crash would, and one that comes while it stops reaches no host and answers 503 at once, until the requests the stop cut have ended, milliseconds later, and then meets its connection closed, unanswered. It then closes every connection it still holds, one whose request never finishes arriving included, so no client holds its stop, and a mutation it cut or turned away answers `Unavailable` saying it may have run, and a read `Unavailable`, which a wait reads on through until it is back. A client reads a reverse proxy's 502, 503 or 504 in front of the control plane the same way. Its log holds what an operator acts on: a host that stops answering, with what its HTTP client said, its URL included, and answers again, a step a host refuses, a request that answers `Internal` or fails as no action declares, and a loop, recheck or build that fails. A client never reads a host's URL: a request that meets a host with no usable answer is `Unavailable`, saying `host <id> didn't answer` and why, such as a status the host contract doesn't declare, or `host <id> is stopping` for the 503 a host's server answers while it stops. Each line of a machine's or build copy's own work names it, and the step it follows. An answered request, a refusal or a path no route takes included, logs at debug, which `--log-level debug` shows, and a request its client abandons or the stop cuts logs nothing.
 
@@ -576,11 +578,9 @@ Start the control plane again, and delete each leftover in the provider's consol
 | From | To | Port | For |
 | --- | --- | --- | --- |
 | Clients | The control plane | its `listen.port` | every command |
-| The control plane | Each host | its `listen.port` | steps, reads and sessions |
+| Each host | The control plane | its `listen.port` | steps, reads and sessions |
 
-Clients need only the control plane. Both management APIs refuse requests with an `Origin` header to keep browser pages out. A proxy in front of either must not add `Origin`. The control plane logs one line when a host stops answering, and one when it answers again. On a smolvm or Tart host, guests can reach the box's public addresses: a host API listening on one is in reach of its own guests, which its token then keeps out, and anything else listening there has only its own guard. Keep the host's API on a private address where the control plane can reach it. On macOS with the application firewall on, allow incoming connections for each new `node` binary, which allows them for every program that `node` runs.
-
-**Machine sessions.** Proxies must pass HTTP/1.1 `Upgrade: clankerbox-session` on `POST /session` from client to control plane and `POST /members/<id>/session` from control plane to host, and leave the connection open for bidirectional traffic. After stripping any configured mount, preserve the host ID prefix on both sessions and `/members/<id>/host/…` actions. No extra port is needed. A session gives operator access, not read-only terminal access.
+A proxy terminating TLS is trusted with credentials and workloads. Protect its upstream and keep authorization headers and bodies out of logs. Don't add `Origin`: management routes reject browser requests. Forward HTTP/1.1 `Connection: Upgrade` and `Upgrade: clankerbox-host` for `GET /connect` and `Upgrade: clankerbox-session` for `POST /session` after stripping any mount prefix. Preserve the host and version headers. Pass bytes both ways without buffering and allow long-lived connections. A machine session gives operator access, not read-only terminal access.
 
 ### Updating existing machines
 

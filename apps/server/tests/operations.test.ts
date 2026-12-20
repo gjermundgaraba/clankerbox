@@ -2,8 +2,7 @@ import type { Report } from "@clankerbox/host-contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { Capacity } from "@gjermundgaraba/clankerbox-sdk";
-import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
-import { Effect, Latch, Option } from "effect";
+import { Semaphore, Effect, Latch, Option, Schedule } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { expect, vi } from "vite-plus/test";
 
@@ -12,9 +11,61 @@ import { poll } from "../src/operations.ts";
 import { machineStep } from "../src/steps.ts";
 import { flight } from "./chart-rows.ts";
 import { standard } from "./resources.ts";
-import { clientOf, request, seed, withClient } from "./support.ts";
+import { clientOf, request, seed, web, withClient } from "./support.ts";
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
+  it.effect(
+    "long operation waits leave room for a new builder and its cancellation, ordinary reads and a delete",
+    () =>
+      Effect.gen(function* () {
+        const { client, url, host, store, machines } = yield* withClient();
+        yield* seed(client);
+        const { machine } = yield* client.createMachine(request);
+        const asking = yield* clientOf(url, { noWait: true });
+
+        const held = Array.from({ length: 33 }, () =>
+          host.fake.holdNext("create")
+        );
+
+        const accepted = yield* Effect.forEach(
+          held,
+          () => asking.createMachine(request),
+          { concurrency: 3 }
+        );
+
+        yield* Effect.forEach(held, (h) => h.entered, {
+          concurrency: "unbounded",
+        });
+
+        const extra = host.fake.holdNext("create");
+        const build = yield* asking.createSnapshot({ ...web, name: "extra" });
+        yield* extra.entered;
+        expect((yield* client.getCapacity()).unreported).toStrictEqual([]);
+        yield* client.deleteMachine({ id: machine.id });
+
+        const builder = (yield* store.machines).find(
+          (row) => row.owner === build.id
+        )!;
+
+        yield* machines.discardBuilder(builder.name);
+        yield* Effect.repeat(store.findMachine(builder.name), {
+          until: Option.isNone,
+          schedule: Schedule.spaced(100),
+        });
+        expect(yield* store.operationOn("machine", builder.name)).toStrictEqual(
+          Option.none()
+        );
+
+        for (const pending of accepted) {
+          expect(
+            Option.isSome(
+              yield* store.operationOn("machine", pending.machine.id)
+            )
+          ).toBe(true);
+        }
+      })
+  );
+
   for (const [status, machine] of [
     ["done", { boots: 1 }],
     ["failed", { error: { _tag: "Capacity" } }],
@@ -102,14 +153,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const op = flight("stop");
-        const { id, boot, host, name } = op;
-
-        const member = {
-          id: host,
-          url: "https://host",
-          token: hostToken,
-          draining: false,
-        };
+        const { id, boot, name } = op;
 
         const absent = { id, boot, outcome: {}, status: "absent" } as const;
         const done = { ...absent, status: "done" } as const;
@@ -126,8 +170,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
             );
           });
 
-          const hosts = yield* Hosts.make([member]).pipe(
-            Effect.provideService(HttpClient.HttpClient, http)
+          const permits = {
+            wait: yield* Semaphore.make(1),
+            change: yield* Semaphore.make(1),
+          };
+
+          const hosts = Hosts.make(
+            Effect.die("no inventory during poll"),
+            () => ({ ...permits, client: http, valid: () => true })
           );
 
           const result = yield* poll(hosts, op, {

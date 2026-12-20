@@ -27,7 +27,7 @@ Or00F56KAODq96ryOPx6s9+84Z9jvCBNY0YkV09aa3ppZ47QYY1fHypY
 setDefaultCACertificates([...getCACertificates(), testTls.cert]);
 
 export const callerToken = Redacted.make(`cbx_${"a".repeat(64)}`);
-export const hostToken = Redacted.make(`cbxh_${"b".repeat(64)}`);
+export const hostToken = Redacted.make(`cbxj_${"b".repeat(64)}`);
 
 export const postTo = (
   prefix: "api" | "host",

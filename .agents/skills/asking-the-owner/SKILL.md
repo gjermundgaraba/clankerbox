@@ -5,7 +5,7 @@ description: "How to ask a person a question when work waits on their answer or 
 
 # Asking the owner
 
-Check AGENTS.md’s Standing rules first. When the owner delegates the decision, make it within that scope and report it. A delegation that covers building or merging replaces the corresponding personal review even for an important change.
+Check AGENTS.md’s Standing rules first. When the owner delegates the decision, make it within that scope and report it. A delegation that covers building or merging replaces the corresponding personal review even for an important change. Check that the issue belongs to the named milestone. It doesn't delegate a product change beyond the agreed scope or waive independent reviews.
 
 Ask a person a question only when work waits on their answer or yes. Ask through the route your brief or your host gives for questions, so the answer comes back to you; when there is none, or the person is the one prompting you, ask in your reply. Never ask in a report or a post, where nobody answers.
 

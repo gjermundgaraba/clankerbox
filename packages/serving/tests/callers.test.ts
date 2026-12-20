@@ -129,7 +129,7 @@ layer(NodeServices.layer)((it) => {
 
         expect(callerInConstantTime(callers, right)?.name).toBe("laptop");
 
-        const prefix = right.startsWith("cbxh_") ? "cbxh_" : "cbx_";
+        const prefix = right.startsWith("cbxj_") ? "cbxj_" : "cbx_";
         const digits = right.slice(prefix.length);
 
         const near = [
@@ -138,7 +138,7 @@ layer(NodeServices.layer)((it) => {
             (_, index) =>
               `${right.slice(0, index)}${right[index] === "0" ? "1" : "0"}${right.slice(index + 1)}`
           ),
-          `${prefix === "cbx_" ? "cbxh_" : "cbx_"}${digits}`,
+          `${prefix === "cbx_" ? "cbxj_" : "cbx_"}${digits}`,
           digits,
         ];
 
@@ -156,7 +156,7 @@ layer(NodeServices.layer)((it) => {
     it("mints its hop's prefix and 64 hex digits, no two tokens alike, and no 8 bytes repeated in or across 4096 of them", () => {
       for (const [kind, prefix] of [
         ["caller", "cbx_"],
-        ["host", "cbxh_"],
+        ["host", "cbxj_"],
       ] as const) {
         const minted = Array.from({ length: 4096 }, () =>
           Redacted.value(mintToken(kind, "laptop").token)

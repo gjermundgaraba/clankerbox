@@ -14,6 +14,7 @@ import type { Client } from "@gjermundgaraba/clankerbox-sdk";
 import { read } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Effect, Duration, Schedule } from "effect";
 
+import { update } from "../src/composition/membership.ts";
 import {
   callsTo,
   eventually,
@@ -21,7 +22,6 @@ import {
   request,
   restartedHost,
   seed,
-  started,
   web,
   withClient,
 } from "./support.ts";
@@ -130,11 +130,13 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "placement probes later hosts only after refusal, keeps its pin after deletion and retries a denied retirement elsewhere",
     () =>
       Effect.gen(function* () {
-        const { client, host, hosts, store, url } = yield* withClient({
-          ...shared,
-          hosts: [...shared.hosts, { id: "c" }],
-          recheck: Duration.millis(100),
-        });
+        const { client, host, hosts, store, url, stateDir } = yield* withClient(
+          {
+            ...shared,
+            hosts: [...shared.hosts, { id: "c" }],
+            recheck: Duration.millis(100),
+          }
+        );
 
         yield* seed(client);
         const b = hosts[1]!;
@@ -151,6 +153,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           .pipe(Effect.timeout("5 seconds"));
 
         yield* refusing.entered;
+        yield* update(stateDir, { action: "reorder", ids: ["b", "c", "a"] });
+        yield* eventually(
+          client.listHosts(),
+          (members) => members[0]?.id === "b"
+        );
         host.fake.failNext("retire", denied);
         yield* client.deleteSnapshot({ id: "web" });
         yield* refusing.release;
@@ -277,33 +284,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     "a draining host still serves its snapshots; neither a child nor a machine can move when it fills",
     () =>
       Effect.gen(function* () {
-        const initial = yield* withClient({
+        const { client, hosts, stateDir } = yield* withClient({
           hosts: [{ id: "a" }, { id: "b" }],
         });
 
-        const { hosts, settings } = initial;
         const first = hosts[0]!;
         const second = hosts[1]!;
         yield* first.dispose;
-        yield* seed(initial.client);
-        yield* initial.crash;
+        yield* seed(client);
         yield* restartedHost(first);
 
-        const drained = yield* started(
-          {
-            ...settings,
-            hosts: settings.hosts.map((member) => ({
-              ...member,
-              draining: member.id === "b",
-            })),
-            callers: undefined,
-          },
-          0,
-          undefined
+        yield* update(stateDir, { action: "drain", id: second.id });
+        yield* eventually(
+          client.listHosts(),
+          ([, b]) => b?.state === "draining"
         );
-
-        yield* Effect.addFinalizer(() => drained.crash);
-        const client = yield* clientOf(drained.url);
         const { machine: made } = yield* client.createMachine(request);
         expect(second.fake.machines.has(made.id)).toBe(true);
         second.fake.failNext("admit", new Capacity({ message: "no room" }));

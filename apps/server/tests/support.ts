@@ -1,20 +1,16 @@
-import type { RequestListener, Server } from "node:http";
-import { createServer } from "node:https";
 import path from "node:path";
 
-import { hashToken, readCallers } from "@clankerbox/serving/callers";
+import { hashToken, mintToken, readCallers } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { eventually, startHost } from "@gjermundgaraba/clankerbox-host/testing";
 import type {
   FakeRuntimeName,
   TestHost,
 } from "@gjermundgaraba/clankerbox-host/testing";
-import { Client, version } from "@gjermundgaraba/clankerbox-sdk";
+import { Client } from "@gjermundgaraba/clankerbox-sdk";
 import type {
   SnapshotRequest,
   Hooks,
-  Internal,
-  Invalid,
   Machine,
 } from "@gjermundgaraba/clankerbox-sdk";
 import { http, session } from "@gjermundgaraba/clankerbox-sdk/node";
@@ -22,50 +18,35 @@ import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
   testTls,
   callerToken,
-  hostToken,
 } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   Context,
   Redacted,
-  Schema,
   Duration,
   Effect,
   Exit,
   FileSystem,
   Layer,
   Logger,
+  Option,
   Scope,
 } from "effect";
 import { HttpServer } from "effect/http";
 
 import { advancing } from "../src/chart.ts";
+import { update } from "../src/composition/membership.ts";
 import { serverLayer } from "../src/composition/server.ts";
-import type { Member } from "../src/hosts.ts";
+import * as Hosts from "../src/hosts.ts";
 import { machineChart } from "../src/machine-chart.ts";
 import type { MachineEvent } from "../src/machine-chart.ts";
 import * as Machines from "../src/machines.ts";
 import { defaultFailedRowsLast } from "../src/settings.ts";
 import type { ServerSettings } from "../src/settings.ts";
 import { Store } from "../src/store.ts";
-import type {
-  CannotStart,
-  Facts,
-  Interface as StoreInterface,
-} from "../src/store.ts";
+import type { Facts, Interface as StoreInterface } from "../src/store.ts";
 import { standard } from "./resources.ts";
 
 export { eventually, pause } from "@gjermundgaraba/clankerbox-host/testing";
-
-export const restartedHost = (host: TestHost) =>
-  Effect.gen(function* () {
-    yield* host.dispose;
-
-    return yield* startHost(host.dir, {
-      fake: host.fake,
-      id: host.id,
-      port: Number(new URL(host.url).port),
-    });
-  });
 
 export const quiet = Duration.hours(1);
 
@@ -150,141 +131,191 @@ export const patched = (
     finish: false,
   }));
 
-export interface Started {
-  readonly url: string;
-  readonly machines: Machines.Interface;
-  readonly store: StoreInterface;
-  readonly crash: Effect.Effect<void>;
+type HostOptions = Omit<
+  NonNullable<Parameters<typeof startHost>[1]>,
+  "id" | "controlPlane" | "token"
+>;
+
+interface Member {
+  readonly id: string;
+  readonly token: Redacted.Redacted;
 }
 
-export interface Plane {
-  readonly dir: string;
-  readonly stateDir: string;
-  readonly hosts: readonly TestHost[];
-  readonly settings: ServerSettings;
-  readonly start: (
-    port?: number
-  ) => Effect.Effect<Started, CannotStart | Internal | Invalid>;
-}
-
-export const started = (
-  settings: ServerSettings & { readonly callers: string | undefined },
-  port: number,
-  logger: Logger.Logger<unknown, unknown> | undefined
-) =>
-  Effect.gen(function* () {
-    const scope = yield* Scope.make();
-
-    const context = yield* Layer.buildWithScope(
-      serverLayer(settings, {
-        address: "127.0.0.1",
-        port,
-        tls: testTls,
-        callers:
-          settings.callers === undefined
-            ? [{ name: "cli", hash: hashToken(Redacted.value(callerToken)) }]
-            : yield* readCallers(settings.callers).pipe(
-                Effect.provide(NodeServices.layer)
-              ),
-      }).pipe(
-        Layer.provideMerge(Logger.layer(logger === undefined ? [] : [logger])),
-        Layer.provide(http),
-        Layer.provide(NodeServices.layer)
-      ),
-      scope
-    );
-
-    const served: Started = {
-      url: HttpServer.formatAddress(
-        Context.get(context, HttpServer.HttpServer).address
-      ).replace("http:", "https:"),
-      machines: Context.get(context, Machines.Machines),
-      store: Context.get(context, Store),
-      crash: Scope.close(scope, Exit.void),
-    };
-
-    return served;
-  });
-
-export const plane = (options?: {
+interface Options {
   readonly hosts?: ReadonlyArray<{
     readonly id: string;
     readonly as?: FakeRuntimeName;
-    readonly options?: Parameters<typeof startHost>[1];
-    readonly token?: Redacted.Redacted;
+    readonly options?: HostOptions;
   }>;
+  readonly members?: readonly Member[];
   readonly draining?: readonly string[];
   readonly recheck?: Duration.Duration;
   readonly failedRowsLast?: Duration.Duration;
-  readonly runtime?: Parameters<typeof startHost>[1];
+  readonly runtime?: HostOptions;
   readonly logger?: Logger.Logger<unknown, unknown>;
-  readonly members?: readonly Member[];
   readonly callers?: string;
-}) =>
-  Effect.gen(function* () {
-    const dir = yield* scratch;
-    const members = options?.hosts ?? [{ id: "smolvm" }];
+  readonly socket?: string;
+}
 
-    const hosts = yield* Effect.forEach(members, ({ id, as, options: own }) =>
-      startHost(path.join(dir, id), {
-        id,
-        ...(as === undefined ? {} : { as }),
-        ...options?.runtime,
-        ...own,
-      })
-    );
+const started = Effect.fnUntraced(function* (
+  settings: ServerSettings,
+  port: number,
+  { callers, logger, socket }: Options
+) {
+  const scope = yield* Scope.fork(yield* Effect.scope);
 
-    yield* Effect.addFinalizer(() =>
-      Effect.forEach(hosts, ({ dispose }) => dispose, { discard: true })
-    );
-
-    const stateDir = path.join(dir, "server");
-
-    const settings: ServerSettings = {
-      stateDir,
-      hosts: [
-        ...hosts.map(({ id, url }, index) => {
-          const token = members[index]?.token;
-
-          return {
-            id,
-            ...(path.isAbsolute(url)
-              ? { socket: url }
-              : { url, token: token ?? hostToken }),
-            draining: options?.draining?.includes(id) === true,
-          };
-        }),
-        ...(options?.members ?? []),
-      ],
-      recheck: options?.recheck ?? quiet,
-      failedRowsLast: options?.failedRowsLast ?? defaultFailedRowsLast,
-    };
-
-    const plan: Plane = {
-      dir,
-      stateDir,
-      hosts,
-      settings,
-      start: (port = 0) =>
-        started(
-          { ...settings, callers: options?.callers },
+  const listen =
+    socket === undefined
+      ? {
+          address: "127.0.0.1",
           port,
-          options?.logger
-        ),
-    };
+          tls: testTls,
+          callers:
+            callers === undefined
+              ? [{ name: "cli", hash: hashToken(Redacted.value(callerToken)) }]
+              : yield* readCallers(callers),
+        }
+      : { socket };
 
-    return plan;
+  const context = yield* Layer.buildWithScope(
+    serverLayer(settings, listen).pipe(
+      Layer.provideMerge(Logger.layer(logger === undefined ? [] : [logger])),
+      Layer.provide(http),
+      Layer.provide(NodeServices.layer)
+    ),
+    scope
+  );
+
+  return {
+    url: HttpServer.formatAddress(
+      Context.get(context, HttpServer.HttpServer).address
+    ).replace("http:", "https:"),
+    machines: Context.get(context, Machines.Machines),
+    store: Context.get(context, Store),
+    registry: Context.get(context, Hosts.Hosts),
+    scope,
+    crash: Scope.close(scope, Exit.void),
+  };
+});
+
+export type Started = Effect.Success<ReturnType<typeof started>>;
+
+export const verifierOf = (token: Redacted.Redacted) =>
+  Buffer.from(hashToken(Redacted.value(token))).toString("hex");
+
+export const running = Effect.fnUntraced(function* (options: Options = {}) {
+  const dir = yield* scratch;
+  const stateDir = path.join(dir, "server");
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(stateDir, { mode: 0o700 });
+  yield* fs.writeFileString(path.join(stateDir, "hosts"), "", { mode: 0o600 });
+
+  const assigned = (options.hosts ?? [{ id: "smolvm" }]).map((host) => ({
+    ...host,
+    token: mintToken("host", host.id).token,
+  }));
+
+  for (const { id, token } of [...assigned, ...(options.members ?? [])]) {
+    yield* update(stateDir, {
+      action: "approve",
+      id,
+      verifier: verifierOf(token),
+    });
+  }
+
+  for (const id of options.draining ?? []) {
+    yield* update(stateDir, { action: "drain", id });
+  }
+
+  const settings: ServerSettings = {
+    stateDir,
+    recheck: options.recheck ?? quiet,
+    failedRowsLast: options.failedRowsLast ?? defaultFailedRowsLast,
+  };
+
+  const boots = new Map<string, string>();
+  const first = yield* started(settings, 0, options);
+  let current = first;
+
+  const ready = (id: string) =>
+    current.scope.state._tag === "Closed"
+      ? Effect.void
+      : eventually(
+          Effect.option(current.registry.read(id)).pipe(
+            Effect.provide(
+              Logger.layer(options.logger === undefined ? [] : [options.logger])
+            )
+          ),
+          (info) => Option.getOrUndefined(info)?.boot === boots.get(id)
+        );
+
+  const start = Effect.fnUntraced(function* () {
+    current = yield* started(
+      settings,
+      Number(new URL(first.url).port),
+      options
+    );
+
+    for (const id of boots.keys()) {
+      yield* ready(id);
+    }
+
+    return current;
   });
 
-export const running = (options?: Parameters<typeof plane>[0]) =>
-  Effect.gen(function* () {
-    const planned = yield* plane(options);
-    const served = yield* planned.start();
+  const controlPlane =
+    options.socket === undefined
+      ? { url: first.url }
+      : { socket: options.socket };
 
-    yield* Effect.addFinalizer(() => served.crash);
+  const hosts = yield* Effect.forEach(
+    assigned,
+    Effect.fnUntraced(function* ({ id, token, as, options: own }) {
+      const dial = Effect.fnUntraced(function* (fake?: TestHost["fake"]) {
+        const host = yield* startHost(path.join(dir, id), {
+          ...(as === undefined ? {} : { as }),
+          ...options.runtime,
+          ...own,
+          ...(fake === undefined ? {} : { fake }),
+          id,
+          controlPlane,
+          token,
+        });
 
-    return { ...planned, ...served };
-  });
+        boots.set(id, host.operations.boot);
+        yield* ready(id);
+
+        return {
+          ...host,
+          dispose: Effect.andThen(host.dispose, () => {
+            boots.delete(id);
+
+            return Effect.asVoid(ready(id));
+          }),
+        };
+      });
+
+      return { ...(yield* dial()), token, dial };
+    })
+  );
+
+  return {
+    ...first,
+    dir,
+    stateDir,
+    settings,
+    hosts,
+    start,
+  };
+});
+
+type Host = Effect.Success<ReturnType<typeof running>>["hosts"][number];
+
+export const restartedHost = Effect.fnUntraced(function* (host: Host) {
+  yield* host.dispose;
+
+  return { ...host, ...(yield* host.dial(host.fake)) };
+});
 
 export const clientOf = (
   url: string,
@@ -297,7 +328,9 @@ export const clientOf = (
 export const sessionAt = (url: string, id: string) =>
   session({ url, token: callerToken }, id);
 
-export const firstHost = (served: Pick<Plane, "hosts">): TestHost => {
+export const firstHost = (served: {
+  readonly hosts: readonly Host[];
+}): Host => {
   const [host] = served.hosts;
 
   if (host === undefined) {
@@ -354,58 +387,3 @@ export const shippedMachine = Effect.gen(function* () {
 
 export const callsTo = (host: TestHost, operation: string) =>
   host.fake.calls.filter((call) => call.startsWith(`${operation} `));
-
-export const stubInfo = {
-  id: "old",
-  traits: {
-    runtime: "smolvm",
-    platform: "linux",
-  },
-  version,
-  runtimeVersion: "fake",
-  baseSources: { ubuntu: "digest" },
-  boot: "b00t",
-};
-
-export const tlsHost = (respond: RequestListener, port = 0) =>
-  Effect.acquireRelease(
-    Effect.callback<Server>((resume) => {
-      const server = createServer(testTls, respond);
-
-      server.listen({ host: "127.0.0.1", port }, () => {
-        resume(Effect.succeed(server));
-      });
-    }),
-    (server) =>
-      Effect.callback<undefined>((resume) => {
-        server.closeAllConnections();
-        server.close(() => {
-          resume(Effect.undefined);
-        });
-      })
-  ).pipe(
-    Effect.map((server) => {
-      const address = Schema.decodeUnknownSync(
-        Schema.Struct({ port: Schema.Finite })
-      )(server.address(), { onExcessProperty: "ignore" });
-
-      return `https://127.0.0.1:${address.port}`;
-    })
-  );
-
-export const stubHost = (
-  status: number,
-  body: unknown,
-  asked: string[] = [],
-  answer: () => unknown = () => body
-) =>
-  tlsHost((incoming, response) => {
-    asked.push(incoming.url ?? "");
-    response.writeHead(status, { "content-type": "application/json" });
-
-    response.end(
-      JSON.stringify(
-        incoming.url?.endsWith("/host/readHost") === true ? answer() : []
-      )
-    );
-  });

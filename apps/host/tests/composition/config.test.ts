@@ -1,10 +1,14 @@
 import path from "node:path";
 
-import { mintToken } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { scratch, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { Effect } from "effect";
+import {
+  chmod,
+  scratch,
+  symlink,
+  write,
+} from "@gjermundgaraba/clankerbox-sdk/testing/files";
+import { Effect, FileSystem } from "effect";
 import type { Schema } from "effect";
 import { expect } from "vite-plus/test";
 
@@ -16,40 +20,26 @@ const image =
 const macImage =
   "registry.example/macos@sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
-const tls = { cert: "cert.pem", key: "key.pem" };
-
 const config = {
   id: "smolvm",
-  listen: { address: "100.64.0.10", port: 8484, tls, callers: "callers" },
+  controlPlane: { url: "https://plane.test:8484/cluster-a" },
   stateDir: "state",
   bases: { ubuntu: image },
   runtime: { smolvm: { prefix: "/opt/smolvm" } },
 };
-
-const guarded = (dir: string) =>
-  Effect.gen(function* () {
-    const plane = mintToken("host", "cp");
-
-    yield* write(path.join(dir, "callers"), `${plane.line}\n`);
-    yield* write(path.join(dir, "cert.pem"), "a certificate");
-    yield* write(path.join(dir, "key.pem"), "a key");
-
-    return { plane };
-  });
 
 const load = (contents: Schema.Json) =>
   Effect.gen(function* () {
     const file = path.join(yield* scratch, "host.json");
 
     yield* write(file, JSON.stringify(contents));
-    yield* guarded(path.dirname(file));
 
     return { file, loaded: loadConfig(file) };
   });
 
 const mac = {
   id: "tart",
-  listen: { address: "100.64.0.20", port: 8484, tls, callers: "callers" },
+  controlPlane: { socket: "plane.sock" },
   stateDir: "state",
   bases: { macos: macImage },
   runtime: {
@@ -73,7 +63,7 @@ layer(NodeServices.layer)((it) => {
 
         expect(host).toMatchObject({
           id: "smolvm",
-          listen: { address: "100.64.0.10" },
+          controlPlane: config.controlPlane,
           stateDir: path.join(file, "..", "state"),
           bases: new Map([["ubuntu", image]]),
           runtime: { name: "smolvm", settings: { prefix: "/opt/smolvm" } },
@@ -173,21 +163,35 @@ layer(NodeServices.layer)((it) => {
       })
   );
 
-  it.effect("a tart host config names its tart binary", () =>
-    Effect.gen(function* () {
-      const { file, loaded } = yield* load(mac);
+  it.effect(
+    "a Tart host resolves the socket in its private directory before enrollment",
+    () =>
+      Effect.gen(function* () {
+        const { file, loaded } = yield* load({
+          ...mac,
+          controlPlane: { socket: "local/plane.sock" },
+        });
 
-      expect(yield* loaded).toMatchObject({
-        id: "tart",
-        listen: { address: "100.64.0.20" },
-        stateDir: path.join(file, "..", "state"),
-        bases: new Map([["macos", macImage]]),
-        runtime: {
-          name: "tart",
-          settings: { binary: "/opt/tart/2.42.0/tart.app/Contents/MacOS/tart" },
-        },
-      });
-    })
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.realPath(yield* scratch);
+
+        yield* symlink(dir, path.resolve(file, "../local"));
+
+        expect(yield* loaded).toMatchObject({
+          id: "tart",
+          controlPlane: { socket: path.join(dir, "plane.sock") },
+          stateDir: path.join(file, "..", "state"),
+          bases: new Map([["macos", macImage]]),
+          runtime: {
+            name: "tart",
+            settings: {
+              binary: "/opt/tart/2.42.0/tart.app/Contents/MacOS/tart",
+            },
+          },
+        });
+        yield* chmod(dir, 0o755);
+        expect((yield* Effect.flip(loaded)).file).toBe(file);
+      })
   );
 
   it.effect(
@@ -212,68 +216,33 @@ layer(NodeServices.layer)((it) => {
   );
 
   it.effect(
-    "a host can listen on a socket, but a network listener always needs TLS and callers",
+    "the host accepts one control plane address and never prints rejected credentials",
     () =>
       Effect.gen(function* () {
-        const listen = { socket: "host.sock" };
-        const { file, loaded } = yield* load({ ...config, listen });
-
-        expect(yield* loaded).toMatchObject({
-          listen: { socket: path.resolve(file, "../host.sock") },
-        });
-        const address = { address: "127.0.0.1", port: 8484 };
-
-        for (const invalid of [
-          address,
-          { ...address, address: "100.64.0.10" },
-          { ...address, address: "10.0.0.1" },
-          { ...address, address: "::1" },
-          { ...address, tls },
-          { ...address, callers: "callers" },
+        for (const controlPlane of [
+          { url: "http://plane.test" },
+          { url: "https://plane.test:bad-port" },
+          { url: "https://do-not-print@plane.test" },
+          { url: "https://plane.test/?do-not-print" },
+          { url: "https://plane.test/#do-not-print" },
+          { url: "https://plane.test?" },
+          { url: "https://plane.test#" },
+          { ...mac.controlPlane, ...config.controlPlane },
+          { ...config.controlPlane, token: "do-not-print" },
         ]) {
-          const result = yield* load({ ...config, listen: invalid });
-          expect((yield* Effect.flip(result.loaded)).file).toBe(result.file);
+          const { file, loaded } = yield* load({ ...config, controlPlane });
+          const error = yield* Effect.flip(loaded);
+
+          expect(error.file).toBe(file);
+          expect(error.message).not.toContain("do-not-print");
         }
-      })
-  );
-  it.effect(
-    "with callers and tls a host listens on any address, and reads both",
-    () =>
-      Effect.gen(function* () {
-        const { file, loaded } = yield* load({
-          ...config,
-          listen: {
-            address: "37.27.63.112",
-            port: 8484,
-            tls,
-            callers: "callers",
-          },
-        });
-
-        const { plane } = yield* guarded(path.dirname(file));
-        const host = yield* loaded;
-
-        if ("socket" in host.listen) {
-          throw new Error("not HTTPS");
-        }
-
-        expect(host.listen.address).toBe("37.27.63.112");
-        expect(host.listen.callers.map(({ name }) => name)).toStrictEqual([
-          "cp",
-        ]);
-        expect(
-          Buffer.from(host.listen.callers[0]?.hash ?? []).toString("hex")
-        ).toBe(plane.line.split(" ")[1]);
-        expect(host.listen.tls).toStrictEqual({
-          cert: "a certificate",
-          key: "a key",
-        });
       })
   );
 
   it.effect("an unknown key or a bad host ID is Invalid", () =>
     Effect.gen(function* () {
       for (const contents of [
+        { ...config, listen: { socket: "host.sock" } },
         { ...config, labels: [] },
         { ...config, publish: { address: "127.0.0.1" } },
         { ...config, machinePorts: { first: 10_000, last: 19_999 } },

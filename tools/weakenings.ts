@@ -53,6 +53,27 @@ const bits = (bytes: string) =>
   `${bytes}.reduce((a, b) => a + b.toString(2).replaceAll("0", "").length, 0)`;
 
 const weakenings: readonly Weakening[] = [
+  {
+    what: "join with a caller token matching the host verifier",
+    file: "apps/server/src/composition/authority.ts",
+    edits: [
+      [
+        'secretKind(value) !== "host" || current() === undefined',
+        "current() === undefined",
+      ],
+    ],
+    package: "apps/server",
+    test: "tests/composition/authority.test.ts",
+    by: "a caller token cannot join even with its own verifier",
+  },
+  {
+    what: "keep an old connection through revoke and immediate restore",
+    file: "apps/server/src/composition/authority.ts",
+    edits: [[" || known.get(id)?.generation !== binding.generation", ""]],
+    package: "apps/server",
+    test: "tests/composition/authority.test.ts",
+    by: "live host approval checks the right credential",
+  },
   comparing(
     "compares only the first 4 bytes",
     "timingSafeEqual(presented.subarray(0, 4), caller.hash.subarray(0, 4))",
@@ -100,7 +121,7 @@ const weakenings: readonly Weakening[] = [
   ),
   comparing(
     "checks the host prefix, then compares only 4 bytes",
-    'token.startsWith("cbxh_") ? timingSafeEqual(presented.subarray(0, 4), caller.hash.subarray(0, 4)) : timingSafeEqual(presented, caller.hash)',
+    'token.startsWith("cbxj_") ? timingSafeEqual(presented.subarray(0, 4), caller.hash.subarray(0, 4)) : timingSafeEqual(presented, caller.hash)',
     "in any one bit"
   ),
   {
@@ -132,7 +153,7 @@ const weakenings: readonly Weakening[] = [
     edits: [
       [
         hashed,
-        'createHash("sha256").update(token.replace(/^cbxh?_/u, ""), "utf8")',
+        'createHash("sha256").update(token.replace(/^cbxj?_/u, ""), "utf8")',
       ],
     ],
     package: "packages/serving",
@@ -143,7 +164,10 @@ const weakenings: readonly Weakening[] = [
     what: "a token file may hold either hop's token",
     file: setup,
     edits: [
-      ["if (held !== kind) {", 'if (held !== "caller" && held !== "host") {'],
+      [
+        'if (held !== "caller") {',
+        'if (held !== "caller" && held !== "host") {',
+      ],
     ],
     package: "apps/cli",
     test: "tests/config.test.ts",

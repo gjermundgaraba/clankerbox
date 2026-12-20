@@ -138,7 +138,16 @@ export const make = (settings: {
         return yield* hosts.read(host);
       }
 
-      const { members } = hosts;
+      const { members } = yield* hosts.fleet.pipe(
+        Effect.mapError(
+          () =>
+            new Unsent({
+              host,
+              message: "cannot read host membership for snapshot removal",
+            })
+        )
+      );
+
       const after = refused.get(name);
       const start = members.findIndex(({ id }) => id === after) + 1;
 

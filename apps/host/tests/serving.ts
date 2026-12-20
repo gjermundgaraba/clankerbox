@@ -1,6 +1,7 @@
 import { appendFileSync } from "node:fs";
 import path from "node:path";
 
+import { mintToken } from "@clankerbox/serving/callers";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -12,6 +13,7 @@ import {
   Layer,
   Logger,
   Queue,
+  Redacted,
   Schema,
 } from "effect";
 import type { Scope, Duration } from "effect";
@@ -164,25 +166,50 @@ const receive = Effect.fnUntraced(function* (
 });
 
 export interface Served {
-  readonly url: string;
   readonly runtime: string;
   readonly take?: Take;
 }
 
+const credential = Effect.fnUntraced(function* (hosts: string, id: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const file = path.join(hosts, `${id}.token`);
+
+  if (process.env["CLANKERBOX_FAKE_JOIN"] !== "1") {
+    return Redacted.make(yield* fs.readFileString(file));
+  }
+
+  const { token, hash } = mintToken("host", id);
+  yield* fs.writeFileString(file, Redacted.value(token), {
+    flag: "wx",
+    mode: 0o600,
+  });
+  yield* published(
+    path.join(hosts, `${id}.verifier`),
+    Buffer.from(hash).toString("hex")
+  );
+
+  return token;
+});
+
 export const serveHost = <E, R>(
   run: string,
   id: string,
-  start: (socket: string) => Effect.Effect<Served, E, R>
+  start: (
+    controlPlane: { readonly socket: string },
+    token: Redacted.Redacted
+  ) => Effect.Effect<Served, E, R>
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const hosts = path.join(run, "hosts");
-    const url = path.join(hosts, `${id}.url`);
     const pid = path.join(hosts, `${id}.pid`);
 
     yield* Effect.forEach([path.join(run, "evidence"), hosts], mkdir);
 
-    const host = yield* start(path.join(run, `${id}.sock`));
+    const host = yield* start(
+      { socket: path.join(hosts, `${id}.sock`) },
+      yield* credential(hosts, id)
+    );
 
     yield* Effect.addFinalizer(() =>
       fs.remove(pid, { force: true }).pipe(Effect.ignore)
@@ -192,8 +219,7 @@ export const serveHost = <E, R>(
       yield* receive(run, id, host.take);
     }
 
-    yield* Console.log(`ready ${host.runtime} host ${id} at ${host.url}`);
-    yield* published(url, host.url);
+    yield* Console.log(`started ${host.runtime} host ${id}`);
     yield* published(pid, String(process.pid));
 
     return yield* Effect.never;
@@ -273,7 +299,7 @@ const apiOf = (run: string) =>
   });
 
 const boatHost = (run: string, id: string, budget: string | undefined) =>
-  serveHost(run, id, (socket) =>
+  serveHost(run, id, (controlPlane, token) =>
     Effect.gen(function* () {
       if (budget !== undefined) {
         yield* Console.log(
@@ -296,7 +322,8 @@ const boatHost = (run: string, id: string, budget: string | undefined) =>
           Boat.layer({ apiKeyFile: api.keyFile, api: api.url }, config).pipe(
             Layer.provide(fakeBoatSsh(api.url, api.key))
           ),
-          { socket }
+          controlPlane,
+          token
         ).pipe(
           Layer.provide(NodeHttpClient.layerNodeHttp),
           Layer.provide(Logger.layer([Logger.consolePretty({ colors: false })]))
@@ -304,7 +331,6 @@ const boatHost = (run: string, id: string, budget: string | undefined) =>
       );
 
       return {
-        url: socket,
         runtime: "boat",
       };
     })

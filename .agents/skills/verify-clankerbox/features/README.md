@@ -52,6 +52,7 @@ Use the commands above up to the point each check needs. For a fresh run, build
 | Resize and capacity | `cb resize "$id" --cpu 4 --memory-mib 8192 --disk-gib 80`, `cb capacity --json` | A running machine stops, resizes and starts. A stopped one grows in place. A shrink is refused. Stopped machines use no RAM. |
 | RAM budget | `launch.sh smolvm 8192`; make a machine using all 8192 MiB, then another from the same snapshot | Second create: `Capacity`. Check the limit in `capacity --json`. |
 | Placement | `launch.sh smolvm 8192 2`; fill the first host and build a new name from the same base | The next host takes the build. A clone of the first snapshot still needs the first host. |
+| Link loss | On a two-host run, `"$S/fault.sh" "$RUN" disconnect-host smolvm-1`, then `cb hosts --json` and `cb capacity --json`. Repeat after `"$S/fault.sh" "$RUN" reconnect-host smolvm-1`. | Only that host becomes unreachable. After redial both answer again, with the same PIDs. Try it [mid-build](../SKILL.md#faults) too. |
 | Unreachable host | `fault.sh "$RUN" kill-host smolvm-2` on a two-host run | The host stops answering. A machine there reads `unknown`. |
 | Missing base | Give a snapshot recipe the base name `fedora` | `NotOffered`, no builder `create` in `runtime-calls.txt` (boat: no POST to /sandboxes). |
 | Mixed fleet | `launch.sh fixed:1,smolvm:1`, `cb hosts --json` | Both hosts report `up`, their runtimes and platforms. |
@@ -65,6 +66,30 @@ Use the commands above up to the point each check needs. For a fresh run, build
 | Command hold | Repeat the shared terminal run with `--keep-awake` before `--`. Kill and restart the control plane. Try `cb stop "$id" --json`, then send the line and follow. | Stop refuses with `Held` without a viewer. After exit, a fresh stop succeeds once the guest confirms the process ended. |
 | Files | `remote=$(cb exec "$id" -- sh -ec 'echo "$CLANKERBOX_ROOT/report"')`, `printf 'a\0b' > "$RUN/input"`, `cb file upload "$id" "$RUN/input" "$remote"`, then `cb file download "$id" "$remote" "$RUN/output"`. Try `cb file download "$id" "$remote.missing" "$RUN/output"` too. | The missing source fails. `cmp "$RUN/input" "$RUN/output"` still succeeds. |
 | Machine labels | `cb machines --label app=web`, then `--label app=api` | The first list includes the tagged machine. The second omits it. |
+
+## Change the live fleet
+
+Start with `RUN=$("$S/launch.sh" smolvm 8192 2)`. Run Doctor.
+Use the built server CLI with this run's config. It writes the membership
+file, which the running server reads on its next refresh. Repeat each
+`cb hosts --json` until the change appears before moving on.
+
+```sh
+operator() { node apps/server/dist/clankerbox-server.mjs host "$@" --config "$RUN/server.json"; }
+operator drain smolvm-1
+cb hosts --json
+operator reorder smolvm-2 smolvm-1
+cb hosts --json
+operator resume smolvm-1
+cb hosts --json
+```
+
+Expect `draining`, then the reversed order, then both hosts `up` in that
+order. Build `web` and create a machine. Revoke its host with
+`operator revoke smolvm-2`. While it owns work the host stays visible as
+`unreachable`; the other host stays up. Restore the original binding with
+`operator restore smolvm-2 "$(cat "$RUN/hosts/smolvm-2.verifier")"`.
+Wait for `draining` and confirm the same machine still answers.
 
 ## Renewable hold and idle-stop
 

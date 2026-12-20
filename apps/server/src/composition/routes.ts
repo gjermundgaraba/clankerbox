@@ -5,7 +5,8 @@ import * as Action from "@gjermundgaraba/effect-actions/Action";
 import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
 import { Effect, Layer } from "effect";
 
-import { Hosts, listed } from "../hosts.ts";
+import { listHosts } from "../fleet.ts";
+import { Hosts } from "../hosts.ts";
 import { Machines } from "../machines.ts";
 import { readOperation } from "../operation-read.ts";
 import { Snapshots } from "../snapshots.ts";
@@ -52,8 +53,7 @@ const app = Action.implement(
       getOperation: ({ id, holdSeconds }) =>
         readOperation(store, hosts, id, holdSeconds),
       deleteSnapshot: ({ id }) => snapshots.delete(id),
-      listHosts: () =>
-        Effect.map(hosts.reachAll, (reached) => reached.map(listed)),
+      listHosts: () => listHosts(store, hosts),
       getCapacity: () => machines.capacity,
     };
   })

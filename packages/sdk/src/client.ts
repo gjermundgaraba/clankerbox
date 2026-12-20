@@ -38,7 +38,6 @@ import { version, versionHeader } from "./release.ts";
 import { secretKind } from "./resources.ts";
 import type {
   Machine,
-  TokenKind,
   OperationResult,
   MachineOperation,
 } from "./resources.ts";
@@ -65,7 +64,7 @@ export const ConnectionFile = Schema.Union([
 export const readConnection = (
   config: typeof ConnectionFile.Type,
   relative: (file: string) => string,
-  kind: TokenKind
+  kind: "caller"
 ) =>
   "socket" in config
     ? Effect.succeed<Connection>({ socket: relative(config.socket) })
@@ -79,7 +78,7 @@ export class Sockets extends Context.Service<
   (socket: string) => Effect.Effect<HttpClient.HttpClient, Invalid>
 >()("@gjermundgaraba/clankerbox-sdk/Sockets") {}
 
-export const transport = (connection: Connection, kind: TokenKind) =>
+export const transport = (connection: Connection, kind: "caller") =>
   Effect.gen(function* () {
     const versioned = HttpClientRequest.setHeader(versionHeader, version);
 
@@ -113,7 +112,7 @@ export const transport = (connection: Connection, kind: TokenKind) =>
 
     if (
       !Redacted.isRedacted(token) ||
-      secretKind(Redacted.value(token)) !== kind
+      secretKind(Redacted.value(token)) !== "caller"
     ) {
       return yield* new Invalid({
         message: `HTTPS requires a ${kind} token from clankerbox-server token add`,

@@ -30,7 +30,7 @@ unset IFS
 run=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/verify-clankerbox.XXXXXX")" && pwd)
 evidence=$run/evidence
 unset starting
-cleanup=$(cd "$(dirname "$0")" && pwd)/cleanup.sh
+scripts=$(cd "$(dirname "$0")" && pwd)
 
 failed() {
   status=$?
@@ -39,7 +39,7 @@ failed() {
   if [ -n "${starting:-}" ]; then
     stop "$starting"
   fi
-  "$cleanup" "$run" >&2 || echo "launch: check $run; evidence in $evidence" >&2
+  "$scripts/cleanup.sh" "$run" >&2 || echo "launch: check $run; evidence in $evidence" >&2
   exit "$status"
 }
 
@@ -47,7 +47,9 @@ trap failed EXIT
 trap 'exit 130' INT
 trap 'exit 129' HUP
 trap 'exit 143' TERM
-mkdir "$evidence" "$run/hosts"
+mkdir -m 700 "$evidence" "$run/hosts" "$run/server-state"
+(umask 077; set -C; : > "$run/server-state/hosts")
+echo '{"stateDir":"server-state","listen":{"socket":"server.sock"}}' >"$run/server.json"
 echo "${fleet%%:*}" >"$run/runtime"
 echo "$budget" >"$run/budget"
 
@@ -61,7 +63,10 @@ sources >"$evidence/sources"
 cd "$repo"
 vp run guest >"$evidence/build.log" 2>&1 || fail "the guest build failed" "$evidence/build.log"
 vp run @gjermundgaraba/clankerbox#build >>"$evidence/build.log" 2>&1 || fail "the build failed" "$evidence/build.log"
+vp run @gjermundgaraba/clankerbox-server#build >>"$evidence/build.log" 2>&1 || fail "the server build failed" "$evidence/build.log"
 
+start_server
+expected=
 IFS=,
 for entry in $fleet; do
   unset IFS
@@ -74,12 +79,32 @@ for entry in $fleet; do
     started=$((started + 1))
     number=1
     while [ -e "$run/hosts/$runtime-$number.runtime" ]; do number=$((number + 1)); done
-    echo "$runtime" >"$run/hosts/$runtime-$number.runtime"
-    start_host "$runtime-$number"
+    id=$runtime-$number
+    echo "$runtime" >"$run/hosts/$id.runtime"
+    start_gate "$id"
+    CLANKERBOX_FAKE_JOIN=1 start_host "$id"
+    "$node" apps/server/dist/clankerbox-server.mjs host approve "$id" \
+      "$(cat "$run/hosts/$id.verifier")" --config "$run/server.json" >>"$evidence/transcript.txt"
+    expected="${expected:+$expected,}$id"
   done
 done
 
-start_server
+tries=0
+while :; do
+  listing=$("$scripts/cb.sh" "$run" hosts --json)
+  if printf '%s' "$listing" | "$node" -e '
+    const { hosts } = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+    if (hosts.map(host => host.id).join(",") !== process.argv[1] ||
+        hosts.some(host => host.state !== "up")) process.exitCode = 1
+  ' "$expected"; then
+    break
+  fi
+  tries=$((tries + 1))
+  if [ "$tries" -ge 30 ]; then
+    fail "not all hosts came up" "$evidence/transcript.txt"
+  fi
+  sleep 0.5
+done
 echo "control plane at $(cat "$run/server.ready")" >&2
 echo "$run"
 trap - EXIT INT HUP TERM

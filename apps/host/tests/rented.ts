@@ -2,8 +2,9 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { Deferred, Effect, Layer } from "effect";
 import { HttpClient } from "effect/http";
 
+import { unbound } from "./composition/member.ts";
 import { fakeBoat, image } from "./fake-boat.ts";
-import { startHostOver } from "./support.ts";
+import { hostConfig } from "./support.ts";
 
 export const startBoatHost = (dir: string) =>
   Effect.gen(function* () {
@@ -27,14 +28,13 @@ export const startBoatHost = (dir: string) =>
       )
     ).pipe(Layer.provide(NodeHttpClient.layerNodeHttp));
 
-    const host = yield* startHostOver(dir, fake.layer, {
-      id: "boat",
-      bases: new Map([["ubuntu", image]]),
-      http,
-    });
+    const host = yield* unbound(
+      hostConfig(dir, "boat", new Map([["ubuntu", image]])),
+      fake.layer.pipe(Layer.provide(http))
+    );
 
     return {
-      url: host.url,
+      ...host,
       fake,
       resumed: Deferred.await(resumed),
       settle: Deferred.succeed(release, undefined),

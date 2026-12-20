@@ -24,13 +24,12 @@ import {
 } from "effect";
 import { expect } from "vite-plus/test";
 
-import { hostLayer } from "../../src/composition/host.ts";
-import { Operations } from "../../src/operations.ts";
+import { Operations, layer as operationsLayer } from "../../src/operations.ts";
 import * as Smolvm from "../../src/platform/smolvm/smolvm.ts";
 import { Runtime, stateIn } from "../../src/runtime.ts";
 import type { Target } from "../../src/runtime.ts";
 import { initialSizes, grownSizes } from "../sizes.ts";
-import { hostConfig, loopbackServer } from "../support.ts";
+import { hostConfig } from "../support.ts";
 import { liveMode } from "./mode.ts";
 
 const prefix = process.env["SMOLVM_PREFIX"] ?? "";
@@ -71,7 +70,8 @@ const onHost = Effect.gen(function* () {
   };
 
   const context = yield* Layer.build(
-    hostLayer(config, Smolvm.layer({ prefix }, config), loopbackServer()).pipe(
+    operationsLayer(config).pipe(
+      Layer.provideMerge(Smolvm.layer({ prefix }, config)),
       Layer.provide(NodeHttpClient.layerNodeHttp),
       Layer.provide(NodeServices.layer)
     )

@@ -1,14 +1,14 @@
-import { cpSync, rmSync } from "node:fs";
+import { cpSync, rmSync, unlinkSync } from "node:fs";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
-import { Duration, Effect, Option } from "effect";
+import { Semaphore, Duration, Effect, Option } from "effect";
 import { HttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { expect } from "vite-plus/test";
 
+import { update } from "../src/composition/membership.ts";
 import * as Hosts from "../src/hosts.ts";
 import * as Machines from "../src/machines.ts";
 import { open } from "../src/platform/sqlite.ts";
@@ -19,7 +19,6 @@ import {
   clientOf,
   eventually,
   firstHost,
-  plane,
   request,
   running,
   seed,
@@ -43,7 +42,7 @@ const onFixed = (options: { recheck?: Duration.Duration } = {}) =>
 
 const onPlane = () =>
   Effect.gen(function* () {
-    const planned = yield* plane({
+    const planned = yield* running({
       hosts: [fixed],
       recheck: Duration.millis(100),
     });
@@ -52,6 +51,32 @@ const onPlane = () =>
   });
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
+  it.effect(
+    "hosts and capacity keep revoked hosts visible only while work still references them",
+    () =>
+      Effect.gen(function* () {
+        const { url, stateDir } = yield* running({
+          hosts: [{ id: "owner" }, { id: "unused" }],
+        });
+
+        const client = yield* clientOf(url);
+        yield* seed(client);
+        yield* update(stateDir, { id: "owner", action: "revoke" });
+        yield* update(stateDir, { id: "unused", action: "revoke" });
+
+        const hosts = yield* eventually(
+          client.listHosts(),
+          (rows) => rows.length === 1 && rows[0]?.state === "unreachable"
+        );
+
+        expect(hosts).toMatchObject([{ id: "owner", state: "unreachable" }]);
+        expect(yield* client.getCapacity()).toMatchObject({
+          usage: [],
+          unreported: [{ host: "owner", state: "unreachable" }],
+        });
+      })
+  );
+
   it.effect(
     "a make that lands after its row rested undone is swept, and the next machine is kept",
     () =>
@@ -116,8 +141,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const planned = yield* onPlane();
-        const first = yield* planned.start();
-        const client = yield* clientOf(first.url);
+        const client = yield* clientOf(planned.url);
         yield* seed(client);
 
         const {
@@ -126,11 +150,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* client.stopMachine({ id: dev });
 
-        yield* eventually(first.store.machines, (rows) => rows.length === 1);
+        yield* eventually(planned.store.machines, (rows) => rows.length === 1);
         planned.host.fake.calls.length = 0;
-        yield* first.crash;
+        yield* planned.crash;
 
-        rmSync(planned.stateDir, { recursive: true, force: true });
+        unlinkSync(`${planned.stateDir}/server.db`);
+        unlinkSync(`${planned.stateDir}/server.db.key`);
 
         const second = yield* planned.start();
         const other = yield* clientOf(second.url);
@@ -160,9 +185,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const planned = yield* onPlane();
         const aside = `${planned.dir}/first-store`;
-        const first = yield* planned.start();
 
-        const original = yield* clientOf(first.url);
+        const original = yield* clientOf(planned.url);
         yield* seed(original);
         planned.host.fake.calls.length = 0;
 
@@ -170,10 +194,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           machine: { id: dev },
         } = yield* original.createMachine(request);
 
-        yield* first.crash;
+        yield* planned.crash;
 
         cpSync(planned.stateDir, aside, { recursive: true });
-        rmSync(planned.stateDir, { recursive: true, force: true });
+        unlinkSync(`${planned.stateDir}/server.db`);
+        unlinkSync(`${planned.stateDir}/server.db.key`);
 
         const other = yield* planned.start();
         const otherClient = yield* clientOf(other.url);
@@ -213,9 +238,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
       Effect.gen(function* () {
         const planned = yield* onPlane();
         const backup = `${planned.dir}/backup`;
-        const first = yield* planned.start();
 
-        const original = yield* clientOf(first.url);
+        const original = yield* clientOf(planned.url);
         yield* seed(original);
         planned.host.fake.calls.length = 0;
 
@@ -223,7 +247,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           machine: { id: old },
         } = yield* original.createMachine(request);
 
-        yield* first.crash;
+        yield* planned.crash;
 
         cpSync(planned.stateDir, backup, { recursive: true });
 
@@ -288,9 +312,18 @@ layer(NodeServices.layer)((it) => {
           })
         );
 
-        const hosts = yield* Hosts.make([
-          { id: "old", url: "https://old", token: hostToken, draining: false },
-        ]).pipe(Effect.provideService(HttpClient.HttpClient, http));
+        const permits = {
+          wait: yield* Semaphore.make(1),
+          change: yield* Semaphore.make(1),
+        };
+
+        const hosts = Hosts.make(
+          Effect.succeed({
+            members: [{ id: "old", draining: false, eligible: () => true }],
+            revoked: [],
+          }),
+          () => ({ ...permits, client: http, valid: () => true })
+        );
 
         yield* Machines.make({
           recheck: Duration.seconds(30),

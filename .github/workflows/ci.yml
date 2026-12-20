@@ -85,11 +85,15 @@ jobs:
             "$bin" --help | grep -qF -- "--config"
             if "$bin" >/dev/null 2>&1; then exit 1; fi
           done
+          "$RUNNER_TEMP/server-prefix/bin/clankerbox-server" token add check --callers "$RUNNER_TEMP/check.callers" >/dev/null
       - name: Run the installed Linux guest and Clankermux
         run: bash apps/guest/test.sh "$RUNNER_TEMP/host-prefix/lib/node_modules/$(jq -r .name apps/host/package.json)"
       - name: Stop the installed host with an exec running
         working-directory: apps/host
-        run: CLANKERBOX_HOST_PROGRAM="$RUNNER_TEMP/host-prefix/bin/clankerbox-host" vp test run tests/program.test.ts
+        run: |
+          CLANKERBOX_HOST_PROGRAM="$RUNNER_TEMP/host-prefix/bin/clankerbox-host" \
+            CLANKERBOX_SERVER_PROGRAM="$RUNNER_TEMP/server-prefix/bin/clankerbox-server" \
+            vp test run tests/program.test.ts
 
   guests:
     runs-on: macos-15

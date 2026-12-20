@@ -1,18 +1,16 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { readToken } from "@gjermundgaraba/clankerbox-sdk";
 import { http } from "@gjermundgaraba/clankerbox-sdk/node";
 import { mkdir, write } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Console, Duration, Effect, FileSystem, Layer, Logger } from "effect";
 
+import { loadConfig } from "../src/composition/config.ts";
 import { serverLayer } from "../src/composition/server.ts";
-import { defaultFailedRowsLast } from "../src/settings.ts";
 
-const usage =
-  "usage: serve.ts <run-dir>, with hosts in <run-dir>/hosts, each draining while <run-dir>/hosts/<id>.draining exists";
+const usage = "usage: serve.ts <run-dir> with <run-dir>/server.json";
 
 const [runArg] = process.argv.slice(2);
 
@@ -33,30 +31,6 @@ touch "${run}/setup-began"
 while [ ! -e "${run}/setup-go" ]; do sleep 0.05; done
 echo slow-recipe >"${run}/recipe-ran"
 `;
-
-const memberOf = (run: string) => (file: string) =>
-  Effect.gen(function* () {
-    const id = path.basename(file, ".url");
-    const target = readFileSync(path.join(run, "hosts", file), "utf8").trim();
-
-    const connection = path.isAbsolute(target)
-      ? { socket: target }
-      : {
-          url: target,
-          token: yield* readToken(
-            path.join(run, "hosts", `${id}.token`),
-            "host"
-          ),
-        };
-
-    return {
-      id,
-      ...connection,
-      get draining() {
-        return existsSync(path.join(run, "hosts", `${id}.draining`));
-      },
-    };
-  });
 
 const clientFiles = (run: string, url: string) =>
   Effect.gen(function* () {
@@ -92,22 +66,21 @@ const serve = Effect.gen(function* () {
   const run = yield* Effect.try(parsed);
   const urlFile = path.join(run, "server.url");
 
-  const url = path.join(run, "server.sock");
+  const config = yield* loadConfig(path.join(run, "server.json"));
 
-  const hosts = yield* Effect.forEach(
-    readdirSync(path.join(run, "hosts")).filter((file) =>
-      file.endsWith(".url")
-    ),
-    memberOf(run)
-  );
+  if (!("socket" in config.listen)) {
+    return yield* Effect.die("the fake fleet needs a private socket");
+  }
+
+  const url = config.listen.socket;
 
   const settings = {
-    stateDir: path.join(run, "server-state"),
-    hosts,
+    ...config,
     recheck: Duration.seconds(2),
     idleStopSeconds:
-      process.env["CLANKERBOX_FAKE_SHORT_IDLE"] === "1" ? 15 : undefined,
-    failedRowsLast: defaultFailedRowsLast,
+      process.env["CLANKERBOX_FAKE_SHORT_IDLE"] === "1"
+        ? 15
+        : config.idleStopSeconds,
   };
 
   return yield* Layer.launch(
@@ -124,7 +97,7 @@ const serve = Effect.gen(function* () {
         );
       })
     ).pipe(
-      Layer.provideMerge(serverLayer(settings, { socket: url })),
+      Layer.provideMerge(serverLayer(settings, config.listen)),
       Layer.provide(http),
       Layer.provide(Logger.layer([Logger.consolePretty({ colors: false })]))
     )

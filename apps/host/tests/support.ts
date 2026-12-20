@@ -1,16 +1,13 @@
 import { once } from "node:events";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { connect as connectTls } from "node:tls";
 
-import type { Listener } from "@clankerbox/serving";
-import { hashToken } from "@clankerbox/serving/callers";
-import type { Caller } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   read as readFile,
   scratch,
 } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { testTls, hostToken } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
 import {
   Context,
   Duration,
@@ -19,11 +16,11 @@ import {
   Layer,
   Logger,
   Option,
-  Redacted,
   Schedule,
   Scope,
 } from "effect";
-import { HttpClient, HttpServer } from "effect/http";
+import type { Redacted } from "effect";
+import { HttpClient } from "effect/http";
 import { expect } from "vite-plus/test";
 
 import { hostLayer } from "../src/composition/host.ts";
@@ -56,28 +53,21 @@ export const hostConfig = (
   bases: ReadonlyMap<string, string> = new Map([["ubuntu", image]])
 ): HostSettings => ({ id, stateDir, bases });
 
-export const loopbackServer = (
-  port = 0,
-  callers: readonly Caller[] = [
-    { name: "cp", hash: hashToken(Redacted.value(hostToken)) },
-  ]
-) => ({ address: "127.0.0.1", port, tls: testTls, callers });
-
 export interface HostOptions {
   readonly id?: string;
-  readonly port?: number;
+  readonly controlPlane?:
+    | { readonly url: string }
+    | { readonly socket: string };
+  readonly token?: Redacted.Redacted;
   readonly bases?: ReadonlyMap<string, string>;
   readonly logger?: Logger.Logger<unknown, unknown>;
   readonly http?: Layer.Layer<HttpClient.HttpClient>;
-  readonly callers?: readonly Caller[];
-  readonly listen?: Listener;
 }
 
 export interface ServedHost {
   readonly id: string;
   readonly dir: string;
   readonly stateDir: string;
-  readonly url: string;
   readonly operations: OperationsInterface;
   readonly dispose: Effect.Effect<void>;
 }
@@ -103,23 +93,29 @@ export const startHostOver = <E>(
   options?: HostOptions
 ) =>
   Effect.gen(function* () {
-    const id = options?.id ?? "smolvm";
+    if (!options?.controlPlane || !options.token) {
+      return yield* Effect.die(
+        "an outbound host needs a control plane and a token"
+      );
+    }
+
+    const id = options.id ?? "smolvm";
     const stateDir = path.join(dir, "state");
     const scope = yield* Scope.make();
 
     yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
 
-    const settings = hostConfig(stateDir, id, options?.bases);
+    yield* Effect.promise(
+      async () => await mkdir(stateDir, { recursive: true, mode: 0o700 })
+    );
+
+    const settings = hostConfig(stateDir, id, options.bases);
 
     const context = yield* Layer.buildWithScope(
-      hostLayer(
-        settings,
-        runtime,
-        options?.listen ?? loopbackServer(options?.port, options?.callers)
-      ).pipe(
-        Layer.provide(options?.http ?? noHttp),
+      hostLayer(settings, runtime, options.controlPlane, options.token).pipe(
+        Layer.provide(options.http ?? noHttp),
         Layer.provideMerge(
-          Logger.layer(options?.logger === undefined ? [] : [options.logger])
+          Logger.layer(options.logger === undefined ? [] : [options.logger])
         ),
         Layer.provide(NodeServices.layer)
       ),
@@ -130,12 +126,6 @@ export const startHostOver = <E>(
       id,
       dir,
       stateDir,
-      url:
-        options?.listen && "socket" in options.listen
-          ? options.listen.socket
-          : HttpServer.formatAddress(
-              Context.get(context, HttpServer.HttpServer).address
-            ).replace("http:", "https:"),
       operations: Context.get(context, Operations),
       dispose: Scope.close(scope, Exit.void),
     };

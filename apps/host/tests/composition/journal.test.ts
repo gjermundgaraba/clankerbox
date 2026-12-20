@@ -1,10 +1,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
-import { version, versionHeader } from "@gjermundgaraba/clankerbox-sdk";
 import { Effect, Logger } from "effect";
 import { expect } from "vite-plus/test";
 
-import { testHost as serve } from "../support.ts";
+import { send, serve } from "./member.ts";
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect("a request for no route is the caller's, and logs no error", () =>
@@ -17,26 +16,21 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         }
       });
 
-      const { url } = yield* serve({ logger });
+      const { server } = yield* serve({ logger });
 
-      const statuses = yield* Effect.promise(
-        async () =>
-          await Promise.all(
-            [
-              { path: "/members/smolvm/host/noSuchAction", method: "POST" },
-              { path: "/members/smolvm/host/readHost", method: "GET" },
-            ].map(async ({ path, method }) => {
-              const response = await fetch(`${url}${path}`, {
-                method,
-                headers: { [versionHeader]: version },
-              });
-
-              return response.status;
-            })
-          )
+      const missing = yield* send(
+        server,
+        "POST",
+        "/members/smolvm/host/noSuchAction"
       );
 
-      expect(statuses).toStrictEqual([404, 404]);
+      const wrongMethod = yield* send(
+        server,
+        "GET",
+        "/members/smolvm/host/readHost"
+      );
+
+      expect([missing.status, wrongMethod.status]).toStrictEqual([404, 404]);
       expect(errors).toStrictEqual([]);
     })
   );

@@ -2,7 +2,7 @@
 set -eu
 . "$(dirname "$0")/common.sh"
 use_run "$@"
-action=${2:?usage: fault.sh <run-dir> kill-server|start-server|kill-host <id>|stop-host <id>|start-host <id>|freeze-host <id>|thaw-host <id>|drift <id> <machine>|land-late <id>|release-late <id>|quota <id> on|off|drop-answer <id> make|delete|setup-go}
+action=${2:?usage: fault.sh <run-dir> kill-server|start-server|kill-host <id>|stop-host <id>|start-host <id>|disconnect-host <id>|reconnect-host <id>|freeze-host <id>|thaw-host <id>|drift <id> <machine>|land-late <id>|release-late <id>|quota <id> on|off|drop-answer <id> make|delete|setup-go}
 
 ask() {
   host=$1
@@ -59,6 +59,16 @@ case $action in
   start-host)
     start_host "${3:?host id}"
     echo "host $3 back" >>"$evidence/transcript.txt"
+    ;;
+  disconnect-host)
+    pid=$(serving "$run/hosts/${3:?host id}.gate.pid")
+    stop "$pid"
+    rm -f "$run/hosts/$3.sock" "$run/hosts/$3.gate.pid"
+    echo "host $3 disconnected" >>"$evidence/transcript.txt"
+    ;;
+  reconnect-host)
+    start_gate "${3:?host id}"
+    echo "host $3 proxy back" >>"$evidence/transcript.txt"
     ;;
   freeze-host)
     kill -STOP "$(host_pid "${3:?host id}")"

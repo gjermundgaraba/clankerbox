@@ -299,17 +299,12 @@ export type Host = typeof Host.Type;
 const callerNameRule =
   "letters, digits, '.', '_' or '-', at most 64, not starting with '.', '_' or '-'";
 
-/**
- * The prefix a minted token starts with, by the hop it is for: `caller` for a control plane's
- * callers, `host` for the control plane calling a host. It lets a person or a secret scanner tell a
- * token from the SHA-256 it is kept as, and one hop's token from the other's. The prefix is part
- * of the token, and of what is hashed.
- */
-export const tokenPrefix = { caller: "cbx_", host: "cbxh_" } as const;
+/** Hash the entire token, including its prefix. */
+export const tokenPrefix = { caller: "cbx_", host: "cbxj_" } as const;
 
 export type TokenKind = keyof typeof tokenPrefix;
 
-const mintedToken = /^(?<prefix>cbxh?_)[0-9a-f]{64}$/u;
+const mintedToken = /^(?<prefix>cbxj?_)[0-9a-f]{64}$/u;
 
 /** What `text` is by its form: a token of either hop, a SHA-256 in hex, or none of these. */
 export const secretKind = (text: string): TokenKind | "hash" | undefined => {
@@ -331,7 +326,7 @@ export const callerNameRefusal = (name: string): string | undefined => {
 
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(name)
     ? undefined
-    : `the name ${name} isn't ${callerNameRule}`;
+    : `the caller name isn't ${callerNameRule}`;
 };
 
 /** A resource a host counts, named by its runtime, such as `cpu`, `memoryMiB` or `runningVms`. */

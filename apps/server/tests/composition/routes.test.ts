@@ -1,4 +1,4 @@
-import { mintToken, readCallers } from "@clankerbox/serving/callers";
+import { mintToken } from "@clankerbox/serving/callers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import {
@@ -23,7 +23,6 @@ import { doubled } from "../resources.ts";
 import {
   clientOf,
   eventually,
-  plane,
   running,
   seed,
   request as spec,
@@ -148,48 +147,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           bases: [],
         });
         expect(down?.problem).toContain("three");
-      })
-  );
-
-  it.effect(
-    "the control plane sends each host its own token: a host that takes it is up and runs a create, one given another host's token is unreachable and says why",
-    () =>
-      Effect.gen(function* () {
-        const linux = mintToken("host", "cp");
-        const mac = mintToken("host", "cp");
-
-        const served = yield* running({
-          hosts: [
-            {
-              id: "linux",
-              options: {
-                callers: yield* readCallers(yield* callersFile(linux.line)),
-              },
-              token: linux.token,
-            },
-            {
-              id: "mac",
-              options: {
-                callers: yield* readCallers(yield* callersFile(mac.line)),
-              },
-              token: linux.token,
-            },
-          ],
-        });
-
-        const client = yield* clientOf(served.url);
-        const [up, refused] = yield* client.listHosts();
-
-        expect(up).toMatchObject({ id: "linux", state: "up" });
-        expect(refused).toMatchObject({ id: "mac", state: "unreachable" });
-        expect(refused?.problem).toContain(
-          "host mac refused the control plane's token"
-        );
-
-        yield* seed(client);
-        const { machine: made } = yield* client.createMachine(spec);
-        expect(made.state).toBe("running");
-        expect(served.hosts[0]!.fake.machines.has(made.id)).toBe(true);
       })
   );
 
@@ -443,8 +400,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const laptop = mintToken("caller", "laptop");
         const kept = mintToken("caller", "other");
         const callers = yield* callersFile(laptop.line, kept.line);
-        const plan = yield* plane({ callers });
-        const first = yield* plan.start();
+        const first = yield* running({ callers });
         yield* write(callers, kept.line);
         expect(
           yield* (yield* clientOf(first.url, {
@@ -452,8 +408,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           })).listMachines()
         ).toStrictEqual([]);
         yield* first.crash;
-        const second = yield* plan.start();
-        yield* Effect.addFinalizer(() => second.crash);
+        const second = yield* first.start();
 
         const refused = yield* Effect.flip(
           (yield* clientOf(second.url, { token: laptop.token })).listMachines()

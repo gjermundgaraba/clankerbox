@@ -30,6 +30,34 @@ export {
 
 export type { Terminal } from "./terminal.ts";
 
+/** Resolve an existing private directory owned by this user under trusted parents. */
+export const privateDirectory = (directory: string) => {
+  const owner = process.geteuid?.();
+  const parent = realpathSync.native(directory);
+  let dir = "/";
+
+  for (const segment of parent.split("/")) {
+    dir = path.join(dir, segment);
+    const stat = lstatSync(dir);
+
+    const trusted =
+      (stat.uid === 0 || stat.uid === owner) &&
+      ((stat.mode & 0o022) === 0 || (stat.mode & 0o1000) !== 0);
+
+    if (!stat.isDirectory() || !trusted) {
+      throw new Error(`untrusted directory: ${dir}`);
+    }
+
+    if (dir === parent && (stat.uid !== owner || (stat.mode & 0o077) !== 0)) {
+      throw new Error(
+        `requires a private directory owned by this account (mode 0700): ${dir}`
+      );
+    }
+  }
+
+  return parent;
+};
+
 /** Require a private directory and a filesystem path that fits both Darwin and Linux Unix sockets. */
 export const checkSocket = (socket: string) =>
   Effect.try({
@@ -43,37 +71,11 @@ export const checkSocket = (socket: string) =>
       }
 
       const owner = process.geteuid?.();
-      const parent = realpathSync.native(path.dirname(socket));
+      const parent = privateDirectory(path.dirname(socket));
       const resolved = path.join(parent, path.basename(socket));
 
       if (Buffer.byteLength(resolved) > 103) {
         throw new Error("expected a filesystem path of at most 103 bytes");
-      }
-
-      let dir = "/";
-
-      for (const segment of parent.split("/")) {
-        dir = path.join(dir, segment);
-        const stat = lstatSync(dir);
-
-        const trusted =
-          (stat.uid === 0 || stat.uid === owner) &&
-          ((stat.mode & 0o022) === 0 || (stat.mode & 0o1000) !== 0);
-
-        if (!stat.isDirectory() || !trusted) {
-          throw new Error(`untrusted socket directory: ${dir}`);
-        }
-
-        if (
-          dir === parent &&
-          (stat.uid !== owner || (stat.mode & 0o077) !== 0)
-        ) {
-          throw new Error(
-            `requires a private directory owned by this account (mode 0700): ${
-              dir
-            }`
-          );
-        }
       }
 
       const existing = lstatSync(resolved, { throwIfNoEntry: false });
@@ -150,3 +152,5 @@ export const session = Effect.fn("Client.session")(function* (
     }
   );
 });
+
+export { elapsedSinceNow } from "./holds.ts";

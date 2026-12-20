@@ -34,7 +34,6 @@ import {
   seed,
   sessionAt,
   restartedHost,
-  tlsHost,
   withClient,
   web,
 } from "./support.ts";
@@ -2088,7 +2087,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "a delete on a host that stays down asks it once a recheck, and acts once it answers",
+    "a delete waits for its offline host and removes the VM once it reconnects",
     () =>
       Effect.gen(function* () {
         const { asking, client, fake, host, rows } = yield* served({
@@ -2101,29 +2100,14 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* host.dispose;
 
-        const answered = yield* Effect.scoped(
-          Effect.gen(function* () {
-            let count = 0;
-
-            yield* tlsHost(
-              (_request, response) => {
-                count += 1;
-                response.writeHead(503).end();
-              },
-              Number(new URL(host.url).port)
-            );
-            yield* asking.deleteMachine({ id: dev });
-            yield* Effect.sleep(Duration.millis(500));
-
-            return count;
-          })
-        );
+        expect(yield* asking.deleteMachine({ id: dev })).toMatchObject({
+          status: "pending",
+        });
+        expect(fake.machines.has(dev)).toBe(true);
 
         yield* restartedHost(host);
         yield* eventually(rows, (left) => left.length === 0);
 
-        expect(answered).toBeGreaterThan(0);
-        expect(answered).toBeLessThan(20);
         expect(fake.machines.size).toBe(0);
       })
   );
@@ -2800,7 +2784,6 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
         yield* crash;
         const second = yield* start();
-        yield* Effect.addFinalizer(() => second.crash);
         const back = yield* clientOf(second.url);
         const { holdId } = yield* back.holdMachine({ id });
 

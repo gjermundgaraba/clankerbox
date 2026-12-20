@@ -8,14 +8,15 @@ node=$(command -v node)
 
 sockets=$(sudo mktemp -d /run/cbx.XXXXXXXX)
 state=$(sudo mktemp -d /srv/cbx.XXXXXXXX)
+plane=$(sudo mktemp -d /srv/cbx.XXXXXXXX)
+sudo install -m 600 /dev/null "$plane/hosts"
 mkdir -p "$dir/home/.config/clankerbox"
 cat > "$dir/host.json" <<JSON
-{ "id": "smolvm-1", "listen": { "socket":"$sockets/host" }, "stateDir": "$state",
+{ "id": "smolvm-1", "controlPlane": { "socket":"$sockets/server" }, "stateDir": "$state",
   "bases": { "ubuntu": "$image" }, "runtime": { "smolvm": { "prefix": "$prefix" } } }
 JSON
 cat > "$dir/server.json" <<JSON
-{ "listen": { "socket":"$sockets/server" }, "stateDir": "state",
-  "hosts": [{ "id": "smolvm-1", "socket":"$sockets/host" }] }
+{ "listen": { "socket":"$sockets/server" }, "stateDir": "$plane" }
 JSON
 echo "{\"socket\":\"$sockets/server\"}" > "$dir/home/.config/clankerbox/config.json"
 
@@ -37,13 +38,22 @@ finish() {
 }
 
 start_host() {
-  sudo "$node" apps/host/dist/clankerbox-host.mjs --config "$dir/host.json" >> "$dir/host.log" 2>&1 &
+  sudo "$node" apps/host/dist/clankerbox-host.mjs "$@" --config "$dir/host.json" >> "$dir/host.log" 2>&1 &
   host=$!
 }
 
-start_host
 start_server
+: > "$dir/host.log"
+start_host join
 trap finish EXIT
+
+for _ in $(seq 60); do
+  verifier=$(sed -nE 's/^clankerbox-server host approve smolvm-1 ([0-9a-f]{64}) --config server[.]json$/\1/p' "$dir/host.log")
+  [[ -n "$verifier" ]] && break
+  sleep 1
+done
+[[ "$verifier" =~ ^[0-9a-f]{64}$ ]]
+sudo "$node" apps/server/dist/clankerbox-server.mjs host approve smolvm-1 "$verifier" --config "$dir/server.json"
 
 cb() { sudo env HOME="$dir/home" XDG_CONFIG_HOME="$dir/home/.config" "$node" apps/cli/dist/clankerbox.mjs "$@"; }
 
@@ -56,14 +66,12 @@ wait_until_host_listed_up() {
 }
 wait_until_host_listed_up
 
-for socket in "$sockets/server" "$sockets/host"; do
-  "$node" --input-type=module - "$socket" <<'JS'
+"$node" --input-type=module - "$sockets/server" <<'JS'
 import {connect} from "node:net";
 connect(process.argv[2]).on("connect", () => process.exit(1)).on("error", error => {
   if (error.code !== "EACCES") throw error;
 });
 JS
-done
 cat > "$dir/web.yaml" <<'YAML'
 source: {type: base, platform: linux, name: ubuntu}
 cpu: 3

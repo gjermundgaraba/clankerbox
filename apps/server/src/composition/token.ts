@@ -4,15 +4,13 @@ import {
   describeFileError,
   Invalid,
 } from "@gjermundgaraba/clankerbox-sdk";
-import type { TokenKind } from "@gjermundgaraba/clankerbox-sdk";
 import { Console, Effect, FileSystem, Redacted } from "effect";
 import type { PlatformError } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 
 export const addCaller = (
   callers: string,
-  name: string,
-  kind: TokenKind
+  name: string
 ): Effect.Effect<Redacted.Redacted, Invalid, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -42,7 +40,7 @@ export const addCaller = (
       });
     }
 
-    const { token, line } = mintToken(kind, name);
+    const { token, line } = mintToken("caller", name);
     const separator = text === "" || text.endsWith("\n") ? "" : "\n";
 
     yield* fs
@@ -66,23 +64,18 @@ const add = Command.make(
     name: Argument.String("name").pipe(
       Argument.withDescription("A unique name for the caller.")
     ),
-    kind: Flag.Literals("kind", ["caller", "host"]).pipe(
-      Flag.withDescription(
-        "Use caller for a client of the control plane, host for the control plane calling a host."
-      )
-    ),
     callers: Flag.String("callers").pipe(
       Flag.withDescription(
         "Append the token hash to this callers file, creating it if absent."
       )
     ),
   },
-  ({ name, kind, callers }) =>
+  ({ name, callers }) =>
     Effect.gen(function* () {
-      const secret = yield* addCaller(callers, name, kind);
+      const secret = yield* addCaller(callers, name);
       yield* Console.log(Redacted.value(secret));
       yield* Console.error(
-        `Added ${name} to ${callers}. Save the token in a private file. Restart the ${kind === "caller" ? "control plane" : "host"} to apply the change.`
+        `Added ${name} to ${callers}. Save the token in a private file. Restart the control plane to apply the change.`
       );
     }).pipe(Effect.catch((error) => Effect.die(error.message)))
 ).pipe(
@@ -92,6 +85,8 @@ const add = Command.make(
 );
 
 export const token = Command.make("token").pipe(
-  Command.withDescription("Provision credentials for HTTPS listeners."),
+  Command.withDescription(
+    "Provision caller credentials for the control plane."
+  ),
   Command.withSubcommands([add])
 );

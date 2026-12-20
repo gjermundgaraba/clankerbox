@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-import { HostHttp, HostSession, memberPath } from "@clankerbox/host-contract";
 import type {
   MachineRef,
   Operation,
@@ -9,14 +8,10 @@ import type {
   Source,
   Step,
 } from "@clankerbox/host-contract";
-import { Client, Internal } from "@gjermundgaraba/clankerbox-sdk";
+import { Internal } from "@gjermundgaraba/clankerbox-sdk";
 import type { Builder } from "@gjermundgaraba/clankerbox-sdk";
-import { exec, http } from "@gjermundgaraba/clankerbox-sdk/node";
-import { sessionClient } from "@gjermundgaraba/clankerbox-sdk/session-http";
 import { exists, scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
-import { session } from "@gjermundgaraba/clankerbox-sdk/testing/session";
-import * as ActionHttp from "@gjermundgaraba/effect-actions/ActionHttp";
-import { Cause, Context, Deferred, Effect, Fiber, Layer, Logger } from "effect";
+import { Cause, Context, Effect, Fiber, Layer, Logger } from "effect";
 
 import * as Operations from "../src/operations.ts";
 import { Handle, Runtime } from "../src/runtime.ts";
@@ -74,50 +69,6 @@ export const ref = (
   memoryMiB: 1024,
   diskGiB: 10,
   ...fields,
-});
-
-export const hostClient = Effect.fnUntraced(function* (
-  connection: Client.Connection,
-  id: string
-) {
-  const withHttp = Effect.provideContext(yield* Layer.build(http));
-  const transport = yield* withHttp(Client.transport(connection, "host"));
-  const options = { ...transport, baseUrl: transport.baseUrl + memberPath(id) };
-  const { readHost } = yield* withHttp(ActionHttp.client(HostHttp, options));
-  const open = yield* withHttp(sessionClient(options, HostSession));
-
-  return { readHost, open };
-});
-
-export const runningCommand = Effect.fnUntraced(function* (
-  { open }: Effect.Success<ReturnType<typeof hostClient>>,
-  machine: MachineRef,
-  trap: string
-) {
-  const connected = yield* session(open({ machine }));
-  const ready = yield* Deferred.make<undefined>();
-
-  const command = yield* Effect.forkChild(
-    exec(connected, {
-      argv: [
-        "/bin/sh",
-        "-c",
-        `trap '${trap}' TERM; echo ready; sleep 30 & wait`,
-      ],
-      stdout: () => Effect.asVoid(Deferred.succeed(ready, undefined)),
-      stderr: () => Effect.void,
-    })
-  );
-
-  yield* Effect.raceFirst(
-    Deferred.await(ready),
-    Effect.andThen(
-      Fiber.join(command),
-      Effect.die("command exited before ready")
-    )
-  );
-
-  return command;
 });
 
 export const keptByRuntime = (host: Runner, name: string) => {

@@ -1105,25 +1105,32 @@ export const make = (
       );
     }, Semaphore.withPermit(accepting));
 
+    const longWaits = yield* Semaphore.make(16);
+
     const wait: Interface["wait"] = (id) =>
-      Effect.suspend(() => {
+      Effect.gen(function* () {
         const entry = entries.get(id);
 
-        return entry === undefined
-          ? Effect.succeed(reported(id, undefined))
-          : Effect.map(
-              Effect.timeoutOption(Fiber.await(entry.fiber), reportWait),
-              () => reported(id, entry.progress)
-            );
+        if (entry === undefined) {
+          return reported(id, undefined);
+        }
+
+        const completion = Fiber.await(entry.fiber);
+
+        const turn = yield* longWaits.withPermitsIfAvailable(1)(
+          Effect.timeoutOption(completion, reportWait)
+        );
+
+        if (Option.isNone(turn)) {
+          yield* Effect.timeoutOption(completion, "1 second");
+        }
+
+        return reported(id, entry.progress);
       });
 
     const cancel: Interface["cancel"] = (id) =>
-      Effect.suspend(() => {
-        const fiber = entries.get(id)?.fiber;
-
-        return fiber === undefined
-          ? Effect.void
-          : Effect.asVoid(forkOnHost(Fiber.interrupt(fiber)));
+      Effect.sync(() => {
+        entries.get(id)?.fiber.interruptUnsafe();
       });
 
     const collect: Interface["collect"] = (id) =>

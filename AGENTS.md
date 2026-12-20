@@ -103,6 +103,14 @@ Go-aheads and limits people set for agents in this project, such as a release th
   a release, deployment, new paid access or Cosmos Bot integration.”
   He answered “Yes, decide and merge green PRs”. Keep independent reviews,
   checks and branch protections.
+- [Gjermund Garaba, 2026-12-20](https://cosmos-bot-web.fly.dev/chat/1958),
+  for ClankerBox’s Host self-registration and connectivity milestone only. Asked:
+  “Use the same arrangement as last time for this milestone? I recommend letting me
+  decide the technical details and merge independently reviewed, green ClankerBox
+  PRs. I’ll bring back any product changes beyond the plan. This doesn’t cover a
+  release, deployment, Cosmos Bot changes, or access to your Mac or paid providers.”
+  He answered “Yes, decide and merge green PRs”. Keep independent reviews,
+  checks and branch protections.
 
 ## Enforced rules
 
@@ -125,7 +133,7 @@ Each rule below came from review findings that repeated across PRs. Add a row wh
 One app per program: `clankerbox`, `clankerbox-server` and `clankerbox-host`
 publish from `apps/`, at the SDK's version. The CLI imports the SDK; the server
 and the host import the SDK, the host contract (`packages/host-contract`) and
-the guarded server each listens with (`packages/serving`), and the server never
+the guarded connection between them (`packages/serving`), and the server never
 imports the host, which it reaches only through the host API;
 the SDK imports none of them. A client never reaches a host's API: it knows
 one control plane endpoint, and hosts only as the operator's views `hosts` and `capacity`. Each
