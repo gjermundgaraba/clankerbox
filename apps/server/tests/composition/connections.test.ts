@@ -1,17 +1,24 @@
 import { request as local } from "node:http";
 import { request as remote } from "node:https";
 
-import { connectHost } from "@clankerbox/serving";
+import { connectHost, serve } from "@clankerbox/serving";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { layer } from "@effect/vitest";
 import { version, versionHeader } from "@gjermundgaraba/clankerbox-sdk";
 import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import {
+  testTls,
   callerToken,
   hostToken,
 } from "@gjermundgaraba/clankerbox-sdk/testing/tls";
-import { Effect, Layer, Redacted } from "effect";
-import { HttpRouter, HttpServerResponse } from "effect/http";
+import { Context, Deferred, Effect, Layer, Redacted, Option } from "effect";
+import type { HttpClient } from "effect/http";
+import {
+  HttpServer,
+  HttpServerRequest,
+  HttpRouter,
+  HttpServerResponse,
+} from "effect/http";
 import { expect } from "vite-plus/test";
 
 import { clientOf, eventually, running } from "../support.ts";
@@ -122,6 +129,83 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ).toBe(401);
           expect(yield* status(target, headers)).toBe(101);
         }
+      })
+  );
+
+  it.effect(
+    "the link drops handshake context and refuses the first reply past expiry, even before the timer wakes",
+    () =>
+      Effect.gen(function* () {
+        const ready = yield* Deferred.make<{
+          hasRequest: boolean;
+          client: HttpClient.HttpClient;
+        }>();
+
+        let live = true;
+
+        const address = yield* Layer.build(
+          serve(
+            { address: "127.0.0.1", port: 0, tls: testTls, callers: [] },
+            Layer.empty,
+            (id, token) =>
+              Effect.succeed(
+                id === "linux" &&
+                  Redacted.value(token) === Redacted.value(hostToken)
+                  ? {
+                      valid: () => live,
+                      revoked: Effect.never,
+                      close: () => undefined,
+                      ready: (client) =>
+                        Effect.withFiber((fiber) =>
+                          Effect.asVoid(
+                            Deferred.succeed(ready, {
+                              client,
+                              hasRequest: Option.isSome(
+                                Context.getOption(
+                                  fiber.context,
+                                  HttpServerRequest.HttpServerRequest
+                                )
+                              ),
+                            })
+                          )
+                        ),
+                    }
+                  : 401
+              )
+          )
+        );
+
+        const url = HttpServer.formatAddress(
+          Context.get(address, HttpServer.HttpServer).address
+        ).replace("http:", "https:");
+
+        yield* Layer.build(
+          connectHost(
+            "linux",
+            { url },
+            hostToken,
+            HttpRouter.add(
+              "GET",
+              "/test",
+              Effect.sync(() => {
+                live = false;
+
+                return HttpServerResponse.text("late");
+              })
+            )
+          )
+        );
+        const { hasRequest, client } = yield* Deferred.await(ready);
+        expect(hasRequest).toBe(false);
+
+        const late = yield* Effect.result(
+          client.get("http://host.invalid/test", {
+            headers: { [versionHeader]: version },
+          })
+        );
+
+        expect(live).toBe(false);
+        expect(late._tag).toBe("Failure");
       })
   );
 

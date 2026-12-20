@@ -7,6 +7,7 @@ import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import type { Invalid } from "@gjermundgaraba/clankerbox-sdk";
 import { version, versionHeader } from "@gjermundgaraba/clankerbox-sdk";
 import { checkSocket } from "@gjermundgaraba/clankerbox-sdk/node";
+import type { Scope } from "effect";
 import { Clock, Effect, Random, Redacted } from "effect";
 
 import {
@@ -120,7 +121,7 @@ export const reconnect = Effect.fnUntraced(function* (
   id: string,
   destination: Destination,
   token: Redacted.Redacted,
-  server: Server
+  server: (scope: Scope.Scope) => Effect.Effect<Server>
 ) {
   let last = "";
   let delay = 250;
@@ -152,7 +153,9 @@ export const reconnect = Effect.fnUntraced(function* (
     });
 
     const begin = yield* Clock.currentTimeMillis;
-    yield* Effect.ignore(runLink(socket, server, log("connected")));
+    yield* Effect.ignore(
+      runLink(socket, yield* server(yield* Effect.scope), log("connected"))
+    );
 
     if ((yield* Clock.currentTimeMillis) - begin >= 20_000) {
       delay = 250;

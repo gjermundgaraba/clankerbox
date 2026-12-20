@@ -202,7 +202,7 @@ layer(NodeServices.layer, { excludeTestServices: true })(
               stopped === "host" ? host.dispose : crash
             );
 
-            yield* launch.release;
+            yield* launch.interrupted.pipe(Effect.timeout(1500));
 
             expect(Duration.toMillis(took)).toBeLessThan(5000);
             expect(yield* Fiber.join(opening)).toMatchObject({

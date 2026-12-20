@@ -169,6 +169,7 @@ export const sessionRoute = <A, E extends Error, R>(
         socket.destroy();
       };
 
+      socket.setTimeout(Duration.toMillis(Session.sessionTimeout));
       socket.once("end", destroy);
 
       const accept = request.upgrade.pipe(
@@ -406,57 +407,74 @@ export type Join = (
 const isId = Schema.is(HostId);
 
 const connections = (join: Join) =>
-  HttpRouter.add("GET", linkPath, (request) =>
-    Effect.gen(function* () {
-      const { source } = request;
+  Layer.unwrap(
+    Effect.map(Effect.context(), (context) =>
+      HttpRouter.add("GET", linkPath, (request) =>
+        Effect.gen(function* () {
+          const { source } = request;
 
-      if (
-        !(source instanceof IncomingMessage) ||
-        source.httpVersion !== "1.1" ||
-        source.method !== "GET" ||
-        source.url !== linkPath ||
-        !upgraded(source.headers) ||
-        source.headers.expect !== undefined ||
-        Object.values(source.headersDistinct).some(
-          (values) => values?.length !== 1
-        )
-      ) {
-        return yield* invalid("expected a bodyless host upgrade");
-      }
+          if (
+            !(source instanceof IncomingMessage) ||
+            source.httpVersion !== "1.1" ||
+            source.method !== "GET" ||
+            source.url !== linkPath ||
+            !upgraded(source.headers) ||
+            source.headers.expect !== undefined ||
+            Object.values(source.headersDistinct).some(
+              (values) => values?.length !== 1
+            )
+          ) {
+            return yield* invalid("expected a bodyless host upgrade");
+          }
 
-      const id = source.headers[memberHeader];
-      const token = Option.getOrUndefined(bearerToken(request.headers));
+          const id = source.headers[memberHeader];
+          const token = Option.getOrUndefined(bearerToken(request.headers));
 
-      if (!isId(id) || token === undefined || secretKind(token) !== "host") {
-        return yield* refused("host authorization required");
-      }
+          if (
+            !isId(id) ||
+            token === undefined ||
+            secretKind(token) !== "host"
+          ) {
+            return yield* refused("host authorization required");
+          }
 
-      const mismatch = versionRefusal(
-        "control plane",
-        Option.filter(Headers.get(request.headers, versionHeader), (value) =>
-          /^\d{1,8}\.\d{1,8}\.\d{1,8}(?:[-+][a-zA-Z0-9.-]{1,64})?$/u.test(value)
-        )
-      );
+          const mismatch = versionRefusal(
+            "control plane",
+            Option.filter(
+              Headers.get(request.headers, versionHeader),
+              (value) =>
+                /^\d{1,8}\.\d{1,8}\.\d{1,8}(?:[-+][a-zA-Z0-9.-]{1,64})?$/u.test(
+                  value
+                )
+            )
+          );
 
-      const peer = yield* join(id, Redacted.make(token), mismatch);
+          const peer = yield* join(id, Redacted.make(token), mismatch);
 
-      if (peer === 400 || peer === 409 || peer === 401) {
-        return HttpServerResponse.empty({ status: peer });
-      }
+          if (peer === 400 || peer === 409 || peer === 401) {
+            return HttpServerResponse.empty({ status: peer });
+          }
 
-      const socket = yield* request.upgrade;
-      yield* runLink(socket, peer).pipe(
-        Effect.interruptible,
-        Effect.ignore,
-        Effect.ensuring(
-          Effect.sync(() => {
-            source.socket.destroy();
-          })
-        )
-      );
+          if (!peer.valid()) {
+            return HttpServerResponse.empty({ status: 401 });
+          }
 
-      return HttpServerResponse.empty();
-    }).pipe(Effect.scoped)
+          const socket = yield* request.upgrade;
+          yield* runLink(socket, peer).pipe(
+            Effect.setContext(context),
+            Effect.interruptible,
+            Effect.ignore,
+            Effect.ensuring(
+              Effect.sync(() => {
+                source.socket.destroy();
+              })
+            )
+          );
+
+          return HttpServerResponse.empty();
+        }).pipe(Effect.scoped)
+      )
+    )
   );
 
 const refusesConnection = (path: string) =>
@@ -556,7 +574,7 @@ export const serve = <E, R>(
     { disableLogger: true, middleware: journal }
   ).pipe(Layer.provideMerge(nodeServer(listen)));
 
-export const memberServer = Effect.fnUntraced(function* <E, R>(
+const prepareMember = Effect.fnUntraced(function* <E, R>(
   routes: Layer.Layer<never, E, R>
 ) {
   const app = yield* HttpRouter.toHttpEffect(
@@ -566,27 +584,61 @@ export const memberServer = Effect.fnUntraced(function* <E, R>(
     )
   );
 
-  const options = { scope: yield* Effect.scope, middleware: journal };
+  const upgrading = Effect.gen(function* () {
+    const { source } = yield* HttpServerRequest.HttpServerRequest;
 
-  const handle = yield* NodeHttpServer.makeHandler<
-    Effect.Services<typeof app>,
-    Effect.Error<typeof app>
-  >(app, options);
+    if (!(source instanceof IncomingMessage) || source.socket.destroyed) {
+      return yield* Effect.interrupt;
+    }
 
-  const upgrade = yield* NodeHttpServer.makeUpgradeHandler<
-    Effect.Services<typeof app>,
-    Effect.Error<typeof app>
-  >(Effect.never, app, options);
+    const { socket } = source;
 
-  const server = new HttpServer(handle);
-  server.maxRequestsPerSocket = 1;
-  server.on("upgrade", (request) => {
-    request.socket.setTimeout(Duration.toMillis(Session.hostSessionWait));
+    return yield* Effect.withFiber((fiber) => {
+      const reset = () => {
+        fiber.interruptUnsafe();
+      };
+
+      socket.once("close", reset);
+
+      return Effect.ensuring(
+        app,
+        Effect.sync(() => {
+          socket.off("close", reset);
+        })
+      );
+    });
+  }).pipe(Effect.interruptible);
+
+  const create = Effect.fnUntraced(function* (scope: Scope.Scope) {
+    const options = { scope, middleware: journal };
+
+    const handle = yield* NodeHttpServer.makeHandler<
+      Effect.Services<typeof app>,
+      Effect.Error<typeof app>
+    >(Effect.interruptible(app), options);
+
+    const upgrade = yield* NodeHttpServer.makeUpgradeHandler<
+      Effect.Services<typeof app>,
+      Effect.Error<typeof app>
+    >(Effect.never, upgrading, options);
+
+    const server = new HttpServer(handle);
+    server.maxRequestsPerSocket = 1;
+    server.on("upgrade", upgrade);
+
+    return server;
   });
-  server.on("upgrade", upgrade);
 
-  return server;
+  const context =
+    yield* Effect.context<Effect.Services<ReturnType<typeof create>>>();
+
+  return (scope: Scope.Scope) => Effect.provideContext(create(scope), context);
 }, Effect.provide(NodeHttpServer.layerHttpServices));
+
+export const memberServer = <E, R>(routes: Layer.Layer<never, E, R>) =>
+  Effect.flatMap(prepareMember(routes), (make) =>
+    Effect.flatMap(Effect.scope, make)
+  );
 
 export const connectHost = <E, R>(
   id: string,
@@ -596,7 +648,7 @@ export const connectHost = <E, R>(
 ) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
-      const server = yield* memberServer(routes);
+      const server = yield* prepareMember(routes);
       yield* Effect.forkScoped(reconnect(id, destination, token, server));
     })
   );

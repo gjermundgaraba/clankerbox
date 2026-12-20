@@ -9,7 +9,7 @@ import {
   attach,
   boundedWrites,
 } from "@gjermundgaraba/clankerbox-sdk/session-http";
-import { Deferred, Effect, Stream } from "effect";
+import { Deferred, Effect, Stream, Scheduler } from "effect";
 import type { HttpClient } from "effect/http";
 import type { Socket } from "effect/socket";
 
@@ -56,7 +56,10 @@ const pump = (from: Pipe, to: Pipe, valid: () => boolean) =>
     boundedWrites,
     Stream.runForEach(
       (part): Effect.Effect<void, Socket.SocketError | "expired"> =>
-        valid() ? to.writer.write(part) : Effect.fail("expired" as const)
+        Effect.suspend(
+          (): Effect.Effect<void, Socket.SocketError | "expired"> =>
+            valid() ? to.writer.write(part) : Effect.fail("expired" as const)
+        ).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true))
     )
   );
 
@@ -122,7 +125,15 @@ export const runLink = Effect.fnUntraced(function* (
   connected: Effect.Effect<void> = Effect.undefined
 ) {
   const valid = "valid" in side ? side.valid : () => true;
-  const outer = yield* attach(socket);
+
+  const outer = yield* Effect.gen(function* () {
+    if (!valid()) {
+      return yield* Effect.fail("expired" as const);
+    }
+
+    return yield* attach(socket);
+  }).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true));
+
   const [tunnel, peer] = duplexPair({ highWaterMark: chunk });
 
   const relay = yield* NodeSocket.fromDuplex(Effect.succeed(peer), {

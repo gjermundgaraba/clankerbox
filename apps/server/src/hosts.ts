@@ -1,9 +1,4 @@
-import {
-  HostHttp,
-  HostSession,
-  memberPath,
-  stoppingStatus,
-} from "@clankerbox/host-contract";
+import { HostHttp, HostSession, memberPath } from "@clankerbox/host-contract";
 import type { HostInfo } from "@clankerbox/host-contract";
 import {
   HostError,
@@ -173,12 +168,6 @@ const unexpected = (reason: Reply) => {
     : `it replied HTTP ${status} with a body the control plane couldn't read`;
 };
 
-const replied = (host: string, reason: Reply) =>
-  reason.response.status === stoppingStatus &&
-  reason.response.headers["content-type"] === undefined
-    ? `host ${host} is stopping: it replied HTTP 503 with no body, as a host's server does to each request while the host stops`
-    : `host ${host} didn't answer as the host contract says: ${unexpected(reason)}`;
-
 const unusable = (host: string, error: unknown): Unreachable => {
   if (Schema.is(Action.Forbidden)(error)) {
     return new Incompatible({
@@ -234,7 +223,7 @@ const unusable = (host: string, error: unknown): Unreachable => {
     case "EmptyBodyError": {
       return new Unanswered({
         host,
-        message: replied(host, error.reason),
+        message: `host ${host} didn't answer as the host contract says: ${unexpected(error.reason)}`,
         logOnly,
       });
     }
