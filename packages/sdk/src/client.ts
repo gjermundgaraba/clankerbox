@@ -201,6 +201,9 @@ type Payload<N extends ServerAction> = N extends Submissions | "saveHooks"
  * change revokes all holds even if it later fails. A no-op keeps them.
  * Forced deletion destroys the working disk even if someone is using it.
  *
+ * Use withMachine for visitors. Calling startMachine directly with idleOnly
+ * requires a live holdId and refuses a running machine instead of joining it.
+ *
  * Project startup failure is a successful operation with `machine.startup._tag` of `notReady`.
  */
 export type Interface = {

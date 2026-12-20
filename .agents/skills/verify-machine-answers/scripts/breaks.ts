@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
+  globSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -44,17 +45,7 @@ const copied = [
   chart,
   "apps/server/tests/chart-rows.ts",
   "apps/server/tests/resources.ts",
-  answers,
-  holds,
-  idle,
-  wake,
-  `${skill}/model/Holds.cfg`,
-  `${skill}/model/IdleStop.cfg`,
-  `${skill}/model/IdleWake.cfg`,
-  `${skill}/model/MachineAnswers.cfg`,
-  `${skill}/model/TwoClients.cfg`,
-  `${skill}/model/Drifting.cfg`,
-  `${skill}/model/Startup.cfg`,
+  ...globSync(`${skill}/model/*.{cfg,tla}`, { cwd: root }),
   `${skill}/scripts/export-chart.ts`,
 ];
 

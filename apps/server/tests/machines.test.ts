@@ -1447,13 +1447,28 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         yield* stopping.release;
         yield* delayed.await;
 
+        const reserved = yield* Latch.make();
+        const submitted = yield* Latch.make();
+        vi.mocked(store.submit).mockImplementationOnce((...args) =>
+          reserved.open.pipe(
+            Effect.andThen(boot.entered),
+            Effect.andThen(submit(...args)),
+            Effect.ensuring(submitted.open)
+          )
+        );
+        const racing = yield* Effect.forkChild(visit("racing"));
+        yield* reserved.await;
         const winner = yield* Effect.forkChild(visit("winner"));
-        yield* boot.entered;
+        yield* submitted.await;
         const late = yield* Effect.forkChild(visit("late"));
+        expect(
+          yield* client.lookupRequest({ requestId: "racing" })
+        ).toMatchObject({ refused: { _tag: "Busy" } });
         yield* boot.release;
         const boots = yield* Fiber.join(winner);
         yield* resume.open;
         expect(yield* Fiber.join(first)).toBe(boots);
+        expect(yield* Fiber.join(racing)).toBe(boots);
         expect(yield* Fiber.join(late)).toBe(boots);
         expect(
           yield* client.lookupRequest({ requestId: "first" })
