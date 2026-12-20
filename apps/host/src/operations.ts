@@ -159,6 +159,7 @@ const incompatible = () =>
   });
 
 interface Entry {
+  cancelling: boolean;
   readonly kind: Step["_tag"];
   readonly fiber: Fiber.Fiber<void, HostError>;
   readonly progress: Progress;
@@ -1096,7 +1097,12 @@ export const make = (
         }),
         forkOnHost,
         Effect.map((fiber) => {
-          entries.set(id, { fiber, progress, kind: step._tag });
+          entries.set(id, {
+            fiber,
+            progress,
+            kind: step._tag,
+            cancelling: false,
+          });
           fences.set(key, { sequence, id });
 
           return reported(id, progress);
@@ -1129,9 +1135,23 @@ export const make = (
       });
 
     const cancel: Interface["cancel"] = (id) =>
-      Effect.sync(() => {
-        entries.get(id)?.fiber.interruptUnsafe();
-      });
+      Effect.uninterruptible(
+        Effect.suspend(() => {
+          const entry = entries.get(id);
+
+          if (
+            entry === undefined ||
+            entry.cancelling ||
+            entry.progress.status !== "running"
+          ) {
+            return Effect.void;
+          }
+
+          entry.cancelling = true;
+
+          return Effect.asVoid(forkOnHost(Fiber.interrupt(entry.fiber)));
+        })
+      );
 
     const collect: Interface["collect"] = (id) =>
       Effect.sync(() => {

@@ -487,7 +487,12 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     () =>
       Effect.gen(function* () {
         const { client, host, id, connect, install, mismatch } = yield* machine;
-        const shipped = yield* connect;
+        const slow = host.fake.holdNext("exec");
+        const openingSlow = yield* Effect.forkChild(connect);
+        yield* slow.entered;
+        yield* Effect.sleep("11 seconds");
+        yield* slow.release;
+        const shipped = yield* Fiber.join(openingSlow);
         const unknown = yield* shipped.open("echo");
 
         expect(yield* Effect.flip(unknown.result)).toMatchObject({

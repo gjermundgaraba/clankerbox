@@ -23,6 +23,7 @@ import * as Session from "@gjermundgaraba/clankerbox-sdk/session-http";
 import * as Action from "@gjermundgaraba/effect-actions/Action";
 import {
   Cause,
+  Duration,
   Effect,
   Exit,
   FileSystem,
@@ -579,6 +580,9 @@ export const memberServer = Effect.fnUntraced(function* <E, R>(
 
   const server = new HttpServer(handle);
   server.maxRequestsPerSocket = 1;
+  server.on("upgrade", (request) => {
+    request.socket.setTimeout(Duration.toMillis(Session.hostSessionWait));
+  });
   server.on("upgrade", upgrade);
 
   return server;
