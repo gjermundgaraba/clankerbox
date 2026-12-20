@@ -19,7 +19,7 @@ fi
 
 module=MachineAnswers
 case $2 in
-  Holds.cfg | IdleStop.cfg) module=${2%.cfg} ;;
+  Holds.cfg | IdleStop.cfg | IdleWake.cfg) module=${2%.cfg} ;;
 esac
 cd "$dir"
 exec java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -noGenerateSpecTE \

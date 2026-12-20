@@ -63,7 +63,7 @@ Accept(k, q, noop) ==
              /\ commands' = {}
         ELSE UNCHANGED usage
 
-Submit(k, d, force, sample) ==
+Submit(k, d, force, sample, eligible) ==
   /\ planeUp
   /\ UNCHANGED <<planeUp, inputsAvailable, read, knownHostBoot, hostReachable,
                  deliveries, nextOp, hostVars, worldVars>>
@@ -72,10 +72,11 @@ Submit(k, d, force, sample) ==
          needsProbe == d = "stopped" /\ Live # {} /\ ~checking
      IN IF requests[k].pc # "idle"
         THEN UNCHANGED <<requests, row, usage>>
-        ELSE IF d = "running" /\ 1 \notin Renewable THEN Refuse(k, q, "holdLost")
+        ELSE IF d = "running" /\ k \notin Renewable THEN Refuse(k, q, "holdLost")
         ELSE IF row.state = "absent" THEN Refuse(k, q, "notFound")
         ELSE IF Busy \/ (row.desired = "deleted" /\ d # "deleted")
              THEN Refuse(k, q, "busy")
+        ELSE IF ~eligible THEN Refuse(k, q, "notIdle")
         ELSE IF needsProbe THEN probe = NoProbe /\ UNCHANGED <<requests, row, usage>>
         ELSE IF checking /\ sample.at # revision THEN Refuse(k, q, "conflict")
         ELSE IF sample.seen = "unknown" THEN Refuse(k, q, "checkFailed")
@@ -89,12 +90,15 @@ Submit(k, d, force, sample) ==
             probe' = [at |-> revision, seen |-> seen, force |-> force]
      ELSE UNCHANGED probe
 
-Arrive ==
-  \/ \E d \in Desires, f \in BOOLEAN : Submit(Creator, d, f, NoProbe)
-  \/ /\ holds[1] # "new"
-     /\ \E k \in Clients : Submit(k, "running", FALSE, NoProbe)
+Change ==
+  \/ \E d \in Desires, f \in BOOLEAN : Submit(Creator, d, f, NoProbe, TRUE)
   \/ /\ probe # NoProbe
-     /\ Submit(Creator, "stopped", probe.force, probe)
+     /\ Submit(Creator, "stopped", probe.force, probe, TRUE)
+
+Arrive ==
+  \/ Change
+  \/ /\ holds[1] # "new"
+     /\ \E k \in Clients : Submit(k, "running", FALSE, NoProbe, TRUE)
 
 Reverse ==
   /\ vm = "stopped" /\ reversedAt = 0
