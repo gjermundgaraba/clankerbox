@@ -1162,6 +1162,7 @@ export const make = (
             sortedPairs(env ?? {}),
             holdId,
             force ?? false,
+            ...("idleOnly" in input && input.idleOnly ? ["idleOnly"] : []),
           ])
         ),
         input
