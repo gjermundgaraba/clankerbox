@@ -55,10 +55,8 @@ export const hostConfig = (
 
 export interface HostOptions {
   readonly id?: string;
-  readonly controlPlane?:
-    | { readonly url: string }
-    | { readonly socket: string };
-  readonly token?: Redacted.Redacted;
+  readonly controlPlane: { readonly url: string } | { readonly socket: string };
+  readonly token: Redacted.Redacted;
   readonly bases?: ReadonlyMap<string, string>;
   readonly logger?: Logger.Logger<unknown, unknown>;
   readonly http?: Layer.Layer<HttpClient.HttpClient>;
@@ -90,15 +88,9 @@ export const startHostOver = <E>(
     E,
     NodeServices.NodeServices | HttpClient.HttpClient
   >,
-  options?: HostOptions
+  options: HostOptions
 ) =>
   Effect.gen(function* () {
-    if (!options?.controlPlane || !options.token) {
-      return yield* Effect.die(
-        "an outbound host needs a control plane and a token"
-      );
-    }
-
     const id = options.id ?? "smolvm";
     const stateDir = path.join(dir, "state");
     const scope = yield* Scope.make();
@@ -135,34 +127,28 @@ export const startHostOver = <E>(
 
 export const startHost = (
   dir: string,
-  options?: HostOptions & {
+  options: HostOptions & {
     readonly fake?: FakeRuntime;
     readonly as?: FakeRuntimeName;
     readonly runtime?: Omit<FakeOptions, "dir" | "as">;
   }
 ) => {
   const fake =
-    options?.fake ??
+    options.fake ??
     fakeRuntime({
       dir,
-      as: options?.as,
-      ...options?.runtime,
+      as: options.as,
+      ...options.runtime,
     });
 
   return Effect.map(
     startHostOver(dir, fake.layer, {
       ...options,
-      id: options?.id ?? options?.as ?? "smolvm",
+      id: options.id ?? options.as ?? "smolvm",
     }),
     (host): TestHost => ({ ...host, fake })
   );
 };
-
-export const testHost = Effect.fnUntraced(function* (
-  options?: Parameters<typeof startHost>[1] & { readonly dir?: string }
-) {
-  return yield* startHost(options?.dir ?? (yield* scratch), options);
-});
 
 export const admitOn = (runtime: RuntimeInterface): Admission["admit"] =>
   runtime.admission?.admit ?? (() => Effect.die("the runtime admits"));

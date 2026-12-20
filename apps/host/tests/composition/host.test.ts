@@ -7,7 +7,7 @@ import { scratch } from "@gjermundgaraba/clankerbox-sdk/testing/files";
 import { Effect } from "effect";
 import { expect } from "vite-plus/test";
 
-import { testHost } from "../support.ts";
+import { startHost } from "../support.ts";
 
 layer(NodeServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
@@ -17,12 +17,11 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const dir = yield* scratch;
 
         const options = {
-          dir,
           controlPlane: { socket: path.join(dir, "offline.sock") },
           token: mintToken("host", "smolvm").token,
         };
 
-        const first = yield* testHost(options);
+        const first = yield* startHost(dir, options);
 
         yield* first.operations.run({
           id: "op-1",
@@ -35,7 +34,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
         yield* first.dispose;
 
-        const second = yield* testHost(options);
+        const second = yield* startHost(dir, options);
         const report = yield* second.operations.wait("op-1");
 
         expect(report.status).toBe("absent");

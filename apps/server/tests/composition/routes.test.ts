@@ -41,7 +41,7 @@ const bump = (part: 1 | 2) =>
 
 const routes = [...Http.actions, { name: "session" }] as const;
 
-const post = postTo("api", versioned(version));
+const post = postTo(versioned(version));
 
 const createRaw = (url: string, headers?: Record<string, string>) =>
   post(

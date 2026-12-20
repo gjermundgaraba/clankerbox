@@ -95,9 +95,14 @@ Install the callers file on the control plane. Give the token file only to that 
 
 ## Run a host
 
-Run `clankerbox-host join --config host.json` to create the private host identity and start connecting. On the control plane, compare the ID and **full verifier** with the original host over a trusted channel before running the printed approval command. Replace `server.json` with the actual server config path. Approval lets a host receive workloads and secrets. Only the host stores the credential. It sends it to the trusted control plane on each connection.
+Check `controlPlane` before you join. Only the host stores its credential, but it sends it to that destination on every connection. Trust the control plane and any proxy terminating TLS.
 
-Check `clankerbox hosts` for readiness. Start the service subsequently with `clankerbox-host --config host.json`; it never generates a replacement identity. Repeating join shows the same approval command. Stop the existing process first. Keep the entire private state directory, the same provider account, runtime, ID and control plane. Don't copy the identity to a different host or erase it to resolve a mismatch.
+1. Run `clankerbox-host join --config host.json` to create the identity and start connecting. The printed approval command doesn't mean the host is ready.
+2. If you'll run the host as a service, stop the foreground process and start the service with `clankerbox-host --config host.json` **before approval**. Switching later can interrupt new work.
+3. Compare the ID and **full verifier** with the original host over a trusted channel. On the control plane, run the printed command with the actual server config path in place of `server.json`. Approval lets a host receive workloads and secrets.
+4. Check for `up` in `clankerbox hosts`.
+
+Normal startup never generates a replacement identity. To print the command again, stop the host first and repeat `join`. Keep the entire private state directory, the same provider account, runtime, ID and control plane. Don't copy the identity to a different host or erase it to resolve a mismatch.
 
 A host process runs one runtime from one JSON config file:
 
@@ -502,7 +507,9 @@ Use `--keep-awake` on an already running machine. It doesn't wake the machine or
 
 The [hold](#hold-a-machine-through-a-block-of-work) lasts until the launched process exits, even if you close every viewer, disconnect the client or restart the control plane. A hung command still counts. A shell holds until the shell exits, not until its last background job ends or the PTY finishes draining. Other holds are independent. The control plane keeps the hold if the guest is unreachable and checks again when it can. A forced change can revoke protection without cancelling the command, even just before it starts.
 
-Each command hold uses a separate guest connection and a guest worker. Allow up to two minutes to launch. The guest starts a waiting launcher and the control plane verifies its process before the client sends your command. `inspect` shows the launcher’s argv even after the program replaces it. A rejected hold or invalid working directory fails the launch. Once dispatched, a missing program produces exit 127 and other execution failures produce 126. Check the diagnostic in `follow`: programs can also return those codes. Use a shebang or invoke `sh script` explicitly for shell scripts without one. If dispatch is uncertain, inspect or follow the reported terminal ID instead of repeating the command.
+A host accepts up to 16 simultaneous client sessions across its machines. An extra session can fail with `Unavailable` until another closes. The control plane checks held commands separately, up to eight at once per host. When more are waiting, checks take turns every five seconds, plus guest connection time. A hold can therefore remain briefly after exit. Each active check uses a guest connection and worker.
+
+Allow up to two minutes to launch. The guest starts a waiting launcher and the control plane verifies its process before the client sends your command. `inspect` shows the launcher’s argv even after the program replaces it. A rejected hold or invalid working directory fails the launch. Once dispatched, a missing program produces exit 127 and other execution failures produce 126. Check the diagnostic in `follow`: programs can also return those codes. Use a shebang or invoke `sh script` explicitly for shell scripts without one. If dispatch is uncertain, inspect or follow the reported terminal ID instead of repeating the command.
 
 ### Writing a build script
 
