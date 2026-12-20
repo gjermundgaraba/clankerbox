@@ -110,7 +110,7 @@ A host process runs one runtime from one JSON config file:
 {
   "id": "smolvm-1",
   "controlPlane": { "url": "https://100.64.0.1:8484" },
-  "stateDir": "state",
+  "stateDir": "/srv/clankerbox/smolvm",
   "bases": {
     "ubuntu": "mirror.gcr.io/library/ubuntu@sha256:f144425ff09be612d6d9ad965196e9cdc23dae1f42110a8a11a3e9a8198759f7"
   },
