@@ -14,6 +14,7 @@ import {
   Internal,
   Invalid,
   MachineRefusal,
+  NotIdle,
   NotBuilt,
   NotFound,
   NotMade,
@@ -178,7 +179,11 @@ export const Http = ActionHttp.make(
         id: Name,
         viewer: Schema.optionalKey(Schema.Boolean),
       }),
-      success: Schema.Struct({ holdId, lifetimeSeconds }),
+      success: Schema.Struct({
+        holdId,
+        lifetimeSeconds,
+        idleStopped: Schema.optionalKey(Schema.Literal(true)),
+      }),
     }),
     Action.make("promoteTerminalHold", {
       ...write,
@@ -208,12 +213,13 @@ export const Http = ActionHttp.make(
     }),
     Action.make("startMachine", {
       ...write,
-      error: [...changing, HoldLost] as const,
+      error: [...changing, HoldLost, NotIdle] as const,
       description:
         "Start the machine if stopped. Joining a running machine does not repeat project startup.",
       input: Schema.Struct({
         ...starting.fields,
         holdId: Schema.optionalKey(holdId),
+        idleOnly: Schema.optionalKey(Schema.Literal(true)),
       }),
       success: MachineOperation,
     }),

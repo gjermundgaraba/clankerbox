@@ -61,6 +61,12 @@ export class HoldLost extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("HoldLost", { message: Schema.String, ...where }, { httpApiStatus: 409 }) {}
 
+/** An idle-only start found no settled idle stop. Read the machine to check for a concurrent start. */
+export class NotIdle extends Schema.TaggedError<
+  NotIdle,
+  { readonly brand: unique symbol }
+>()("NotIdle", { message: Schema.String, ...where }, { httpApiStatus: 409 }) {}
+
 /** What the operator asked a machine to be. */
 export const Desired = Schema.Literals(["running", "stopped", "deleted"]);
 
@@ -381,6 +387,7 @@ export const MachineRefusal = Schema.Union([
   Held,
   CheckFailed,
   HoldLost,
+  NotIdle,
   Conflict,
   NotFound,
   Unsizable,
@@ -397,6 +404,7 @@ export const clankerboxErrors = [
   Held,
   CheckFailed,
   HoldLost,
+  NotIdle,
 ] as const;
 
 /**
@@ -438,6 +446,7 @@ export const retryable = (error: ClankerboxError): boolean =>
       Held: () => false,
       CheckFailed: () => false,
       HoldLost: () => false,
+      NotIdle: () => false,
       NotOffered: () => false,
       NotBuilt: () => false,
       NotMade: () => false,
