@@ -10,6 +10,7 @@ import * as Operations from "../operations.ts";
 import { CannotStart } from "../runtime.ts";
 import type { Runtime } from "../runtime.ts";
 import type { ControlPlane, HostSettings } from "../settings.ts";
+import { controlDir } from "./identity.ts";
 import { routes } from "./routes.ts";
 
 const sqliteBusy = 5;
@@ -26,9 +27,10 @@ const lockState = Effect.fnUntraced(function* (stateDir: string) {
   const lock = yield* Effect.acquireRelease(
     Effect.try({
       try: () => {
-        mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+        const dir = controlDir(stateDir);
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
 
-        return new DatabaseSync(path.join(stateDir, "host.lock"), {
+        return new DatabaseSync(path.join(dir, "host.lock"), {
           timeout: 0,
         });
       },

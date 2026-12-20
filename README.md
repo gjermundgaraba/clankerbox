@@ -102,7 +102,7 @@ Check `controlPlane` before you join. Only the host stores its credential, but i
 3. Compare the ID and **full verifier** with the original host over a trusted channel. On the control plane, run the printed command with the actual server config path in place of `server.json`. Approval lets a host receive workloads and secrets.
 4. Check for `up` in `clankerbox hosts`.
 
-Normal startup never generates a replacement identity. To print the command again, stop the host first and repeat `join`. Keep the entire private state directory, the same provider account, runtime, ID and control plane. Don't copy the identity to a different host or erase it to resolve a mismatch.
+Normal startup never generates a replacement identity. To print the command again, stop the host first and repeat `join`. Keep the entire host state directory, the same provider account, runtime, ID and control plane. Don't copy the identity to a different host or erase it to resolve a mismatch.
 
 A host process runs one runtime from one JSON config file:
 
@@ -120,7 +120,10 @@ A host process runs one runtime from one JSON config file:
 
 - `id` is short and lowercase. Never reuse it for a different host.
 - `controlPlane` sets [management access](#management-access). An HTTPS URL may include a mount path but no userinfo, query or fragment.
-- `stateDir`, relative to the config, holds the private identity and the runtime's files. Use mode `0700`, owned by the host account. On boat, create its parent directory before first startup. On smolvm it is at most 52 bytes and outside every home directory, such as `/srv/clankerbox/smolvm`.
+- `stateDir`, relative to the config, holds the private identity and the runtime's files. Start with mode `0700`, owned by the host account. Keep its `control` directory private (`0700`), including the identity (`0600`) and lock. On boat, create its parent directory before first startup. On smolvm it is at most 52 bytes and outside every home directory, such as `/srv/clankerbox/smolvm`.
+
+  smolvm runs each VM under its own user. It can add search permission to the host state directory (`0701`), its installation prefix and their ancestors. Don't use any of those directories as the private directory for the control plane, its socket or credentials. Keep keys in a separate private directory with mode `0600` on the files.
+
 - `bases` maps names clients ask for to images. On smolvm and Tart, pin them by digest. Use the same digest on hosts offering the same base name. The reference images are smolvm's `ubuntu` above and Tart's `macos`, `ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9`, Cirrus's Xcode 27.2 on macOS 27, whose 140 GB ASIF disk takes a `diskGiB` of 130 or more: 130 GiB is the disk it already holds, which the host leaves as it is, as the 140 GB that GiB rounds up to falls below the bytes the ASIF disk holds, which Tart refuses as a shrink.
 - `runtime` names the host's one runtime, with its settings: `{ "smolvm": {prefix, archives?} }`, smolvm's install, `{ "tart": {binary, archives?} }`, the `tart` executable of a versioned install, [`boxd`](#boxd), or `{ "boat": {apiKeyFile, api?, environment?} }`, a boat account (see below).
 - A smolvm host admits machines up to its RAM budget: physical RAM less smolvm's own reserve for the host, 6% of it, but at least 8 GiB and at most a quarter. That is at most 94% of it, below `smolvm.slice`'s cap of 97% (see Install), which leaves room for each VM's own memory beside its guest's.
@@ -256,7 +259,7 @@ clankerbox-server --config server.json
 
 Never recreate a missing approvals file. Restore the matching backup. The server refuses to start if a stored owner is missing. The server reads approvals every second. A failed check or three seconds without a fresh read stops new access and disconnects hosts. Correct the file; hosts retry automatically.
 
-An interrupted edit can leave `hosts.new` or `identity.new`. With no writer running, check the published file before removing the temporary one. Never promote the temporary file. A failed sync may mean the edit was published but isn't durable yet. Check the filesystem, then verify the stored result before retrying.
+An interrupted edit can leave `hosts.new` or `control/identity.new`. With no writer running, check the published file before removing the temporary one. Never promote the temporary file. A failed sync may mean the edit was published but isn't durable yet. Check the filesystem, then verify the stored result before retrying.
 
 Manage hosts locally with `clankerbox-server host` and `--config server.json`. These changes take effect without a restart.
 

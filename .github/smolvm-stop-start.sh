@@ -33,13 +33,19 @@ stop() {
 finish() {
   stop "$server"
   stop "$host"
-  echo "--- host log"; tail -60 "$dir/host.log"
+  echo "--- host log"; tail -60 "$dir/host.log" | sed '/^clankerbox-server host approve /d'
   echo "--- server log"; tail -30 "$dir/server.log"
 }
 
 start_host() {
   sudo "$node" apps/host/dist/clankerbox-host.mjs "$@" --config "$dir/host.json" >> "$dir/host.log" 2>&1 &
   host=$!
+}
+
+state_modes() {
+  sudo stat -c '%n %u:%g %a' "$state" "$state/control" "$state/control/identity" "$state/control/host.lock" "$plane" "$sockets"
+  test "$(sudo stat -c '%u:%a' "$state/control")" = 0:700
+  test "$(sudo stat -c '%u:%a' "$state/control/identity")" = 0:600
 }
 
 start_server
@@ -65,6 +71,7 @@ wait_until_host_listed_up() {
   cb hosts --json | jq -e '.hosts[0].state == "up"'
 }
 wait_until_host_listed_up
+state_modes
 
 "$node" --input-type=module - "$sockets/server" <<'JS'
 import {connect} from "node:net";
@@ -150,6 +157,8 @@ wait_until_reclaimed() {
 
 cb snapshot build "$dir/web.yaml"
 original=$(native_copy)
+sudo stat -c '%n %u:%g %a' "$state/copies" "$original" "$original/machine.smolmachine"
+test "$(sudo stat -c '%u:%a' "$original")" = 0:700
 create() { cb create --snapshot web "$@" --cpu 2 --memory-mib 2048 --disk-gib 20 --json | jq -er .id; }
 first=$(create --hooks flush)
 cb get "$first" --json | jq -e '.startup == {"_tag":"notReady", "hook":"start", "reason":{"_tag":"exit", "status":23}}'
@@ -243,8 +252,10 @@ cb start "$first" --json | jq -e '.startup._tag == "ready"'
 test "$(cb exec "$first" -- cat /home/admin/stage)" = "$(printf 'finished\nstopped')"
 test "$(cb exec "$first" -- cat /root/marker /workspace/marker)" = "$(printf 'root-marker\nworkspace-marker')"
 stop "$host"
+state_modes
 start_host
 wait_until_host_listed_up
+state_modes
 cb exec "$first" -- uname -smr
 cb exec "$first" -- cat /etc/os-release
 test "$(cb exec "$first" -- cat /var/lib/clankerbox/machine-id)" = "$first"

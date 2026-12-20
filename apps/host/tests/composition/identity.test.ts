@@ -22,11 +22,12 @@ layer(NodeServices.layer)((it) => {
         const settings = {
           stateDir,
           id: "build",
-          runtime: { name: "boat" },
+          runtime: { name: "smolvm" },
           controlPlane: { url: "https://example.org" },
         } as const;
 
-        const file = `${stateDir}/identity`;
+        const dir = `${stateDir}/control`;
+        const file = `${dir}/identity`;
         yield* Effect.flip(identity(settings));
 
         const command = yield* enroll(settings);
@@ -48,7 +49,19 @@ layer(NodeServices.layer)((it) => {
           yield* Effect.flip(enroll(different));
         }
 
+        yield* chmod(stateDir, 0o701);
+        expect(
+          hashToken(Redacted.value(yield* identity(settings)))
+        ).toStrictEqual(hashToken(secret));
         expect(yield* enroll(settings)).toBe(command);
+        expect((yield* stat(stateDir)).mode & 0o777).toBe(0o701);
+        yield* chmod(stateDir, 0o721);
+        yield* Effect.flip(identity(settings));
+        yield* chmod(stateDir, 0o701);
+        yield* chmod(dir, 0o701);
+        yield* Effect.flip(identity(settings));
+        yield* Effect.flip(enroll(settings));
+        yield* chmod(dir, 0o700);
         yield* chmod(file, 0o644);
         yield* Effect.flip(identity(settings));
         yield* chmod(file, 0o600);

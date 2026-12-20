@@ -1,3 +1,5 @@
+import { lstatSync, mkdirSync, statSync } from "node:fs";
+
 import {
   editPrivate,
   hashToken,
@@ -5,7 +7,7 @@ import {
   readPrivate,
 } from "@clankerbox/serving/callers";
 import { HostId, Invalid, secretKind } from "@gjermundgaraba/clankerbox-sdk";
-import { Effect, FileSystem, Redacted, Schema } from "effect";
+import { Effect, Redacted, Schema } from "effect";
 
 import type { HostConfig } from "./config.ts";
 
@@ -14,6 +16,46 @@ type Settings = Pick<HostConfig, "id" | "stateDir" | "controlPlane"> & {
 };
 
 const name = "identity";
+export const controlDir = (stateDir: string) => `${stateDir}/control`;
+
+const directory = ({ stateDir, runtime }: Settings, join = false) =>
+  Effect.try({
+    try: () => {
+      if (join) {
+        mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+      }
+
+      const parent = statSync(stateDir);
+
+      // smolvm grants its VMM uid traversal up the data path:
+      // https://github.com/smol-machines/smolvm/blob/v1.37.7/src/process.rs#L2083-L2105
+      const forbidden = runtime.name === "smolvm" ? 0o076 : 0o077;
+
+      if (
+        parent.uid !== process.geteuid?.() ||
+        (parent.mode & forbidden) !== 0
+      ) {
+        throw new Error(`expected host-owned private state at ${stateDir}`);
+      }
+
+      const dir = controlDir(stateDir);
+
+      if (join) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+      }
+
+      if (!lstatSync(dir).isDirectory()) {
+        throw new Error(`expected a directory at ${dir}`);
+      }
+
+      return dir;
+    },
+    catch: (cause) =>
+      new Invalid({
+        file: stateDir,
+        message: `Cannot open host state: ${String(cause)}. Restore the original state or use join for a new host`,
+      }),
+  });
 
 const decode = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -36,7 +78,7 @@ const binding = ({ id, runtime, controlPlane }: Settings) => ({
 
 const pinned = (config: Settings, text: string | undefined) =>
   Effect.gen(function* () {
-    const file = `${config.stateDir}/${name}`;
+    const file = `${controlDir(config.stateDir)}/${name}`;
 
     if (text === undefined) {
       return yield* new Invalid({
@@ -68,25 +110,16 @@ const pinned = (config: Settings, text: string | undefined) =>
   });
 
 export const identity = (config: Settings) =>
-  Effect.flatMap(readPrivate(config.stateDir, name), (text) =>
-    pinned(config, text)
-  );
+  Effect.gen(function* () {
+    const dir = yield* directory(config);
+
+    return yield* pinned(config, yield* readPrivate(dir, name));
+  });
 
 export const enroll = Effect.fnUntraced(function* (config: Settings) {
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs
-    .makeDirectory(config.stateDir, { recursive: true, mode: 0o700 })
-    .pipe(
-      Effect.mapError(
-        () =>
-          new Invalid({
-            file: config.stateDir,
-            message: `Cannot create host state at ${config.stateDir}`,
-          })
-      )
-    );
+  const dir = yield* directory(config, true);
 
-  const verifier = yield* editPrivate(config.stateDir, name, (current) =>
+  const verifier = yield* editPrivate(dir, name, (current) =>
     Effect.gen(function* () {
       if (current !== undefined) {
         const token = yield* pinned(config, current);
