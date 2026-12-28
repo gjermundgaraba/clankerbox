@@ -202,8 +202,8 @@ catalogs:
       specifier: 0.11.0
       version: 0.11.0
     '@gjermundgaraba/effect-actions':
-      specifier: 0.49.1
-      version: 0.49.1
+      specifier: 0.49.2
+      version: 0.49.2
     '@grpc/grpc-js':
       specifier: 1.14.7
       version: 1.14.7
@@ -281,7 +281,7 @@ importers:
         version: link:../server
       '@gjermundgaraba/effect-actions':
         specifier: 'catalog:'
-        version: 0.49.1(effect@4.2.2)
+        version: 0.49.2(effect@4.2.2)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -311,7 +311,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.4.0)
       '@gjermundgaraba/effect-actions':
         specifier: 'catalog:'
-        version: 0.49.1(effect@4.2.2)
+        version: 0.49.2(effect@4.2.2)
       '@grpc/grpc-js':
         specifier: 'catalog:'
         version: 1.14.7
@@ -357,7 +357,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.4.0)
       '@gjermundgaraba/effect-actions':
         specifier: 'catalog:'
-        version: 0.49.1(effect@4.2.2)
+        version: 0.49.2(effect@4.2.2)
       effect:
         specifier: 'catalog:'
         version: 4.2.2
@@ -406,7 +406,7 @@ importers:
         version: link:../sdk
       '@gjermundgaraba/effect-actions':
         specifier: 'catalog:'
-        version: 0.49.1(effect@4.2.2)
+        version: 0.49.2(effect@4.2.2)
       effect:
         specifier: 'catalog:'
         version: 4.2.2
@@ -444,7 +444,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(vitest@5.1.1)
       '@gjermundgaraba/effect-actions':
         specifier: 'catalog:'
-        version: 0.49.1(effect@4.2.2)
+        version: 0.49.2(effect@4.2.2)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -474,7 +474,7 @@ importers:
         version: link:../sdk
       '@gjermundgaraba/effect-actions':
         specifier: 'catalog:'
-        version: 0.49.1(effect@4.2.2)
+        version: 0.49.2(effect@4.2.2)
       effect:
         specifier: 'catalog:'
         version: 4.2.2
@@ -692,8 +692,8 @@ packages:
   '@gjermundgaraba/clankermux@0.11.0':
     resolution: {integrity: sha512-WYGWj0fVKRA1hZpk7cTRUYCF7NCXAVkCUTC/6ZYmX4HldwDB/8JsDjHOu35H9xdIQgsUlWWKx9SNhuMXB55j5Q==}
 
-  '@gjermundgaraba/effect-actions@0.49.1':
-    resolution: {integrity: sha512-rxPYslIKNNohcfbKF4QUayywl2jr1JYILWNtdjcaQzvY55qKmm7CVxwpil/atnVyaP8vfW2Sd7v1KCK8RMyd9w==}
+  '@gjermundgaraba/effect-actions@0.49.2':
+    resolution: {integrity: sha512-fvFNTXtLTGW9XvDvVpnLy3hkcd/MuGitC3Kp+s7w+6fBqxOxLTDGmaPKycjJqobsIkZF1KsG1ttVubgOYbsjtQ==}
     engines: {node: '>=26.13.1'}
     peerDependencies:
       effect: ~4.2.0
@@ -2521,7 +2521,7 @@ snapshots:
 
   '@gjermundgaraba/clankermux@0.11.0': {}
 
-  '@gjermundgaraba/effect-actions@0.49.1(effect@4.2.2)':
+  '@gjermundgaraba/effect-actions@0.49.2(effect@4.2.2)':
     dependencies:
       effect: 4.2.2
 
