@@ -229,8 +229,8 @@ catalogs:
       specifier: 1.8.0
       version: 1.8.0
     xstate:
-      specifier: 6.0.0-beta.6
-      version: 6.0.0-beta.6
+      specifier: 6.0.0-beta.15
+      version: 6.0.0-beta.15
 
 overrides:
   vite@*: npm:@voidzero-dev/vite-plus-core@8.3.8001
@@ -363,7 +363,7 @@ importers:
         version: 4.2.2
       xstate:
         specifier: 'catalog:'
-        version: 6.0.0-beta.6
+        version: 6.0.0-beta.15
     devDependencies:
       '@clankerbox/host-contract':
         specifier: workspace:*
@@ -2222,8 +2222,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  xstate@6.0.0-beta.6:
-    resolution: {integrity: sha512-6LYHwgo57mF6hMB7sTmmJFiSpOaaKElN6BdM1IiqQ3C2abaZvxWQZTQd2PbaoAKMRLtVMdi4GwlMu2a4Gr2xuQ==}
+  xstate@6.0.0-beta.15:
+    resolution: {integrity: sha512-iKwNKilTT/GQN3sw1eDH+Nxz9PeM4fRG3/B+Het441cGPXm8vidqqIcESFHVSTFsrTf11P4NijPBFnXfK08dLQ==}
     hasBin: true
 
   y18n@5.0.8:
@@ -3704,7 +3704,7 @@ snapshots:
 
   ws@8.23.1: {}
 
-  xstate@6.0.0-beta.6: {}
+  xstate@6.0.0-beta.15: {}
 
   y18n@5.0.8: {}
 
