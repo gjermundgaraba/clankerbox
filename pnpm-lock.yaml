@@ -190,20 +190,20 @@ catalogs:
       specifier: 0.6.1
       version: 0.6.1
     '@effect/platform-node':
-      specifier: 4.2.0
-      version: 4.2.0
+      specifier: 4.2.2
+      version: 4.2.2
     '@effect/tsgo':
       specifier: 0.74.4
       version: 0.74.4
     '@effect/vitest':
-      specifier: 4.2.0
-      version: 4.2.0
+      specifier: 4.2.2
+      version: 4.2.2
     '@gjermundgaraba/clankermux':
       specifier: 0.11.0
       version: 0.11.0
     '@gjermundgaraba/effect-actions':
-      specifier: 0.40.0
-      version: 0.40.0
+      specifier: 0.49.1
+      version: 0.49.1
     '@grpc/grpc-js':
       specifier: 1.14.7
       version: 1.14.7
@@ -214,8 +214,8 @@ catalogs:
       specifier: 26.6.11
       version: 26.6.11
     effect:
-      specifier: 4.2.0
-      version: 4.2.0
+      specifier: 4.2.2
+      version: 4.2.2
     typescript:
       specifier: 7.0.2
       version: 7.0.2
@@ -251,7 +251,7 @@ importers:
         version: 26.6.11
       effect:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.2
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -269,10 +269,10 @@ importers:
     devDependencies:
       '@effect/platform-node':
         specifier: 'catalog:'
-        version: 4.2.0(effect@4.2.0)(redis@6.4.0)
+        version: 4.2.2(effect@4.2.2)(redis@6.4.0)
       '@effect/vitest':
         specifier: 'catalog:'
-        version: 4.2.0(effect@4.2.0)(vitest@5.1.1)
+        version: 4.2.2(effect@4.2.2)(vitest@5.1.1)
       '@gjermundgaraba/clankerbox-sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
@@ -281,13 +281,13 @@ importers:
         version: link:../server
       '@gjermundgaraba/effect-actions':
         specifier: 'catalog:'
-        version: 0.40.0(effect@4.2.0)
+        version: 0.49.1(effect@4.2.2)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
       effect:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.2
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -308,10 +308,10 @@ importers:
         version: 3.1191.0
       '@effect/platform-node':
         specifier: 'catalog:'
-        version: 4.2.0(effect@4.2.0)(redis@6.4.0)
+        version: 4.2.2(effect@4.2.2)(redis@6.4.0)
       '@gjermundgaraba/effect-actions':
         specifier: 'catalog:'
-        version: 0.40.0(effect@4.2.0)
+        version: 0.49.1(effect@4.2.2)
       '@grpc/grpc-js':
         specifier: 'catalog:'
         version: 1.14.7
@@ -320,7 +320,7 @@ importers:
         version: 0.8.1
       effect:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.2
     devDependencies:
       '@clankerbox/host-contract':
         specifier: workspace:*
@@ -330,7 +330,7 @@ importers:
         version: link:../../packages/serving
       '@effect/vitest':
         specifier: 'catalog:'
-        version: 4.2.0(effect@4.2.0)(vitest@5.1.1)
+        version: 4.2.2(effect@4.2.2)(vitest@5.1.1)
       '@gjermundgaraba/clankerbox-sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
@@ -354,13 +354,13 @@ importers:
     dependencies:
       '@effect/platform-node':
         specifier: 'catalog:'
-        version: 4.2.0(effect@4.2.0)(redis@6.4.0)
+        version: 4.2.2(effect@4.2.2)(redis@6.4.0)
       '@gjermundgaraba/effect-actions':
         specifier: 'catalog:'
-        version: 0.40.0(effect@4.2.0)
+        version: 0.49.1(effect@4.2.2)
       effect:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.2
       xstate:
         specifier: 'catalog:'
         version: 6.0.0-beta.6
@@ -373,7 +373,7 @@ importers:
         version: link:../../packages/serving
       '@effect/vitest':
         specifier: 'catalog:'
-        version: 4.2.0(effect@4.2.0)(vitest@5.1.1)
+        version: 4.2.2(effect@4.2.2)(vitest@5.1.1)
       '@gjermundgaraba/clankerbox-host':
         specifier: workspace:*
         version: link:../host
@@ -406,14 +406,14 @@ importers:
         version: link:../sdk
       '@gjermundgaraba/effect-actions':
         specifier: 'catalog:'
-        version: 0.40.0(effect@4.2.0)
+        version: 0.49.1(effect@4.2.2)
       effect:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.2
     devDependencies:
       '@effect/vitest':
         specifier: 'catalog:'
-        version: 4.2.0(effect@4.2.0)(vitest@5.1.1)
+        version: 4.2.2(effect@4.2.2)(vitest@5.1.1)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -438,19 +438,19 @@ importers:
     devDependencies:
       '@effect/platform-node':
         specifier: 'catalog:'
-        version: 4.2.0(effect@4.2.0)(redis@6.4.0)
+        version: 4.2.2(effect@4.2.2)(redis@6.4.0)
       '@effect/vitest':
         specifier: 'catalog:'
-        version: 4.2.0(effect@4.2.0)(vitest@5.1.1)
+        version: 4.2.2(effect@4.2.2)(vitest@5.1.1)
       '@gjermundgaraba/effect-actions':
         specifier: 'catalog:'
-        version: 0.40.0(effect@4.2.0)
+        version: 0.49.1(effect@4.2.2)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
       effect:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.2
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -468,20 +468,20 @@ importers:
     dependencies:
       '@effect/platform-node':
         specifier: 'catalog:'
-        version: 4.2.0(effect@4.2.0)(redis@6.4.0)
+        version: 4.2.2(effect@4.2.2)(redis@6.4.0)
       '@gjermundgaraba/clankerbox-sdk':
         specifier: workspace:*
         version: link:../sdk
       '@gjermundgaraba/effect-actions':
         specifier: 'catalog:'
-        version: 0.40.0(effect@4.2.0)
+        version: 0.49.1(effect@4.2.2)
       effect:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.2
     devDependencies:
       '@effect/vitest':
         specifier: 'catalog:'
-        version: 4.2.0(effect@4.2.0)(vitest@5.1.1)
+        version: 4.2.2(effect@4.2.2)(vitest@5.1.1)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -631,17 +631,17 @@ packages:
       ultracite: ^8.1.1
       vite-plus: ^1.5.0
 
-  '@effect/platform-node-shared@4.2.0':
-    resolution: {integrity: sha512-jDUwIMXXv+K0cGVg/3P/rFeDNbmPZw1gMwLBXIl8YWo4tExNtE2BI6fSpiFG2ivF8vQ80ee9IZZ0D2YMoTXIEg==}
+  '@effect/platform-node-shared@4.2.2':
+    resolution: {integrity: sha512-Q61yhwkWlxfDVQnkl32talb9ZXkeE+Y9TL3l/3iOrpeaSyAz+s2m3HBKlcj9dREdtcaXc4C2IXmWpWkXw3HC5A==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: ^4.2.0
+      effect: ^4.2.2
 
-  '@effect/platform-node@4.2.0':
-    resolution: {integrity: sha512-WkG7WrPHMqwt4qEZJ7areQD3jrCqErPsfcwpi/qqgC2aw5ylkIf5iabNxKxzVyyqkkrM6Dmp5BKwZZ+9SXQKHw==}
+  '@effect/platform-node@4.2.2':
+    resolution: {integrity: sha512-oZq3tVjlIdZrpBq7ZJs1t/HJwCXRqEWb9p3RI1rfNMiWCmiaohq2hSmXmTo3YxmvfFPfBWteCaJccdRuFJ86mQ==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: ^4.2.0
+      effect: ^4.2.2
       redis: '>=5.1.0 <7.0.0'
 
   '@effect/tsgo-darwin-arm64@0.74.4':
@@ -683,17 +683,17 @@ packages:
     resolution: {integrity: sha512-9z1FnAE+opu3XRHOF0f79/4ajdUTdXGimOfKS18YJnEMfXngykp5tZpBkS3T4JcDIO8Jt0ouoZ4ZFlbuLrlqog==}
     hasBin: true
 
-  '@effect/vitest@4.2.0':
-    resolution: {integrity: sha512-Aifs7PrGY+6tSYrUjHsnWsdA/DY3RmPiwom0kIbF4U7pf3KwVPe5OllrBhUTQabdFiS4+trc76rPbPEwQBWIfA==}
+  '@effect/vitest@4.2.2':
+    resolution: {integrity: sha512-AGtOutaOrjsVsRKEcx+1cn8Q+uySJNGrXS30QlHWEs0RpphJ7oWw6Z8KC0oB2frQk/Te0zwwSBBcr307nvYpzw==}
     peerDependencies:
-      effect: ^4.2.0
+      effect: ^4.2.2
       vitest: 5.1.1
 
   '@gjermundgaraba/clankermux@0.11.0':
     resolution: {integrity: sha512-WYGWj0fVKRA1hZpk7cTRUYCF7NCXAVkCUTC/6ZYmX4HldwDB/8JsDjHOu35H9xdIQgsUlWWKx9SNhuMXB55j5Q==}
 
-  '@gjermundgaraba/effect-actions@0.40.0':
-    resolution: {integrity: sha512-P2PkG1DSlqdUKsSl6TjeV+edAWl00ls0b5ZHleyZH3yM67MkgvHKm/0Tcs1e3jKlI+NaA+uZgllP/XERYE2UgQ==}
+  '@gjermundgaraba/effect-actions@0.49.1':
+    resolution: {integrity: sha512-rxPYslIKNNohcfbKF4QUayywl2jr1JYILWNtdjcaQzvY55qKmm7CVxwpil/atnVyaP8vfW2Sd7v1KCK8RMyd9w==}
     engines: {node: '>=26.13.1'}
     peerDependencies:
       effect: ~4.2.0
@@ -1610,8 +1610,8 @@ packages:
   dom-accessibility-api@0.5.16:
     resolution: {integrity: sha512-X7BJ2yElsnOJ30pZF4uIIDfBEVgF4XEBxL9Bxhy6dnrm5hkzqmsWHGTiHqRiITNhMyFLyAiWndIJP7Z1NTteDg==}
 
-  effect@4.2.0:
-    resolution: {integrity: sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ==}
+  effect@4.2.2:
+    resolution: {integrity: sha512-iYBilUlMJY+NaRfUTB9XmljxG4Dm/q7NDTo6CP5qocYvB91+3XzcFtJnVxKHqU09HZ509TxPtQegXad6Uqnrpg==}
 
   emoji-regex@8.0.0:
     resolution: {integrity: sha512-MSjYzcWNOA0ewAHpz0MxpYFvwg6yjy1NG3xteoqz644VCo/RPgnr1/GGt+ic3iJTzQ8Eu3TdM14SawnVUmGE6A==}
@@ -2464,19 +2464,19 @@ snapshots:
       ultracite: 8.3.1(oxfmt@0.79.0(vite-plus@1.8.0(@types/node@26.6.11)(@vitest/ui@5.1.1)(typescript@7.0.2)(yaml@2.9.1)))(oxlint@1.94.0(vite-plus@1.8.0(@types/node@26.6.11)(@vitest/ui@5.1.1)(typescript@7.0.2)(yaml@2.9.1)))
       vite-plus: 1.8.0(@types/node@26.6.11)(@vitest/ui@5.1.1)(typescript@7.0.2)(yaml@2.9.1)
 
-  '@effect/platform-node-shared@4.2.0(effect@4.2.0)':
+  '@effect/platform-node-shared@4.2.2(effect@4.2.2)':
     dependencies:
       '@types/ws': 8.18.2
-      effect: 4.2.0
+      effect: 4.2.2
       ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.4.0)':
+  '@effect/platform-node@4.2.2(effect@4.2.2)(redis@6.4.0)':
     dependencies:
-      '@effect/platform-node-shared': 4.2.0(effect@4.2.0)
-      effect: 4.2.0
+      '@effect/platform-node-shared': 4.2.2(effect@4.2.2)
+      effect: 4.2.2
       redis: 6.4.0
       undici: 8.14.0
     transitivePeerDependencies:
@@ -2514,16 +2514,16 @@ snapshots:
       '@effect/tsgo-win32-arm64': 0.74.4
       '@effect/tsgo-win32-x64': 0.74.4
 
-  '@effect/vitest@4.2.0(effect@4.2.0)(vitest@5.1.1)':
+  '@effect/vitest@4.2.2(effect@4.2.2)(vitest@5.1.1)':
     dependencies:
-      effect: 4.2.0
+      effect: 4.2.2
       vitest: 5.1.1(@types/node@26.6.11)(@vitest/browser-preview@5.1.1)(@vitest/ui@5.1.1)(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.11)(typescript@7.0.2)(yaml@2.9.1))
 
   '@gjermundgaraba/clankermux@0.11.0': {}
 
-  '@gjermundgaraba/effect-actions@0.40.0(effect@4.2.0)':
+  '@gjermundgaraba/effect-actions@0.49.1(effect@4.2.2)':
     dependencies:
-      effect: 4.2.0
+      effect: 4.2.2
 
   '@grpc/grpc-js@1.14.7':
     dependencies:
@@ -3097,7 +3097,7 @@ snapshots:
 
   dom-accessibility-api@0.5.16: {}
 
-  effect@4.2.0: {}
+  effect@4.2.2: {}
 
   emoji-regex@8.0.0: {}
 
