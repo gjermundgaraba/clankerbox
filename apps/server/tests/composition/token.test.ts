@@ -41,6 +41,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* read(file)).not.toContain(secret);
       })
   );
+
   it.effect(
     "token add keeps what the file held, a last line without its newline and comments included",
     () =>
@@ -103,6 +104,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(yield* read(file)).toBe(before);
       })
   );
+
   it.effect("token adds run at once each keep their line", () =>
     Effect.gen(function* () {
       const file = path.join(yield* scratch, "callers");

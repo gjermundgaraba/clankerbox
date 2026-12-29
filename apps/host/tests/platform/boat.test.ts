@@ -1906,6 +1906,7 @@ describe("boat SSH authorization", () => {
       })
     )
   );
+
   it.effect(
     "a stop-first refusal needs a running read of the same sandbox and never resends resume",
     () =>

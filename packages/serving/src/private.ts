@@ -28,13 +28,11 @@ const load = (
         constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
       )
       .catch((error: unknown) => {
-        if (
-          !(
-            error instanceof Error &&
-            "code" in error &&
-            error.code === "ENOENT"
-          )
-        ) {
+        if (!(
+          error instanceof Error &&
+          "code" in error &&
+          error.code === "ENOENT"
+        )) {
           throw error;
         }
 

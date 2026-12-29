@@ -1,7 +1,7 @@
 import { globSync } from "node:fs";
 import path from "node:path";
 
-import { RuleTester } from "vite-plus/lint/plugins-dev";
+import type { RuleTester } from "vite-plus/lint/plugins-dev";
 import { describe, expect, it } from "vite-plus/test";
 
 import repository from "../../../oxlint.config.ts";
@@ -10,18 +10,7 @@ import {
   noImpureRule,
   noManualRunRule,
 } from "../src/index.ts";
-
-RuleTester.describe = (text, method) => {
-  describe(text, () => {
-    method();
-  });
-};
-
-RuleTester.it = it;
-
-const tester = new RuleTester({
-  languageOptions: { sourceType: "module", parserOptions: { lang: "ts" } },
-});
+import { tester } from "./tester.ts";
 
 type Options = NonNullable<RuleTester.ValidTestCase["options"]>;
 
