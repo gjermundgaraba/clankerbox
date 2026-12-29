@@ -1009,6 +1009,7 @@ describe("client", () => {
           ).toStrictEqual(failed);
         })
     );
+
     it.effect(
       "a mutation answers with the first rest it reads, sleeping for nothing",
       () =>
@@ -1112,6 +1113,7 @@ describe("client", () => {
         })
     );
   });
+
   describe("a delete", () => {
     it.effect("a delete waits for the row to go", () =>
       Effect.gen(function* () {

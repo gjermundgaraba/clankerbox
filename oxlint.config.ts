@@ -98,6 +98,7 @@ const config: OxlintConfig = {
         "vitest/prefer-describe-function-title": "off",
         "typescript/no-non-null-assertion": "off",
         "vitest/max-expects": "off",
+        "vitest/padding-around-expect-groups": "off",
         "vitest/valid-expect": ["error", { maxArgs: 2 }],
         "vitest/prefer-to-be-truthy": "off",
         "vitest/prefer-to-be-falsy": "off",

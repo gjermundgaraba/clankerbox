@@ -199,7 +199,7 @@ const ended = (
 
     progress.status = "failed";
     // Why: V8 keeps stack frames and their closures until the stack is read.
-    void error.stack;
+    String(error.stack);
     progress.error = error;
 
     yield* Cause.hasDies(exit.cause)
