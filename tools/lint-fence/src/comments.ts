@@ -91,25 +91,12 @@ const exportedNames = (program: ESTree.Program): Set<string> =>
     })
   );
 
-const documentedNode = (context: Context, comment: Comment): Node | null => {
+const nodeAfter = (context: Context, comment: Comment): Node | null => {
   const token = context.sourceCode.getTokenAfter(comment);
 
-  if (token === null) {
-    return null;
-  }
-
-  let node = context.sourceCode.getNodeByRangeIndex(token.start);
-
-  while (
-    node !== null &&
-    node.parent !== null &&
-    node.parent.type !== "Program" &&
-    node.parent.start === token.start
-  ) {
-    node = node.parent;
-  }
-
-  return node;
+  return token === null
+    ? null
+    : context.sourceCode.getNodeByRangeIndex(token.start);
 };
 
 const isPublicApi = (node: Node | null, exported: Set<string>): boolean => {
@@ -146,8 +133,10 @@ const continuesRun = (previous: Comment | undefined, comment: Comment) =>
   comment.loc.start.line === previous.loc.end.line + 1 &&
   comment.loc.start.column === previous.loc.start.column;
 
-const commentRuns = (comments: readonly Comment[]): Comment[][] => {
-  const runs: Comment[][] = [];
+type Run = [Comment, ...Comment[]];
+
+const commentRuns = (comments: readonly Comment[]): Run[] => {
+  const runs: Run[] = [];
 
   for (const comment of comments) {
     const run = runs.at(-1);
@@ -163,17 +152,16 @@ const commentRuns = (comments: readonly Comment[]): Comment[][] => {
 };
 
 const isLicenseHeader = (
-  run: readonly Comment[],
+  run: Run,
   index: number,
   program: ESTree.Program
 ): boolean =>
   index === 0 &&
-  (run[0]?.start ?? 0) <=
-    (program.body[0]?.start ?? Number.POSITIVE_INFINITY) &&
+  run[0].start <= (program.body[0]?.start ?? Number.POSITIVE_INFINITY) &&
   run.some((comment) => licenseNotice.test(comment.value));
 
-const isWhy = (run: readonly Comment[]): boolean =>
-  run[0]?.type === "Line" && whyMark.test(run[0].value);
+const isWhy = ([first]: Run): boolean =>
+  first.type === "Line" && whyMark.test(first.value);
 
 export const noProseComments: Rule = {
   meta: {
@@ -199,13 +187,13 @@ export const noProseComments: Rule = {
         const exported = exportedNames(program);
 
         for (const [index, run] of commentRuns(comments).entries()) {
-          const [first] = run;
-          const last = run.at(-1);
-
-          if (first !== undefined && last !== undefined && isWhy(run)) {
+          if (isWhy(run)) {
             if (run.length > whyLines) {
+              const [first] = run;
+              const { end } = (run.at(-1) ?? first).loc;
+
               context.report({
-                loc: { start: first.loc.start, end: last.loc.end },
+                loc: { start: first.loc.start, end },
                 messageId: "longWhy",
               });
             }
@@ -222,7 +210,7 @@ export const noProseComments: Rule = {
               runAllowed ||
               isDirective(comment) ||
               (isJsDoc(comment) &&
-                isPublicApi(documentedNode(context, comment), exported));
+                isPublicApi(nodeAfter(context, comment), exported));
 
             if (!allowed) {
               context.report({ loc: comment.loc, messageId: "prose" });

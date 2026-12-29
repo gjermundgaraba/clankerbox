@@ -35,8 +35,6 @@ minimumReleaseAgeExclude:
   - "@voidzero-dev/*"
   - oxlint
   - "@oxlint/*"
-  - oxlint-tsgolint
-  - "@oxlint-tsgolint/*"
   - oxfmt
   - "@oxfmt/*"
   - vitest

@@ -59,7 +59,7 @@ const testBlocks = ["it", "it.effect", "it.live", "it.prop", "it.effect.prop"];
 const config: OxlintConfig = {
   env: { node: true },
   extends: [core, antiSlop, vitest, effect],
-  ignorePatterns: core.ignorePatterns ?? [],
+  ignorePatterns: core.ignorePatterns,
   jsPlugins: [
     { name: "vite-plus", specifier: "vite-plus/oxlint-plugin" },
     { name: "clanker", specifier: "./tools/lint-fence/src/comments.ts" },

@@ -1,19 +1,5 @@
-import { RuleTester } from "vite-plus/lint/plugins-dev";
-import { describe, it } from "vite-plus/test";
-
 import { noProseComments } from "../src/comments.ts";
-
-RuleTester.describe = (text, method) => {
-  describe(text, () => {
-    method();
-  });
-};
-
-RuleTester.it = it;
-
-const tester = new RuleTester({
-  languageOptions: { sourceType: "module", parserOptions: { lang: "ts" } },
-});
+import { tester } from "./tester.ts";
 
 const prose = { messageId: "prose" };
 
@@ -57,14 +43,6 @@ tester.run("no-prose-comments", noProseComments, {
       ),
     },
     {
-      name: "a run of lines that links an upstream source",
-      code: lines(
-        "// A fact that needs two lines, with its source",
-        "// on the second: https://example.com/docs#fact",
-        "load();"
-      ),
-    },
-    {
       name: "a reason marked Why:, up to four lines",
       code: lines(
         "// Why: a shell copies a string whole at each append, so values",
@@ -80,9 +58,9 @@ tester.run("no-prose-comments", noProseComments, {
       name: "prose in a line, block or trailing comment",
       code: lines(
         "// Loads the user.",
-        "load();",
+        "export const load = () => 1;",
         "/* Loads the user. */",
-        "load(); // Loads the user."
+        "export const again = () => 1; // Loads the user."
       ),
       errors: [prose, prose, prose],
     },
@@ -120,9 +98,15 @@ tester.run("no-prose-comments", noProseComments, {
       errors: [prose],
     },
     {
-      name: "prose separated from a linked comment by a blank line",
-      code: "// https://example.com/docs\n\n// Loads again.\nload();",
-      errors: [prose],
+      name: "prose separated by a blank line from lines that link a source",
+      code: lines(
+        "// A fact that needs two lines, with its source",
+        "// on the second: https://example.com/docs#fact",
+        "",
+        "// Loads again.",
+        "load();"
+      ),
+      errors: [{ ...prose, line: 4 }],
     },
     {
       name: "a Why: comment of five lines, and prose directly above one",
