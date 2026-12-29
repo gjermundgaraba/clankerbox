@@ -6,23 +6,23 @@ packages:
 catalogMode: prefer
 saveExact: true
 catalog:
-  "@aws-sdk/client-s3": 3.1191.0
+  "@aws-sdk/client-s3": 3.1197.0
   "@effect/platform-node": 4.2.2
   "@clanker-stuff/oxlint-config": 0.6.1
   "@effect/tsgo": 0.74.4
   "@effect/vitest": 4.2.2
   "@gjermundgaraba/clankermux": 0.11.0
-  "@gjermundgaraba/effect-actions": 0.49.1
+  "@gjermundgaraba/effect-actions": 0.49.2
   "@grpc/grpc-js": 1.14.7
   "@grpc/proto-loader": 0.8.1
-  "@types/node": 26.6.11
+  "@types/node": 26.6.12
   effect: 4.2.2
   typescript: 7.0.2
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
   vite-plus: 1.8.0
   vitest: 5.1.1
   ultracite: 8.3.1
-  xstate: 6.0.0-beta.6
+  xstate: 6.0.0-beta.15
 
 overrides:
   vite@*: "catalog:"
