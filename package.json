@@ -10,7 +10,6 @@
     "guest": "bash apps/guest/build.sh"
   },
   "devDependencies": {
-    "@clanker-stuff/oxlint-config": "catalog:",
     "@effect/tsgo": "catalog:",
     "@types/node": "catalog:",
     "effect": "catalog:",

@@ -1,4 +1,8 @@
-import { config } from "@clanker-stuff/oxlint-config";
+import { recommended as effect } from "@effect/tsgo/oxlint-presets";
+import antiSlop from "ultracite/oxlint/anti-slop";
+import core from "ultracite/oxlint/core";
+import vitest from "ultracite/oxlint/vitest";
+import type { OxlintConfig } from "vite-plus/lint";
 
 const adapterPackages = [
   "^node:(?!sqlite)",
@@ -47,10 +51,64 @@ const nodeAdapters = ["forward", "session", "exec", "files", "terminal"];
 const nodeModules = ["node", ...nodeAdapters];
 const nodeSdk = nodeModules.map((name) => `packages/sdk/src/${name}.ts`);
 
-export default config({
-  jsPlugins: [{ name: "fence", specifier: "./tools/lint-fence/src/index.ts" }],
-  testBlocks: ["it", "it.effect", "it.live", "it.prop", "it.effect.prop"],
+const moduleMock =
+  "Replace dependencies through Layers or real interfaces, not module mocks.";
+
+const testBlocks = ["it", "it.effect", "it.live", "it.prop", "it.effect.prop"];
+
+const config: OxlintConfig = {
+  env: { node: true },
+  extends: [core, antiSlop, vitest, effect],
+  ignorePatterns: core.ignorePatterns ?? [],
+  jsPlugins: [
+    { name: "vite-plus", specifier: "vite-plus/oxlint-plugin" },
+    { name: "clanker", specifier: "./tools/lint-fence/src/comments.ts" },
+    { name: "fence", specifier: "./tools/lint-fence/src/index.ts" },
+  ],
+  options: {
+    typeAware: true,
+    typeCheck: true,
+    denyWarnings: true,
+    reportUnusedDisableDirectives: "deny",
+  },
   overrides: [
+    {
+      files: [
+        "**/*.{test,spec,test-d,spec-d}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
+        "**/__tests__/**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
+      ],
+      plugins: ["vitest"],
+      rules: {
+        "vitest/no-standalone-expect": [
+          "error",
+          { additionalTestBlockFunctions: testBlocks },
+        ],
+        "vitest/expect-expect": [
+          "error",
+          {
+            additionalTestBlockFunctions: testBlocks,
+            assertFunctionNames: [
+              "expect",
+              "expectTypeOf",
+              "assert",
+              "assert.*",
+            ],
+          },
+        ],
+        "vitest/prefer-describe-function-title": "off",
+        "typescript/no-non-null-assertion": "off",
+        "vitest/max-expects": "off",
+        "vitest/valid-expect": ["error", { maxArgs: 2 }],
+        "vitest/prefer-to-be-truthy": "off",
+        "vitest/prefer-to-be-falsy": "off",
+        "no-script-url": "off",
+        "no-template-curly-in-string": "off",
+        "vitest/no-restricted-vi-methods": [
+          "error",
+          { doMock: moduleMock, mock: moduleMock },
+        ],
+      },
+    },
     {
       files: [
         "apps/host/src/exec.ts",
@@ -420,5 +478,57 @@ export default config({
       },
     },
   ],
-  rules: { "fence/no-manual-run": "error" },
-});
+  rules: {
+    "sort-keys": "off",
+    "max-classes-per-file": "off",
+    "no-await-in-loop": "off",
+    "require-await": "off",
+    "typescript/consistent-return": "off",
+    "no-use-before-define": [
+      "error",
+      { classes: false, functions: false, ignoreTypeReferences: true },
+    ],
+    complexity: "off",
+    "max-nested-callbacks": "off",
+    "no-bitwise": "off",
+    "unicorn/filename-case": [
+      "error",
+      { cases: { kebabCase: true, pascalCase: true } },
+    ],
+    "anti-slop/no-conditional-empty-object-spread": "off",
+    "func-names": ["error", "as-needed", { generators: "never" }],
+    "no-redeclare": "off",
+    "promise/prefer-await-to-callbacks": "off",
+    "typescript/array-type": [
+      "error",
+      { default: "array-simple", readonly: "array-simple" },
+    ],
+    "unicorn/no-array-method-this-argument": "off",
+    "unicorn/throw-new-error": "off",
+    "effecttsgo/unstable-api-usage": "off",
+    "anti-slop/require-safety-comment-for-type-assertion": "off",
+    "anti-slop/no-unknown-parameters": "off",
+    "anti-slop/no-unknown-returns": "off",
+    "jsdoc/require-param-description": "off",
+    "jsdoc/require-property-description": "off",
+    "jsdoc/require-returns-description": "off",
+    "jsdoc/require-throws-description": "off",
+    "jsdoc/require-yields-description": "off",
+    "unicorn/text-encoding-identifier-case": "off",
+    "no-inline-comments": [
+      "error",
+      {
+        ignorePattern: String.raw`^(?:\*\s*@(?:type|satisfies|param|returns)\b|\s*[@#]__(?:PURE|NO_SIDE_EFFECTS)__\s*$|\s*@vite-ignore\s*$|\s*webpack)`,
+      },
+    ],
+    "default-case": "off",
+    "typescript/switch-exhaustiveness-check": "error",
+    "unicorn/no-useless-undefined": "off",
+    "no-useless-return": "off",
+    "vite-plus/prefer-vite-plus-imports": "error",
+    "clanker/no-prose-comments": "error",
+    "fence/no-manual-run": "error",
+  },
+};
+
+export default config;

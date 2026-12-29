@@ -279,7 +279,7 @@ Before writing or reviewing Effect code, read `node_modules/effect/AGENTS.md` in
 
 `vp check` formats, lints and type-checks the repository; `vp check --fix` applies the fixes. It reads `oxlint.config.ts` and `oxfmt.config.ts` through `vite.config.ts`. Format is Ultracite's, and skips `AGENTS.md`, whose Vite+ block `vp config` rewrites on every install. `vp install` patches Oxlint with the Effect rules through the root `prepare` script.
 
-Lint comes from `@clanker-stuff/oxlint-config` through `config()` in `oxlint.config.ts`, with this repository's overrides there. Fix the code rather than add a lint exception. There are no inline `oxlint-disable` comments, and `clanker/no-prose-comments` refuses prose comments.
+`oxlint.config.ts` extends the Ultracite and Effect presets. [This guide](https://github.com/gjermundgaraba/clanker-stuff/blob/8e072fb4/packages/oxlint-config/docs/preset.md#shared-exceptions) gives the reason for each preset rule it turns off or narrows for all files or all tests. Fix the code rather than add a lint exception. There are no inline `oxlint-disable` comments, and `clanker/no-prose-comments` refuses prose comments.
 
 ## Dependencies
 
