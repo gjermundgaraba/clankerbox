@@ -26,11 +26,6 @@ catalog:
 overrides:
   vite@*: "catalog:"
   vitest@*: "catalog:"
-peerDependencyRules:
-  allowedVersions:
-    vitest: "*"
-  allowAny:
-    - vitest
 minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
   - vite-plus
