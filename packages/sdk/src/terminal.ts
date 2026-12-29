@@ -1,3 +1,5 @@
+import { stripVTControlCharacters } from "node:util";
+
 import {
   FrameType,
   KEEPS_ATTACHMENT,
@@ -53,7 +55,7 @@ const follow = Schema.Struct({
 });
 
 const read = Schema.Struct({
-  timeoutMs: Schema.optionalKey(follow.fields.timeoutMs.schema),
+  timeoutMs: follow.fields.timeoutMs.schema,
   stillMs: Schema.optionalKey(Schema.Natural),
 });
 
@@ -134,15 +136,7 @@ const id = Schema.Literal(1);
 const refusal = Schema.Struct({ id, code: muxReason, message: Schema.String });
 
 const control = Effect.fnUntraced(function* <
-  M extends
-    | "run"
-    | "inspect"
-    | "wait"
-    | "read"
-    | "record"
-    | "send"
-    | "stop"
-    | "follow",
+  M extends "run" | "inspect" | "wait" | "read" | "send" | "stop" | "follow",
   A,
 >(
   machine: Session,
@@ -267,7 +261,7 @@ const reference = (session: string, account: string | undefined): Terminal => ({
 class TerminalDispatchUnknown extends Data.TaggedError(
   "TerminalDispatchUnknown"
 )<{
-  readonly terminal: Terminal;
+  readonly terminal: Terminal & { readonly log: string };
 }> {}
 
 const launchBudget = 120_000;
@@ -295,7 +289,7 @@ const runHeld = Effect.fnUntraced(function* (
     return yield* timeout;
   }
 
-  const ref = reference(session, options.user);
+  const ref = { ...reference(session, options.user), log };
 
   yield* dispatch.pipe(
     Effect.timeout(remaining),
@@ -306,7 +300,7 @@ const runHeld = Effect.fnUntraced(function* (
     )
   );
 
-  return { ...ref, log };
+  return ref;
 }, Effect.scoped);
 
 const runUnheld = Effect.fnUntraced(function* (
@@ -345,6 +339,8 @@ export const runCommand = Effect.fn("Client.runCommand")(function* (
 /**
  * Launch a detached PTY once. By default no hold is taken and a lost reply can
  * leave a running command without a known ID.
+ *
+ * `log` is the path of the output log on the machine.
  *
  * Set `keepAwake: true` to hold the running machine until the PTY leader exits,
  * even after disconnect. If you start a shell, the hold follows the shell, not its children.
@@ -476,78 +472,68 @@ const shown = Schema.Struct({
   truncated: Schema.optionalKey(Schema.Boolean),
 });
 
-const recorded = Schema.Struct({
-  exit,
-  offset: Schema.Natural,
-  tail: Schema.Struct({
-    text: Schema.String,
-    start_offset: Schema.Natural,
-    next_offset: Schema.Natural,
-    complete: Schema.Boolean,
-    truncated: Schema.optionalKey(Schema.Boolean),
-  }),
-});
-
-const unlessGone = <A, E, R>(
-  effect: Effect.Effect<A, E | TerminalFailure, R>
-): Effect.Effect<A | undefined, E | TerminalFailure, R> =>
-  Effect.catchIf(
-    effect,
-    (error) =>
-      error instanceof TerminalFailure && error.reason === "no_such_session",
-    () => Effect.undefined
-  );
-
 /**
- * Wait up to `timeoutMs` (default zero) for exit, or for no output for `stillMs`,
- * then read the terminal as plain text.
+ * Wait up to `timeoutMs` for exit, or for no output for `stillMs`, then read the
+ * terminal as plain text.
  * While it runs, `text` is the screen. After exit, `exit` is set and `text` is
  * the end of the log without escape sequences, not the last screen.
  */
 export const readTerminal = Effect.fn("Client.readTerminal")(function* (
   machine: Session,
   ref: Terminal,
-  options: typeof read.Type = {}
+  options: typeof read.Type
 ) {
   const target = yield* validate(terminal, ref);
-  const { timeoutMs = 0, stillMs } = yield* validate(read, options);
+  const { timeoutMs, stillMs } = yield* validate(read, options);
   const session = { session: target.id };
 
-  const ask = <M extends "wait" | "read" | "record", A>(
-    method: M,
-    params: Mux.Methods[M]["params"],
-    result: Schema.Codec<A, Mux.Methods[M]["result"]>
-  ) => control(machine, target.user, method, params, result);
+  const screen = yield* Effect.gen(function* () {
+    if (timeoutMs > 0) {
+      const until = {
+        exited: true as const,
+        ...(stillMs === undefined ? {} : { quiet_ms: stillMs }),
+      };
 
-  if (timeoutMs > 0) {
-    yield* unlessGone(
-      ask(
+      yield* control(
+        machine,
+        target.user,
         "wait",
-        {
-          ...session,
-          until: {
-            exited: true,
-            ...(stillMs === undefined ? {} : { quiet_ms: stillMs }),
-          },
-          timeout_ms: timeoutMs,
-        },
+        { ...session, until, timeout_ms: timeoutMs },
         waited
-      )
-    );
-  }
+      );
+    }
 
-  const screen = yield* unlessGone(ask("read", session, shown));
+    return yield* control(machine, target.user, "read", session, shown);
+  }).pipe(
+    Effect.catchIf(
+      (error) =>
+        error._tag === "TerminalFailure" && error.reason === "no_such_session",
+      () => Effect.undefined
+    )
+  );
 
   if (screen?.status === "running") {
-    return { text: screen.text, truncated: screen.truncated ?? false };
+    return {
+      text: screen.text,
+      truncated: screen.truncated ?? false,
+      incomplete: false,
+      unsaved: false,
+    };
   }
 
-  const done = yield* ask("record", { ...session, after: 0 }, recorded);
+  const { data, start, next, gap, ...ending } = yield* followTerminal(
+    machine,
+    target,
+    { after: 0 }
+  );
 
   return {
-    text: done.tail.text,
-    truncated: done.tail.truncated ?? false,
-    exit: done.exit,
+    text: stripVTControlCharacters(new TextDecoder().decode(data)).replaceAll(
+      /\r\n?/gu,
+      "\n"
+    ),
+    truncated: gap > 0,
+    ...ending,
   };
 });
 

@@ -420,7 +420,7 @@ const config: OxlintConfig = {
               "^effect$",
               "^@gjermundgaraba/clankermux/proto$",
               "^@effect/platform-node/(NodeHttpClient|NodeSocket|NodeSink|NodeStream)$",
-              "^node:(fs|http2|net|path|stream|tls)$",
+              "^node:(fs|http2|net|path|stream|tls|util)$",
               "^effect/socket$",
             ],
             because:

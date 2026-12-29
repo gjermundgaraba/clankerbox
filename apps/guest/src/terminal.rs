@@ -76,9 +76,7 @@ pub fn start() -> Result<(), Failure> {
             params,
         } => match method.as_str() {
             "run" => (user.take(), Some(params)),
-            "inspect" | "wait" | "read" | "record" | "follow" | "send" | "stop" => {
-                (user.take(), None)
-            }
+            "inspect" | "wait" | "read" | "follow" | "send" | "stop" => (user.take(), None),
             _ => return Err(INVALID),
         },
         Options::Attach { user, .. } => (user.take(), None),

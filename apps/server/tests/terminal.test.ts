@@ -279,6 +279,9 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         });
 
         expect(done.exit).toStrictEqual({ code: 17 });
+        expect(
+          (yield* readTerminal(link, ref, { timeoutMs: 0 })).exit
+        ).toStrictEqual(done.exit);
         yield* observeTerminal(observer, identity);
       })
   );
@@ -340,9 +343,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
 
         yield* sendTerminal(link, ref, { keys: ["up"] });
         const done = yield* readTerminal(link, ref, { timeoutMs: 5000 });
-        expect(done).toStrictEqual({
+        expect(done).toMatchObject({
           text: "oldPick onegot OA",
-          truncated: false,
           exit: { code: 5 },
         });
 

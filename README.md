@@ -906,7 +906,7 @@ Both viewer modes take a separate hold on OPEN, including during startup for dia
 
 Relay only `viewer.frames` and `viewer.write(frame)`, one binary [Clankermux v2 frame](https://github.com/gjermundgaraba/clankermux/blob/v0.11.0/PROTOCOL.md#attach) at a time in each direction, starting with the viewer's HELLO. Use a matching renderer (`ghostty-vt@1.1.0`); the SDK doesn't render. Close the viewer's Effect scope to detach. To reconnect, attach again with the same terminal reference. Only resume from an incarnation, offset and marker if the renderer still has that screen. A fresh snapshot can show a live terminal.
 
-`inspectTerminal` distinguishes a restored screen (no process) from running and exited. A running screen can lack a PID while output drains. Use `stopTerminal` to request termination and `followTerminal(session, terminal, { after: 0 })` for the [tail and exit](#shared-terminals). The SDK returns bytes directly. These are trusted caller operations, not viewer permissions.
+`inspectTerminal` distinguishes a restored screen (no process) from running and exited. A running screen can lack a PID while output drains. Use `stopTerminal` to request termination and `followTerminal(session, terminal, { after: 0 })` for the [tail and exit](#shared-terminals). The SDK returns bytes directly. These are trusted caller operations. Of them, a viewer may only send `inspect`, and only for its own terminal.
 
 To answer a prompt or a menu without a renderer, read the screen and type:
 
@@ -920,7 +920,7 @@ const menu =
 yield * NodeClient.sendTerminal(session, terminal, { keys: ["down", "enter"] });
 ```
 
-`readTerminal` returns once the screen has had no output for `stillMs`, the program exits or `timeoutMs` passes. Without `stillMs` it waits for exit. A program that keeps drawing is never still. After exit you get `exit` and the end of the log with escape sequences removed, so a full-screen program loses its layout. `sendTerminal` takes bytes or named [keys](https://github.com/gjermundgaraba/clankermux/blob/v0.11.0/PROTOCOL.md#keys). Prefer keys for arrows, whose bytes depend on the program’s mode. Set `TERM` in `env` for programs that need a terminal description: Clankermux’s default, `xterm-ghostty`, isn’t in Ubuntu’s database.
+`readTerminal` returns once there has been no output for `stillMs`, the program exits or `timeoutMs` passes. Without `stillMs` it waits for exit. A program that is slow to start looks still with a blank screen, and one that keeps drawing is never still. After exit you get `exit` and the end of the log with escape sequences removed, so a full-screen program loses its layout. The full log is at the `log` path `runTerminal` returned. `sendTerminal` takes bytes or named [keys](https://github.com/gjermundgaraba/clankermux/blob/v0.11.0/PROTOCOL.md#keys). Prefer keys for arrows, whose bytes depend on the program’s mode. Set `TERM` in `env` for programs that need a terminal description: Clankermux’s default, `xterm-ghostty`, isn’t in Ubuntu’s database.
 
 ## Build and release
 
