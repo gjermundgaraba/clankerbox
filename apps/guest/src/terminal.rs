@@ -76,7 +76,9 @@ pub fn start() -> Result<(), Failure> {
             params,
         } => match method.as_str() {
             "run" => (user.take(), Some(params)),
-            "inspect" | "follow" | "send" | "stop" => (user.take(), None),
+            "inspect" | "wait" | "read" | "record" | "follow" | "send" | "stop" => {
+                (user.take(), None)
+            }
             _ => return Err(INVALID),
         },
         Options::Attach { user, .. } => (user.take(), None),
@@ -210,15 +212,21 @@ impl Gate {
                 self.channel.set(Closing)
             }
             (Kind::Input | Kind::Viewport, Opening(c) | Writable(c)) if id == c => (),
-            (Kind::Request, Writable(_)) => {
+            (Kind::Request, state) => {
                 let Request { method, params, .. } =
                     decode_object::<Request>(body).map_err(|_| INVALID)?;
-                if method != "send"
-                    || params["session"] != self.session
-                    || params["paste"] != true
-                    || !params["data"].is_string()
-                    || !params.as_object().is_some_and(|p| p.len() == 3)
-                {
+                let fields = params.as_object().map_or(0, |p| p.len());
+                let allowed = match method.as_str() {
+                    "inspect" => fields == 1,
+                    "send" => {
+                        matches!(state, Writable(_))
+                            && params["paste"] == true
+                            && params["data"].is_string()
+                            && fields == 3
+                    }
+                    _ => false,
+                };
+                if !allowed || params["session"] != self.session {
                     return Err(INVALID);
                 }
             }

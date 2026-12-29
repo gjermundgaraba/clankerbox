@@ -156,12 +156,12 @@ async fn connect(uid: u32, session: &str, pid: u32) -> Result<UnixStream, Failur
 #[tokio::main(flavor = "current_thread")]
 async fn prepare(socket: Socket, params: Value, uid: u32, input: File) -> Result<(), Failure> {
     let mut mux = Supervisor::open(socket).await?;
-    let Started { session, .. } = mux.call("run", params).await?;
+    let Started { session, log } = mux.call("run", params).await?;
     let pid = mux.leader(&session).await?;
     let mut peer = timeout(Duration::from_secs(5), connect(uid, &session, pid))
         .await
         .map_err(|_| UNAVAILABLE)??;
-    report(json!({"uid":uid, "session":session}))?;
+    report(json!({"uid":uid, "session":session, "log":log}))?;
     let mut input = Receiver::from_file(input).map_err(|_| UNAVAILABLE)?;
     let target = tokio::select! {
         target = gate::frame(&mut input) => target.map_err(|_| INVALID)?,

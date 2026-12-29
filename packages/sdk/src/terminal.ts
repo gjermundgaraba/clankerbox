@@ -52,6 +52,13 @@ const follow = Schema.Struct({
   ),
 });
 
+const read = Schema.Struct({
+  timeoutMs: Schema.optionalKey(follow.fields.timeoutMs.schema),
+  stillMs: Schema.optionalKey(Schema.Natural),
+});
+
+const keys = Schema.Struct({ keys: Schema.NonEmptyArray(argument) });
+
 export type Terminal = typeof terminal.Type;
 
 const guestReason = Schema.Literals([
@@ -127,7 +134,15 @@ const id = Schema.Literal(1);
 const refusal = Schema.Struct({ id, code: muxReason, message: Schema.String });
 
 const control = Effect.fnUntraced(function* <
-  M extends "run" | "inspect" | "send" | "stop" | "follow",
+  M extends
+    | "run"
+    | "inspect"
+    | "wait"
+    | "read"
+    | "record"
+    | "send"
+    | "stop"
+    | "follow",
   A,
 >(
   machine: Session,
@@ -183,6 +198,8 @@ const started = Schema.Struct({ session: uuid, log: Schema.String });
 
 const prepared = Schema.Struct({ uid: Schema.Natural, session: uuid });
 
+const preparation = Schema.Struct({ ...prepared.fields, log: Schema.String });
+
 const processIdentity = Schema.Struct({
   boot: Schema.NonEmptyString,
   pid: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -232,7 +249,7 @@ export const prepareTerminal = Effect.fnUntraced(function* (
   }
 
   const op = yield* open(machine, { prepare: { user: request.user, cwd } });
-  const { value, confirmed } = yield* readLine(op, prepared);
+  const { value, confirmed } = yield* readLine(op, preparation);
 
   return {
     ...value,
@@ -262,7 +279,7 @@ const runHeld = Effect.fnUntraced(function* (
   const elapsed = elapsedSinceNow(yield* Clock.Clock);
   const timeout = new TerminalFailure({ reason: "prepare_timeout" });
 
-  const { session, dispatch } = yield* Effect.gen(function* () {
+  const { session, log, dispatch } = yield* Effect.gen(function* () {
     const promote = yield* machine[holds].command;
     const target = yield* prepareTerminal(machine, options);
     yield* promote(target);
@@ -289,7 +306,7 @@ const runHeld = Effect.fnUntraced(function* (
     )
   );
 
-  return ref;
+  return { ...ref, log };
 }, Effect.scoped);
 
 const runUnheld = Effect.fnUntraced(function* (
@@ -311,7 +328,7 @@ const runUnheld = Effect.fnUntraced(function* (
     started
   );
 
-  return { ref: reference(session, account), log };
+  return { ...reference(session, account), log };
 });
 
 /**
@@ -322,9 +339,7 @@ export const runCommand = Effect.fn("Client.runCommand")(function* (
   machine: Session,
   options: typeof run.Type
 ) {
-  const { ref, log } = yield* runUnheld(machine, options, false);
-
-  return { ...ref, log };
+  return yield* runUnheld(machine, options, false);
 });
 
 /**
@@ -351,7 +366,7 @@ export const runTerminal = Effect.fn("Client.runTerminal")(function* (
     return yield* runHeld(machine, command);
   }
 
-  return (yield* runUnheld(machine, command, true)).ref;
+  return yield* runUnheld(machine, command, true);
 });
 
 export const watchTerminal = Effect.fnUntraced(function* (
@@ -442,27 +457,130 @@ export const followTerminal = Effect.fn("Client.followTerminal")(function* (
   };
 });
 
-const sent = Schema.Struct({
-  at: Schema.Struct({ offset: Schema.Natural, marker: Schema.Natural }),
+const cursor = Schema.Struct({
+  offset: Schema.Natural,
+  marker: Schema.Natural,
 });
 
-/** Send bytes as typed, with no implicit newline. */
+const waited = Schema.Struct({
+  reason: Schema.Literals(["exited", "quiet", "timeout"]),
+  at: cursor,
+});
+
+const shown = Schema.Struct({
+  text: Schema.String,
+  cols: Schema.Natural,
+  rows: Schema.Natural,
+  offset: Schema.Natural,
+  status: Schema.Literals(["running", "exited", "restored"]),
+  truncated: Schema.optionalKey(Schema.Boolean),
+});
+
+const recorded = Schema.Struct({
+  exit,
+  offset: Schema.Natural,
+  tail: Schema.Struct({
+    text: Schema.String,
+    start_offset: Schema.Natural,
+    next_offset: Schema.Natural,
+    complete: Schema.Boolean,
+    truncated: Schema.optionalKey(Schema.Boolean),
+  }),
+});
+
+const unlessGone = <A, E, R>(
+  effect: Effect.Effect<A, E | TerminalFailure, R>
+): Effect.Effect<A | undefined, E | TerminalFailure, R> =>
+  Effect.catchIf(
+    effect,
+    (error) =>
+      error instanceof TerminalFailure && error.reason === "no_such_session",
+    () => Effect.undefined
+  );
+
+/**
+ * Wait up to `timeoutMs` (default zero) for exit, or for no output for `stillMs`,
+ * then read the terminal as plain text.
+ * While it runs, `text` is the screen. After exit, `exit` is set and `text` is
+ * the end of the log without escape sequences, not the last screen.
+ */
+export const readTerminal = Effect.fn("Client.readTerminal")(function* (
+  machine: Session,
+  ref: Terminal,
+  options: typeof read.Type = {}
+) {
+  const target = yield* validate(terminal, ref);
+  const { timeoutMs = 0, stillMs } = yield* validate(read, options);
+  const session = { session: target.id };
+
+  const ask = <M extends "wait" | "read" | "record", A>(
+    method: M,
+    params: Mux.Methods[M]["params"],
+    result: Schema.Codec<A, Mux.Methods[M]["result"]>
+  ) => control(machine, target.user, method, params, result);
+
+  if (timeoutMs > 0) {
+    yield* unlessGone(
+      ask(
+        "wait",
+        {
+          ...session,
+          until: {
+            exited: true,
+            ...(stillMs === undefined ? {} : { quiet_ms: stillMs }),
+          },
+          timeout_ms: timeoutMs,
+        },
+        waited
+      )
+    );
+  }
+
+  const screen = yield* unlessGone(ask("read", session, shown));
+
+  if (screen?.status === "running") {
+    return { text: screen.text, truncated: screen.truncated ?? false };
+  }
+
+  const done = yield* ask("record", { ...session, after: 0 }, recorded);
+
+  return {
+    text: done.tail.text,
+    truncated: done.tail.truncated ?? false,
+    exit: done.exit,
+  };
+});
+
+const sent = Schema.Struct({
+  at: cursor,
+});
+
+/**
+ * Send bytes as typed, with no implicit newline, or press named Clankermux keys
+ * such as `enter`, `up` or `ctrl+c`, encoded for the program's current mode.
+ */
 export const sendTerminal = Effect.fn("Client.sendTerminal")(function* (
   machine: Session,
   ref: Terminal,
-  bytes: Uint8Array
+  input: Uint8Array | typeof keys.Type
 ) {
   const target = yield* validate(terminal, ref);
 
-  const data = yield* Schema.encodeEffect(Schema.Uint8ArrayFromBase64)(
-    bytes
-  ).pipe(Effect.mapError(invalid));
+  const typed =
+    input instanceof Uint8Array
+      ? {
+          data: yield* Effect.mapError(
+            Schema.encodeEffect(Schema.Uint8ArrayFromBase64)(input),
+            invalid
+          ),
+        }
+      : { keys: [...(yield* validate(keys, input)).keys] };
 
   yield* control(
     machine,
     target.user,
     "send",
-    { session: target.id, data },
+    { session: target.id, ...typed },
     sent
   );
 });

@@ -10,6 +10,7 @@ import {
   followTerminal,
   inspectTerminal,
   readFile,
+  readTerminal,
   runCommand,
   runTerminal,
   sendTerminal,
@@ -141,6 +142,8 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         const other = yield* runTerminal(link, { argv: ["cat"] });
 
         const client = yield* viewer(link, terminal, "watch");
+        yield* client.write(call("inspect", { session: terminal.id }));
+        expect((yield* client.next).header.type).toBe(FrameType.Reply);
         yield* client.write(encodeFrame(FrameType.Close, 1, Buffer.alloc(0)));
         expect((yield* client.next).header.type).toBe(FrameType.Closed);
         yield* client.write(json(FrameType.Open, 2, { session: other.id }));
@@ -155,6 +158,7 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
           ["watch", call("list", {})],
           ["interact", paste(other.id, "wrong\n")],
           ["interact", call("stop", { session: terminal.id })],
+          ["watch", call("inspect", { session: other.id })],
         ] as const) {
           const peer = yield* viewer(link, terminal, access);
           yield* peer.write(frame);
@@ -308,6 +312,42 @@ layer(NodeServices.layer, { excludeTestServices: true })((it) => {
         expect(Buffer.from(done.data).toString()).toBe("out\nerr\n");
         const log = yield* readFile(link, { path: ref.log });
         expect(Buffer.from(log)).toStrictEqual(Buffer.from(done.data));
+      })
+  );
+
+  it.effect(
+    "a menu is read once its screen is still, takes keys in its own mode and leaves its log as text after exit",
+    () =>
+      Effect.gen(function* () {
+        const { connect } = yield* shippedMachine;
+        const link = yield* connect;
+
+        const ref = yield* runTerminal(link, {
+          argv: [
+            "sh",
+            "-ec",
+            String.raw`stty raw -echo; printf '\033[?1h\033[2J\033[31mold\033[HPick one'; key=$(dd bs=1 count=3 2>/dev/null | tail -c 2); printf '\033[2Jgot %s' "$key"; exit 5`,
+          ],
+        });
+
+        const menu = yield* readTerminal(link, ref, {
+          timeoutMs: 20_000,
+          stillMs: 500,
+        });
+
+        expect(menu.text.trimEnd()).toBe("Pick one");
+        expect(menu.exit).toBeUndefined();
+
+        yield* sendTerminal(link, ref, { keys: ["up"] });
+        const done = yield* readTerminal(link, ref, { timeoutMs: 5000 });
+        expect(done).toStrictEqual({
+          text: "oldPick onegot OA",
+          truncated: false,
+          exit: { code: 5 },
+        });
+
+        const log = yield* readFile(link, { path: ref.log });
+        expect(Buffer.from(log).toString()).toContain("\u001B[2Jgot OA");
       })
   );
 
