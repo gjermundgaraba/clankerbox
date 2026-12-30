@@ -378,7 +378,7 @@ for (const { cut, delay, refusal, expected } of [
           stream.close(constants.NGHTTP2_CANCEL);
         } else {
           stream.write(
-            `${JSON.stringify({ uid: 501, session: terminal.id })}\n`
+            `${JSON.stringify({ uid: 501, session: terminal.id, log: "/log" })}\n`
           );
         }
 

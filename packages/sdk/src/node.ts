@@ -22,6 +22,7 @@ export {
   attachTerminal,
   followTerminal,
   inspectTerminal,
+  readTerminal,
   runCommand,
   runTerminal,
   sendTerminal,

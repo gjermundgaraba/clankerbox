@@ -1,3 +1,5 @@
+import { stripVTControlCharacters } from "node:util";
+
 import {
   FrameType,
   KEEPS_ATTACHMENT,
@@ -51,6 +53,13 @@ const follow = Schema.Struct({
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxTail }))
   ),
 });
+
+const read = Schema.Struct({
+  timeoutMs: follow.fields.timeoutMs.schema,
+  stillMs: Schema.optionalKey(Schema.Natural),
+});
+
+const keys = Schema.Struct({ keys: Schema.NonEmptyArray(argument) });
 
 export type Terminal = typeof terminal.Type;
 
@@ -127,7 +136,7 @@ const id = Schema.Literal(1);
 const refusal = Schema.Struct({ id, code: muxReason, message: Schema.String });
 
 const control = Effect.fnUntraced(function* <
-  M extends "run" | "inspect" | "send" | "stop" | "follow",
+  M extends "run" | "inspect" | "wait" | "read" | "send" | "stop" | "follow",
   A,
 >(
   machine: Session,
@@ -183,6 +192,8 @@ const started = Schema.Struct({ session: uuid, log: Schema.String });
 
 const prepared = Schema.Struct({ uid: Schema.Natural, session: uuid });
 
+const preparation = Schema.Struct({ ...prepared.fields, log: Schema.String });
+
 const processIdentity = Schema.Struct({
   boot: Schema.NonEmptyString,
   pid: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -232,7 +243,7 @@ export const prepareTerminal = Effect.fnUntraced(function* (
   }
 
   const op = yield* open(machine, { prepare: { user: request.user, cwd } });
-  const { value, confirmed } = yield* readLine(op, prepared);
+  const { value, confirmed } = yield* readLine(op, preparation);
 
   return {
     ...value,
@@ -250,7 +261,7 @@ const reference = (session: string, account: string | undefined): Terminal => ({
 class TerminalDispatchUnknown extends Data.TaggedError(
   "TerminalDispatchUnknown"
 )<{
-  readonly terminal: Terminal;
+  readonly terminal: Terminal & { readonly log: string };
 }> {}
 
 const launchBudget = 120_000;
@@ -262,7 +273,7 @@ const runHeld = Effect.fnUntraced(function* (
   const elapsed = elapsedSinceNow(yield* Clock.Clock);
   const timeout = new TerminalFailure({ reason: "prepare_timeout" });
 
-  const { session, dispatch } = yield* Effect.gen(function* () {
+  const { session, log, dispatch } = yield* Effect.gen(function* () {
     const promote = yield* machine[holds].command;
     const target = yield* prepareTerminal(machine, options);
     yield* promote(target);
@@ -278,7 +289,7 @@ const runHeld = Effect.fnUntraced(function* (
     return yield* timeout;
   }
 
-  const ref = reference(session, options.user);
+  const ref = { ...reference(session, options.user), log };
 
   yield* dispatch.pipe(
     Effect.timeout(remaining),
@@ -311,7 +322,7 @@ const runUnheld = Effect.fnUntraced(function* (
     started
   );
 
-  return { ref: reference(session, account), log };
+  return { ...reference(session, account), log };
 });
 
 /**
@@ -322,14 +333,14 @@ export const runCommand = Effect.fn("Client.runCommand")(function* (
   machine: Session,
   options: typeof run.Type
 ) {
-  const { ref, log } = yield* runUnheld(machine, options, false);
-
-  return { ...ref, log };
+  return yield* runUnheld(machine, options, false);
 });
 
 /**
  * Launch a detached PTY once. By default no hold is taken and a lost reply can
  * leave a running command without a known ID.
+ *
+ * `log` is the path of the output log on the machine.
  *
  * Set `keepAwake: true` to hold the running machine until the PTY leader exits,
  * even after disconnect. If you start a shell, the hold follows the shell, not its children.
@@ -351,7 +362,7 @@ export const runTerminal = Effect.fn("Client.runTerminal")(function* (
     return yield* runHeld(machine, command);
   }
 
-  return (yield* runUnheld(machine, command, true)).ref;
+  return yield* runUnheld(machine, command, true);
 });
 
 export const watchTerminal = Effect.fnUntraced(function* (
@@ -442,27 +453,120 @@ export const followTerminal = Effect.fn("Client.followTerminal")(function* (
   };
 });
 
-const sent = Schema.Struct({
-  at: Schema.Struct({ offset: Schema.Natural, marker: Schema.Natural }),
+const cursor = Schema.Struct({
+  offset: Schema.Natural,
+  marker: Schema.Natural,
 });
 
-/** Send bytes as typed, with no implicit newline. */
+const waited = Schema.Struct({
+  reason: Schema.Literals(["exited", "quiet", "timeout"]),
+  at: cursor,
+});
+
+const shown = Schema.Struct({
+  text: Schema.String,
+  cols: Schema.Natural,
+  rows: Schema.Natural,
+  offset: Schema.Natural,
+  status: Schema.Literals(["running", "exited", "restored"]),
+  truncated: Schema.optionalKey(Schema.Boolean),
+});
+
+/**
+ * Wait up to `timeoutMs` for exit, or for no output for `stillMs`, then read the
+ * terminal as plain text.
+ * While it runs, `text` is the screen. After exit, `exit` is set and `text` is
+ * the end of the log without escape sequences, not the last screen.
+ */
+export const readTerminal = Effect.fn("Client.readTerminal")(function* (
+  machine: Session,
+  ref: Terminal,
+  options: typeof read.Type
+) {
+  const target = yield* validate(terminal, ref);
+  const { timeoutMs, stillMs } = yield* validate(read, options);
+  const session = { session: target.id };
+
+  const screen = yield* Effect.gen(function* () {
+    if (timeoutMs > 0) {
+      const until = {
+        exited: true as const,
+        ...(stillMs === undefined ? {} : { quiet_ms: stillMs }),
+      };
+
+      yield* control(
+        machine,
+        target.user,
+        "wait",
+        { ...session, until, timeout_ms: timeoutMs },
+        waited
+      );
+    }
+
+    return yield* control(machine, target.user, "read", session, shown);
+  }).pipe(
+    Effect.catchIf(
+      (error) =>
+        error._tag === "TerminalFailure" && error.reason === "no_such_session",
+      () => Effect.undefined
+    )
+  );
+
+  if (screen?.status === "running") {
+    return {
+      text: screen.text,
+      truncated: screen.truncated ?? false,
+      incomplete: false,
+      unsaved: false,
+    };
+  }
+
+  const { data, start, next, gap, ...ending } = yield* followTerminal(
+    machine,
+    target,
+    { after: 0 }
+  );
+
+  return {
+    text: stripVTControlCharacters(new TextDecoder().decode(data)).replaceAll(
+      /\r\n?/gu,
+      "\n"
+    ),
+    truncated: gap > 0,
+    ...ending,
+  };
+});
+
+const sent = Schema.Struct({
+  at: cursor,
+});
+
+/**
+ * Send bytes as typed, with no implicit newline, or press named Clankermux keys
+ * such as `enter`, `up` or `ctrl+c`, encoded for the program's current mode.
+ */
 export const sendTerminal = Effect.fn("Client.sendTerminal")(function* (
   machine: Session,
   ref: Terminal,
-  bytes: Uint8Array
+  input: Uint8Array | typeof keys.Type
 ) {
   const target = yield* validate(terminal, ref);
 
-  const data = yield* Schema.encodeEffect(Schema.Uint8ArrayFromBase64)(
-    bytes
-  ).pipe(Effect.mapError(invalid));
+  const typed =
+    input instanceof Uint8Array
+      ? {
+          data: yield* Effect.mapError(
+            Schema.encodeEffect(Schema.Uint8ArrayFromBase64)(input),
+            invalid
+          ),
+        }
+      : { keys: [...(yield* validate(keys, input)).keys] };
 
   yield* control(
     machine,
     target.user,
     "send",
-    { session: target.id, data },
+    { session: target.id, ...typed },
     sent
   );
 });
